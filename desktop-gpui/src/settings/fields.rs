@@ -3,18 +3,22 @@
 use std::{collections::BTreeMap, path::PathBuf};
 use ylmcl_app::AppService;
 use ylmcl_contract::*;
+mod instance;
+pub(super) use instance::*;
 pub(super) type Values = BTreeMap<&'static str, String>;
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Kind {
     Game,
     Isolation,
     Downloads,
+    Instance(String),
 }
 #[derive(Clone, PartialEq)]
 pub(super) enum Record {
     Game(LaunchDefaults),
     Isolation(IsolationPolicy),
     Downloads(LauncherSettings),
+    Instance(Box<InstanceLaunch>),
 }
 pub(super) const MEMORY: &str = "默认内存策略";
 pub(super) const MB: &str = "固定内存（MiB）";
@@ -76,12 +80,13 @@ pub(super) fn options_for(key: &str) -> &'static [(&'static str, &'static str)] 
         ],
         CON => &[("guarded", "守护"), ("auto", "自动"), ("fixed", "固定")],
         SPEED => &[("unlimited", "不限速"), ("limited", "设置限速")],
-        _ => &[],
+        _ => instance_options(key),
     }
 }
 impl Kind {
-    pub(super) fn read(self, svc: &AppService) -> Result<Record, String> {
+    pub(super) fn read(&self, svc: &AppService) -> Result<Record, String> {
         Ok(match self {
+            Self::Instance(id) => Record::Instance(Box::new(InstanceLaunch::read(id, svc)?)),
             Self::Game => Record::Game(svc.launch_defaults().map_err(|e| e.message)?),
             Self::Isolation => Record::Isolation(
                 svc.launcher_state()
@@ -98,6 +103,7 @@ impl Record {
     pub(super) fn fields(&self) -> Values {
         let mut f = Values::new();
         match self {
+            Self::Instance(doc) => return doc.fields(),
             Self::Isolation(i) => {
                 f.insert(ISO, i.as_str().into());
             }
@@ -234,6 +240,9 @@ impl Record {
         f
     }
     pub(super) fn draft(&self, v: &Values) -> Result<Self, String> {
+        if let Self::Instance(doc) = self {
+            return doc.draft(v).map(|doc| Self::Instance(Box::new(doc)));
+        }
         let base = self.fields();
         let changed = |keys: &[&str]| keys.iter().any(|k| base[*k] != v[*k]);
         let number = |k: &str| {
@@ -243,6 +252,7 @@ impl Record {
         };
         let nonempty = |k: &str| (!v[k].is_empty()).then(|| v[k].clone());
         Ok(match self {
+            Self::Instance(_) => unreachable!("handled by the instance editor"),
             Self::Isolation(_) => Self::Isolation(match v[ISO].as_str() {
                 "all" => IsolationPolicy::All,
                 "mod_capable" => IsolationPolicy::ModCapable,
@@ -321,16 +331,7 @@ impl Record {
                     };
                 }
                 if changed(&[WINDOW]) || v[WINDOW] == "sized" && changed(&[W, H]) {
-                    n.window = match v[WINDOW].as_str() {
-                        "launcher" => GameWindow::LauncherSize,
-                        "max" => GameWindow::Maximized,
-                        "fullscreen" => GameWindow::Fullscreen,
-                        "sized" => GameWindow::Sized {
-                            width: number(W)?,
-                            height: number(H)?,
-                        },
-                        _ => GameWindow::Default,
-                    };
+                    n.window = draft_window(v)?;
                 }
                 if changed(&[TITLE]) {
                     n.window_title = nonempty(TITLE);
@@ -344,12 +345,7 @@ impl Record {
                 }
                 for (k, dest) in [(JVM, &mut n.jvm_arguments), (ARGS, &mut n.game_arguments)] {
                     if changed(&[k]) {
-                        let lines = v[k]
-                            .lines()
-                            .filter(|s| !s.trim().is_empty())
-                            .map(str::to_string)
-                            .collect::<Vec<_>>();
-                        *dest = (!lines.is_empty()).then_some(lines);
+                        *dest = argument_lines(&v[k]);
                     }
                 }
                 if changed(&[PRE]) {
@@ -366,8 +362,13 @@ impl Record {
             }
         })
     }
-    pub(super) fn save(&self, old: &Self, svc: &AppService) -> Result<(), String> {
-        match (self, old) {
+    pub(super) fn save(self, old: &Self, svc: &AppService) -> Result<Self, String> {
+        if let (Self::Instance(next), Self::Instance(before)) = (&self, old) {
+            return next
+                .save(before, svc)
+                .map(|doc| Self::Instance(Box::new(doc)));
+        }
+        match (&self, old) {
             (Self::Game(n), Self::Game(o)) => svc.save_launch_defaults(n.clone(), o.clone()),
             (Self::Isolation(n), Self::Isolation(o)) => svc.save_isolation_policy(*n, *o),
             (Self::Downloads(n), Self::Downloads(o)) => {
@@ -389,6 +390,34 @@ impl Record {
             }
             _ => unreachable!("same editor kind"),
         }
-        .map_err(|e| e.message)
+        .map_err(|e| e.message)?;
+        Ok(self)
     }
+}
+
+fn argument_lines(text: &str) -> Option<Vec<String>> {
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .collect();
+    (!lines.is_empty()).then_some(lines)
+}
+
+fn draft_window(v: &Values) -> Result<GameWindow, String> {
+    let dim = |k| {
+        v[k].trim()
+            .parse::<i32>()
+            .map_err(|_| format!("{k}需要填写整数。"))
+    };
+    Ok(match v[WINDOW].as_str() {
+        "launcher" => GameWindow::LauncherSize,
+        "max" => GameWindow::Maximized,
+        "fullscreen" => GameWindow::Fullscreen,
+        "sized" => GameWindow::Sized {
+            width: dim(W)?,
+            height: dim(H)?,
+        },
+        _ => GameWindow::Default,
+    })
 }

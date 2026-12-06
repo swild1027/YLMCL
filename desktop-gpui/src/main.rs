@@ -7,6 +7,7 @@ mod diagnostics;
 mod disclosure;
 mod download_center;
 mod entry;
+mod file_work;
 mod java;
 mod launch_java;
 mod modules;
@@ -75,6 +76,7 @@ struct Desktop {
     account_overlay: bool,
     account_trigger: FocusHandle,
     manager: Option<Entity<player::manage::Manage>>,
+    archives: Entity<player::archive::Archives>,
     manage_from: Page,
     library_search: Entity<component::input::InputState>,
     _library_sub: Subscription,
@@ -301,6 +303,13 @@ impl Desktop {
                 },
             ),
         ];
+        let archives = cx.new(|_| {
+            player::archive::Archives::new(
+                service.clone(),
+                file_work::FileWork::Tokio(runtime.clone()),
+                data.clone(),
+            )
+        });
         let mut this = Self {
             settings,
             settings_page: None,
@@ -340,6 +349,7 @@ impl Desktop {
             center_source: cx.global::<preferences::Preferences>().catalog.id().into(),
             source_pref: cx.global::<preferences::Preferences>().catalog,
             manager: None,
+            archives,
             manage_from: Page::Player,
             return_focus: None,
             manage_scroll: point(px(0.), px(0.)),

@@ -18,12 +18,17 @@ enum Section {
     Overview,
     Settings,
     Mods,
+    Archive,
 }
 pub(crate) struct Manage {
     row: Row,
     service: Arc<AppService>,
     runtime: Handle,
     tab: Section,
+    archive: Option<Entity<super::archive::Panel>>,
+    archives: Entity<super::archive::Archives>,
+    launch: Option<Entity<crate::settings::Editor>>,
+    launch_saved: Option<Subscription>,
     policy: Option<Entity<crate::java::policy::Policy>>,
     login: Option<Entity<crate::accounts::policy::Policy>>,
     busy: bool,
@@ -42,6 +47,7 @@ impl Desktop {
         else {
             return;
         };
+        let archives = self.archives.clone();
         let owner = cx.weak_entity();
         let landscape = self.landscape.clone();
         let service = self.service.clone();
@@ -62,6 +68,10 @@ impl Desktop {
                 } else {
                     Section::Overview
                 },
+                launch: None,
+                launch_saved: None,
+                archive: None,
+                archives,
                 policy: None,
                 login: None,
                 busy: false,
@@ -259,6 +269,9 @@ impl Manage {
         }
     }
     pub(crate) fn rebind(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.launch {
+            editor.update(cx, |s, _| s.rebind());
+        }
         if let Some(p) = &self.login {
             p.update(cx, |p, _| p.rebind(w));
         }
@@ -267,6 +280,25 @@ impl Manage {
         }
     }
     fn show_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.launch.is_none() {
+            let editor = cx.new(|cx| {
+                crate::settings::Editor::for_instance(
+                    self.row.instance.id.clone(),
+                    self.service.clone(),
+                    self.runtime.clone(),
+                    cx,
+                )
+            });
+            self.launch_saved = Some(cx.subscribe(
+                &editor,
+                |s, _, _: &crate::settings::LaunchOptionsSaved, cx| {
+                    if let Some(owner) = s.owner.upgrade() {
+                        let _ = owner.read(cx).send.send(Event::RefreshShelf);
+                    }
+                },
+            ));
+            self.launch = Some(editor);
+        }
         if self.policy.is_none() {
             self.policy = Some(cx.new(|cx| {
                 crate::java::policy::Policy::new(
@@ -367,8 +399,28 @@ impl Render for Manage {
         let mut body = div().flex_1().min_w_0().flex().flex_col().gap_3();
         if self.tab == Section::Settings {
             body = body
+                .child(
+                    div().flex().justify_end().child(
+                        Button::new("view-launch-defaults")
+                            .ghost()
+                            .label("查看全局默认值")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let _ = s.owner.update(cx, |owner, cx| {
+                                    owner.show_preferences(w, cx);
+                                    if owner.page == Page::Settings
+                                        && let Some(p) = &owner.settings_page
+                                    {
+                                        p.update(cx, |panel, cx| panel.show_game_defaults(cx));
+                                    }
+                                });
+                            })),
+                    ),
+                )
                 .child(self.policy.as_ref().expect("settings opened").clone())
-                .children(self.login.clone());
+                .children(self.login.clone())
+                .children(self.launch.clone());
+        } else if self.tab == Section::Archive {
+            body = body.children(self.archive.clone());
         } else if self.tab == Section::Overview {
             let name = row.instance.play_note.clone();
             body = body
@@ -620,6 +672,7 @@ impl Render for Manage {
                                     (Section::Overview, "概览"),
                                     (Section::Settings, "设置"),
                                     (Section::Mods, "Mod 管理"),
+                                    (Section::Archive, "导出"),
                                 ]
                                 .map(|(tab, label)| {
                                     Button::new(label)
@@ -631,6 +684,16 @@ impl Render for Manage {
                                             if tab == Section::Settings {
                                                 s.show_settings(w, cx);
                                                 return;
+                                            }
+                                            if tab == Section::Archive && s.archive.is_none() {
+                                                s.archive = Some(cx.new(|cx| {
+                                                    super::archive::Panel::new(
+                                                        s.archives.clone(),
+                                                        s.row.instance.id.clone(),
+                                                        s.row.instance.name.clone(),
+                                                        cx,
+                                                    )
+                                                }));
                                             }
                                             s.tab = tab;
                                             if tab == Section::Mods && s.list.is_none() {

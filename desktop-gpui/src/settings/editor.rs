@@ -1,5 +1,6 @@
 pub(super) use super::fields::Kind;
 use super::{fields::*, muted, section, title};
+use crate::file_work::FileWork;
 use crate::picker::{self, Choice, Field};
 use gpui_kit::{
     component::{
@@ -18,10 +19,10 @@ enum Control {
     Text(Entity<InputState>),
     Lines(Entity<TextareaState>),
 }
-pub(super) struct Editor {
+pub(crate) struct Editor {
     kind: Kind,
     svc: Arc<AppService>,
-    rt: Handle,
+    files: FileWork,
     saved: Option<Record>,
     values: Values,
     controls: BTreeMap<&'static str, Control>,
@@ -32,7 +33,12 @@ pub(super) struct Editor {
     notice: Option<&'static str>,
     open: BTreeMap<&'static str, crate::disclosure::Disclosure>,
     capacity: Option<Result<ylmcl_contract::HostMemoryCapacity, String>>,
+    instance_preview: Option<Result<ylmcl_contract::VersionMemoryPreview, String>>,
+    preview_request: u64,
 }
+pub(crate) struct LaunchOptionsSaved;
+impl EventEmitter<LaunchOptionsSaved> for Editor {}
+
 impl Editor {
     pub(super) fn new(
         kind: Kind,
@@ -40,10 +46,19 @@ impl Editor {
         rt: Handle,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_files(kind, svc, FileWork::Tokio(rt), cx)
+    }
+
+    fn with_files(
+        kind: Kind,
+        svc: Arc<AppService>,
+        files: FileWork,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut s = Self {
             kind,
             svc,
-            rt,
+            files,
             saved: None,
             values: Values::new(),
             controls: BTreeMap::new(),
@@ -58,9 +73,49 @@ impl Editor {
                 BTreeMap::from([("内存分配", mark)])
             },
             capacity: None,
+            instance_preview: None,
+            preview_request: 0,
         };
         s.load(cx);
         s
+    }
+    pub(crate) fn for_instance(
+        id: String,
+        svc: Arc<AppService>,
+        rt: Handle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(Kind::Instance(id), svc, rt, cx)
+    }
+
+    fn refresh_instance_preview(&mut self, cx: &mut Context<Self>) {
+        let Kind::Instance(id) = &self.kind else {
+            return;
+        };
+        let mode = self.values.get(INSTANCE_MEMORY).map(String::as_str);
+        let memory = match mode {
+            Some("inherit") => Some(ylmcl_contract::MemorySetting::FollowGlobal),
+            Some("auto") => Some(ylmcl_contract::MemorySetting::Auto),
+            _ => None,
+        };
+        let id = id.clone();
+        let svc = self.svc.clone();
+        self.preview_request = self.preview_request.wrapping_add(1);
+        let ticket = self.preview_request;
+        let task = self.files.run(move || {
+            svc.version_memory_preview(&id, memory)
+                .map_err(|e| e.message)
+        });
+        cx.spawn(async move |view, cx| {
+            let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                if s.preview_request == ticket {
+                    s.instance_preview = Some(r);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
     fn load(&mut self, cx: &mut Context<Self>) {
         if self.busy {
@@ -70,8 +125,8 @@ impl Editor {
         self.notice = None;
         self.error = None;
         let svc = self.svc.clone();
-        let kind = self.kind;
-        let t = self.rt.spawn_blocking(move || {
+        let kind = self.kind.clone();
+        let t = self.files.run(move || {
             let r = kind.read(&svc);
             let cap =
                 (kind == Kind::Game).then(|| svc.host_memory_capacity().map_err(|e| e.message));
@@ -86,7 +141,8 @@ impl Editor {
                         s.values = item.fields();
                         s.saved = Some(item);
                         s.hydrate = true;
-                        s.capacity = cap
+                        s.capacity = cap;
+                        s.refresh_instance_preview(cx);
                     }
                     Ok((Err(e), _)) => s.error = Some(e),
                     Err(e) => s.error = Some(e.to_string()),
@@ -102,6 +158,9 @@ impl Editor {
             return;
         }
         self.values.insert(key, val);
+        if key == INSTANCE_MEMORY {
+            self.refresh_instance_preview(cx);
+        }
         self.error = None;
         self.notice = None;
         cx.notify()
@@ -153,6 +212,8 @@ impl Editor {
                     EXE => "选择本机 Java 可执行文件",
                     TITLE => "使用游戏原标题",
                     PRE => "不执行额外命令",
+                    INSTANCE_PRE => "只在启动此实例时执行，留空则不执行实例命令",
+                    AUTO_JOIN => "服务器地址，可带端口",
                     _ => "",
                 };
                 let e = cx.new(|cx| {
@@ -171,7 +232,7 @@ impl Editor {
             self.controls.insert(key, c);
         }
     }
-    pub(super) fn rebind(&mut self) {
+    pub(crate) fn rebind(&mut self) {
         self.hydrate = self.saved.is_some();
     }
     fn choose(&mut self, key: &'static str, w: &mut Window, cx: &mut Context<Self>) {
@@ -263,7 +324,7 @@ impl Editor {
                                 ))
                                 .min_w_0()
                                 .flex_1()
-                                .child(Input::new(e).aria_label(key).disabled(self.busy)),
+                                .child(Input::new(e).id(key).aria_label(key).disabled(self.busy)),
                         )
                         .when(pick, |d| {
                             d.child(
@@ -320,8 +381,41 @@ impl Editor {
             for &k in keys {
                 pane = pane.child(self.row(k, w, cx))
             }
-            if label == "内存分配" {
+            if label == "高级启动选项"
+                && self.saved.as_ref().is_some_and(|r| match r {
+                    Record::Instance(i) => i
+                        .defaults
+                        .as_ref()
+                        .is_ok_and(|d| d.pre_launch_command.is_some()),
+                    _ => false,
+                })
+            {
                 pane = pane.child(muted(
+                    "若设置了全局启动前命令，会先执行全局命令，再执行本实例的命令。",
+                    cx,
+                ));
+            }
+            if label == "内存分配" {
+                let note = if matches!(self.kind, Kind::Instance(_)) {
+                    match &self.instance_preview {
+                        Some(Ok(p)) => {
+                            let chosen = if self.values[INSTANCE_MEMORY] == "fixed" {
+                                self.values[MB].trim().parse::<i32>().ok()
+                            } else {
+                                Some(p.allocated_mb)
+                            };
+                            format!(
+                                "物理内存 {} MiB · 当前可用 {} MiB · 分配{} · 固定上限 {} MiB",
+                                p.capacity.total_mb,
+                                p.capacity.available_mb,
+                                chosen.map_or_else(|| "待输入".into(), |n| format!(" {n} MiB")),
+                                p.capacity.max_fixed_mb
+                            )
+                        }
+                        Some(Err(e)) => format!("无法读取实例内存预估：{e}"),
+                        None => "正在读取实例内存预估…".into(),
+                    }
+                } else {
                     match &self.capacity {
                         Some(Ok(c)) => format!(
                             "本机物理内存 {} MiB · 当前可用 {} MiB · 固定额度上限 {} MiB",
@@ -329,9 +423,9 @@ impl Editor {
                         ),
                         Some(Err(e)) => format!("无法读取本机容量：{e}"),
                         None => String::new(),
-                    },
-                    cx,
-                ))
+                    }
+                };
+                pane = pane.child(muted(note, cx));
             }
         }
         pane
@@ -356,10 +450,7 @@ impl Editor {
         self.notice = None;
         self.error = None;
         let svc = self.svc.clone();
-        let t = self.rt.spawn_blocking(move || {
-            next.save(&old, &svc)?;
-            Ok::<_, String>(next)
-        });
+        let t = self.files.run(move || next.save(&old, &svc));
         cx.spawn(async move |view, cx| {
             let r = t.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
@@ -369,7 +460,11 @@ impl Editor {
                         s.values = n.fields();
                         s.saved = Some(n);
                         s.hydrate = true;
-                        s.notice = Some("已保存。")
+                        s.notice = Some("已保存。");
+                        s.refresh_instance_preview(cx);
+                        if matches!(s.kind, Kind::Instance(_)) {
+                            cx.emit(LaunchOptionsSaved);
+                        }
                     }
                     Err(e) => s.error = Some(e),
                 }
@@ -379,6 +474,35 @@ impl Editor {
         .detach();
         cx.notify()
     }
+    fn inherited_summary(&self, key: &'static str) -> String {
+        let Some(Record::Instance(doc)) = &self.saved else {
+            return self.summary(key);
+        };
+        let field = match key {
+            INSTANCE_MEMORY => MEMORY,
+            INSTANCE_WINDOW => WINDOW,
+            _ => return self.summary(key),
+        };
+        if self.values[key] != "inherit" {
+            return self.summary(key);
+        }
+        let Ok(defaults) = &doc.defaults else {
+            return "跟随启动器 · 默认值未读取".into();
+        };
+        let values = Record::Game(defaults.clone()).fields();
+        let current = &values[field];
+        let desc = if field == MEMORY && current == "fixed" {
+            format!("{} MiB", values[MB])
+        } else {
+            options_for(field)
+                .iter()
+                .find(|(k, _)| *k == current)
+                .map(|(_, label)| (*label).to_owned())
+                .unwrap_or_else(|| current.clone())
+        };
+        format!("跟随启动器 · {desc}")
+    }
+
     fn summary(&self, key: &'static str) -> String {
         options_for(key)
             .iter()
@@ -391,6 +515,7 @@ impl Render for Editor {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.bind(w, cx);
         let mut d = div().flex().flex_col().gap_3();
+        let instance = matches!(self.kind, Kind::Instance(_));
         let (name, desc, save) = match self.kind {
             Kind::Game => (
                 "游戏默认值",
@@ -401,6 +526,11 @@ impl Render for Editor {
                 "默认版本隔离",
                 "为未单独设置的实例选择默认目录布局，不会迁移现有存档。",
                 "保存默认策略",
+            ),
+            Kind::Instance(_) => (
+                "这份游戏的启动配置",
+                "这些选项只影响当前实例。Java 和登录方式各自保存；更改隔离策略不会移动现有存档。",
+                "保存实例设置",
             ),
             Kind::Downloads => (
                 "游戏下载",
@@ -435,6 +565,53 @@ impl Render for Editor {
                         }
                         d = d.child(g)
                     }
+                }
+                Kind::Instance(_) => {
+                    let mut memory = vec![INSTANCE_MEMORY];
+                    if self.values[INSTANCE_MEMORY] == "fixed" {
+                        memory.push(MB);
+                    }
+                    let mut window = vec![INSTANCE_WINDOW];
+                    if self.values[INSTANCE_WINDOW] == "sized" {
+                        window.extend([W, H]);
+                    }
+                    window.push(TITLE);
+                    let mut advanced = vec![JVM, ARGS, GC, INSTANCE_PRE];
+                    if !self.values[INSTANCE_PRE].trim().is_empty() {
+                        advanced.push(WAIT);
+                    }
+                    advanced.extend([MOD_UPDATES, FILE_CHECK]);
+                    let default_error = self.saved.as_ref().and_then(|r| match r {
+                        Record::Instance(doc) => doc.defaults.as_ref().err().cloned(),
+                        _ => None,
+                    });
+                    d = d
+                        .children(
+                            default_error.map(|e| muted(format!("启动器默认值读取失败：{e}"), cx)),
+                        )
+                        .child(self.group(
+                            "内存分配",
+                            self.inherited_summary(INSTANCE_MEMORY),
+                            &memory,
+                            w,
+                            cx,
+                        ))
+                        .child(self.group(
+                            "游戏窗口",
+                            self.inherited_summary(INSTANCE_WINDOW),
+                            &window,
+                            w,
+                            cx,
+                        ))
+                        .child(self.group(
+                            "游戏目录",
+                            self.summary(INSTANCE_ISOLATION),
+                            &[INSTANCE_ISOLATION],
+                            w,
+                            cx,
+                        ))
+                        .child(self.group("自动加入服务器", String::new(), &[AUTO_JOIN], w, cx))
+                        .child(self.group("高级启动选项", self.summary(GC), &advanced, w, cx));
                 }
                 Kind::Game => {
                     let mut ks = vec![JAVA];
@@ -476,13 +653,11 @@ impl Render for Editor {
         } else {
             "重新读取设置"
         };
-        div()
-            .size_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
+        let body = if instance {
+            // Instance details already own the page scroll; do not nest a second one.
+            div().w_full().flex().flex_col().gap_2().child(d)
+        } else {
+            div().size_full().min_h_0().flex().flex_col().gap_2().child(
                 div()
                     .id("settings-form-scroll")
                     .min_h_0()
@@ -490,46 +665,131 @@ impl Render for Editor {
                     .overflow_y_scroll()
                     .child(d),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_3()
-                    .child(muted(
-                        if self.busy {
-                            "正在处理…"
-                        } else if dirty {
-                            "尚未保存"
+        };
+        body.child(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_3()
+                .child(muted(
+                    if self.busy {
+                        "正在处理…"
+                    } else if dirty {
+                        "尚未保存"
+                    } else {
+                        self.notice.unwrap_or(if loaded {
+                            "当前配置"
                         } else {
-                            self.notice.unwrap_or(if loaded {
-                                "当前配置"
-                            } else {
-                                "未读取设置"
-                            })
-                        },
-                        cx,
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("read-settings")
-                            .ghost()
-                            .label(reload)
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|s, _, _, cx| s.load(cx))),
+                            "未读取设置"
+                        })
+                    },
+                    cx,
+                ))
+                .child(div().flex_1())
+                .child(
+                    Button::new("read-settings")
+                        .ghost()
+                        .label(reload)
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|s, _, _, cx| s.load(cx))),
+                )
+                .when(loaded, |d| {
+                    d.child(
+                        Button::new(save)
+                            .primary()
+                            .label(save)
+                            .disabled(self.busy || !dirty)
+                            .on_click(cx.listener(|s, _, _, cx| s.save(cx))),
                     )
-                    .when(loaded, |d| {
-                        d.child(
-                            Button::new(save)
-                                .primary()
-                                .label(save)
-                                .disabled(self.busy || !dirty)
-                                .on_click(cx.listener(|s, _, _, cx| s.save(cx))),
-                        )
-                    }),
-            )
+                }),
+        )
+    }
+}
+
+#[cfg(all(test, feature = "headless-ui"))]
+mod tests {
+    use super::{Editor, FileWork, Kind, TITLE};
+    use gpui_kit::{
+        AppContext as _, TestAppContext,
+        component::Root,
+        px, size,
+        test::{TestAppContextExt, TestWindowExt},
+    };
+    use std::{sync::Arc, time::Duration};
+    use ylmcl_app::{AppConfig, AppService};
+    use ylmcl_contract::{CreateInstanceRequest, GetVersionSettingsRequest};
+
+    #[gpui_kit::test]
+    async fn instance_launch_form_saves_the_intended_instance(cx: &mut TestAppContext) {
+        let fixture = tempfile::tempdir().unwrap();
+        let service = Arc::new(
+            AppService::new(AppConfig {
+                data_dir: Some(fixture.path().to_owned()),
+                ..AppConfig::default()
+            })
+            .unwrap(),
+        );
+        let create = |name: &str| {
+            service
+                .create_instance(CreateInstanceRequest {
+                    name: name.into(),
+                    version: "1.20.1".into(),
+                    components: vec![],
+                    source: None,
+                    java: None,
+                    player_name: None,
+                    memory_mb: None,
+                })
+                .unwrap()
+                .id
+        };
+        let id = create("待编辑实例");
+        let other = create("保持原样");
+        let tested_id = id.clone();
+        let svc = service.clone();
+        let files = cx.update(|cx| FileWork::Headless(cx.background_executor().clone()));
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(960.), px(940.)), |w, cx| {
+            let panel = cx.new(|cx| Editor::with_files(Kind::Instance(tested_id), svc, files, cx));
+            Root::new(panel, w, cx)
+        });
+        cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
+            w.try_find("游戏窗口").is_some_and(|r| r.visible())
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| {
+            w.click("游戏窗口", cx);
+            w.click(TITLE, cx);
+            w.input("Local title", cx);
+            assert_eq!(w.find(TITLE).value(), Some("Local title"));
+        })
+        .unwrap();
+        // Input change notifications are delivered after the enclosing
+        // window update releases its borrow, before a separate mouse event.
+        cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
+            w.try_find("保存实例设置")
+                .is_some_and(|b| b.disabled() != Some(true))
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| w.click("保存实例设置", cx))
+            .unwrap();
+        let read = |id: &str| {
+            service
+                .version_settings(&GetVersionSettingsRequest {
+                    instance_id: id.into(),
+                })
+                .unwrap()
+                .settings
+        };
+        cx.wait_for(window.into(), Duration::from_secs(4), |_, _| {
+            read(&id).window_title.as_deref() == Some("Local title")
+        })
+        .await;
+        assert!(read(&id).window.is_none());
+        assert!(read(&other).window_title.is_none());
     }
 }

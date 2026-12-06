@@ -1,3 +1,4 @@
+pub(crate) mod archive;
 mod home;
 pub mod import;
 mod library;

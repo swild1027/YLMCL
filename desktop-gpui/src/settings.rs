@@ -25,7 +25,8 @@ enum Tab {
     Download,
     Maintenance,
 }
-use editor::{Editor, Kind};
+use editor::Kind;
+pub(crate) use editor::{Editor, LaunchOptionsSaved};
 pub(crate) struct Workspace {
     prefs: Entity<preferences::Panel>,
     _prefs: Subscription,
@@ -91,6 +92,12 @@ fn tab(label: &'static str, active: bool, cx: &App) -> Button {
         )
 }
 impl Workspace {
+    pub(crate) fn show_game_defaults(&mut self, cx: &mut Context<Self>) {
+        self.tab = Tab::Game;
+        self.isolation = false;
+        cx.notify();
+    }
+
     pub(crate) fn new(
         prefs: Entity<preferences::Panel>,
         svc: Arc<AppService>,
@@ -356,7 +363,7 @@ impl Workspace {
         if let Some((_, e)) = self.editors.iter().find(|(k, _)| *k == kind) {
             return e.clone();
         }
-        let e = cx.new(|cx| Editor::new(kind, self.svc.clone(), self.rt.clone(), cx));
+        let e = cx.new(|cx| Editor::new(kind.clone(), self.svc.clone(), self.rt.clone(), cx));
         self.editors.push((kind, e.clone()));
         e
     }
