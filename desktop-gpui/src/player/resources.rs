@@ -625,6 +625,7 @@ impl Resources {
             .iter()
             .any(|x| x.source_id == p.source_id && x.project_id == p.project_id);
         div()
+            .w_full()
             .flex()
             .items_center()
             .gap_2()
@@ -766,6 +767,7 @@ impl Resources {
         let label = caption(self.category);
         let muted = cx.theme().muted_foreground;
         let mut page = div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_3()
@@ -936,7 +938,7 @@ impl Resources {
     }
 
     fn results_footer(&self, cx: &Context<Self>) -> Div {
-        let mut page = div().flex().flex_wrap().gap_2().py_2();
+        let mut page = div().w_full().flex().flex_wrap().gap_2().py_2();
         if self.order.is_empty() && !self.query.is_empty() && self.lanes.iter().all(|l| !l.busy) {
             page = page.child(
                 div().child(

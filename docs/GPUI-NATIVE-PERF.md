@@ -13,6 +13,17 @@
 | [GPUI Kit 可选 Fast 后端 PR #3375](https://github.com/longbridge/gpui-kit/pull/3375)；[GPUI Fast #48](https://github.com/longbridge/gpui-fast/pull/48) / [#55](https://github.com/longbridge/gpui-fast/pull/55)；[其测量方法](https://github.com/longbridge/gpui-fast/blob/main/CONTRIBUTING.md) | 实查锁定的 Kit 0.12.0 当前默认走 **GPUI Pre 0.3.15**，锁有 Fast 不等于产品进行了保留式渲染。另做同源码、同配置、同显示设备的 Release 对照；不要只用 Gallery 数字代替 YLMCL。上游修过滚动区域的依赖追踪、虚拟行移出视窗和复入问题；Fast 切换还要核对焦点、命中和关闭，不先定结论。 |
 | [Zed 的 120 Hz / Metal 改动及其回归](https://zed.dev/blog/120fps) | 高帧率结论必须绑定平台、GPU/实际显示器和动态轨迹。Metal 提交同步的取舍不能直接抄到 Windows；帧送得多也不等于人物更跟手。以帧时间尾部、停顿和空闲开销验证，不让隐藏层永久驱动帧。 |
 
+## 首个真窗读数：目录的工作量不随已过页数积累
+
+用 [目录滚动探针](../scripts/gpui/measure-catalog-scroll.ps1) 在同一台 Windows、144 DPI、1050×690 逻辑窗口向 Modrinth 模组目录发送相同的 64 个滚轮刻度。对照旧的原生非虚拟目录提交 `c6a1617`，归一化方案 `cb36a3f` 已实测浏览和分页。
+
+| Release | 滚动期间走到的不同项目 | 任一采样时 UIA 暴露项目按钮峰值 | 终点进程工作集 |
+| --- | ---: | ---: | ---: |
+| 非虚拟目录 | 60 | 60 | 180.9 MiB |
+| 虚拟目录、近视窗封面 | 41 | 6 | 173.9 MiB |
+
+按钮数量证明可交互树没有把之前每一页都留在当前视窗；它不是精确的 GPU 绘制项计数。采样窗口、实际经过项目数与后台传输量并不相同，不能从这两次记录计算同负载 CPU 加速或帧率改善。原日志保留独立工件哈希、时间及 CPU，供后续在固定夹具上配对。
+
 ## 真实产品证据如何分层
 
 - **启动与交互。** 冷/暖到第一个可用按钮；点下第一反馈、搜索切条件、列表滚动/分页、弹层打开与返回和窗口关闭。记录长尾、焦点、取消及掉队结果，不用新装数据的空白首页外推重载项目。
