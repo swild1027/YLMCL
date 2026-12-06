@@ -502,18 +502,20 @@ impl LoadedInstance {
             .any(|entry| has_writable_game_data(&entry.path().join("game")))
     }
 
+    pub(crate) fn display_name(&self) -> &str {
+        self.document
+            .settings
+            .display_name
+            .as_deref()
+            .unwrap_or(&self.document.name)
+    }
+
     pub(crate) fn summary(&self, selected: bool) -> InstanceSummary {
         InstanceSummary {
             play_note: self.document.settings.play_note.clone(),
             schema_version: self.document.schema_version,
             id: self.document.id.clone(),
-            name: self
-                .document
-                .settings
-                .display_name
-                .as_ref()
-                .unwrap_or(&self.document.name)
-                .clone(),
+            name: self.display_name().into(),
             game_dir: self.game_dir(),
             source: self.document.source.clone(),
             components: self.document.components.clone(),

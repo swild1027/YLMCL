@@ -1,3 +1,5 @@
+mod presentation;
+
 use super::super::{Desktop, Event, Page};
 use crate::player::{Row, subtitle};
 use gpui_kit::{
@@ -32,6 +34,9 @@ pub(crate) struct Manage {
     login: Option<Entity<crate::accounts::policy::Policy>>,
     mods: Option<Entity<super::mods::ModDesk>>,
     mod_nav: Option<Subscription>,
+    presentation: Entity<presentation::Presentation>,
+    _presentation_saved: Subscription,
+    description: Option<String>,
     data: std::path::PathBuf,
     error: Option<String>,
     owner: WeakEntity<Desktop>,
@@ -60,6 +65,18 @@ impl Desktop {
         self.manage_from = self.page;
         self.leave_java(cx);
         self.manager = Some(cx.new(|cx| {
+            let presentation = cx.new(|cx| {
+                presentation::Presentation::new(
+                    service.clone(),
+                    crate::file_work::FileWork::Tokio(runtime.clone()),
+                    row.instance.clone(),
+                    w,
+                    cx,
+                )
+            });
+            let presentation_saved = cx.subscribe(&presentation, |m: &mut Manage, _, event, cx| {
+                m.presentation_changed(event, cx)
+            });
             let mut m = Manage {
                 row,
                 service,
@@ -77,6 +94,9 @@ impl Desktop {
                 login: None,
                 mods: None,
                 mod_nav: None,
+                presentation,
+                _presentation_saved: presentation_saved,
+                description: None,
                 data,
                 error: None,
                 owner,
@@ -261,6 +281,60 @@ impl Render for Note {
     }
 }
 impl Manage {
+    fn presentation_changed(&mut self, event: &presentation::Published, cx: &mut Context<Self>) {
+        let id = &self.row.instance.id;
+        match event {
+            presentation::Published::Text {
+                name,
+                description,
+                category,
+                favorite,
+            } => {
+                self.description.clone_from(description);
+                self.row.category_override = *category;
+                self.row.favorite = *favorite;
+                if self.row.instance.name != *name {
+                    self.row.instance.name.clone_from(name);
+                    if let Some(archive) = &self.archive {
+                        archive.update(cx, |s, _| s.set_title(name.clone()));
+                    }
+                }
+            }
+            presentation::Published::Art(art) => self.row.art = art.clone(),
+        }
+        let _ = self.owner.update(cx, |desktop, cx| {
+            if let Some(row) = desktop
+                .shelf
+                .as_mut()
+                .and_then(|shelf| shelf.rows.iter_mut().find(|row| &row.instance.id == id))
+            {
+                match event {
+                    presentation::Published::Text {
+                        name,
+                        category,
+                        favorite,
+                        ..
+                    } if row.instance.name != *name
+                        || row.category_override != *category
+                        || row.favorite != *favorite =>
+                    {
+                        row.instance.name.clone_from(name);
+                        row.category_override = *category;
+                        row.favorite = *favorite;
+                        cx.notify();
+                    }
+                    presentation::Published::Art(art) => {
+                        // Share the same image identity; don't rescan other rows.
+                        row.art = art.clone();
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        cx.notify();
+    }
+
     pub(crate) fn accounts_changed(
         &mut self,
         list: Result<Vec<ylmcl_contract::AccountSummary>, String>,
@@ -494,7 +568,8 @@ impl Render for Manage {
                                     });
                                 })),
                         ),
-                );
+                )
+                .child(self.presentation.clone());
         } else {
             body = body.children(self.mods.clone());
         }
@@ -560,16 +635,29 @@ impl Render for Manage {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(img(row.art.clone()).size(px(48.)))
+                            .child(
+                                img(row.art.clone())
+                                    .size(px(48.))
+                                    .object_fit(ObjectFit::Contain)
+                                    .flex_shrink_0(),
+                            )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .child(
                                         div()
                                             .text_size(px(26.))
                                             .font_weight(FontWeight::BOLD)
                                             .child(row.instance.name.clone()),
                                     )
-                                    .child(div().text_color(muted).child(subtitle(&row.instance))),
+                                    .child(div().text_color(muted).child(subtitle(&row.instance)))
+                                    .children(self.description.iter().map(|description| {
+                                        div()
+                                            .mt_1()
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .child(description.clone())
+                                    })),
                             ),
                     ),
             )

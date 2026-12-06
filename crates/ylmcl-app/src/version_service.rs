@@ -10,12 +10,21 @@ use ylmcl_contract::{
     DeleteLocalVersionRequest, DeleteLocalVersionResponse, GetVersionSettingsRequest,
     InstanceComponent, ListVersionPoolsResponse, LocalVersionDeletePreview,
     LocalVersionDeletePreviewRequest, MemorySetting, SetVersionSettingsRequest,
-    StartVersionScanRequest, StartVersionScanResponse, VersionCover, VersionCoverKind,
-    VersionMemoryPreview, VersionPoolSnapshot, VersionScanBootstrapResponse, VersionScanStatus,
-    VersionSettingsOverrides, VersionSettingsResponse,
+    StartVersionScanRequest, StartVersionScanResponse, VersionCategory, VersionCover,
+    VersionCoverKind, VersionMemoryPreview, VersionPoolSnapshot, VersionScanBootstrapResponse,
+    VersionScanStatus, VersionSettingsOverrides, VersionSettingsResponse,
 };
 
 use crate::{instances, runtime, version_pools, version_settings, AppService};
+
+/// Artwork and organization for one registered instance; independent of the
+/// presence of an installed version directory.
+pub struct InstanceCard {
+    pub cover: VersionCover,
+    pub automatic_category: VersionCategory,
+    pub category_override: Option<VersionCategory>,
+    pub favorite: bool,
+}
 
 /// The scan's registration callback: the same layout/lock/registration sequence
 /// as `register_local_version`, callable from the background enumerator.
@@ -36,6 +45,21 @@ fn local_version_registrar(
 }
 
 static SCAN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+// Forms own different fields of the same document. Detect conflicts only in
+// fields the form actually edited, inside the caller's existing write lease.
+macro_rules! merge_settings_fields {
+    ($current:ident, $expected:ident, $draft:ident; $($key:ident => $label:literal),+ $(,)?) => {$(
+        if $draft.$key != $expected.$key {
+            if $current.$key != $expected.$key && $current.$key != $draft.$key {
+                return Err(CommandError::invalid_argument(concat!(
+                    $label, "已在别处修改。请重新读取实例设置后再保存。"
+                )));
+            }
+            $current.$key.clone_from(&$draft.$key);
+        }
+    )+};
+}
 
 fn scan_id() -> String {
     let now = std::time::SystemTime::now()
@@ -226,12 +250,22 @@ impl AppService {
     }
 
     pub fn version_cover(&self, instance_id: &str) -> Result<VersionCover, CommandError> {
-        let registry = instances::find(self.require_data_dir()?, instance_id)?;
-        version_pools::instance_cover(
-            registry
-                .find(instance_id)
-                .expect("instance found in registry"),
-        )
+        let instance = instances::load(self.require_data_dir()?, instance_id)?;
+        version_pools::instance_cover(&instance).map(|(cover, _)| cover)
+    }
+
+    /// Resolve a registered row's cover, automatic classification, explicit
+    /// classification, and favorite from the same record, even before install.
+    pub fn instance_card(&self, id: &str) -> Result<InstanceCard, CommandError> {
+        let instance = instances::load(self.require_data_dir()?, id)?;
+        let (cover, automatic_category) = version_pools::instance_cover(&instance)?;
+        let settings = &instance.document.settings;
+        Ok(InstanceCard {
+            cover,
+            automatic_category,
+            category_override: settings.category,
+            favorite: settings.favorite.unwrap_or(false),
+        })
     }
 
     pub fn set_version_cover(
@@ -309,6 +343,18 @@ impl AppService {
     ) -> Result<VersionSettingsResponse, CommandError> {
         let instance = instances::load(self.require_data_dir()?, &request.instance_id)?;
         Ok(version_settings::response(&instance))
+    }
+
+    /// Read the overview form and its effective title from a single record.
+    pub fn instance_presentation(
+        &self,
+        id: &str,
+    ) -> Result<(VersionSettingsResponse, String), CommandError> {
+        let instance = instances::load(self.require_data_dir()?, id)?;
+        Ok((
+            version_settings::response(&instance),
+            instance.display_name().into(),
+        ))
     }
 
     /// Preview the exact external version directory a delete removes. The
@@ -400,19 +446,7 @@ impl AppService {
         draft: &VersionSettingsOverrides,
     ) -> Result<VersionSettingsResponse, CommandError> {
         let instance = self.try_change_version_settings(id, |current| {
-            macro_rules! merge {
-                ($($key:ident => $label:literal),+ $(,)?) => {$(
-                    if draft.$key != expected.$key {
-                        if current.$key != expected.$key && current.$key != draft.$key {
-                            return Err(CommandError::invalid_argument(concat!(
-                                $label, "已在别处修改。请重新读取实例设置后再保存。"
-                            )));
-                        }
-                        current.$key.clone_from(&draft.$key);
-                    }
-                )+};
-            }
-            merge! {
+            merge_settings_fields! { current, expected, draft;
                 memory => "内存分配",
                 window => "游戏窗口模式",
                 window_title => "游戏窗口标题",
@@ -429,6 +463,31 @@ impl AppService {
             Ok(())
         })?;
         Ok(version_settings::response(&instance))
+    }
+
+    /// Merge the overview editor's fields while retaining the launch, login,
+    /// Java, and note fields owned by their respective editors. Return the
+    /// effective name from this same transaction (including a reset to auto).
+    pub fn save_instance_presentation(
+        &self,
+        id: &str,
+        expected: &VersionSettingsOverrides,
+        draft: &VersionSettingsOverrides,
+    ) -> Result<(VersionSettingsResponse, String), CommandError> {
+        let instance = self.try_change_version_settings(id, |current| {
+            merge_settings_fields! { current, expected, draft;
+                display_name => "实例名称",
+                description => "实例简介",
+                favorite => "收藏状态",
+                category => "实例分类",
+                custom_info => "游戏内版本信息",
+            }
+            Ok(())
+        })?;
+        Ok((
+            version_settings::response(&instance),
+            instance.display_name().into(),
+        ))
     }
 
     /// Save just the login override; never replace a concurrently edited version document.

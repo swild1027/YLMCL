@@ -8,12 +8,57 @@ pub mod resources;
 use gpui_kit::{Image, ImageFormat};
 use std::sync::{Arc, LazyLock};
 use ylmcl_app::AppService;
-use ylmcl_contract::{InstanceSummary, SelectInstanceRequest, VersionCoverKind};
+use ylmcl_contract::{
+    InstanceSummary, SelectInstanceRequest, VersionCategory, VersionCover, VersionCoverKind,
+};
 
 #[derive(Clone)]
 pub struct Row {
     pub instance: InstanceSummary,
     pub art: Arc<Image>,
+    automatic_category: VersionCategory,
+    category_override: Option<VersionCategory>,
+    favorite: bool,
+}
+impl Row {
+    fn category(&self) -> VersionCategory {
+        if self.automatic_category == VersionCategory::Broken {
+            VersionCategory::Broken
+        } else {
+            self.category_override.unwrap_or(self.automatic_category)
+        }
+    }
+
+    fn read(service: &AppService, instance: InstanceSummary, issues: &mut Vec<String>) -> Self {
+        match service.instance_card(&instance.id) {
+            Ok(card) => {
+                let art = cover_art(service, &instance, &card.cover).unwrap_or_else(|message| {
+                    issues.push(format!("{} · {message}", instance.name));
+                    fallback(
+                        &instance,
+                        card.automatic_category == VersionCategory::Broken,
+                    )
+                });
+                Self {
+                    instance,
+                    art,
+                    automatic_category: card.automatic_category,
+                    category_override: card.category_override,
+                    favorite: card.favorite,
+                }
+            }
+            Err(error) => {
+                issues.push(format!("{} · {}", instance.name, error.message));
+                Self {
+                    art: fallback(&instance, true),
+                    instance,
+                    automatic_category: VersionCategory::Broken,
+                    category_override: None,
+                    favorite: false,
+                }
+            }
+        }
+    }
 }
 pub struct Shelf {
     pub accounts: Result<ylmcl_contract::AccountsResponse, String>,
@@ -39,13 +84,7 @@ pub async fn shelf(service: Arc<AppService>, select: Option<String>) -> Result<S
         let rows = list
             .instances
             .into_iter()
-            .map(|instance| {
-                let art = cover(&service, &instance).unwrap_or_else(|message| {
-                    issues.push(format!("{} · {message}", instance.name));
-                    fallback(&instance, false)
-                });
-                Row { instance, art }
-            })
+            .map(|instance| Row::read(&service, instance, &mut issues))
             .collect();
         let accounts = service.accounts().map_err(|e| e.message);
         if let Err(e) = &accounts {
@@ -79,11 +118,14 @@ pub async fn shelf(service: Arc<AppService>, select: Option<String>) -> Result<S
     .map_err(|e| e.to_string())
 }
 
-fn cover(service: &AppService, row: &InstanceSummary) -> Result<Arc<Image>, String> {
-    let cover = service.version_cover(&row.id).map_err(|e| e.message)?;
-    if let Some(path) = cover.image_path {
+fn cover_art(
+    service: &AppService,
+    row: &InstanceSummary,
+    cover: &VersionCover,
+) -> Result<Arc<Image>, String> {
+    if let Some(path) = &cover.image_path {
         let bytes = service
-            .read_version_cover(&row.id, &path)
+            .read_version_cover(&row.id, path)
             .map_err(|e| e.message)?;
         let format = image_format(&bytes).ok_or("无法读取封面图片")?;
         Ok(Arc::new(Image::from_bytes(format, bytes)))

@@ -707,10 +707,10 @@ pub(crate) fn personalize(data_dir: &Path, entry: &mut LocalVersionEntry) {
 
 pub(crate) fn instance_cover(
     instance: &instances::LoadedInstance,
-) -> Result<VersionCover, CommandError> {
+) -> Result<(VersionCover, VersionCategory), CommandError> {
     let dir = instance.version_dir(&instance.runtime_version()?);
     let root = instance.game_dir();
-    let disk_cover = if dir.is_dir() {
+    let disk_category = if dir.is_dir() {
         version_directories(&root).ok().and_then(|dirs| {
             let id = dir.file_name()?.to_str()?;
             let (id, _) = dirs.get_key_value(id).or_else(|| {
@@ -721,29 +721,24 @@ pub(crate) fn instance_cover(
             Some(match chain {
                 Ok(documents) => {
                     let refs = documents.iter().collect::<Vec<_>>();
-                    cover_for(
-                        &dir,
-                        loader_category(LoaderRegistry::new().select(&refs).kind()),
-                    )
+                    loader_category(LoaderRegistry::new().select(&refs).kind())
                 }
-                Err(_) => VersionCover::for_kind(VersionCoverKind::Broken),
+                Err(_) => VersionCategory::Broken,
             })
         })
     } else {
         None
     };
-    let mut cover = disk_cover.unwrap_or_else(|| {
-        cover_for(
-            &dir,
-            if instance.has_mod_capable_component() {
-                VersionCategory::ModCapable
-            } else {
-                VersionCategory::Vanilla
-            },
-        )
+    let category = disk_category.unwrap_or_else(|| {
+        if instance.has_mod_capable_component() {
+            VersionCategory::ModCapable
+        } else {
+            VersionCategory::Vanilla
+        }
     });
+    let mut cover = cover_for(&dir, category);
     customize_cover(instance.data_dir(), instance.id(), &dir, &mut cover);
-    Ok(cover)
+    Ok((cover, category))
 }
 
 fn entry_with_issues(version_id: &str, dir: &Path, issues: Vec<VersionIssue>) -> LocalVersionEntry {

@@ -10,7 +10,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use ylmcl_contract::{LocalVersionEntry, VersionCategory};
+use ylmcl_contract::VersionCategory;
 impl Desktop {
     pub(crate) fn read_pools(&mut self, cx: &mut Context<Self>) {
         self.pool_epoch += 1;
@@ -105,15 +105,7 @@ impl Desktop {
                             })),
                     ),
             );
-        let mut entries = std::collections::HashMap::<&String, &LocalVersionEntry>::new();
         if let Some(Ok(pools)) = &self.pools {
-            for pool in &pools.pools {
-                for v in &pool.versions {
-                    if let Some(id) = &v.instance_id {
-                        entries.insert(id, v);
-                    }
-                }
-            }
             for issue in &pools.issues {
                 page = page.child(
                     div()
@@ -137,20 +129,7 @@ impl Desktop {
                 let group: Vec<_> = rows
                     .iter()
                     .copied()
-                    .filter(|r| {
-                        let entry = entries.get(&r.instance.id);
-                        entry.map_or_else(
-                            || {
-                                if r.instance.components.iter().any(|p| p.id != "game") {
-                                    VersionCategory::ModCapable
-                                } else {
-                                    VersionCategory::Vanilla
-                                }
-                            },
-                            |e| e.category,
-                        ) == cat
-                            && (!self.only_favorites || entry.is_some_and(|e| e.favorite))
-                    })
+                    .filter(|r| r.category() == cat && (!self.only_favorites || r.favorite))
                     .collect();
                 if group.is_empty() {
                     continue;

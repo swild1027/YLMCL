@@ -168,6 +168,10 @@ impl Panel {
         }
     }
 
+    pub(super) fn set_title(&mut self, title: String) {
+        self.title = title;
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
         let id = self.id.clone();
         let title = self.title.clone();
