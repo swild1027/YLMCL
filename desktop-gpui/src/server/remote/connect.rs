@@ -133,15 +133,15 @@ impl Connect {
                 if matches!(e, InputEvent::Change) {
                     s.reset(cx);
                     if s.manual {
-                        let window=s.window;
-                        let owner=cx.weak_entity();
-                        let generation=s.generation;
-                        cx.defer(move|cx|{
-                            let _=window.update(cx,|_,w,cx|{
-                                let _=owner.update(cx,|s,cx|{
-                                    if s.generation==generation {
-                                        for field in [&s.daemon,&s.instance] {
-                                            field.update(cx,|i,cx|i.set_value("",w,cx));
+                        let window = s.window;
+                        let owner = cx.weak_entity();
+                        let generation = s.generation;
+                        cx.defer(move |cx| {
+                            let _ = window.update(cx, |_, w, cx| {
+                                let _ = owner.update(cx, |s, cx| {
+                                    if s.generation == generation {
+                                        for field in [&s.daemon, &s.instance] {
+                                            field.update(cx, |i, cx| i.set_value("", w, cx));
                                         }
                                     }
                                 });
@@ -556,5 +556,39 @@ impl Render for Connect {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(all(test, feature = "headless-ui"))]
+mod tests {
+    use super::{Connect, Gateway};
+    use gpui_kit::{
+        AppContext as _, TestAppContext, WeakEntity, component::Root, px, size, test::TestWindowExt,
+    };
+
+    #[gpui_kit::test]
+    fn panel_grants_are_independent_in_the_real_connect_form(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let fixture = tempfile::tempdir().unwrap();
+        let gateway = Gateway::new(fixture.path().to_path_buf(), runtime.handle().clone());
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(760.), px(740.)), |w, cx| {
+            let form = cx.new(|cx| Connect::new(gateway, WeakEntity::new_invalid(), None, w, cx));
+            Root::new(form, w, cx)
+        });
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let power = w.find("panel-allow-power");
+            let backup = w.find("panel-allow-backup");
+            assert_eq!(power.checked(), Some(false));
+            assert_eq!(backup.checked(), Some(false));
+            assert!(power.bounds().bottom() <= backup.bounds().top());
+            w.click("panel-allow-backup", cx);
+            assert_eq!(w.find("panel-allow-power").checked(), Some(false));
+            assert_eq!(w.find("panel-allow-backup").checked(), Some(true));
+        })
+        .unwrap();
     }
 }
