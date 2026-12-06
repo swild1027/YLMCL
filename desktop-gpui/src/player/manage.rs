@@ -23,6 +23,7 @@ enum Section {
 }
 pub(crate) struct Manage {
     row: Row,
+    back_focus: FocusHandle,
     service: Arc<AppService>,
     runtime: Handle,
     tab: Section,
@@ -58,6 +59,7 @@ impl Desktop {
         let service = self.service.clone();
         let data = self.data.clone();
         let runtime = self.runtime.clone();
+        let files = self.files.clone();
         self.before_page(Page::Manage, cx);
         self.return_focus = w.focused(cx);
         self.manage_scroll = self.scroll.offset();
@@ -66,19 +68,14 @@ impl Desktop {
         self.leave_java(cx);
         self.manager = Some(cx.new(|cx| {
             let presentation = cx.new(|cx| {
-                presentation::Presentation::new(
-                    service.clone(),
-                    crate::file_work::FileWork::Tokio(runtime.clone()),
-                    row.instance.clone(),
-                    w,
-                    cx,
-                )
+                presentation::Presentation::new(service.clone(), files, row.instance.clone(), w, cx)
             });
             let presentation_saved = cx.subscribe(&presentation, |m: &mut Manage, _, event, cx| {
                 m.presentation_changed(event, cx)
             });
             let mut m = Manage {
                 row,
+                back_focus: cx.focus_handle(),
                 service,
                 runtime,
                 tab: if mods {
@@ -108,8 +105,44 @@ impl Desktop {
             m
         }));
         self.page = Page::Manage;
+        if let Some(editor) = &self.manager {
+            let back = editor.read(cx).back_focus.clone();
+            back.focus(w, cx);
+        }
         cx.notify()
     }
+    fn return_from_instance(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.return_focus.take();
+        if self.return_to_visit(self.manage_from, w, cx) {
+            // Library history owns its logical anchor and restores focus by ID.
+            if self.page != Page::Library
+                && let Some(f) = focus
+            {
+                w.on_next_frame(move |w, cx| f.focus(w, cx));
+            }
+            return;
+        }
+        self.page = self.manage_from;
+        match self.page {
+            Page::Library => self.restore_library_focus(id, w, cx),
+            _ => {
+                if self.page == Page::Java {
+                    self.open_java(w, cx);
+                }
+                let offset = self.manage_scroll;
+                let scroll = self.scroll.clone();
+                w.on_next_frame(move |w, cx| {
+                    scroll.set_offset(offset);
+                    if let Some(f) = focus {
+                        f.focus(w, cx);
+                    }
+                    w.refresh();
+                });
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_instance_settings(
         &mut self,
         id: &str,
@@ -281,6 +314,14 @@ impl Render for Note {
     }
 }
 impl Manage {
+    pub(crate) fn focus_back(&self, w: &mut Window, cx: &mut App) {
+        self.back_focus.focus(w, cx);
+    }
+
+    pub(crate) fn instance_id(&self) -> &str {
+        &self.row.instance.id
+    }
+
     fn presentation_changed(&mut self, event: &presentation::Published, cx: &mut Context<Self>) {
         let id = &self.row.instance.id;
         match event {
@@ -313,14 +354,17 @@ impl Manage {
                         name,
                         category,
                         favorite,
-                        ..
+                        description,
                     } if row.instance.name != *name
                         || row.category_override != *category
-                        || row.favorite != *favorite =>
+                        || row.favorite != *favorite
+                        || row.description != *description =>
                     {
                         row.instance.name.clone_from(name);
+                        desktop.library_rows.invalidate();
                         row.category_override = *category;
                         row.favorite = *favorite;
+                        row.description.clone_from(description);
                         cx.notify();
                     }
                     presentation::Published::Art(art) => {
@@ -581,6 +625,7 @@ impl Render for Manage {
                 div().child(
                     Button::new("back-instance")
                         .ghost()
+                        .track_focus(&self.back_focus)
                         .label(match self.owner.upgrade().map(|e| e.read(cx).manage_from) {
                             Some(Page::Library) => "返回实例库",
                             Some(Page::Java) => "返回 Java 环境",
@@ -588,32 +633,16 @@ impl Render for Manage {
                             _ => "返回开始游戏",
                         })
                         .on_click(cx.listener(|s, _, w, cx| {
-                            let _ = s.owner.update(cx, |d, cx| {
-                                let focus = d.return_focus.take();
-                                if d.return_to_visit(d.manage_from, w, cx) {
-                                    if let Some(f) = focus {
-                                        w.on_next_frame(move |w, cx| f.focus(w, cx))
-                                    }
-                                    return;
-                                }
-                                d.return_focus = focus;
-                                d.page = d.manage_from;
-                                if d.page == Page::Java {
-                                    d.open_java(w, cx)
-                                }
-                                let offset = d.manage_scroll;
-                                let scroll = d.scroll.clone();
-                                let focus = d.return_focus.take();
-                                w.on_next_frame(move |w, cx| {
-                                    scroll.set_offset(offset);
-                                    if let Some(f) = focus {
-                                        f.focus(w, cx)
-                                    }
-                                    w.refresh()
-                                });
-
-                                cx.notify()
-                            });
+                            // History reads the current editor to recover its instance ID.
+                            // Leave this entity's update before asking the shell to navigate.
+                            let id = s.row.instance.id.clone();
+                            crate::navigation::after_event(
+                                s.owner.clone(),
+                                w.window_handle(),
+                                Page::Manage,
+                                cx,
+                                move |d, w, cx| d.return_from_instance(id, w, cx),
+                            );
                         })),
                 ),
             )

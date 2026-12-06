@@ -1,0 +1,362 @@
+use super::rows::Record;
+use crate::{
+    Desktop, Page,
+    player::{Row, state_label, subtitle},
+    preferences::Preferences,
+};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        ActiveTheme, Disableable, Icon, WindowExt,
+        button::{Button, ButtonVariants},
+        menu::{DropdownMenu, PopupMenuItem},
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use ylmcl_contract::{LocalVersionEntry, VersionCategory, VersionIssue, VersionIssueCode};
+
+fn glyph(name: IconName) -> Icon {
+    Icon::from(name).size(px(16.))
+}
+
+fn issue_label(code: VersionIssueCode) -> &'static str {
+    match code {
+        VersionIssueCode::UnreadableVersionJson => "版本文件无法读取",
+        VersionIssueCode::InvalidVersionJson => "版本文件格式无效",
+        VersionIssueCode::IdMismatch => "版本编号与目录不一致",
+        VersionIssueCode::MissingParent => "缺少父版本",
+        VersionIssueCode::MissingClientJar => "缺少客户端文件",
+        VersionIssueCode::UnsupportedLoader => "暂不支持此加载器",
+        VersionIssueCode::RegistrationFailed => "实例未能登记",
+    }
+}
+
+pub(super) fn unregistered(entry: &LocalVersionEntry, cx: &App) -> Div {
+    let t = cx.theme();
+    div()
+        .border_b_1()
+        .border_color(t.border)
+        .py_2()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(entry.display_name.clone()),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(t.muted_foreground)
+                .child(entry.version_dir.display().to_string()),
+        )
+        .children(entry.issues.iter().map(|issue| {
+            div()
+                .text_sm()
+                .text_color(t.muted_foreground)
+                .child(format!("{}：{}", issue_label(issue.code), issue.message))
+        }))
+}
+
+impl Desktop {
+    pub(super) fn library_row(
+        &self,
+        row: &Row,
+        record: &Record,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let game = &row.instance;
+        let id = &game.id;
+        let t = cx.theme();
+        let busy = self.player_busy || self.launching;
+        let broken = row.category() == VersionCategory::Broken;
+        let unsupported = record
+            .issues
+            .iter()
+            .any(|i| i.code == VersionIssueCode::UnsupportedLoader);
+        let can_play = game.installed && record.can_launch();
+        let action = if can_play { "启动" } else { "继续安装" };
+        let title = game.name.clone();
+        let manage = id.clone();
+        let mut line = div()
+            .id(format!("library-row:{id}"))
+            .test_support()
+            .track_focus(&record.root_focus)
+            .min_h(px(66.))
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .pr(px(4.))
+            .rounded(px(7.))
+            .border_t_1()
+            .border_color(t.border.opacity(0.57))
+            .when(selected, |d| d.bg(t.accent))
+            .hover(|d| d.bg(t.button_hover))
+            .child(
+                Button::new(SharedString::from(format!("choose-{id}")))
+                    .ghost()
+                    .track_focus(&record.open_focus)
+                    .min_w(px(210.))
+                    .flex_1()
+                    .min_h(px(60.))
+                    .p_0()
+                    .disabled(busy || broken)
+                    .accessibility_label(if row.favorite {
+                        format!("{title} · 已收藏")
+                    } else {
+                        title.clone()
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px_2()
+                            .child(
+                                div()
+                                    .size(px(44.))
+                                    .flex_shrink_0()
+                                    .rounded(px(5.))
+                                    .bg(t.button_hover)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        img(row.art.clone())
+                                            .size(px(32.))
+                                            .object_fit(ObjectFit::Contain),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(title.clone()),
+                                            )
+                                            .when(row.favorite, |d| {
+                                                d.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(t.primary)
+                                                        .child(glyph(IconName::Heart)),
+                                                )
+                                            })
+                                            .when(selected, |d| {
+                                                d.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_xs()
+                                                        .text_color(t.primary)
+                                                        .child("首页游戏"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .text_sm()
+                                            .text_color(t.muted_foreground)
+                                            .child(format!(
+                                                "{} · {}",
+                                                subtitle(game),
+                                                if broken {
+                                                    "异常版本"
+                                                } else {
+                                                    state_label(game)
+                                                }
+                                            )),
+                                    )
+                                    .children(row.description.iter().map(|description| {
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(t.muted_foreground)
+                                            .child(description.clone())
+                                    }))
+                                    .children(record.location.iter().map(|path| {
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(t.muted_foreground)
+                                            .child(path.display().to_string())
+                                    })),
+                            ),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| s.manage(&manage, false, w, cx))),
+            );
+        let mut actions = div().flex().items_center().gap_1().flex_shrink_0();
+        if !broken && !unsupported {
+            let target = id.clone();
+            actions = actions.child(
+                Button::new(SharedString::from(format!("library-play:{id}")))
+                    .outline()
+                    .label(action)
+                    .accessibility_label(format!("{action} {title}"))
+                    .icon(glyph(if can_play {
+                        IconName::Play
+                    } else {
+                        IconName::Download
+                    }))
+                    .disabled(busy || self.starting_install)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if can_play {
+                            s.launch(target.clone(), cx.global::<Preferences>().launch_window, w);
+                            cx.notify();
+                        } else {
+                            s.install_existing(target.clone(), cx);
+                        }
+                    })),
+            );
+        }
+        if !record.issues.is_empty() {
+            let issues = record.issues.clone();
+            let path = record
+                .location
+                .clone()
+                .unwrap_or_else(|| game.game_dir.clone());
+            let title = title.clone();
+            actions = actions.child(
+                Button::new(SharedString::from(format!("library-issues:{id}")))
+                    .ghost()
+                    .label("查看原因")
+                    .accessibility_label(format!("查看 {title} 的版本问题"))
+                    .on_click(move |_, w, cx| show_issues(&title, &path, &issues, w, cx)),
+            );
+        }
+        let owner = cx.weak_entity();
+        let menu_id = id.clone();
+        let menu_title = title.clone();
+        actions = actions.child(
+            Button::new(SharedString::from(format!("library-more:{id}")))
+                .ghost()
+                .label("⋯")
+                .tooltip("实例操作")
+                .accessibility_label(format!("{title} 的实例操作"))
+                .disabled(busy)
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
+                    if !selected && !broken {
+                        let home = owner.clone();
+                        let target = menu_id.clone();
+                        menu = menu.item(PopupMenuItem::new("设为首页并前往").on_click(
+                            move |_, _, cx| {
+                                let _ = home.update(cx, |s, cx| {
+                                    s.before_page(Page::Player, cx);
+                                    s.page = Page::Player;
+                                    s.refresh_player(Some(target.clone()));
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    let settings = owner.clone();
+                    let target = menu_id.clone();
+                    let remove = owner.clone();
+                    let remove_id = menu_id.clone();
+                    let title = menu_title.clone();
+                    menu.item(PopupMenuItem::new("实例设置").on_click(move |_, w, cx| {
+                        let settings = settings.clone();
+                        let id = target.clone();
+                        w.defer(cx, move |w, cx| {
+                            let _ =
+                                settings.update(cx, |s, cx| s.open_instance_settings(&id, w, cx));
+                        })
+                    }))
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("删除版本…")
+                            .danger()
+                            .on_click(move |_, w, cx| {
+                                let remove = remove.clone();
+                                let id = remove_id.clone();
+                                let title = title.clone();
+                                w.defer(cx, move |w, cx| {
+                                    let _ = remove.update(cx, |s, cx| {
+                                        s.review_library_delete(id, title, w, cx)
+                                    });
+                                })
+                            }),
+                    )
+                }),
+        );
+        line = line.child(actions);
+        line
+    }
+}
+
+fn show_issues(
+    title: &str,
+    path: &std::path::Path,
+    issues: &[VersionIssue],
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let title = format!("{title} · 版本问题");
+    let path = path.display().to_string();
+    let issues = issues.to_vec();
+    let restore = w.focused(cx);
+    w.open_dialog(cx, move |d, w, cx| {
+        let muted = cx.theme().muted_foreground;
+        let restore = restore.clone();
+        d.centered()
+            .w((w.viewport_size().width - px(36.)).min(px(550.)))
+            .title(title.clone())
+            .child(
+                div()
+                    .id("library-version-issues")
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_sm().text_color(muted).child(path.clone()))
+                    .children(issues.iter().map(|issue| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(issue_label(issue.code)),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(issue.message.clone()),
+                            )
+                    })),
+            )
+            .on_close(move |_, w, cx| {
+                if let Some(f) = restore.clone() {
+                    w.defer(cx, move |w, cx| f.focus(w, cx))
+                }
+            })
+    });
+}

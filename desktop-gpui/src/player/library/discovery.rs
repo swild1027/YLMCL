@@ -392,8 +392,11 @@ impl Discovery {
     }
 
     pub(crate) fn select_source(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
-        self.selected = id;
+        let previous = std::mem::replace(&mut self.selected, id);
         self.sync_source(w, cx);
+        if self.selected != previous {
+            cx.emit(Changed::Filter);
+        }
         cx.notify();
     }
 
@@ -408,6 +411,10 @@ impl Discovery {
 
     pub(super) fn active_pool(&self) -> Option<&VersionPoolSnapshot> {
         self.pools().find(|pool| pool.pool.pool_id == self.selected)
+    }
+
+    pub(super) fn entries(&self) -> impl Iterator<Item = &ylmcl_contract::LocalVersionEntry> {
+        self.pools().flat_map(|pool| &pool.versions)
     }
 
     pub(super) fn accepts(&self, row: &super::super::Row) -> bool {

@@ -24,6 +24,7 @@ pub struct InstanceCard {
     pub automatic_category: VersionCategory,
     pub category_override: Option<VersionCategory>,
     pub favorite: bool,
+    pub description: Option<String>,
 }
 
 /// The scan's registration callback: the same layout/lock/registration sequence
@@ -278,6 +279,7 @@ impl AppService {
             automatic_category,
             category_override: settings.category,
             favorite: settings.favorite.unwrap_or(false),
+            description: settings.description.clone(),
         })
     }
 

@@ -587,14 +587,20 @@ impl Render for Desktop {
                             .when(
                                 matches!(
                                     self.page,
-                                    Page::Settings | Page::Catalog | Page::Resources
+                                    Page::Settings
+                                        | Page::Catalog
+                                        | Page::Resources
+                                        | Page::Library
                                 ),
                                 |d| d.overflow_hidden(),
                             )
                             .when(
                                 !matches!(
                                     self.page,
-                                    Page::Settings | Page::Catalog | Page::Resources
+                                    Page::Settings
+                                        | Page::Catalog
+                                        | Page::Resources
+                                        | Page::Library
                                 ),
                                 |d| d.overflow_y_scroll(),
                             )

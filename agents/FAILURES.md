@@ -630,3 +630,7 @@ Windows 原生壳调用 `createWorldPoint`，服务端已停、名称为合法�
 ## F132 · GPUI 无头交互测试不能等待外部 Tokio 线程直接唤醒测试调度器
 
 GPUI Pre 0.3.15 / Kit 0.12.0 的 Windows 无头 ZIP 流程中，保存选择器已经给出临时路径、归档引擎也确实执行。同一流程有时通过，有时报 `Detected activity on thread ... tokio-rt-worker ... Your test is not deterministic`；等待 Tokio JoinHandle 时，从其它线程唤醒了 GPUI 的确定性测试调度器。延长超时或反复重跑不能排除这种竞态。实例设置和导出改用 [本机文件任务执行边界](../desktop-gpui/src/file_work.rs)：产品仍走 Tokio 阻塞工人，无头测试把相同实际夹具 I/O 交给 GPUI 的测试后台调度器。窗口状态、保存确认和文件都真实核对，不用假的归档/保存回执，也不声称此测试模拟过宿主前台、系统输入或 GPU 调度。
+
+## F133 · 从实体回调重入导航读取，或只绘制而未推进下一帧
+
+300 行原生实例库上，详情内点击返回会同步更新外壳，而历史恢复还要读取仍在更新的详情实体，触发 `cannot read ... Manage while it is already being updated`。用现有 `navigation::after_event` 先退出详情回调再导航。另一个独立问题：无头测试的 `render_frame` 只重绘，不执行平台下一帧回调；看到原行重现不能证明焦点已恢复。测试显式推进 `simulate_next_frame`，在真实返回路径上分开断言原行、行内位置和焦点，不睡眠绕过问题。[回归](../desktop-gpui/src/player/library/tests.rs)

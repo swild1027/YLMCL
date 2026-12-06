@@ -19,6 +19,7 @@ pub struct Row {
     automatic_category: VersionCategory,
     category_override: Option<VersionCategory>,
     favorite: bool,
+    description: Option<String>,
 }
 impl Row {
     fn category(&self) -> VersionCategory {
@@ -45,6 +46,7 @@ impl Row {
                     automatic_category: card.automatic_category,
                     category_override: card.category_override,
                     favorite: card.favorite,
+                    description: card.description,
                 }
             }
             Err(error) => {
@@ -55,6 +57,7 @@ impl Row {
                     automatic_category: VersionCategory::Broken,
                     category_override: None,
                     favorite: false,
+                    description: None,
                 }
             }
         }

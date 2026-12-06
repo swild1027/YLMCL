@@ -1,5 +1,6 @@
 //! Optional signed workspaces belong to the title bar. Never start a manager
 //! (or accept an unverified package) to decide which navigation tab to paint.
+use crate::file_work::FileWork;
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon, WindowExt,
@@ -9,7 +10,6 @@ use gpui_kit::{
     *,
 };
 use std::{path::PathBuf, sync::Arc};
-use tokio::runtime::Handle;
 use ylmcl_desktop_host::suite_install;
 #[derive(Clone, Copy)]
 pub(crate) enum Destination {
@@ -19,7 +19,7 @@ pub(crate) enum Destination {
 impl EventEmitter<Destination> for Modules {}
 pub(crate) struct Modules {
     root: PathBuf,
-    rt: Handle,
+    files: FileWork,
     emblem: Arc<Image>,
     ready: bool,
     enabled: bool,
@@ -30,10 +30,10 @@ pub(crate) struct Modules {
     note: Option<Result<String, String>>,
 }
 impl Modules {
-    pub(crate) fn new(root: PathBuf, rt: Handle, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(root: PathBuf, files: FileWork, cx: &mut Context<Self>) -> Self {
         let mut s = Self {
             root,
-            rt,
+            files,
             emblem: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 include_bytes!("../../frontend/src/assets/covers/command_block.png").to_vec(),
@@ -59,9 +59,7 @@ impl Modules {
         self.reading += 1;
         let seq = self.reading;
         let root = self.root.clone();
-        let t = self
-            .rt
-            .spawn_blocking(move || suite_install::installed(&root));
+        let t = self.files.run(move || suite_install::installed(&root));
         cx.spawn(async move |v, cx| {
             let r = t.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = v.update(cx, |s, cx| {
@@ -134,7 +132,7 @@ impl Modules {
             prompt: Some("载入签名套件 ZIP".into()),
         });
         let root = self.root.clone();
-        let rt = self.rt.clone();
+        let files = self.files.clone();
         let win = w.window_handle();
         cx.spawn(async move |v, cx| {
             let r = async {
@@ -156,7 +154,8 @@ impl Modules {
                 if !live {
                     return Ok(false);
                 }
-                rt.spawn_blocking(move || suite_install::install(&root, &file))
+                files
+                    .run(move || suite_install::install(&root, &file))
                     .await
                     .map_err(|e| e.to_string())??;
                 Ok::<_, String>(true)
@@ -200,7 +199,7 @@ impl Modules {
         self.reading += 1;
         let root = self.root.clone();
         let win = w.window_handle();
-        let t = self.rt.spawn_blocking(move || {
+        let t = self.files.run(move || {
             if off {
                 suite_install::deactivate(&root)
             } else {

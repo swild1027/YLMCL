@@ -1,0 +1,369 @@
+use crate::{
+    Desktop, Page,
+    file_work::FileWork,
+    player::{Row, Shelf},
+    preferences,
+};
+use gpui_kit::{
+    AppContext as _, Entity, ScrollDelta, SharedString, TestAppContext, WindowHandle,
+    component::Root,
+    point, px, size,
+    test::{TestAppContextExt, TestWindowExt},
+};
+use std::{sync::Arc, time::Duration};
+use ylmcl_app::{AppConfig, AppService};
+use ylmcl_contract::CreateInstanceRequest;
+
+const WAIT: Duration = Duration::from_secs(4);
+
+fn record(service: &AppService, title: String) -> Row {
+    let game = service
+        .create_instance(CreateInstanceRequest::new(title, "1.20.1"))
+        .unwrap();
+    let mut issues = Vec::new();
+    let row = Row::read(service, game, &mut issues);
+    assert!(issues.is_empty());
+    row
+}
+
+fn root(
+    cx: &mut TestAppContext,
+    app: Arc<AppService>,
+    dir: std::path::PathBuf,
+    handle: tokio::runtime::Handle,
+    shelf: Shelf,
+) -> (WindowHandle<Root>, Entity<Desktop>) {
+    let (settings, preferences) = preferences::Panel::load(dir.clone(), handle.clone());
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::navigation::init(cx);
+        cx.set_global(preferences);
+        crate::view::install_theme(Page::Player, cx);
+    });
+    let mut desktop = None;
+    let window = cx.open_window(size(px(1200.), px(840.)), |w, cx| {
+        let settings = cx.new(|_| settings);
+        let files = FileWork::Headless(cx.background_executor().clone());
+        let entity = cx.new(|cx| {
+            let mut app = Desktop::new(dir, app, handle, settings, files, w, cx);
+            app.page = Page::Library;
+            app.shelf = Some(shelf);
+            app
+        });
+        desktop = Some(entity.clone());
+        Root::new(entity, w, cx)
+    });
+    (window, desktop.unwrap())
+}
+
+#[gpui_kit::test]
+async fn virtual_library_keeps_the_tail_anchor_and_focus_through_the_real_details(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("isolated");
+    let app = Arc::new(
+        AppService::new(AppConfig {
+            data_dir: Some(dir.clone()),
+            ..AppConfig::default()
+        })
+        .unwrap(),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let rows: Vec<_> = (0..300)
+        .map(|i| record(&app, format!("实例 {i:03}")))
+        .collect();
+    let ids: Vec<_> = rows.iter().map(|row| row.instance.id.clone()).collect();
+    let first = &ids[0];
+    let last = &ids[299];
+    let tail_button: SharedString = format!("choose-{last}").into();
+    let shelf = Shelf {
+        rows,
+        selected: Some(first.clone()),
+        accounts: app.accounts().map_err(|e| e.message),
+        login: Ok(None),
+        issues: vec![],
+    };
+    let (window, desktop) = root(cx, app.clone(), dir, runtime.handle().clone(), shelf);
+    let initial = cx
+        .update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            ids.iter()
+                .filter(|id| {
+                    w.try_find(SharedString::from(format!("library-row:{id}")))
+                        .is_some()
+                })
+                .count()
+        })
+        .unwrap();
+    eprintln!("300 registered rows: {initial} initial GPUI row elements at 1200 × 840");
+    assert!((1..=20).contains(&initial));
+
+    cx.update_window(window.into(), |_, w, cx| {
+        let focused = desktop
+            .read(cx)
+            .library_rows
+            .instance_focus(first)
+            .unwrap()
+            .clone();
+        focused.focus(w, cx);
+        for _ in 0..220 {
+            if w.try_find(tail_button.clone()).is_some_and(|r| r.visible()) {
+                break;
+            }
+            w.scroll(
+                "library-scroll",
+                ScrollDelta::Pixels(point(px(0.), px(-520.))),
+                cx,
+            );
+        }
+        let state = &desktop.read(cx).library_rows.state;
+        assert!(
+            w.try_find(tail_button.clone()).is_some_and(|r| r.visible()),
+            "tail should become visible after scrolling, at item {} of {}, scroll range: {:?}",
+            state.logical_scroll_top().item_ix,
+            state.item_count(),
+            state.max_offset_for_scrollbar()
+        );
+        assert!(
+            focused.is_focused(w),
+            "scroll must retain the focused row, even offscreen"
+        );
+    })
+    .unwrap();
+    let old_y = cx
+        .update_window(window.into(), |_, w, cx| {
+            let b = w.find(tail_button.clone()).bounds();
+            w.click(tail_button.clone(), cx);
+            b.origin.y
+        })
+        .unwrap();
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find("back-instance").is_some()
+    })
+    .await;
+    cx.update(|cx| {
+        assert_eq!(
+            desktop
+                .read(cx)
+                .manager
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .instance_id(),
+            last
+        );
+    });
+
+    // The registry can append or insert while the details are visible.
+    let inserted = record(&app, "扫描中新增的行".into());
+    cx.update(|cx| {
+        desktop.update(cx, |d, cx| {
+            d.shelf.as_mut().unwrap().rows.insert(0, inserted);
+            d.library_rows.invalidate();
+            cx.notify();
+        })
+    });
+    cx.update_window(window.into(), |_, w, cx| w.click("back-instance", cx))
+        .unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+    })
+    .unwrap();
+    cx.wait_for(window.into(), WAIT, |w, cx| {
+        let d = desktop.read(cx);
+        d.page == Page::Library
+            && d.library_rows
+                .instance_focus(last)
+                .is_some_and(|f| f.is_focused(w))
+            && w.try_find(tail_button.clone()).is_some_and(|r| r.visible())
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| {
+        let new_y = w.find(tail_button.clone()).bounds().origin.y;
+        assert!(
+            (new_y - old_y).abs() <= px(3.),
+            "return keeps the row relative to the viewport"
+        );
+        w.click(tail_button.clone(), cx);
+    })
+    .unwrap();
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find("back-instance").is_some()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| w.press("alt-left", cx))
+        .unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.simulate_next_frame(cx);
+    })
+    .unwrap();
+    cx.wait_for(window.into(), WAIT, |w, cx| {
+        desktop
+            .read(cx)
+            .library_rows
+            .instance_focus(last)
+            .is_some_and(|f| f.is_focused(w))
+            && w.try_find(tail_button.clone()).is_some_and(|r| r.visible())
+    })
+    .await;
+    assert_eq!(
+        app.list_instances()
+            .unwrap()
+            .selected_instance_id
+            .as_deref(),
+        Some(first.as_str())
+    );
+
+    // Pointer scrolls normally back through the single reading surface.
+    cx.update_window(window.into(), |_, w, cx| {
+        for _ in 0..220 {
+            if w.try_find("library-search").is_some_and(|r| r.visible()) {
+                break;
+            }
+            w.scroll(
+                "library-scroll",
+                ScrollDelta::Pixels(point(px(0.), px(520.))),
+                cx,
+            );
+        }
+        w.click("library-search", cx);
+        w.input("实例 120", cx);
+    })
+    .unwrap();
+    let middle: SharedString = format!("choose-{}", ids[120]).into();
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find(middle.clone()).is_some_and(|r| r.visible())
+    })
+    .await;
+    cx.update(|cx| {
+        assert_eq!(
+            desktop
+                .read(cx)
+                .library_rows
+                .items
+                .iter()
+                .filter(|r| matches!(r, super::Item::Instance(..)))
+                .count(),
+            1
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn virtual_library_delete_confirms_the_exact_directory_and_preserves_its_neighbors(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("isolated");
+    let game = temp.path().join("external-fixture");
+    let app = Arc::new(
+        AppService::new(AppConfig {
+            data_dir: Some(dir.clone()),
+            ..AppConfig::default()
+        })
+        .unwrap(),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let version = |name: &str| {
+        let folder = game.join("versions").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(format!("{name}.json")),
+            format!(r#"{{"id":"{name}","mainClass":"sample.Main"}}"#),
+        )
+        .unwrap();
+        folder
+    };
+    let target_path = version("1.20.1");
+    let sibling_path = version("1.20.2");
+    let saves = game.join("saves");
+    std::fs::create_dir_all(&saves).unwrap();
+    std::fs::write(saves.join("world.sentinel"), b"do not remove").unwrap();
+    let pool = app
+        .add_version_root(ylmcl_contract::AddVersionRootRequest { path: game.clone() })
+        .unwrap();
+    let root_id = |version: &str| {
+        pool.versions
+            .iter()
+            .find(|v| v.version_id == version)
+            .unwrap()
+            .instance_id
+            .clone()
+            .unwrap()
+    };
+    let target = root_id("1.20.1");
+    let sibling = root_id("1.20.2");
+    for id in [&target, &sibling] {
+        let settings = app.instance_presentation(id).unwrap().0.settings;
+        let mut edited = settings.clone();
+        edited.display_name = Some("同名版本".into());
+        app.save_instance_presentation(id, &settings, &edited)
+            .unwrap();
+    }
+    let rows = [&target, &sibling]
+        .into_iter()
+        .map(|id| Row::read(&app, app.instance(id).unwrap(), &mut vec![]))
+        .collect();
+    let shelf = Shelf {
+        rows,
+        selected: Some(sibling.clone()),
+        accounts: app.accounts().map_err(|e| e.message),
+        login: Ok(None),
+        issues: vec![],
+    };
+    let (window, desktop) = root(cx, app.clone(), dir, runtime.handle().clone(), shelf);
+    let actions: SharedString = format!("library-more:{target}").into();
+    for confirm in [false, true] {
+        cx.update_window(window.into(), |_, w, cx| {
+            w.click(actions.clone(), cx);
+            // From the first option (or no selection), Up wraps to the
+            // last actionable entry: "删除版本…".
+            w.press("up", cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.wait_for(window.into(), WAIT, |w, _| {
+            w.try_find("library-delete-path").is_some()
+                && w.try_find("confirm-library-delete")
+                    .is_some_and(|e| e.disabled() != Some(true))
+        })
+        .await;
+        assert!(target_path.is_dir(), "inspection alone must not delete");
+        cx.update_window(window.into(), |_, w, cx| {
+            w.click(
+                if confirm {
+                    "confirm-library-delete"
+                } else {
+                    "cancel-library-delete"
+                },
+                cx,
+            );
+        })
+        .unwrap();
+        cx.wait_for(window.into(), WAIT, |w, cx| {
+            w.try_find("confirm-library-delete").is_none()
+                && (!confirm
+                    || desktop
+                        .read(cx)
+                        .shelf
+                        .as_ref()
+                        .is_some_and(|s| s.rows.iter().all(|row| row.instance.id != target)))
+        })
+        .await;
+        assert_eq!(target_path.exists(), !confirm);
+        assert!(sibling_path.is_dir());
+        assert_eq!(
+            std::fs::read(saves.join("world.sentinel")).unwrap(),
+            b"do not remove"
+        );
+    }
+    assert!(app.instance(&target).is_err());
+    assert!(app.instance(&sibling).is_ok());
+}

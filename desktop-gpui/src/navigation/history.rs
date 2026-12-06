@@ -2,7 +2,7 @@
 //! command that got there (in particular, never installs or launches again).
 use crate::{
     Desktop, Page,
-    player::{manage::Manage, resources::Resources},
+    player::{library::Anchor, manage::Manage, resources::Resources},
 };
 use gpui_kit::*;
 use std::collections::VecDeque;
@@ -10,7 +10,7 @@ const LIMIT: usize = 12;
 enum Surface {
     Simple,
     Home(String),
-    Library(String, bool, String),
+    Library(String, bool, String, Anchor),
     Editor {
         view: Entity<Manage>,
         from: Page,
@@ -36,6 +36,14 @@ pub(crate) struct Trail {
     forward: VecDeque<Visit>,
 }
 impl Trail {
+    pub(crate) fn forget_instance(&mut self, id: &str, cx: &App) {
+        let retain = |visit: &Visit| match &visit.surface {
+            Surface::Editor { view, .. } => view.read(cx).instance_id() != id,
+            _ => true,
+        };
+        self.back.retain(retain);
+        self.forward.retain(retain);
+    }
     pub(crate) fn back(&self) -> bool {
         !self.back.is_empty()
     }
@@ -51,6 +59,7 @@ impl Desktop {
                 self.library_search.read(cx).value().to_string(),
                 self.only_favorites,
                 self.discovery.read(cx).source_id().into(),
+                self.library_rows.anchor(),
             ),
             Page::Manage => Surface::Editor {
                 view: self.manager.as_ref().expect("editor").clone(),
@@ -117,6 +126,13 @@ impl Desktop {
             self.trail.forward.pop_back()
         };
         let Some(v) = item else { return };
+        let return_instance = if self.page == Page::Manage && v.page == Page::Library {
+            self.manager
+                .as_ref()
+                .map(|m| m.read(cx).instance_id().to_owned())
+        } else {
+            None
+        };
         let current = self.visit(cx);
         if self.page == Page::Settings
             && let Some(s) = &self.settings_page
@@ -137,14 +153,16 @@ impl Desktop {
                 self.search.update(cx, |i, cx| i.set_value(text, w, cx));
                 self.refresh_player(None)
             }
-            Surface::Library(text, only, source) => {
+            Surface::Library(text, only, source, anchor) => {
                 self.only_favorites = only;
                 self.discovery
                     .update(cx, |d, cx| d.select_source(source, w, cx));
                 self.library_search
                     .update(cx, |i, cx| i.set_value(text, w, cx));
-                self.refresh_player(None);
-                self.read_pools(cx)
+                self.library_rows.restore(anchor);
+                if let Some(id) = return_instance {
+                    self.restore_library_focus(id, w, cx);
+                }
             }
             Surface::Editor {
                 view,
@@ -152,7 +170,10 @@ impl Desktop {
                 origin,
                 trigger,
             } => {
-                view.update(cx, |m, cx| m.rebind(w, cx));
+                view.update(cx, |m, cx| {
+                    m.rebind(w, cx);
+                    m.focus_back(w, cx);
+                });
                 self.manager = Some(view);
                 self.manage_from = from;
                 self.manage_scroll = origin;

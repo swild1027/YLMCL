@@ -46,15 +46,15 @@ impl Badge {
 }
 pub(crate) fn observe_badge(
     svc: Arc<AppService>,
-    rt: Handle,
+    files: crate::file_work::FileWork,
     cx: &mut Context<crate::Desktop>,
 ) -> Task<()> {
     let mut changes = svc.subscribe_download_changes();
     cx.spawn(async move |v, cx| {
         loop {
             let svc = svc.clone();
-            let Ok(next) = rt
-                .spawn_blocking(move || {
+            let Ok(next) = files
+                .run(move || {
                     let live = svc.active_downloads();
                     Badge {
                         count: live.tasks.len(),

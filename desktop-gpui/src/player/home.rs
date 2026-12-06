@@ -46,23 +46,17 @@ impl Desktop {
         self.leave_catalog(cx);
         self.leave_transfers(cx);
         self.page = Page::Library;
+        self.library_rows.start();
         self.library_search
             .update(cx, |i, cx| i.set_value("", w, cx));
         self.refresh_player(None);
         self.read_pools(cx);
         cx.notify()
     }
-    pub(crate) fn home_row(
-        &self,
-        row: &Row,
-        selected: bool,
-        library: bool,
-        cx: &Context<Self>,
-    ) -> Div {
+    pub(crate) fn home_row(&self, row: &Row, selected: bool, cx: &Context<Self>) -> Div {
         let item = &row.instance;
         let key = item.id.clone();
         let manage = key.clone();
-        let select_home = key.clone();
         let theme = cx.theme();
         div()
             .flex()
@@ -155,29 +149,13 @@ impl Desktop {
                                 )
                             }),
                     )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if library {
-                            s.manage(&key, false, w, cx);
-                        } else if !selected {
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if !selected {
                             s.refresh_player(Some(key.clone()));
                             cx.notify();
                         }
                     })),
             )
-            .when(library && !selected, |d| {
-                d.child(
-                    Button::new(SharedString::from(format!("library-home-{select_home}")))
-                        .ghost()
-                        .label("设为首页并前往")
-                        .accessibility_label(format!("将 {} 设为首页并前往", item.name))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.before_page(Page::Player, cx);
-                            s.page = Page::Player;
-                            s.refresh_player(Some(select_home.clone()));
-                            cx.notify()
-                        })),
-                )
-            })
             .child(
                 Button::new(SharedString::from(format!("manage-{manage}")))
                     .ghost()
@@ -484,8 +462,7 @@ impl Desktop {
                 .flex()
                 .flex_col();
             for row in rows.iter() {
-                list =
-                    list.child(self.home_row(row, row.instance.id == active.instance.id, false, cx))
+                list = list.child(self.home_row(row, row.instance.id == active.instance.id, cx))
             }
             if rows.is_empty() {
                 list = list.child(

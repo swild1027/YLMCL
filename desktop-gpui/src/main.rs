@@ -45,8 +45,8 @@ enum Page {
 }
 
 enum Event {
-    Shelf(u64, Result<player::Shelf, String>),
-    InstallStarted(String, Result<String, String>),
+    Shelf(u64, u64, Result<player::Shelf, String>),
+    InstallStarted(Page, String, Result<String, String>),
     RefreshShelf,
     Launch(String),
     #[cfg(windows)]
@@ -57,6 +57,7 @@ enum Event {
 
 struct Desktop {
     service: Arc<AppService>,
+    files: file_work::FileWork,
     runtime: tokio::runtime::Handle,
     data: PathBuf,
     send: UnboundedSender<Event>,
@@ -73,12 +74,14 @@ struct Desktop {
     scroll: ScrollHandle,
     shelf: Option<player::Shelf>,
     accounts_epoch: u64,
+    registry_epoch: u64,
     account_overlay: bool,
     account_trigger: FocusHandle,
     manager: Option<Entity<player::manage::Manage>>,
     archives: Entity<player::archive::Archives>,
     manage_from: Page,
     library_search: Entity<component::input::InputState>,
+    library_rows: player::library::Rows,
     _library_sub: Subscription,
     discovery: Entity<player::library::discovery::Discovery>,
     _discovery_events: Subscription,
@@ -129,67 +132,71 @@ impl Desktop {
         service: Arc<AppService>,
         runtime: tokio::runtime::Handle,
         settings: Entity<preferences::Panel>,
-        start_operator: bool,
+        files: file_work::FileWork,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let (send, mut events) = unbounded_channel();
-        let badge_watch = transfers::observe_badge(service.clone(), runtime.clone(), cx);
+        let badge_watch = transfers::observe_badge(service.clone(), files.clone(), cx);
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
                 if this
                     .update(cx, |this, cx| {
                         match event {
-                            Event::Shelf(epoch, result) => {
+                            Event::Shelf(epoch, registry_epoch, result) => {
                                 this.player_busy = false;
-                                match result {
-                                    Ok(mut shelf) => {
-                                        if this.accounts_epoch != epoch {
-                                            if let Some(prior) = &this.shelf {
-                                                shelf.accounts = prior.accounts.clone()
-                                            } else {
-                                                shelf.accounts = Err("正在确认启动身份。".into());
-                                                this.player_pending.get_or_insert(None);
+                                if registry_epoch == this.registry_epoch {
+                                    match result {
+                                        Ok(mut shelf) => {
+                                            if this.accounts_epoch != epoch {
+                                                if let Some(prior) = &this.shelf {
+                                                    shelf.accounts = prior.accounts.clone()
+                                                } else {
+                                                    shelf.accounts =
+                                                        Err("正在确认启动身份。".into());
+                                                    this.player_pending.get_or_insert(None);
+                                                }
                                             }
-                                        }
-                                        this.player_note = shelf.issues.join(" · ");
-                                        this.portrait.update(cx, |v, cx| {
-                                            match shelf.appearance() {
-                                                Ok(target) => v.select(target, cx),
-                                                Err(_) => v.clear_target(cx),
+                                            this.player_note = shelf.issues.join(" · ");
+                                            this.portrait.update(cx, |v, cx| {
+                                                match shelf.appearance() {
+                                                    Ok(target) => v.select(target, cx),
+                                                    Err(_) => v.clear_target(cx),
+                                                }
+                                            });
+                                            if let Some(j) = &this.java {
+                                                j.update(cx, |j, cx| {
+                                                    j.update_rows(shelf.rows.clone(), cx)
+                                                });
                                             }
-                                        });
-                                        if let Some(j) = &this.java {
-                                            j.update(cx, |j, cx| {
-                                                j.update_rows(shelf.rows.clone(), cx)
-                                            });
+                                            if let Some(diag) = &this.diagnostics {
+                                                let default =
+                                                    shelf.current().map(|r| r.instance.id.clone());
+                                                diag.update(cx, |d, cx| {
+                                                    d.update_rows(
+                                                        shelf.rows.clone(),
+                                                        shelf.issues.clone(),
+                                                        default,
+                                                        cx,
+                                                    )
+                                                })
+                                            }
+                                            if let Some(resources) = &this.resources {
+                                                resources.update(cx, |r, cx| {
+                                                    r.refresh_browse_context(&shelf, cx)
+                                                });
+                                            }
+                                            this.shelf = Some(shelf);
+                                            this.library_rows.invalidate()
                                         }
-                                        if let Some(diag) = &this.diagnostics {
-                                            let default =
-                                                shelf.current().map(|r| r.instance.id.clone());
-                                            diag.update(cx, |d, cx| {
-                                                d.update_rows(
-                                                    shelf.rows.clone(),
-                                                    shelf.issues.clone(),
-                                                    default,
-                                                    cx,
-                                                )
-                                            })
-                                        }
-                                        if let Some(resources) = &this.resources {
-                                            resources.update(cx, |r, cx| {
-                                                r.refresh_browse_context(&shelf, cx)
-                                            });
-                                        }
-                                        this.shelf = Some(shelf)
+                                        Err(e) => this.player_note = e,
                                     }
-                                    Err(e) => this.player_note = e,
                                 }
                                 if let Some(id) = this.player_pending.take() {
                                     this.refresh_player(id)
                                 }
                             }
-                            Event::InstallStarted(owner, result) => {
+                            Event::InstallStarted(from, owner, result) => {
                                 this.starting_install = false;
                                 match result {
                                     Ok(job) => {
@@ -199,12 +206,13 @@ impl Desktop {
                                                     s.rows.first().map(|r| &r.instance.id)
                                                 })
                                             }) == Some(&owner);
-                                        let show = show
-                                            || this.page == Page::Diagnostics
-                                                && this
-                                                    .diagnostics
-                                                    .as_ref()
-                                                    .is_some_and(|d| d.read(cx).has_target(&owner));
+                                        let show =
+                                            show || (from == Page::Library
+                                                && this.page == Page::Library)
+                                                || this.page == Page::Diagnostics
+                                                    && this.diagnostics.as_ref().is_some_and(|d| {
+                                                        d.read(cx).has_target(&owner)
+                                                    });
                                         this.observe_new_job(job, show, cx)
                                     }
                                     Err(e) => this.player_note = e,
@@ -252,18 +260,14 @@ impl Desktop {
         });
         let library_search = cx
             .new(|cx| component::input::InputState::new(window, cx).placeholder("查找名称或版本"));
-        let _library_sub = cx.subscribe(&library_search, |_, _, e, cx| {
+        let _library_sub = cx.subscribe(&library_search, |s: &mut Self, _, e, cx| {
             if matches!(e, component::input::InputEvent::Change) {
+                s.library_rows.invalidate();
                 cx.notify()
             }
         });
         let discovery = cx.new(|cx| {
-            player::library::discovery::Discovery::new(
-                service.clone(),
-                file_work::FileWork::Tokio(runtime.clone()),
-                window,
-                cx,
-            )
+            player::library::discovery::Discovery::new(service.clone(), files.clone(), window, cx)
         });
         let discovery_events = cx.subscribe(
             &discovery,
@@ -284,6 +288,7 @@ impl Desktop {
                     }
                     Changed::Filter => {}
                 }
+                s.library_rows.invalidate();
                 if s.page == Page::Library {
                     cx.notify();
                 }
@@ -309,7 +314,7 @@ impl Desktop {
                 }
             }
         });
-        let modules = cx.new(|cx| modules::Modules::new(data.clone(), runtime.clone(), cx));
+        let modules = cx.new(|cx| modules::Modules::new(data.clone(), files.clone(), cx));
         let module_events = [
             cx.observe(&modules, |_, _, cx| cx.notify()),
             cx.subscribe(
@@ -335,13 +340,8 @@ impl Desktop {
                 },
             ),
         ];
-        let archives = cx.new(|_| {
-            player::archive::Archives::new(
-                service.clone(),
-                file_work::FileWork::Tokio(runtime.clone()),
-                data.clone(),
-            )
-        });
+        let archives = cx
+            .new(|_| player::archive::Archives::new(service.clone(), files.clone(), data.clone()));
         let mut this = Self {
             settings,
             settings_page: None,
@@ -358,6 +358,7 @@ impl Desktop {
             search,
             _search_events,
             service,
+            files,
             runtime,
             data,
             send,
@@ -368,9 +369,11 @@ impl Desktop {
             scroll: ScrollHandle::new(),
             shelf: None,
             accounts_epoch: 0,
+            registry_epoch: 0,
             account_overlay: false,
             account_trigger: cx.focus_handle(),
             library_search,
+            library_rows: player::library::Rows::new(cx),
             _library_sub,
             discovery,
             _discovery_events: discovery_events,
@@ -416,14 +419,18 @@ impl Desktop {
             )),
         };
         this.bind_appearance(window, cx);
-        if start_operator {
-            this.open_operator(window, cx)
-        } else {
-            this.discovery.update(cx, |d, cx| d.bootstrap(cx));
-            this.refresh_player(None)
-        };
         this
     }
+
+    fn start(&mut self, start_operator: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if start_operator {
+            self.open_operator(window, cx)
+        } else {
+            self.discovery.update(cx, |d, cx| d.bootstrap(cx));
+            self.refresh_player(None)
+        }
+    }
+
     fn bind_appearance(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.appearance_sub = Some(cx.observe_window_appearance(w, |s, _, cx| {
             if cx.global::<preferences::Preferences>().color == preferences::ColorMode::System {
@@ -440,10 +447,15 @@ impl Desktop {
         }
         self.player_busy = true;
         let epoch = self.accounts_epoch;
+        let registry_epoch = self.registry_epoch;
         let service = self.service.clone();
         let send = self.send.clone();
         self.runtime.spawn(async move {
-            let _ = send.send(Event::Shelf(epoch, player::shelf(service, id).await));
+            let _ = send.send(Event::Shelf(
+                epoch,
+                registry_epoch,
+                player::shelf(service, id).await,
+            ));
         });
     }
     fn leave_java(&mut self, cx: &mut Context<Self>) {
@@ -566,6 +578,7 @@ impl Desktop {
             return;
         }
         self.starting_install = true;
+        let from = self.page;
         let svc = self.service.clone();
         let send = self.send.clone();
         self.runtime.spawn_blocking(move || {
@@ -573,7 +586,7 @@ impl Desktop {
                 .start_instance_install(&id)
                 .map(|r| r.job_id)
                 .map_err(|e| e.message);
-            let _ = send.send(Event::InstallStarted(id, result));
+            let _ = send.send(Event::InstallStarted(from, id, result));
         });
         cx.notify()
     }
@@ -606,6 +619,7 @@ impl Desktop {
                         catalog::CatalogEvent::ManualCreated(id) => {
                             s.before_page(Page::Library, cx);
                             s.page = Page::Library;
+                            s.library_rows.start();
                             let panel = s.discovery.clone();
                             let win = s.window;
                             cx.defer(move |cx| {
@@ -890,7 +904,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cx,
                 move |window, cx| {
                     cx.new(|cx| {
-                        Desktop::new(data, service, handle, settings, start_operator, window, cx)
+                        let files = file_work::FileWork::Tokio(handle.clone());
+                        let mut desktop =
+                            Desktop::new(data, service, handle, settings, files, window, cx);
+                        desktop.start(start_operator, window, cx);
+                        desktop
                     })
                 },
             )

@@ -1,4 +1,10 @@
 pub(crate) mod discovery;
+mod removal;
+mod row_view;
+mod rows;
+
+use rows::Item;
+pub(crate) use rows::{Anchor, Rows};
 
 use crate::Desktop;
 use gpui_kit::{
@@ -8,11 +14,10 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::Input,
+        scroll::ScrollableElement,
     },
-    prelude::FluentBuilder as _,
     *,
 };
-use ylmcl_contract::VersionCategory;
 impl Desktop {
     pub(crate) fn read_pools(&mut self, cx: &mut Context<Self>) {
         self.discovery.update(cx, |d, cx| {
@@ -20,10 +25,116 @@ impl Desktop {
             d.refresh(cx);
         });
     }
-    pub(crate) fn library_view(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn library_view(&mut self, cx: &mut Context<Self>) -> Div {
+        self.sync_library(cx);
+        let render_item = cx.processor(|s, ix, _, cx| s.library_item(ix, cx));
+        let status = if !self.player_note.is_empty() {
+            Some(self.player_note.as_str())
+        } else if !self.launch_message.is_empty() {
+            Some(self.launch_message.as_str())
+        } else {
+            None
+        };
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("library-scroll")
+                    .test_support()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        list(self.library_rows.state.clone(), render_item)
+                            .size_full()
+                            .pr(px(10.)),
+                    )
+                    .vertical_scrollbar(&self.library_rows.state),
+            )
+            .children(status.map(|message| {
+                div()
+                    .id("library-status")
+                    .role(Role::Status)
+                    .aria_label(message.to_owned())
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(message.to_owned())
+            }))
+    }
+
+    pub(crate) fn sync_library(&mut self, cx: &mut Context<Self>) {
+        let query = self.library_search.read(cx).value();
+        self.library_rows.sync(
+            self.shelf.as_ref(),
+            self.discovery.read(cx),
+            query.as_ref(),
+            self.only_favorites,
+            cx,
+        );
+    }
+
+    pub(crate) fn restore_library_focus(&self, id: String, w: &mut Window, cx: &Context<Self>) {
+        let owner = cx.weak_entity();
+        w.on_next_frame(move |w, cx| {
+            let _ = owner.update(cx, |d, cx| {
+                if d.page == crate::Page::Library
+                    && let Some(f) = d.library_rows.instance_focus(&id).cloned()
+                {
+                    f.focus(w, cx);
+                }
+            });
+        });
+    }
+
+    fn library_item(&self, ix: usize, cx: &Context<Self>) -> AnyElement {
+        match self.library_rows.items.get(ix) {
+            Some(Item::Header) => self.library_header(cx).into_any_element(),
+            Some(Item::Group(label, count)) => div()
+                .pt_4()
+                .pb_2()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{label}　{count}"))
+                .into_any_element(),
+            Some(Item::Instance(_, record)) => {
+                let shelf = self
+                    .shelf
+                    .as_ref()
+                    .expect("records come from the current shelf");
+                let row = &shelf.rows[record.index];
+                self.library_row(
+                    row,
+                    record,
+                    shelf.selected.as_ref() == Some(&row.instance.id),
+                    cx,
+                )
+                .into_any_element()
+            }
+            Some(Item::Unregistered(entry)) => row_view::unregistered(entry, cx).into_any_element(),
+            Some(Item::Empty) => div()
+                .py_4()
+                .text_color(cx.theme().muted_foreground)
+                .child(if self.shelf.is_some() {
+                    "没有匹配的实例。"
+                } else {
+                    "正在读取实例…"
+                })
+                .into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    fn library_header(&self, cx: &Context<Self>) -> impl IntoElement {
         let rule = cx.theme().border;
-        let mute = cx.theme().muted_foreground;
-        let mut page = div()
+        div()
+            .id("library-header")
+            .track_focus(&self.library_rows.header_focus)
             .flex()
             .flex_col()
             .gap_3()
@@ -68,6 +179,7 @@ impl Desktop {
                     .child(
                         div().flex_1().child(
                             Input::new(&self.library_search)
+                                .id("library-search")
                                 .aria_label("搜索实例库")
                                 .prefix(Icon::from(IconName::Search)),
                         ),
@@ -78,6 +190,7 @@ impl Desktop {
                             .checked(self.only_favorites)
                             .on_click(cx.listener(|s, v, _, cx| {
                                 s.only_favorites = *v;
+                                s.library_rows.invalidate();
                                 cx.notify()
                             })),
                     )
@@ -91,107 +204,10 @@ impl Desktop {
                                 cx.notify()
                             })),
                     ),
-            );
-        page = page.child(self.discovery.clone());
-        let discovery = self.discovery.read(cx);
-        let active_pool = discovery.active_pool();
-        if let Some(s) = &self.shelf {
-            let rows = s.visible(&self.library_search.read(cx).value(), true);
-            let active = s.current();
-            let mut count = 0;
-            for (cat, label) in [
-                (VersionCategory::ModCapable, "可安装 Mod"),
-                (VersionCategory::Vanilla, "原版"),
-                (VersionCategory::Broken, "异常版本"),
-            ] {
-                let group: Vec<_> = rows
-                    .iter()
-                    .copied()
-                    .filter(|r| {
-                        discovery.accepts(r)
-                            && r.category() == cat
-                            && (!self.only_favorites || r.favorite)
-                    })
-                    .collect();
-                if group.is_empty() {
-                    continue;
-                }
-                count += group.len();
-                page = page
-                    .child(
-                        div()
-                            .mt_3()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{label}　{}", group.len())),
-                    )
-                    .child(div().flex().flex_col().children(group.into_iter().map(|r| {
-                        self.home_row(
-                            r,
-                            active.is_some_and(|a| a.instance.id == r.instance.id),
-                            true,
-                            cx,
-                        )
-                    })));
-            }
-            if let Some(folder) = active_pool {
-                let query = self.library_search.read(cx).value().trim().to_lowercase();
-                let without_record = folder
-                    .versions
-                    .iter()
-                    .filter(|entry| entry.instance_id.is_none())
-                    .filter(|entry| !self.only_favorites || entry.favorite)
-                    .filter(|entry| {
-                        query.is_empty()
-                            || entry.display_name.to_lowercase().contains(&query)
-                            || entry.version_id.to_lowercase().contains(&query)
-                    })
-                    .collect::<Vec<_>>();
-                if !without_record.is_empty() {
-                    count += without_record.len();
-                    page = page
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("尚未登记的版本"),
-                        )
-                        .children(without_record.into_iter().map(|entry| {
-                            div()
-                                .border_b_1()
-                                .border_color(rule)
-                                .py_2()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(entry.display_name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(mute)
-                                        .child(entry.version_dir.display().to_string()),
-                                )
-                                .children(entry.issues.iter().map(|issue| {
-                                    div()
-                                        .text_sm()
-                                        .text_color(mute)
-                                        .child(issue.message.clone())
-                                }))
-                        }));
-                }
-            }
-            if count == 0 {
-                page = page.child(div().text_color(mute).child("没有匹配的实例。"));
-            }
-        } else {
-            page = page.child("正在读取实例…")
-        }
-        page.when(!self.player_note.is_empty(), |p| {
-            p.child(self.player_note.clone())
-        })
+            )
+            .child(self.discovery.clone())
     }
 }
+
+#[cfg(all(test, feature = "headless-ui"))]
+mod tests;
