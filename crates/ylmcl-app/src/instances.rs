@@ -2591,6 +2591,7 @@ mod tests {
             SetLauncherSettingsRequest {
                 settings: settings.clone(),
             },
+            None,
         )
         .unwrap();
         assert_eq!(state.settings, settings);
@@ -2629,7 +2630,7 @@ mod tests {
 
         let mut settings = LauncherSettings::default();
         settings.download.concurrency = ylmcl_contract::ConcurrencyLimit::Fixed { level: 300 };
-        let error = set_launcher_settings(data.path(), SetLauncherSettingsRequest { settings })
+        let error = set_launcher_settings(data.path(), SetLauncherSettingsRequest { settings }, None)
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);
         assert!(error.message.contains("between 1 and 256"), "{error}");
