@@ -67,7 +67,7 @@ try{
         [void](Wait-Value {if((Control '来源').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'Modrinth'){$true}} 'mouse-up committed exact source')
         Trace 'mouse-down/up' '来源 → Modrinth';Done '资源来源由真实鼠标按下/抬起选中，不被按下时失焦吞掉'
     }
-    Set-Text ('搜索'+$kind) 'sodium';Invoke-Control '搜索';Invoke-Control '想试试';Invoke-Control '返回目录';Snapshot ('resource-'+$kind)
+    Set-Text ('搜索'+$kind) 'sodium';Invoke-Control '搜索';Invoke-Control ('想试试的'+$kind);Invoke-Control '返回目录';Snapshot ('resource-'+$kind)
     Invoke-Control '开始游戏';[void](Control '打开实例库');Done ('进入'+$kind+'目录、提交检索、收藏视图往返、返回首页')
  }
  Invoke-Control '探索材质包';Set-Text '搜索材质包' 'fixture-query';Invoke-Control '搜索';Invoke-Control '下载任务';Snapshot 'tasks';Invoke-Control '返回浏览';$input=Control '搜索材质包';$value=$input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value

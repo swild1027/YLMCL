@@ -233,12 +233,15 @@ impl Render for Desktop {
                     "game-catalog",
                     "下载中心",
                     assets::IconName::Download,
-                    matches!(self.page, Page::Catalog | Page::Resources),
+                    matches!(self.page, Page::Catalog | Page::Resources | Page::Transfers),
                     false,
                     None,
                     cx,
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.open_catalog(w, cx))),
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.center_scope = None;
+                    s.open_catalog(w, cx)
+                })),
             )
             .child(crate::art::rail_heading("管理", cx).mt(px(16.)))
             .child(
@@ -499,7 +502,7 @@ impl Render for Desktop {
                                             Page::Settings => "设置",
                                             Page::Diagnostics => "运行与诊断",
                                             Page::Manage => "管理实例",
-                                            Page::Resources => "下载中心",
+                                            Page::Catalog | Page::Resources => "下载中心",
                                             Page::Transfers => "下载任务",
                                             _ => "下载游戏",
                                         },
@@ -538,9 +541,34 @@ impl Render for Desktop {
                                     Button::new("download-tasks")
                                         .ghost()
                                         .icon(component::Icon::from(assets::IconName::Download))
-                                        .tooltip("下载任务")
+                                        .tooltip(self.badge.description(self.starting_install))
                                         .accessibility_label("下载任务")
                                         .when(width >= 1000., |b| b.label("下载任务"))
+                                        .when(self.badge.count > 0, |b| {
+                                            b.child(
+                                                div()
+                                                    .px(px(5.))
+                                                    .rounded(px(7.))
+                                                    .bg(cx.theme().accent)
+                                                    .text_color(cx.theme().primary)
+                                                    .text_sm()
+                                                    .child(self.badge.count.to_string()),
+                                            )
+                                        })
+                                        .when(
+                                            self.badge.count == 0
+                                                && (self.badge.attention.is_some()
+                                                    || self.starting_install),
+                                            |b| {
+                                                b.child(div().size(px(6.)).rounded_full().bg(
+                                                    if self.badge.attention.is_some() {
+                                                        cx.theme().danger
+                                                    } else {
+                                                        cx.theme().primary
+                                                    },
+                                                ))
+                                            },
+                                        )
                                         .on_click(cx.listener(|s, _, w, cx| {
                                             if s.page != Page::Transfers {
                                                 s.browse_focus = w.focused(cx)
@@ -556,8 +584,20 @@ impl Render for Desktop {
                             .min_h_0()
                             .id("workspace-scroll")
                             .track_scroll(&self.scroll)
-                            .when(self.page == Page::Settings, |d| d.overflow_hidden())
-                            .when(self.page != Page::Settings, |d| d.overflow_y_scroll())
+                            .when(
+                                matches!(
+                                    self.page,
+                                    Page::Settings | Page::Catalog | Page::Resources
+                                ),
+                                |d| d.overflow_hidden(),
+                            )
+                            .when(
+                                !matches!(
+                                    self.page,
+                                    Page::Settings | Page::Catalog | Page::Resources
+                                ),
+                                |d| d.overflow_y_scroll(),
+                            )
                             .pl(px(32.))
                             .pr(px(if width >= 1060. { 47. } else { 32. }))
                             .py(px(25.))
@@ -587,8 +627,8 @@ impl Render for Desktop {
                             .when(self.page == Page::Library, |b| {
                                 b.child(self.library_view(cx))
                             })
-                            .when(self.page == Page::Resources, |b| {
-                                b.child(self.resources.as_ref().expect("resources opened").clone())
+                            .when(matches!(self.page, Page::Resources | Page::Catalog), |b| {
+                                b.child(self.download_center(width, cx))
                             })
                             .when(self.page == Page::Transfers, |b| {
                                 b.child(
@@ -602,9 +642,6 @@ impl Render for Desktop {
                                     ),
                                 )
                                 .child(self.transfers.as_ref().expect("tasks opened").clone())
-                            })
-                            .when(self.page == Page::Catalog, |body| {
-                                body.child(self.catalog.as_ref().expect("catalog opened").clone())
                             }),
                     ),
             )

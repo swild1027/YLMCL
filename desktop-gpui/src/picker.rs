@@ -279,18 +279,21 @@ pub fn sync(
     cx: &mut App,
 ) {
     picker.update(cx, |s, cx| {
-        if s.list.read(cx).delegate().all == rows
-            && s.selected.as_ref().map(|v| &v.value) == selected
-        {
+        // An editable path/version may not be present in the offered items.
+        // Compare what can actually be selected; an unmatched value must not
+        // repeatedly close the popup and schedule another frame.
+        let choice = selected.and_then(|key| rows.iter().find(|row| &row.value == key));
+        if s.list.read(cx).delegate().all == rows && s.selected.as_ref() == choice {
             return;
         }
         s.close(cx);
-        s.selected = selected.and_then(|key| rows.iter().find(|v| &v.value == key).cloned());
+        s.selected = choice.cloned();
+        let committed = s.selected.as_ref().map(|row| row.value.clone());
         s.list.update(cx, |l, cx| {
             let d = l.delegate_mut();
             d.all = rows;
             d.filter("");
-            d.committed = selected.cloned();
+            d.committed = committed;
             l.set_selected_index(None, window, cx)
         });
         cx.notify();

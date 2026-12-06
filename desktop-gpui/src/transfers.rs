@@ -1,5 +1,8 @@
 //! A projection of the engine's live and persisted tasks. Leaving this page
 //! drops observation, not the download. Never infer success from file presence.
+mod launch;
+mod link;
+mod log;
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable,
@@ -14,8 +17,80 @@ use ylmcl_contract::{
     DownloadAction, DownloadTaskSnapshot as Snapshot, DownloadTaskState as State,
     DownloadTaskSummary as Summary,
 };
-pub struct ShowInstance(pub String);
-impl EventEmitter<ShowInstance> for Transfers {}
+#[derive(Clone)]
+pub enum TaskNav {
+    Home(String),
+    Manage(String, bool),
+    Launch(String),
+    Diagnostics(String),
+    Game,
+    Import,
+}
+impl EventEmitter<TaskNav> for Transfers {}
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct Badge {
+    pub count: usize,
+    phase: String,
+    pub attention: Option<&'static str>,
+}
+impl Badge {
+    pub fn description(&self, submitting: bool) -> String {
+        if self.count > 0 {
+            format!("{} 个进行中的下载任务 · {}", self.count, self.phase)
+        } else if submitting {
+            "正在提交安装".into()
+        } else {
+            self.attention.unwrap_or("查看下载任务").into()
+        }
+    }
+}
+pub(crate) fn observe_badge(
+    svc: Arc<AppService>,
+    rt: Handle,
+    cx: &mut Context<crate::Desktop>,
+) -> Task<()> {
+    let mut changes = svc.subscribe_download_changes();
+    cx.spawn(async move |v, cx| {
+        loop {
+            let svc = svc.clone();
+            let Ok(next) = rt
+                .spawn_blocking(move || {
+                    let live = svc.active_downloads();
+                    Badge {
+                        count: live.tasks.len(),
+                        phase: live
+                            .tasks
+                            .first()
+                            .map(|t| stage_label(&t.phase).to_owned())
+                            .unwrap_or_default(),
+                        attention: live
+                            .latest_finished
+                            .as_ref()
+                            .filter(|t| matches!(t.state, State::Failed | State::RequiresResume))
+                            .map(|t| state(t.state)),
+                    }
+                })
+                .await
+            else {
+                break;
+            };
+            if v.update(cx, |d, cx| {
+                if next != d.badge {
+                    d.badge = next;
+                    cx.notify()
+                }
+            })
+            .is_err()
+                || changes.changed().await.is_err()
+            {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+        }
+    })
+}
 struct SnapshotPage {
     active: Vec<Summary>,
     history: Vec<Summary>,
@@ -23,6 +98,7 @@ struct SnapshotPage {
     issues: Vec<String>,
     detail: Option<Result<Snapshot, String>>,
     revision: u64,
+    origins: Vec<ylmcl_contract::DownloadOriginActivity>,
 }
 pub struct Transfers {
     service: Arc<AppService>,
@@ -36,6 +112,11 @@ pub struct Transfers {
     dirty: bool,
     action_busy: bool,
     note: Option<String>,
+    origins: crate::disclosure::Disclosure,
+    stage_fold: crate::disclosure::Disclosure,
+    previous: crate::disclosure::Disclosure,
+    log: log::Log,
+    confirm_remove: bool,
     observe: Option<Task<()>>,
     timer: Option<Task<()>>,
 }
@@ -53,11 +134,17 @@ impl Transfers {
             dirty: false,
             action_busy: false,
             note: None,
+            origins: Default::default(),
+            stage_fold: Default::default(),
+            previous: Default::default(),
+            log: Default::default(),
+            confirm_remove: false,
             observe: None,
             timer: None,
         }
     }
     pub fn leave(&mut self) {
+        self.log = Default::default();
         self.visible = false;
         self.serial += 1;
         self.read_busy = false;
@@ -108,6 +195,7 @@ impl Transfers {
         // Re-sort persisted history only when the engine revision or requested
         // page count changed. Detail progress may change between revisions.
         let known = self.page.as_ref().map(|p| p.revision);
+        let show_origins = self.origins.open();
         let task = self.runtime.spawn_blocking(move || {
             let live = svc.active_downloads();
             let history = if known != Some(live.revision) {
@@ -130,7 +218,12 @@ impl Transfers {
             let detail = id
                 .as_ref()
                 .map(|id| svc.download_status(id).map_err(|e| e.message));
-            (live, history, detail, id)
+            let origins = if show_origins {
+                svc.download_origin_activity()
+            } else {
+                vec![]
+            };
+            (live, history, detail, id, origins)
         });
         cx.spawn(async move |view, cx| {
             let r = task.await;
@@ -138,7 +231,7 @@ impl Transfers {
                 if s.serial == serial && s.visible {
                     s.read_busy = false;
                     match r {
-                        Ok((live, history, detail, id)) => {
+                        Ok((live, history, detail, id, origins)) => {
                             let last = s.page.take();
                             let (mut history, more, issues) = history
                                 .or_else(|| last.map(|p| (p.history, p.more, p.issues)))
@@ -146,7 +239,11 @@ impl Transfers {
                             // Membership may change between the two snapshots.
                             // Show each task once until the next engine notification.
                             history.retain(|h| !live.tasks.iter().any(|t| t.task_id == h.task_id));
+                            if let Some(Ok(snap)) = detail.as_ref().filter(|_| s.selected == id) {
+                                s.log.bind(snap, s.service.clone(), &s.runtime);
+                            }
                             s.page = Some(SnapshotPage {
+                                origins,
                                 active: live.tasks,
                                 revision: live.revision,
                                 history,
@@ -174,12 +271,77 @@ impl Transfers {
         .detach()
     }
     fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.confirm_remove = false;
+        self.log = Default::default();
         self.selected = id;
         self.note = None;
         if let Some(page) = self.page.as_mut() {
             page.detail = None
         }
         self.read(cx);
+        cx.notify()
+    }
+    fn check_receipt(&mut self, r: ylmcl_contract::ResourceHandleRequest, cx: &mut Context<Self>) {
+        let id = self.selected.clone();
+        let svc = self.service.clone();
+        let task = self
+            .runtime
+            .spawn_blocking(move || svc.check_resource_file(r));
+        cx.spawn(async move |v, cx| {
+            let r = task
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.message));
+            let _ = v.update(cx, |s, cx| {
+                if s.selected == id {
+                    use ylmcl_contract::ResourceFileCheck::*;
+                    s.note = Some(r.map_or_else(
+                        |e| e,
+                        |v| {
+                            match v {
+                                Verified => "内容与收据一致。",
+                                Modified => "文件已改变。",
+                                Missing => "未找到文件。",
+                                PlacementMismatch => "文件与登记位置不符。",
+                            }
+                            .into()
+                        },
+                    ));
+                    cx.notify()
+                }
+            });
+        })
+        .detach()
+    }
+    fn dismiss(&mut self, id: String, exec: String, cx: &mut Context<Self>) {
+        if self.action_busy || !self.confirm_remove {
+            return;
+        }
+        let svc = self.service.clone();
+        self.action_busy = true;
+        let task = self.runtime.spawn_blocking(move || {
+            let snap = svc.download_status(&id).map_err(|e| e.message)?;
+            if snap.execution_id != exec {
+                return Err("任务执行已变化，请刷新后重试。".into());
+            }
+            svc.dismiss_download(&id).map_err(|e| e.message)
+        });
+        cx.spawn(async move |v, cx| {
+            let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = v.update(cx, |s, cx| {
+                s.action_busy = false;
+                s.confirm_remove = false;
+                match r {
+                    Ok(()) => {
+                        s.page = None;
+                        s.select(None, cx)
+                    }
+                    Err(e) => s.note = Some(e),
+                }
+                cx.notify()
+            });
+        })
+        .detach();
         cx.notify()
     }
     fn act(
@@ -270,12 +432,37 @@ fn stage_label(id: &str) -> &str {
     }
 }
 impl Render for Transfers {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = div().flex().flex_col().gap_3().child(
             div()
-                .font_weight(FontWeight::BOLD)
-                .text_size(px(30.))
-                .child("下载任务"),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(30.))
+                                .child("下载任务"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("查看下载到哪一步，以及完成后可以做什么。"),
+                        ),
+                )
+                .child(
+                    Button::new("from-link")
+                        .outline()
+                        .label("从链接下载")
+                        .on_click(cx.listener(|s, _, w, cx| s.link(w, cx))),
+                ),
         );
         if let Some(note) = &self.note {
             body = body.child(div().text_color(cx.theme().danger).child(note.clone()))
@@ -316,6 +503,33 @@ impl Render for Transfers {
                         .child(a.title.clone()),
                 )
             }
+            if let Some(progress) = detail.execution.progress {
+                let mut facts = div().flex().flex_col().gap_1().child(format!(
+                    "已处理 {} / {} 个文件",
+                    progress.completed,
+                    progress
+                        .total
+                        .map_or_else(|| "待确认".into(), |n| n.to_string())
+                ));
+                if let Some(total) = progress.total.filter(|n| *n > 0) {
+                    facts = facts.child(
+                        div()
+                            .h(px(5.))
+                            .rounded(px(3.))
+                            .bg(cx.theme().secondary)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded(px(3.))
+                                    .w(relative(
+                                        (progress.completed as f32 / total as f32).clamp(0., 1.),
+                                    ))
+                                    .bg(cx.theme().primary),
+                            ),
+                    )
+                }
+                body = body.child(facts)
+            }
             body = body.child(format!(
                 "网络接收　{}　　已校验　{}",
                 bytes(detail.network_bytes),
@@ -352,11 +566,197 @@ impl Render for Transfers {
                         .outline()
                         .label("在首页查看实例")
                         .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(ShowInstance(id.clone()))),
+                            cx.listener(move |_, _, _, cx| cx.emit(TaskNav::Home(id.clone()))),
                         ),
                 )
             }
+            let terminal = !matches!(
+                detail.state,
+                State::Running | State::Paused | State::Cancelling
+            );
+            if terminal {
+                controls = controls.child(
+                    Button::new("remove-record")
+                        .ghost()
+                        .label("移除任务记录")
+                        .disabled(self.action_busy)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.confirm_remove = true;
+                            cx.notify()
+                        })),
+                );
+            }
+            if detail.state == State::Succeeded
+                && let Some(id) = detail.instance_id.clone()
+            {
+                if matches!(detail.kind.as_str(), "install" | "pack" | "pack_import") {
+                    let launch = id.clone();
+                    controls = controls.child(
+                        Button::new("launch-completed-game")
+                            .primary()
+                            .label("启动游戏")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TaskNav::Launch(launch.clone()))
+                            })),
+                    )
+                }
+                let mod_result = detail.kind == "mod_update"
+                    || detail
+                        .result
+                        .as_ref()
+                        .and_then(|v| v.pointer("/receipt/relative_path"))
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|p| p.replace('\\', "/").starts_with("mods/"));
+                let manage = id.clone();
+                controls = controls
+                    .child(
+                        Button::new("manage-completed")
+                            .outline()
+                            .label("管理目标实例")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TaskNav::Manage(manage.clone(), mod_result))
+                            })),
+                    )
+                    .child(
+                        Button::new("task-diagnostics")
+                            .ghost()
+                            .label("查看运行诊断")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TaskNav::Diagnostics(id.clone()))
+                            })),
+                    );
+            }
             body = body.child(controls);
+            if self.confirm_remove && terminal {
+                let id = detail.task_id.clone();
+                let exec = detail.execution_id.clone();
+                body = body
+                    .child("只移除这一条任务记录，不删除已安装文件。")
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("keep-task")
+                                    .outline()
+                                    .label("保留记录")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.confirm_remove = false;
+                                        cx.notify()
+                                    })),
+                            )
+                            .child(
+                                Button::new("confirm-remove-task")
+                                    .danger()
+                                    .label("确认移除记录")
+                                    .disabled(self.action_busy)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.dismiss(id.clone(), exec.clone(), cx)
+                                    })),
+                            ),
+                    )
+            }
+            if detail.kind == "url"
+                && let Some(result) = detail.result.as_ref().and_then(|v| {
+                    serde_json::from_value::<ylmcl_contract::UrlDownloadResult>(v.clone()).ok()
+                })
+            {
+                use ylmcl_contract::UrlVerification::*;
+                body = body
+                    .child(format!("已保存：{}", result.path.display()))
+                    .child(match result.verification {
+                        LocalFingerprint => "只有本地指纹，来源未提供校验值。",
+                        ProvidedChecksum => "与指定的 SHA-1 一致。",
+                        SourceChecksum => "与平台清单的 SHA-1 一致。",
+                    });
+            }
+            if let Some(url) = detail
+                .source_page
+                .as_deref()
+                .and_then(|s| reqwest::Url::parse(s).ok())
+                .filter(|u| {
+                    matches!(u.scheme(), "http" | "https")
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                })
+            {
+                body = body.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("task-source")
+                                .outline()
+                                .label("打开来源")
+                                .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                        )
+                        .child(
+                            Button::new("task-import")
+                                .outline()
+                                .label("导入本地整合包")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(TaskNav::Import))),
+                        ),
+                )
+            }
+            if detail.kind == "resource"
+                && let Some(r) = detail
+                    .result
+                    .as_ref()
+                    .and_then(|v| v.get("receipt"))
+                    .and_then(|v| {
+                        serde_json::from_value::<ylmcl_contract::ResourceReceipt>(v.clone()).ok()
+                    })
+                    .filter(|r| Some(&r.instance_id) == detail.instance_id.as_ref())
+            {
+                let target = ylmcl_contract::ResourceHandleRequest {
+                    instance_id: r.instance_id.clone(),
+                    receipt_id: r.receipt_id.clone(),
+                };
+                body = body
+                    .child(format!(
+                        "安装位置：{} · {}",
+                        r.relative_path,
+                        bytes(r.size_bytes)
+                    ))
+                    .child(
+                        div().child(
+                            Button::new("check-receipt")
+                                .outline()
+                                .label("核对文件收据")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.check_receipt(target.clone(), cx)
+                                })),
+                        ),
+                    );
+            }
+            if let Some(a) = &detail.execution.activity
+                && !a.current_files.is_empty()
+            {
+                body = body.child("当前文件");
+                for f in &a.current_files {
+                    body = body.child(format!("{} · {}", f.role, f.name))
+                }
+            }
+            body = body.child(self.log.panel(w, cx));
+            if !detail.previous_attempts.is_empty() {
+                body = body.child(
+                    self.previous
+                        .button("previous-attempts", "此前的执行", w, cx)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.previous.toggle(cx.reduce_motion());
+                            cx.notify()
+                        })),
+                );
+                if self.previous.open() {
+                    for a in &detail.previous_attempts {
+                        body = body.child(format!(
+                            "第 {} 次 · {}",
+                            a.attempt,
+                            a.error.as_ref().map_or("执行已中断", |e| &e.message)
+                        ));
+                    }
+                }
+            }
             for msg in [
                 detail.error.as_ref().map(|e| &e.message),
                 detail.persistence_error.as_ref(),
@@ -410,7 +810,17 @@ impl Render for Transfers {
                         }),
                 );
             }
-            for stage in &detail.stages {
+            if !detail.stages.is_empty() {
+                body = body.child(
+                    self.stage_fold
+                        .button("task-stages", "查看任务明细", w, cx)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.stage_fold.toggle(cx.reduce_motion());
+                            cx.notify()
+                        })),
+                );
+            }
+            for stage in detail.stages.iter().filter(|_| self.stage_fold.open()) {
                 use ylmcl_contract::DownloadStageState::*;
                 let (caption, ink) = match stage.state {
                     Waiting => ("等待", cx.theme().muted_foreground),
@@ -457,7 +867,13 @@ impl Render for Transfers {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("暂无任务"),
+                            .child("暂无任务")
+                            .child(
+                                Button::new("empty-download-game")
+                                    .outline()
+                                    .label("下载游戏")
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TaskNav::Game))),
+                            ),
                     )
                 }
                 for task in rows {
@@ -510,6 +926,34 @@ impl Render for Transfers {
                         .text_sm()
                         .child(msg.clone()),
                 )
+            }
+        }
+        body = body.child(
+            self.origins
+                .button("origins", "下载源活动", w, cx)
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.origins.toggle(cx.reduce_motion());
+                    if s.origins.open() {
+                        s.read(cx)
+                    }
+                    cx.notify()
+                })),
+        );
+        if self.origins.open() {
+            if page.origins.is_empty() {
+                body = body.child("暂无来源活动。")
+            }
+            for r in &page.origins {
+                body = body.child(format!(
+                    "{}　进行中 {} / {}　等待 {}　已接收 {}{}",
+                    r.origin,
+                    r.active_requests,
+                    r.request_limit,
+                    r.queued_requests,
+                    bytes(r.network_bytes),
+                    r.retry_after_ms
+                        .map_or_else(String::new, |v| format!(" · {} 秒后重试", v.div_ceil(1000)))
+                ));
             }
         }
         body

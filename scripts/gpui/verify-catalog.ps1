@@ -13,17 +13,23 @@ function Record([string]$Game) {
 }
 $app=Start-Pilot
 try{
-    Invoke-Control '下载游戏'
-    Select-TestChoice 'Minecraft 版本' '搜索版本，如 1.21.1' '1.21.11'
-    # Browsing a different highlight must not change the committed version.
-    Select-TestChoice 'Minecraft 版本' '搜索版本，如 1.21.1' '1.21.1' -Escape
-    Invoke-Control '仅创建实例';[void](Wait-Value {Record '1.21.11'} 'Escape kept 1.21.11')
-    Select-TestChoice 'Minecraft 版本' '搜索版本，如 1.21.1' '1.21.1'
-    Invoke-Control 'Fabric 加载器'
-    Select-TestChoice 'Fabric 版本' '查找版本' '0.16.14'
+    Invoke-Control '下载中心'
+    function FindGame([string]$value){
+        $el=Control '搜索游戏版本';$val=$el.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern);$val.SetValue($value)
+        [void](Wait-Value {if($val.Current.Value -eq $value){$true}} 'updated version query')
+        Invoke-Control ("选择 Minecraft "+$value)
+    }
+    FindGame '1.21.11';Invoke-Control '仅创建实例';[void](Wait-Value {Record '1.21.11'} 'exact 1.21.11 in instance')
+    Invoke-Control '返回游戏版本列表';if((Control '搜索游戏版本').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne '1.21.11'){throw 'Back lost version search'}
+    FindGame '1.21.1';Click-TestPointAt 'Fabric Loader'
+    # Use the actual source's first compatible release, not a pinned release
+    # that may move down or disappear. Compare its exact identity on disk.
+    $choice=Wait-Value {$ui::FromHandle($app.MainWindowHandle).FindAll($scope,[Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::Button))|Where-Object {$_.Current.Name -like 'Fabric Loader *' -and $_.Current.IsEnabled}|Select-Object -First 1} 'Fabric versions' 85
+    $label=$choice.Current.Name;$release=$label.Substring('Fabric Loader '.Length)
+    $choice.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     Invoke-Control '仅创建实例'
     $r=Wait-Value {Record '1.21.1'} 'exact game version in actual instance model'
-    if(!($r.components|Where-Object {$_.id -eq 'fabric' -and $_.version -eq '0.16.14'})){throw 'Selected loader did not reach the instance model'}
+    if(!($r.components|Where-Object {$_.id -eq 'fabric' -and $_.version -eq $release})){throw 'Selected loader did not reach the instance model'}
     Invoke-Control '在首页查看实例';[void](Control '安装 / 校验实例')
     if($Install){
         Invoke-Control '安装 / 校验实例'
@@ -42,5 +48,5 @@ try{
         Close-Pilot;$app=Start-Pilot;Invoke-Control '下载任务';Invoke-Control ('查看任务：'+$fact.title)
         [void](Control '在首页查看实例')
     }
-    Write-Output "Verified anchored exact version, Escape, focus return and backend loader selection (live install: $Install): $dir"
+    Write-Output "Verified catalog search/return and exact selected game/loader written by the engine (live install: $Install): $dir"
 }finally{Close-Pilot}

@@ -1,9 +1,14 @@
 //! Native game acquisition uses the same manifest, independent loader lanes,
 //! install predicate, deduplicated creation, and job receipts as the old shell.
+mod browse;
+pub(crate) mod facts;
+mod manual;
+pub(crate) mod plan;
 mod releases;
 mod view;
 use crate::picker::Field as Select;
 use crate::picker::{self, Choice, Confirm, Picker};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable,
@@ -26,6 +31,7 @@ const LANES: [(&str, &str); 3] = [
     ("neoforge", "NeoForge"),
 ];
 pub enum CatalogEvent {
+    ManualCreated(String),
     Changed,
     Open(String),
     Job(String),
@@ -35,7 +41,8 @@ impl EventEmitter<CatalogEvent> for Catalog {}
 struct Lane {
     fold: crate::disclosure::Disclosure,
     art: Arc<Image>,
-    picker: Picker,
+    choices: Vec<Choice>,
+    limit: usize,
     entry: Option<ComponentCatalogEntry>,
     loading: bool,
     error: Option<String>,
@@ -45,7 +52,24 @@ pub struct Catalog {
     service: Arc<AppService>,
     runtime: Handle,
     window: AnyWindowHandle,
-    versions: Picker,
+    query: Entity<InputState>,
+    groups: [crate::disclosure::Disclosure; 5],
+    limits: [usize; 5],
+    search_limit: usize,
+    featured: Vec<String>,
+    blocks: [Arc<Image>; 6],
+    browse_scroll: ScrollHandle,
+    config_scroll: ScrollHandle,
+    return_focus: Option<(String, FocusHandle, Point<Pixels>)>,
+    back_focus: FocusHandle,
+    remembered: std::collections::HashMap<String, Option<(usize, String)>>,
+    advanced: crate::disclosure::Disclosure,
+    java: Entity<InputState>,
+    known: Picker,
+    runtimes: Vec<Choice>,
+    java_error: Option<String>,
+    pending: plan::Confirmation,
+
     games: Vec<GameVersionEntry>,
     game: Option<String>,
     lanes: [Lane; 3],
@@ -56,7 +80,7 @@ pub struct Catalog {
     catalog_error: Option<String>,
     note: Option<String>,
     submitting: bool,
-    last_request: Option<(CreateInstanceRequest, String)>,
+
     receipt: Option<(String, Option<String>)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -64,52 +88,77 @@ impl Catalog {
     pub fn new(
         service: Arc<AppService>,
         runtime: Handle,
+        data: std::path::PathBuf,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let versions = picker::new(w, cx);
+        let query = cx.new(|cx| InputState::new(w, cx).placeholder("搜索版本，如 1.21.1"));
+        let java = cx.new(|cx| InputState::new(w, cx).placeholder("按安装要求选择 Java"));
+        let known = picker::new(w, cx);
+
         let lanes = std::array::from_fn(|ix| Lane {
             fold: Default::default(),
             art: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 loader_icon(ix).to_vec(),
             )),
-            picker: picker::new(w, cx),
+            choices: vec![],
+            limit: 12,
             entry: None,
             loading: false,
             error: None,
             request: None,
         });
         let name = cx.new(|cx| InputState::new(w, cx).placeholder("使用游戏版本作为实例名称"));
-        let mut subs = vec![cx.subscribe(&versions, |s, _, e: &Confirm, cx| {
-            let Confirm(v) = e;
-            if !s.submitting && s.game.as_ref() != Some(v) {
-                s.choose_game(v.clone(), cx)
-            }
-        })];
-        for (ix, lane) in lanes.iter().enumerate() {
-            subs.push(cx.subscribe(&lane.picker, move |s, _, e: &Confirm, cx| {
-                if !s.submitting {
-                    let Confirm(v) = e;
-                    {
-                        s.loader = Some((ix, v.clone()));
-                        s.note = None;
-                        s.sync_choices(false, cx);
-                        cx.notify()
-                    }
+        let subs = vec![
+            cx.subscribe(&query, |s: &mut Self, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    s.search_limit = 40;
+                    s.browse_scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify()
                 }
-            }));
-        }
-        subs.push(cx.subscribe(&name, |_, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                cx.notify()
-            }
-        }));
+            }),
+            cx.subscribe(&name, |_, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    cx.notify()
+                }
+            }),
+            cx.subscribe(&java, |_, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    cx.notify()
+                }
+            }),
+            cx.subscribe(&known, |s: &mut Self, _, Confirm(v): &Confirm, cx| {
+                let v = v.clone();
+                let i = s.java.clone();
+                let win = s.window;
+                cx.defer(move |cx| {
+                    let _ = win.update(cx, |_, w, cx| i.update(cx, |i, cx| i.set_value(v, w, cx)));
+                });
+            }),
+        ];
         let mut s = Self {
             service,
             runtime,
             window: w.window_handle(),
-            versions,
+            query,
+            groups: Default::default(),
+            limits: [40; 5],
+            search_limit: 40,
+            featured: vec![],
+            blocks: browse::blocks(),
+            browse_scroll: ScrollHandle::new(),
+            config_scroll: ScrollHandle::new(),
+            return_focus: None,
+            back_focus: cx.focus_handle(),
+            remembered: Default::default(),
+            advanced: Default::default(),
+            java,
+            known,
+            runtimes: vec![],
+            java_error: None,
+            pending: plan::Confirmation::new(data),
+
             games: vec![],
             game: None,
             lanes,
@@ -120,22 +169,19 @@ impl Catalog {
             catalog_error: None,
             note: None,
             submitting: false,
-            last_request: None,
+
             receipt: None,
             _subscriptions: subs,
         };
+        s.read_pending(cx);
         s.fetch_games(cx);
         s
     }
     pub fn leave(&self, cx: &mut Context<Self>) {
-        self.versions.update(cx, |s, cx| s.close(cx));
-        for l in &self.lanes {
-            l.picker.update(cx, |s, cx| s.close(cx))
-        }
+        self.known.update(cx, |p, cx| p.close(cx));
     }
-    pub fn enter(&mut self, w: &Window, cx: &mut Context<Self>) {
+    pub fn enter(&mut self, w: &Window, _: &mut Context<Self>) {
         self.window = w.window_handle();
-        self.sync_choices(true, cx)
     }
     fn fetch_games(&mut self, cx: &mut Context<Self>) {
         if self.catalog_busy {
@@ -156,18 +202,17 @@ impl Catalog {
                 s.catalog_busy = false;
                 match r {
                     Ok(snapshot) => {
-                        let latest = snapshot.latest_release;
+                        s.featured = [snapshot.latest_release, snapshot.latest_snapshot]
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                        s.featured.dedup();
                         s.games = snapshot.versions;
                         if s.games.is_empty() {
-                            s.catalog_error = snapshot.empty_reason;
-                        } else if s.game.is_none()
-                            && let Some(default) = latest
-                                .filter(|v| s.games.iter().any(|g| &g.id == v))
-                                .or_else(|| s.games.first().map(|g| g.id.clone()))
-                        {
-                            s.choose_game(default, cx)
+                            s.catalog_error = snapshot
+                                .empty_reason
+                                .or_else(|| Some("来源未返回可选版本。".into()));
                         }
-                        s.sync_choices(true, cx);
                     }
                     Err(e) => s.catalog_error = Some(e),
                 }
@@ -181,8 +226,10 @@ impl Catalog {
         if !self.games.iter().any(|g| g.id == id) {
             return;
         }
+        self.loader = self.remembered.get(&id).cloned().flatten();
         self.game = Some(id);
-        self.loader = None;
+        self.receipt = None;
+        self.config_scroll.set_offset(point(px(0.), px(0.)));
         self.epoch += 1;
         self.note = None;
         for lane in &mut self.lanes {
@@ -190,6 +237,8 @@ impl Catalog {
                 task.abort()
             }
             lane.fold = Default::default();
+            lane.choices.clear();
+            lane.limit = 12;
             lane.entry = None;
             lane.error = None;
             lane.loading = false
@@ -197,7 +246,7 @@ impl Catalog {
         for ix in 0..3 {
             self.fetch_lane(ix, cx)
         }
-        self.sync_choices(false, cx);
+
         cx.notify()
     }
     fn fetch_lane(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -244,6 +293,7 @@ impl Catalog {
                     lane.loading = false;
                     match r {
                         Ok((entry, warning)) => {
+                            lane.choices = entry.as_ref().map(releases).unwrap_or_default();
                             lane.entry = entry;
                             lane.error = warning
                         }
@@ -252,81 +302,25 @@ impl Catalog {
                             lane.error = Some(e)
                         }
                     }
-                    s.sync_lane(ix, cx);
+
                     cx.notify()
                 }
             });
         })
         .detach();
     }
-    fn sync_choices(&self, games: bool, cx: &mut Context<Self>) {
-        let view = cx.weak_entity();
-        let window = self.window;
-        cx.defer(move |cx| {
-            let _ = window.update(cx, |_, w, cx| {
-                let _ = view.update(cx, |s, cx| {
-                    if games {
-                        let rows = s
-                            .games
-                            .iter()
-                            .map(|g| {
-                                Choice::new(
-                                    &g.id,
-                                    &g.id,
-                                    format!(
-                                        "{}　{}",
-                                        channel(g),
-                                        g.released.get(..10).unwrap_or(&g.released)
-                                    ),
-                                )
-                            })
-                            .collect();
-                        picker::sync(&s.versions, rows, s.game.as_ref(), w, cx)
-                    }
-                    for (ix, lane) in s.lanes.iter().enumerate() {
-                        let rows = lane.entry.as_ref().map(releases).unwrap_or_default();
-                        picker::sync(
-                            &lane.picker,
-                            rows,
-                            s.loader.as_ref().filter(|(i, _)| *i == ix).map(|(_, v)| v),
-                            w,
-                            cx,
-                        );
-                    }
-                    cx.notify()
-                });
-            });
-        });
-    }
-    fn sync_lane(&self, ix: usize, cx: &mut Context<Self>) {
-        let epoch = self.epoch;
-        let view = cx.weak_entity();
-        let handle = self.window;
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, w, cx| {
-                let _ = view.update(cx, |s, cx| {
-                    if s.epoch != epoch {
-                        return;
-                    }
-                    let lane = &s.lanes[ix];
-                    let rows = lane.entry.as_ref().map(releases).unwrap_or_default();
-                    picker::sync(
-                        &lane.picker,
-                        rows,
-                        s.loader.as_ref().filter(|(i, _)| *i == ix).map(|(_, v)| v),
-                        w,
-                        cx,
-                    );
-                    cx.notify()
-                });
-            });
-        });
-    }
     fn request(&self, cx: &App) -> Option<CreateInstanceRequest> {
         let game = self.game.as_ref()?;
         let value = self.name.read(cx).value();
         let name = value.trim();
-        let mut req = CreateInstanceRequest::new(if name.is_empty() { game } else { name }, game);
+        let mut req = CreateInstanceRequest::new(
+            if name.is_empty() {
+                self.suggested()
+            } else {
+                name.to_owned()
+            },
+            game,
+        );
         if let Some((ix, v)) = &self.loader {
             if self.lanes[*ix].loading {
                 return None;
@@ -351,27 +345,16 @@ impl Catalog {
         if self.submitting {
             return;
         }
-        let key = match &self.last_request {
-            Some((old, key)) if old == &req => key.clone(),
-            _ => uuid::Uuid::new_v4().simple().to_string(),
-        };
-        self.last_request = Some((req.clone(), key.clone()));
+        if install {
+            self.install_confirmed(None, cx);
+            return;
+        }
         self.submitting = true;
         self.note = None;
         let svc = self.service.clone();
-        let task = self.runtime.spawn_blocking(move || {
-            if install {
-                svc.create_and_install(CreateAndInstallRequest {
-                    dedupe_key: key,
-                    instance: req,
-                    installer_java: None,
-                    source_mode: None,
-                })
-                .map(|r| (r.instance_id, Some(r.job_id)))
-            } else {
-                svc.create_instance(req).map(|i| (i.id, None))
-            }
-        });
+        let task = self
+            .runtime
+            .spawn_blocking(move || svc.create_instance(req).map(|i| (i.id, None::<String>)));
         cx.spawn(async move |view, cx| {
             let r = task
                 .await
@@ -382,7 +365,7 @@ impl Catalog {
                 match r {
                     Ok((id, job)) => {
                         s.receipt = Some((id, job.clone()));
-                        s.last_request = None;
+
                         s.note = Some(
                             if job.is_some() {
                                 "安装任务已建立"
@@ -403,13 +386,5 @@ impl Catalog {
         })
         .detach();
         cx.notify()
-    }
-}
-fn channel(g: &GameVersionEntry) -> &'static str {
-    match g.channel.as_str() {
-        "release" => "正式版",
-        "snapshot" => "快照",
-        "historical" => "历史版本",
-        _ => "其他版本",
     }
 }

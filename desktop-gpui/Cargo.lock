@@ -9336,6 +9336,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "raw-window-handle",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

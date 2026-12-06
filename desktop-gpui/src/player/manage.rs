@@ -473,15 +473,28 @@ impl Render for Manage {
                                     .min_w_0()
                                     .flex_1()
                                     .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(row.metadata.name.clone()),
+                                        div().font_weight(FontWeight::SEMIBOLD).child(
+                                            if cx
+                                                .global::<crate::preferences::Preferences>()
+                                                .mod_file_first
+                                            {
+                                                row.file_name.clone()
+                                            } else {
+                                                row.metadata.name.clone()
+                                            },
+                                        ),
                                     )
                                     .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child(row.file_name.clone()),
+                                        div().text_sm().text_color(muted).child(
+                                            if cx
+                                                .global::<crate::preferences::Preferences>()
+                                                .mod_file_first
+                                            {
+                                                row.metadata.name.clone()
+                                            } else {
+                                                row.file_name.clone()
+                                            },
+                                        ),
                                     ),
                             )
                             .child(

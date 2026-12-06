@@ -1,264 +1,302 @@
 use super::*;
-impl Render for Catalog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+use gpui_kit::{assets::IconName, component::Icon};
+impl Catalog {
+    fn set_loader(
+        &mut self,
+        next: Option<(usize, String)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let suggested = self.suggested();
+        let auto = self.name.read(cx).value().is_empty()
+            || self.name.read(cx).value().as_ref() == suggested;
+        self.loader = next;
+        self.note = None;
+        self.receipt = None;
+        if auto {
+            let n = self.suggested();
+            self.name.update(cx, |s, cx| s.set_value(n, w, cx))
+        }
+        cx.notify()
+    }
+    fn components(&self, w: &Window, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        let muted = t.muted_foreground;
-        let border = t.border;
-        let busy = self.submitting;
-        let section = |label: &'static str| {
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_lg()
-                .child(label)
-        };
-        let mut page = div()
+        let mut d = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_2()
             .child(
                 div()
-                    .text_size(px(30.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("下载游戏"),
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(17.))
+                            .child("模组加载器"),
+                    )
+                    .when(self.loader.is_some(), |d| {
+                        d.child(
+                            Button::new("clear-loader")
+                                .outline()
+                                .label("清除组件")
+                                .disabled(self.submitting)
+                                .on_click(cx.listener(|s, _, w, cx| s.set_loader(None, w, cx))),
+                        )
+                    }),
             )
             .child(
                 div()
-                    .pt_4()
-                    .border_t_1()
-                    .border_color(border)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(section("Minecraft 版本"))
-                    .child(
-                        div().w(px(340.)).h(px(38.)).child(
-                            Select::new(&self.versions)
-                                .accessibility_label("Minecraft 版本")
-                                .placeholder(if self.catalog_busy {
-                                    "正在读取游戏版本…"
-                                } else {
-                                    "选择游戏版本"
-                                })
-                                .search_placeholder("搜索版本，如 1.21.1")
-                                .menu_width(px(380.))
-                                .disabled(busy || self.games.is_empty()),
-                        ),
-                    ),
+                    .text_sm()
+                    .text_color(t.muted_foreground)
+                    .mb(px(10.))
+                    .child("想玩纯原版？无需添加。玩模组时再选对应的加载器。"),
             );
-        if let Some(error) = &self.catalog_error {
-            page = page
-                .child(div().text_color(t.danger).child(error.clone()))
-                .child(
-                    Button::new("retry-games")
-                        .outline()
-                        .label("重试游戏目录")
-                        .on_click(cx.listener(|s, _, _, cx| s.fetch_games(cx))),
-                )
-        }
-        if self.game.is_some() {
-            page = page
-                .child(section("加载器"))
-                .child(
-                    div()
-                        .text_color(muted)
-                        .text_sm()
-                        .child(if self.loader.is_some() {
-                            "只安装已选版本的加载器。"
-                        } else {
-                            "当前为原版，也可以选择一个加载器。"
-                        }),
-                );
-            for (ix, lane) in self.lanes.iter().enumerate() {
-                let installable = lane
-                    .entry
-                    .as_ref()
-                    .is_some_and(|e| e.can_try_install() && !e.versions.is_empty());
-                let selected = self
-                    .loader
-                    .as_ref()
-                    .filter(|(i, _)| *i == ix)
-                    .map(|(_, v)| v.as_str());
-                let caption = if lane.loading {
-                    "正在查询…"
-                } else if lane.error.is_some() && !installable {
-                    "暂不可用"
-                } else if let Some(v) = selected {
-                    v
-                } else if !installable {
-                    "暂无可安装版本"
-                } else {
-                    "不添加"
-                };
-                let header = div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .px_2()
+        for (ix, l) in self.lanes.iter().enumerate() {
+            let name = if ix == 0 {
+                "Fabric Loader"
+            } else {
+                LANES[ix].1
+            };
+            let selected = self.loader.as_ref().filter(|(i, _)| *i == ix);
+            let ok = l.entry.as_ref().is_some_and(|e| e.can_try_install()) && !l.choices.is_empty();
+            let caption = if l.loading {
+                "查询中…"
+            } else if let Some((_, v)) = selected {
+                v
+            } else if ok {
+                "不添加"
+            } else if l.error.is_some() {
+                "暂不可用"
+            } else {
+                "无兼容版本"
+            };
+            d = d.child(
+                Button::new(("loader-group", ix))
+                    .ghost()
+                    .w_full()
+                    .h(px(58.))
+                    .rounded(px(0.))
+                    .px(px(12.))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .accessibility_label(name)
+                    .aria_expanded(l.fold.open())
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(img(lane.art.clone()).size(px(32.)))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(LANES[ix].1)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_sm()
-                            .text_color(if selected.is_some() { t.primary } else { muted })
-                            .child(caption.to_owned())
-                            .child(lane.fold.arrow(window, cx)),
-                    );
-                let mut group = div()
-                    .flex()
-                    .flex_col()
-                    .border_b_1()
-                    .border_color(border)
-                    .pb_2()
-                    .child(
-                        Button::new(("loader-lane", ix))
-                            .ghost()
-                            .accessibility_label(format!("{} 加载器", LANES[ix].1))
-                            .h(px(48.))
                             .w_full()
-                            .p_0()
-                            .child(header)
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.lanes[ix].fold.toggle(cx.reduce_motion());
-                                cx.notify()
-                            })),
-                    );
-                if lane.fold.open() {
-                    let info = if let Some(e) = &lane.error {
-                        e.clone()
-                    } else if let Some(e) = &lane.entry {
-                        if installable {
-                            format!(
-                                "{} 个发行版{}",
-                                e.versions.len(),
-                                if e.availability
-                                    == ylmcl_contract::AcquisitionAvailability::CompatibilityUnknown
-                                {
-                                    " · 可尝试安装，未逐版验证"
-                                } else {
-                                    ""
-                                }
-                            )
-                        } else {
-                            e.note
-                                .clone()
-                                .unwrap_or_else(|| "没有适用于此游戏版本的发行版".into())
-                        }
-                    } else {
-                        caption.into()
-                    };
-                    group = group.child(
-                        div()
-                            .px_2()
-                            .pb_1()
                             .flex()
                             .items_center()
-                            .gap_3()
+                            .gap(px(12.))
+                            .child(img(l.art.clone()).size(px(32.)))
+                            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(name))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .text_sm()
-                                    .text_color(muted)
-                                    .child(info),
+                                    .text_color(if selected.is_some() {
+                                        t.primary
+                                    } else {
+                                        t.muted_foreground
+                                    })
+                                    .child(caption.to_owned()),
                             )
-                            .children(lane.error.as_ref().map(|_| {
-                                Button::new(("retry-lane", ix))
-                                    .ghost()
-                                    .label("重试")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |s, _, _, cx| s.fetch_lane(ix, cx)))
-                            }))
-                            .child(
-                                div().w(px(240.)).h(px(36.)).child(
-                                    Select::new(&lane.picker)
-                                        .accessibility_label(format!("{} 版本", LANES[ix].1))
-                                        .placeholder("选择加载器版本")
-                                        .search_placeholder("查找版本")
-                                        .menu_width(px(340.))
-                                        .disabled(busy || !installable),
-                                ),
-                            ),
-                    );
+                            .child(l.fold.arrow(w, cx)),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.lanes[ix].fold.toggle(cx.reduce_motion());
+                        cx.notify()
+                    })),
+            );
+            if l.fold.open() {
+                if l.loading {
+                    d = d.child(format!("正在查询 {name} 的发行版本…"))
+                } else if !ok {
+                    d = d.child(
+                        l.entry
+                            .as_ref()
+                            .and_then(|e| e.note.clone())
+                            .unwrap_or_else(|| "没有可选发行版。".into()),
+                    )
                 }
-                page = page.child(group);
-            }
-            if self.loader.is_some() {
-                page = page.child(
-                    Button::new("clear-loader")
-                        .ghost()
-                        .label("清除加载器，使用原版")
-                        .disabled(busy)
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.loader = None;
-                            s.sync_choices(false, cx);
-                            cx.notify()
-                        })),
-                )
-            }
-            page = page
-                .child(section("创建实例"))
-                .child(
-                    div()
-                        .max_w(px(460.))
-                        .child(Input::new(&self.name).disabled(busy)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            Button::new("create-install")
-                                .primary()
-                                .label("创建并安装")
-                                .disabled(busy || self.request(cx).is_none())
-                                .on_click(cx.listener(|s, _, _, cx| s.submit(true, cx))),
+                if ok {
+                    d = d.child(
+                        Button::new(("no-loader", ix))
+                            .ghost()
+                            .justify_start()
+                            .label(format!("不添加 {name}"))
+                            .disabled(self.submitting)
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if s.loader.as_ref().is_some_and(|(i, _)| *i == ix) {
+                                    s.set_loader(None, w, cx)
+                                }
+                            })),
+                    );
+                    for c in l.choices.iter().take(l.limit) {
+                        let v = c.value.clone();
+                        let checked = selected.is_some_and(|(_, value)| value == &v);
+                        d = d.child(
+                            Button::new(SharedString::from(format!("{ix}:{v}")))
+                                .ghost()
+                                .w_full()
+                                .h(px(46.))
+                                .accessibility_label(format!("{name} {v}"))
+                                .toggled(checked)
+                                .disabled(self.submitting)
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .items_start()
+                                                .child(v.clone())
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(t.muted_foreground)
+                                                        .child(c.detail.clone()),
+                                                ),
+                                        )
+                                        .when(checked, |b| {
+                                            b.child(
+                                                Icon::from(IconName::Check).text_color(t.primary),
+                                            )
+                                        }),
+                                )
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.set_loader(Some((ix, v.clone())), w, cx)
+                                })),
                         )
-                        .child(
-                            Button::new("only-create")
+                    }
+                    if l.choices.len() > l.limit {
+                        d = d.child(
+                            div().child(
+                                Button::new(("more-loaders", ix))
+                                    .outline()
+                                    .label("显示更多版本")
+                                    .accessibility_label(format!("显示更多 {name} 版本"))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.lanes[ix].limit += 24;
+                                        cx.notify()
+                                    })),
+                            ),
+                        )
+                    }
+                }
+            }
+            if let Some(err) = &l.error {
+                d = d
+                    .child(div().text_sm().text_color(t.danger).child(err.clone()))
+                    .child(
+                        div().child(
+                            Button::new(("retry-loader", ix))
                                 .outline()
-                                .label("仅创建实例")
-                                .disabled(busy || self.request(cx).is_none())
-                                .on_click(cx.listener(|s, _, _, cx| s.submit(false, cx))),
+                                .label(format!("重试 {name}"))
+                                .disabled(l.loading)
+                                .on_click(cx.listener(move |s, _, _, cx| s.fetch_lane(ix, cx))),
                         ),
-                );
+                    )
+            }
         }
-        if let Some(msg) = &self.note {
-            page = page.child(div().text_sm().child(msg.clone()))
-        }
-        if let Some((_, Some(task))) = &self.receipt {
-            let task = task.clone();
-            page =
-                page.child(
-                    Button::new("reopen-job")
-                        .outline()
-                        .label("查看安装任务")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(CatalogEvent::OpenJob(task.clone()))
-                        })),
-                )
-        }
-        if let Some((id, _)) = &self.receipt {
-            let id = id.clone();
-            page = page.child(
-                Button::new("open-new")
-                    .outline()
-                    .label("在首页查看实例")
-                    .on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(CatalogEvent::Open(id.clone()))),
-                    ),
+        if let Some((ix, v)) = &self.loader
+            && !self.lanes[*ix].loading
+            && !self.lanes[*ix].choices.iter().any(|x| x.value == *v)
+        {
+            d = d.child(
+                div()
+                    .text_color(t.danger)
+                    .child("此前选择的组件不可用。请重新选择，或清除组件后安装原版。"),
             )
         }
-        page
+        d
+    }
+}
+impl Render for Catalog {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(game) = self.game.as_ref() else {
+            return div()
+                .id("game-browser-scroll")
+                .size_full()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.browse_scroll)
+                .child(self.browser(w, cx))
+                .into_any_element();
+        };
+        let title = format!("Minecraft {game}");
+        let g = self.games.iter().find(|g| &g.id == game);
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .py(px(15.))
+            .child(img(self.blocks[g.map_or(0, browse::group)].clone()).size(px(52.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(26.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .children(g.map(|g| browse::facts(g, cx))),
+            )
+            .child(
+                Button::new("return-game-list")
+                    .outline()
+                    .track_focus(&self.back_focus)
+                    .accessibility_label("返回游戏版本列表")
+                    .icon(Icon::from(IconName::ArrowLeft))
+                    .label("返回")
+                    .disabled(self.submitting)
+                    .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
+            );
+        let compact = w.viewport_size().width < px(995.);
+        let plan = self.plan(w, cx);
+        let lanes = self.components(w, cx);
+        div()
+            .id("game-config-scroll")
+            .size_full()
+            .min_h_0()
+            .track_scroll(&self.config_scroll)
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(header)
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(24.))
+                            .when(compact, |d| d.flex_col())
+                            .child(lanes.when(compact, |d| d.w_full()))
+                            .child(
+                                plan.when(!compact, |d| {
+                                    d.w(relative(0.33)).min_w(px(250.)).max_w(px(345.))
+                                })
+                                .when(compact, |d| d.w_full()),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 }

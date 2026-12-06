@@ -8,7 +8,7 @@ fn main() {
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     theme_tokens(&output);
     biome_art::generate(&output);
-    for key in ["modpack", "mod", "resourcepack"] {
+    for key in ["modpack", "mod", "resourcepack", "shader", "datapack"] {
         let (_, symbol) = sprite
             .split_once(&format!("<symbol id=\"{key}\""))
             .expect("missing inventory symbol");

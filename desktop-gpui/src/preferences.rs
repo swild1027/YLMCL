@@ -48,16 +48,55 @@ pub enum LaunchWindow {
     KeepOpen,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogSource {
+    #[default]
+    All,
+    Modrinth,
+    CurseForge,
+}
+impl CatalogSource {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Modrinth => "modrinth-v2",
+            Self::CurseForge => "curseforge-v1",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Naming {
+    #[default]
+    Original,
+    Prefix,
+    Suffix,
+}
+impl Naming {
+    pub fn label(self, title: &str) -> Option<ylmcl_contract::ResourceFileLabel> {
+        (self != Self::Original).then(|| ylmcl_contract::ResourceFileLabel {
+            title: title.into(),
+            suffix: self == Self::Suffix,
+        })
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Preferences {
     pub launch_window: LaunchWindow,
     pub reduce_motion: bool,
     pub color: ColorMode,
     pub biome: Biome,
+    pub catalog: CatalogSource,
+    pub naming: Naming,
+    pub mod_file_first: bool,
 }
 impl Global for Preferences {}
 #[derive(Clone, Copy)]
 pub(crate) enum Change {
+    Catalog(CatalogSource),
+    Naming(Naming),
+    ModFileFirst(bool),
     Theme(ColorMode),
     Biome(Biome),
     Window(LaunchWindow),
@@ -75,6 +114,9 @@ fn persist(dir: &Path, change: Change) -> Result<Preferences, String> {
         .map_err(|e| e.to_string())?;
     let mut next = read(dir)?;
     match change {
+        Change::Catalog(v) => next.catalog = v,
+        Change::Naming(v) => next.naming = v,
+        Change::ModFileFirst(v) => next.mod_file_first = v,
         Change::Theme(m) => next.color = m,
         Change::Biome(b) => next.biome = b,
         Change::Window(p) => next.launch_window = p,
@@ -214,6 +256,7 @@ mod tests {
                 reduce_motion: true,
                 color: super::ColorMode::Light,
                 biome: super::Biome::Cherry,
+                ..Default::default()
             }
         );
         let p = root.join("native-desktop/workspace.json");

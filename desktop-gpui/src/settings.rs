@@ -276,6 +276,82 @@ impl Workspace {
             .child(info)
             .child(controls)
     }
+    pub(crate) fn community_settings(&mut self, cx: &mut Context<Self>) {
+        self.tab = Tab::Download;
+        self.community = true;
+        cx.notify()
+    }
+    fn community_options(&self, cx: &Context<Self>) -> Div {
+        use preferences::{CatalogSource as S, Naming as N};
+        let pref = *cx.global::<Preferences>();
+        let busy = self.prefs.read(cx).busy;
+        let row = |label: &'static str, opts: Vec<(&'static str, bool, Change)>| {
+            let items = opts.into_iter().map(|(label, on, change)| {
+                let owner = self.prefs.clone();
+                Button::new(label)
+                    .outline()
+                    .label(label)
+                    .toggled(on)
+                    .disabled(busy)
+                    .when(on, |b| {
+                        b.border_color(cx.theme().primary)
+                            .text_color(cx.theme().primary)
+                    })
+                    .on_click(move |_, _, cx| owner.update(cx, |s, cx| s.save(change, cx)))
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(label)
+                .child(div().flex().flex_wrap().gap_2().children(items))
+        };
+        let example = AppService::resource_install_name(
+            "sodium-0.5.11.jar",
+            pref.naming.label("钠").as_ref(),
+            false,
+        )
+        .expect("static example");
+        section(cx)
+            .child(title("社区资源偏好"))
+            .child(row(
+                "默认浏览来源",
+                [
+                    (S::All, "全部来源"),
+                    (S::Modrinth, "Modrinth"),
+                    (S::CurseForge, "CurseForge"),
+                ]
+                .map(|(s, l)| (l, pref.catalog == s, Change::Catalog(s)))
+                .to_vec(),
+            ))
+            .child(row(
+                "新下载文件命名",
+                [
+                    (N::Original, "保留原文件名"),
+                    (N::Prefix, "项目名在前"),
+                    (N::Suffix, "项目名在后"),
+                ]
+                .map(|(n, l)| (l, pref.naming == n, Change::Naming(n)))
+                .to_vec(),
+            ))
+            .child(muted(format!("示例：{example}。已有文件不改名。"), cx))
+            .child(row(
+                "Mod 列表主标题",
+                vec![
+                    (
+                        "优先 Mod 声明的名称",
+                        !pref.mod_file_first,
+                        Change::ModFileFirst(false),
+                    ),
+                    (
+                        "优先磁盘文件名",
+                        pref.mod_file_first,
+                        Change::ModFileFirst(true),
+                    ),
+                ],
+            ))
+            .children(self.prefs.read(cx).error.clone())
+    }
     fn editor(&mut self, kind: Kind, cx: &mut Context<Self>) -> Entity<Editor> {
         if let Some((_, e)) = self.editors.iter().find(|(k, _)| *k == kind) {
             return e.clone();
@@ -392,7 +468,21 @@ impl Render for Workspace {
                 if !game && sub {
                     let e = self.extra(cx);
                     e.update(cx, |s, cx| s.credentials(w, cx));
-                    body.child(e)
+                    body.child(
+                        div()
+                            .id("community-settings-scroll")
+                            .min_h_0()
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .child(self.community_options(cx))
+                                    .child(e),
+                            ),
+                    )
                 } else {
                     body.child(div().flex_1().min_h_0().child(self.editor(
                         if game && sub {

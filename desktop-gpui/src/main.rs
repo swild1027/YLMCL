@@ -4,6 +4,7 @@ mod art;
 mod catalog;
 mod diagnostics;
 mod disclosure;
+mod download_center;
 mod entry;
 mod java;
 mod launch_java;
@@ -80,7 +81,10 @@ struct Desktop {
     pool_epoch: u64,
     only_favorites: bool,
     resources: Option<Entity<player::resources::Resources>>,
-    resource_art: [Arc<Image>; 3],
+    resource_art: [Arc<Image>; 5],
+    center_scope: Option<player::Row>,
+    center_source: String,
+    source_pref: preferences::CatalogSource,
     return_focus: Option<FocusHandle>,
     manage_scroll: Point<Pixels>,
     catalog: Option<Entity<catalog::Catalog>>,
@@ -94,6 +98,8 @@ struct Desktop {
     operator_return_scroll: Point<Pixels>,
     catalog_sub: Option<Subscription>,
     transfers: Option<Entity<transfers::Transfers>>,
+    badge: transfers::Badge,
+    _badge_watch: Task<()>,
     transfers_sub: Option<Subscription>,
     player_pending: Option<Option<String>>,
     starting_install: bool,
@@ -125,6 +131,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Self {
         let (send, mut events) = unbounded_channel();
+        let badge_watch = transfers::observe_badge(service.clone(), runtime.clone(), cx);
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
                 if this
@@ -251,8 +258,17 @@ impl Desktop {
             .subscribe(&portrait, |_, _, _: &portrait::IdentityChanged, cx| {
                 cx.notify()
             });
-        let theme_events =
-            cx.observe_global::<preferences::Preferences>(|s, cx| view::install_theme(s.page, cx));
+        let theme_events = cx.observe_global::<preferences::Preferences>(|s, cx| {
+            view::install_theme(s.page, cx);
+            let pref = cx.global::<preferences::Preferences>().catalog;
+            if pref != s.source_pref {
+                s.source_pref = pref;
+                s.center_source = pref.id().into();
+                if let Some(res) = &s.resources {
+                    res.update(cx, |r, cx| r.use_source(pref.id(), cx));
+                }
+            }
+        });
         let modules = cx.new(|cx| modules::Modules::new(data.clone(), runtime.clone(), cx));
         let module_events = [
             cx.observe(&modules, |_, _, cx| cx.notify()),
@@ -314,6 +330,9 @@ impl Desktop {
             only_favorites: false,
             resources: None,
             resource_art: player::resources::items(),
+            center_scope: None,
+            center_source: cx.global::<preferences::Preferences>().catalog.id().into(),
+            source_pref: cx.global::<preferences::Preferences>().catalog,
             manager: None,
             manage_from: Page::Player,
             return_focus: None,
@@ -326,6 +345,8 @@ impl Desktop {
             operator_return_scroll: point(px(0.), px(0.)),
             catalog_sub: None,
             transfers: None,
+            badge: Default::default(),
+            _badge_watch: badge_watch,
             transfers_sub: None,
             player_pending: None,
             starting_install: false,
@@ -409,12 +430,29 @@ impl Desktop {
         if self.transfers.is_none() {
             let t =
                 cx.new(|_| transfers::Transfers::new(self.service.clone(), self.runtime.clone()));
-            self.transfers_sub = Some(cx.subscribe(&t, |s, t, e: &transfers::ShowInstance, cx| {
-                t.update(cx, |v, _| v.leave());
-                s.before_page(Page::Player, cx);
-                s.page = Page::Player;
-                s.refresh_player(Some(e.0.clone()));
-                cx.notify()
+            self.transfers_sub = Some(cx.subscribe(&t, |s, _, e: &transfers::TaskNav, cx| {
+                let e = e.clone();
+                let win = s.window;
+                let owner = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = win.update(cx, |_, w, cx| {
+                        owner.update(cx, |s, cx| {
+                            use transfers::TaskNav::*;
+                            match e {
+                                Home(id) => {
+                                    s.home(cx);
+                                    s.refresh_player(Some(id))
+                                }
+                                Game => s.open_catalog(w, cx),
+                                Import => s.import_pack(w, cx),
+                                Manage(id, mods) => s.manage(&id, mods, w, cx),
+                                Diagnostics(id) => s.open_diagnostics(Some(id), w, cx),
+                                Launch(id) => s.launch_from_task(id, w, cx),
+                            }
+                            cx.notify()
+                        })
+                    });
+                });
             }));
             self.transfers = Some(t);
         }
@@ -491,12 +529,22 @@ impl Desktop {
         cx.notify()
     }
     fn open_catalog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.page, Page::Catalog | Page::Resources) {
+            self.center_scope = None;
+        }
         self.before_page(Page::Catalog, cx);
         self.leave_java(cx);
         self.leave_transfers(cx);
         if self.catalog.is_none() {
-            let catalog = cx
-                .new(|cx| catalog::Catalog::new(self.service.clone(), self.runtime.clone(), w, cx));
+            let catalog = cx.new(|cx| {
+                catalog::Catalog::new(
+                    self.service.clone(),
+                    self.runtime.clone(),
+                    self.data.clone(),
+                    w,
+                    cx,
+                )
+            });
             self.catalog_sub = Some(cx.subscribe(
                 &catalog,
                 |s, _, e: &catalog::CatalogEvent, cx| {
@@ -505,6 +553,12 @@ impl Desktop {
                             s.before_page(Page::Player, cx);
                             s.page = Page::Player;
                             s.refresh_player(Some(id.clone()))
+                        }
+                        catalog::CatalogEvent::ManualCreated(id) => {
+                            s.before_page(Page::Library, cx);
+                            s.page = Page::Library;
+                            s.refresh_player(Some(id.clone()));
+                            s.read_pools(cx);
                         }
                         catalog::CatalogEvent::Changed => s.refresh_player(None),
                         catalog::CatalogEvent::Job(job) => {

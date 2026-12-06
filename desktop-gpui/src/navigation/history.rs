@@ -95,6 +95,9 @@ impl Desktop {
         if self.page == next || self.page == Page::Operator || next == Page::Operator {
             return;
         }
+        self.remember_visit(cx)
+    }
+    pub(crate) fn remember_visit(&mut self, cx: &App) {
         let from = self.visit(cx);
         self.trail.forward.clear();
         if self.trail.back.len() >= LIMIT {
@@ -152,7 +155,10 @@ impl Desktop {
                 self.manage_scroll = origin;
                 self.return_focus = trigger
             }
-            Surface::Community(view) => self.resources = Some(view),
+            Surface::Community(view) => {
+                self.center_scope = view.read(cx).scope.clone();
+                self.resources = Some(view)
+            }
             Surface::Tasks { job, from, origin } => {
                 self.browse_return = from;
                 self.browse_scroll = origin;
