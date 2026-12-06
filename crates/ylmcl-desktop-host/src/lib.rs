@@ -2,6 +2,7 @@
 //! signed suite's trust decision or server process.
 pub mod suite_creation;
 pub mod suite_install;
+pub mod suite_resources;
 
 #[cfg(windows)]
 mod game_window;

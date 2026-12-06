@@ -1,6 +1,3 @@
-use ylmcl_desktop_host::suite_creation as creation;
-#[path = "suite_resources.rs"]
-mod resources;
 use super::{suite_install, ShellPaths};
 pub(crate) use resources::CatalogTransfers;
 use serde_json::{json, Value};
@@ -11,6 +8,8 @@ use ylmcl_contract::{
     ResourceFilesRequest, ResourceFilesResponse, ResourceQuery, ResourceQueryResult,
     ServerPackChoice,
 };
+use ylmcl_desktop_host::suite_creation as creation;
+use ylmcl_desktop_host::suite_resources as resources;
 use ylmcl_storage::FileLease;
 
 #[tauri::command]
@@ -137,6 +136,17 @@ pub async fn suite_request(
     ) {
         return creation::handle(service.inner().clone(), data, request).await;
     }
+    if request["op"] == "extensionReveal" {
+        let key = request["key"].as_str().ok_or("缺少下载编号")?.to_owned();
+        let item = resources::reveal(data, key).await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            tauri_plugin_opener::reveal_item_in_dir(item.path())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        return Ok(Value::Null);
+    }
     if matches!(
         request["op"].as_str(),
         Some(
@@ -149,7 +159,6 @@ pub async fn suite_request(
                 | "extensionControl"
                 | "extensionRemove"
                 | "extensionStage"
-                | "extensionReveal"
         )
     ) {
         return resources::handle(&service, &transfers, data, request).await;

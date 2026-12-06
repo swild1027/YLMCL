@@ -1,5 +1,5 @@
 //! Offline downloads belong to the optional suite, never to a player instance.
-use super::{relay, suite_install};
+use crate::{suite::relay, suite_install};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,8 +12,9 @@ use ylmcl_contract::ServerExtensionChoice;
 use ylmcl_storage::{sha1_file, FileLease};
 
 #[derive(Default)]
-pub(crate) struct CatalogTransfers {
+pub struct CatalogTransfers {
     state: std::sync::Mutex<TransferState>,
+    activity: tokio::sync::watch::Sender<()>,
 }
 #[derive(Default)]
 struct TransferState {
@@ -45,27 +46,41 @@ impl Transfer<'_> {
             let row = state.active.get_mut(&self.key).ok_or("任务已结束")?;
             if !row.control.is_paused() && !row.control.is_cancelled() {
                 row.phase = "saving";
+                drop(state);
+                self.owner.activity.send_replace(());
                 return Ok(());
             }
         }
     }
 
     fn update(&self, f: impl FnOnce(&mut Progress)) {
-        if let Ok(mut state) = self.owner.state.lock() {
-            if let Some(row) = state.active.get_mut(&self.key) {
-                f(row);
-            }
-        }
+        let Ok(mut state) = self.owner.state.lock() else {
+            return;
+        };
+        let Some(row) = state.active.get_mut(&self.key) else {
+            return;
+        };
+        f(row);
+        drop(state);
+        self.owner.activity.send_replace(());
     }
 }
 impl Drop for Transfer<'_> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.owner.state.lock() {
             state.active.remove(&self.key);
+            drop(state);
+            self.owner.activity.send_replace(());
         }
     }
 }
 impl CatalogTransfers {
+    /// Views may observe changes without periodically scanning the download
+    /// shelf or tying the transfer's lifetime to a tab.
+    pub fn observe_activity(&self) -> tokio::sync::watch::Receiver<()> {
+        self.activity.subscribe()
+    }
+
     fn begin(&self, choice: &ServerExtensionChoice) -> Result<Transfer<'_>, String> {
         let key = key_for(choice)?;
         let mut state = self.state.lock().map_err(err)?;
@@ -89,6 +104,8 @@ impl CatalogTransfers {
         if state.last_failure.as_ref().is_some_and(|(k, _)| k == &key) {
             state.last_failure = None;
         }
+        drop(state);
+        self.activity.send_replace(());
         Ok(Transfer {
             owner: self,
             key,
@@ -114,6 +131,8 @@ impl CatalogTransfers {
             "cancel" => row.control.cancel(),
             _ => return Err("未知的下载控制".into()),
         }
+        drop(state);
+        self.activity.send_replace(());
         Ok(())
     }
     fn annotate(&self, rows: &mut Value) -> Result<(), String> {
@@ -216,7 +235,7 @@ fn records(root: &Path) -> Result<Value, String> {
     rows.sort_by_key(|r| std::cmp::Reverse(r["at"].as_u64().unwrap_or(0)));
     Ok(json!({"items":rows,"issues":issues}))
 }
-pub(super) async fn handle(
+pub async fn handle(
     service: &AppService,
     transfers: &CatalogTransfers,
     data: PathBuf,
@@ -279,7 +298,7 @@ pub(super) async fn handle(
             Ok(result)
         }
         Some("extensionLibrary") => {
-            let mut rows = tauri::async_runtime::spawn_blocking(move || records(&root))
+            let mut rows = tokio::task::spawn_blocking(move || records(&root))
                 .await
                 .map_err(err)??;
             transfers.annotate(&mut rows)?;
@@ -312,21 +331,12 @@ pub(super) async fn handle(
             }
             result
         }
-        Some("extensionReveal" | "extensionStage" | "extensionRemove") => {
+        Some("extensionStage" | "extensionRemove") => {
             let key = req["key"].as_str().ok_or("缺少下载编号")?;
             let _lease = item_lease(&root, key).await?;
             let (row, path) = receipt(&root, key)?;
             if req["op"] == "extensionRemove" {
                 remove_download(&root, key, &row, &path).await?;
-                return Ok(Value::Null);
-            }
-            if req["op"] == "extensionReveal" {
-                tauri::async_runtime::spawn_blocking(move || {
-                    tauri_plugin_opener::reveal_item_in_dir(path)
-                })
-                .await
-                .map_err(err)?
-                .map_err(err)?;
                 return Ok(Value::Null);
             }
             let mut choice: ServerExtensionChoice =
@@ -346,8 +356,35 @@ pub(super) async fn handle(
     }
 }
 
+/// Validate the indexed receipt without having a platform-neutral transfer
+/// routine open a desktop shell. Hold the item lease through dispatch.
+pub struct RevealItem {
+    path: PathBuf,
+    _lease: FileLease,
+}
+
+impl RevealItem {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+pub async fn reveal(data: PathBuf, key: String) -> Result<RevealItem, String> {
+    suite_install::current(&data)?;
+    let root = library(&data);
+    let lease = item_lease(&root, &key).await?;
+    tokio::task::spawn_blocking(move || {
+        Ok(RevealItem {
+            path: receipt(&root, &key)?.1,
+            _lease: lease,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
 async fn stage(data: PathBuf, id: Value, choice: Value, path: PathBuf) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _lease = FileLease::try_acquire(&suite_install::lease_path(&data), true)
             .map_err(err)?
             .ok_or("套件正在切换")?;
@@ -681,7 +718,11 @@ mod tests {
     fn active_state_and_receipts_are_separate_from_live_server_files() {
         let choice = example();
         let state = CatalogTransfers::default();
+        let mut activity = state.observe_activity();
+        assert!(!activity.has_changed().unwrap());
         let lock = state.begin(&choice).unwrap();
+        assert!(activity.has_changed().unwrap());
+        activity.borrow_and_update();
         assert!(state.begin(&choice).is_err());
         let tmp = tempfile::tempdir().unwrap();
         let key = key_for(&choice).unwrap();
@@ -697,6 +738,7 @@ mod tests {
         assert_eq!(list["items"][0]["available"], false);
         assert_eq!(list["active"][0]["name"], "one.jar");
         drop(lock);
+        assert!(activity.has_changed().unwrap());
         fs::write(dir.join("one.jar"), "test").unwrap();
         let mut list = records(tmp.path()).unwrap();
         state.annotate(&mut list).unwrap();

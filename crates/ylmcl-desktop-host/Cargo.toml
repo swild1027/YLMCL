@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 ylmcl-app = { path = "../ylmcl-app" }
 ylmcl-contract = { path = "../ylmcl-contract" }
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
 ylmcl-suite-ipc = { path = "../ylmcl-suite-ipc" }
 ylmcl-storage = { path = "../ylmcl-storage" }
 serde_json = "1"
