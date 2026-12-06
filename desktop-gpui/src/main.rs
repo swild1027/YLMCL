@@ -869,13 +869,21 @@ async fn run_game(
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Opt-in pilot: no implicit migration and no fallback to the active profile.
-    let (data, start_operator) = entry::parse(std::env::args_os().skip(1))?;
-    std::fs::create_dir_all(&data)?;
+    let (data, mode) = entry::parse(std::env::args_os().skip(1))?;
+    if matches!(mode, entry::Mode::Instance(_)) {
+        let metadata = std::fs::metadata(&data)
+            .map_err(|e| format!("无法读取脚本引用的资料目录 {}：{e}", data.display()))?;
+        if !metadata.is_dir() {
+            return Err(format!("脚本引用的路径不是资料目录：{}", data.display()).into());
+        }
+    } else {
+        std::fs::create_dir_all(&data)?;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
         .build()?;
-    let _entered = runtime.enter();
+    let runtime_entered = runtime.enter();
     let service = Arc::new(
         AppService::new(AppConfig {
             cache: Some(data.join("cache")),
@@ -884,6 +892,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .map_err(|e| e.message)?,
     );
+    let start_operator = match mode {
+        entry::Mode::Instance(id) => {
+            let result = runtime.block_on(ylmcl_desktop_host::launch_script::launch_instance(
+                &service, id,
+            ));
+            let report = result?;
+            println!(
+                "YLMCL：{}（PID {}）已退出，退出码 {}。",
+                report.version, report.pid, report.code
+            );
+            // Drop the runtime before preserving the JVM's actual exit code.
+            drop(service);
+            drop(runtime_entered);
+            drop(runtime);
+            std::process::exit(report.code);
+        }
+        entry::Mode::Player => false,
+        entry::Mode::Operator => true,
+    };
     let handle = runtime.handle().clone();
     let (settings, prefs) = preferences::Panel::load(data.clone(), handle.clone());
     let shutdown_service = service.clone();

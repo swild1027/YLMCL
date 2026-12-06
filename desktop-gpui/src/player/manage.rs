@@ -739,6 +739,36 @@ impl Render for Manage {
                                                     )
                                                 }));
                                             }
+                                            #[cfg(windows)]
+                                            if tab == Section::Archive {
+                                                if let Some(panel) = &s.archive {
+                                                    // The editor may have survived an install while away.
+                                                    let ready = s
+                                                        .owner
+                                                        .upgrade()
+                                                        .and_then(|d| {
+                                                            d.read(cx).shelf.as_ref().and_then(
+                                                                |shelf| {
+                                                                    shelf
+                                                                        .rows
+                                                                        .iter()
+                                                                        .find(|r| {
+                                                                            r.instance.id
+                                                                                == s.row.instance.id
+                                                                        })
+                                                                        .map(|r| {
+                                                                            r.instance.installed
+                                                                        })
+                                                                },
+                                                            )
+                                                        })
+                                                        .unwrap_or(s.row.instance.installed);
+                                                    panel.update(cx, |p, cx| {
+                                                        p.set_script_installed(ready);
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }
                                             if tab == Section::Mods {
                                                 s.show_mods(w, cx);
                                                 return;

@@ -1,6 +1,5 @@
 //! Headless desktop entry for generated per-version launch scripts.
 use std::io;
-use ylmcl_contract::LaunchRequest;
 
 fn launch_target(args: &[String]) -> io::Result<Option<&str>> {
     let mut target = None;
@@ -29,19 +28,14 @@ pub fn launch_from_args(args: Vec<String>) -> Result<Option<i32>, Box<dyn std::e
     };
     let data_dir = crate::resolve_shell_data_dir(args)?;
     let service = crate::create_shell_service(&data_dir)?;
-    let mut request = LaunchRequest::for_instance(target);
-    request.account_id = service.accounts()?.selected_account_id;
-    // The headless process owns supervision until the game exits.
-    request.wait = true;
-    let report = tauri::async_runtime::block_on(service.launch(request))?;
-    let code = report
-        .exit_code
-        .ok_or_else(|| io::Error::other("未能取得游戏进程退出状态。"))?;
+    let report = tauri::async_runtime::block_on(
+        ylmcl_desktop_host::launch_script::launch_instance(&service, target),
+    )?;
     println!(
         "YLMCL：{}（PID {}）已退出，退出码 {}。",
-        report.version, report.pid, code
+        report.version, report.pid, report.code
     );
-    Ok(Some(code))
+    Ok(Some(report.code))
 }
 
 #[cfg(test)]

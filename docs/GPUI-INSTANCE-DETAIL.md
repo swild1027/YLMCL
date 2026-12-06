@@ -20,7 +20,15 @@
 
 「导出」使用原有实例归档引擎，收录游戏和加载器清单、已启用 Mod 及配置，不包含存档或启动器账号资料。分享前仍要核对配置中的私密字段。使用系统保存选择器，已有路径不静默覆盖。写入和每个实例的最近一次回执由启动器保留，离开详情或重新打开窗口不会开始新的导出；回来可以定位文件、复制路径或查看未收录原因。
 
-这不是 Windows 启动脚本。旧版脚本生成依赖 `--launch-instance`，当前 GPUI 启动入口尚不接收该参数，因此没有把旧脚本按钮接到一个无法启动的产物。本地 Mod 见[本地 Mod 管理](GPUI-LOCAL-MODS.md)。
+ZIP 不是启动脚本，也不是游戏实例本体。本地 Mod 见[本地 Mod 管理](GPUI-LOCAL-MODS.md)。
+
+### Windows 启动脚本
+
+同页的「导出启动脚本」为已安装实例生成 `.cmd`，提示默认名称并保留独立的保存回执；保存到已有文件时不静默覆盖。脚本引用生成时的启动器和资料目录，不复制游戏，不更改首页选择。移动可执行文件或资料目录后需要重新导出。Unicode 路径由脚本短暂切换读取编码并在启动 JVM 前恢复；`%` 和 `!` 保持路径原值。
+
+对照了 [Windows `cmd` 参数及延迟展开](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmd) 和 [UTF-8 批处理的代码页边界](https://stackoverflow.com/questions/78896664/how-to-convert-specific-symbols-to-unicode-from-batch-powershell)。实际隔离复现中，旧格式在 CP 437 读错同一份 Unicode 启动器路径，未能执行；新脚本在同条件下保留原路径并在 JVM 运行前恢复 CP 437。ASCII 路径不切代码页。不修改系统语言、系统代码页或启动器的默认资料位置。
+
+原生入口接受 `--launch-instance=<实例 ID> --data-dir=<绝对路径>`，不创建窗口、不启动目录扫描、不把命令当作选择首页。它和旧桌面壳共享一次性脚本启动：按实例规则和所选账号请求现有引擎、等待实际 JVM、返回其退出码。目录丢失、目标无效、脚本与 `--server-console` 冲突时不回退启动其他实例，也不自动补建资料目录。正常的无参缺省资料策略仍属于旧壳，GPUI 保持要求显式目录。
 
 ## 文件来历、修复材料与并排更新
 
@@ -39,3 +47,4 @@
 - Windows 的 GPUI Kit 无头入口：`cargo +1.100.0 test --locked --manifest-path desktop-gpui/Cargo.toml --features headless-ui instance_`。直接操作生产表单；ZIP 选择器由测试平台提供临时路径，实际调用引擎并验证归档。测试待完成的文件工作在 GPUI 测试调度器上运行，生产仍使用 Tokio 阻塞工人。无头交互及文件证据不等于真实系统选择器、像素渲染、宿主调度或人的手感验收。
 - 仅验证个性化可用同一命令过滤 `instance_presentation`：覆盖旧设置载入、真实控件编辑、待安装实例收藏与分类、整次冲突拒绝、改回默认、选图及无效输入保留旧封面。选择器使用测试平台返回的路径，不打开宿主前台。
 - 查看与维护对照用同一命令过滤 `pack_maintenance`：注入独立发布记录和两份合成包，点击文件查询、物料核对、选包和确认。并排更新校验界面生成的绑定并用实际本地导入器复验，不把无头预览当作公网 Modrinth/CurseForge 发行、真实系统选择器、安装 Minecraft 到可启动或动态审美的验收。
+- Windows 实例脚本的 UI 用 `launch_script_picker` 核对保存和拒绝覆盖。真实脚本验收设置本机 `YLMCL_SCRIPT_JDK`（JDK 25）后运行 `cargo +1.100.0 test --locked --manifest-path desktop-gpui/Cargo.toml --test launch_script -- --ignored`。测试在隔离资料下由 `.cmd` 启动原生二进制，再等待一个没有窗体的 Java 夹具；不从公网安装游戏，不打开用户真实实例。可用 `YLMCL_SCRIPT_EXE` 指向已构建的原生发行程序来核对该程序本身。

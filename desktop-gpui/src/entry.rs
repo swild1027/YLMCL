@@ -1,16 +1,34 @@
-//! Both desktop shortcuts may name an explicit profile. The pilot still has
-//! no implicit path into a user's normal launcher installation.
+//! Every native entry requires an explicit profile. A generated script invokes
+//! the independent, windowless launch mode and never falls back to GUI startup.
 use std::{ffi::OsString, path::PathBuf};
-pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, bool), String> {
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mode {
+    Player,
+    Operator,
+    Instance(String),
+}
+
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, Mode), String> {
     let mut iter = args.into_iter();
     let mut data = None;
-    let mut operator = false;
+    let mut mode = Mode::Player;
     while let Some(arg) = iter.next() {
         if arg == "--server-console" {
-            if operator {
-                return Err("重复的工作区参数".into());
+            if mode != Mode::Player {
+                return Err("不能同时指定多个启动方式。".into());
             }
-            operator = true;
+            mode = Mode::Operator;
+            continue;
+        }
+        if let Some(instance) = arg
+            .to_str()
+            .and_then(|a| a.strip_prefix("--launch-instance="))
+        {
+            if mode != Mode::Player || instance.trim().is_empty() {
+                return Err("必须指定一个非空、唯一的启动实例 ID。".into());
+            }
+            mode = Mode::Instance(instance.to_owned());
             continue;
         }
         let path = if arg == "--data-dir" {
@@ -19,7 +37,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, bool)
             PathBuf::from(path)
         } else {
             return Err(
-                "用法：ylmcl-gpui [--server-console] --data-dir <独立测试资料的绝对路径>".into(),
+                "用法：ylmcl-gpui [--server-console | --launch-instance=<实例 ID>] --data-dir <资料目录的绝对路径>".into(),
             );
         };
         if !path.is_absolute() || data.is_some() {
@@ -27,13 +45,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, bool)
         }
         data = Some(path);
     }
-    Ok((data.ok_or("原生样板必须显式指定独立资料目录")?, operator))
+    Ok((data.ok_or("原生启动器必须显式指定绝对资料目录")?, mode))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn operator_shortcut_requires_explicit_profile() {
+    fn desktop_shortcuts_require_explicit_profile() {
         let d = std::env::temp_dir();
         assert_eq!(
             parse([
@@ -41,18 +61,39 @@ mod tests {
                 OsString::from(format!("--data-dir={}", d.display()))
             ])
             .unwrap(),
-            (d.clone(), true)
+            (d.clone(), Mode::Operator)
         );
         assert_eq!(
             parse([OsString::from("--data-dir"), d.clone().into_os_string()]).unwrap(),
-            (d, false)
+            (d.clone(), Mode::Player)
         );
+        assert_eq!(
+            parse([
+                OsString::from("--launch-instance=local-1"),
+                OsString::from("--data-dir"),
+                d.into_os_string()
+            ])
+            .unwrap(),
+            (std::env::temp_dir(), Mode::Instance("local-1".into()))
+        );
+    }
+
+    #[test]
+    fn script_mode_rejects_ambiguous_or_incomplete_arguments() {
+        let d = format!("--data-dir={}", std::env::temp_dir().display());
         for args in [
             vec!["--server-console"],
+            vec!["--launch-instance=local-1"],
             vec!["--data-dir", "relative"],
-            vec!["--unexpected"],
+            vec!["--unexpected", &d],
+            vec!["--launch-instance", "local-1", &d],
+            vec!["--launch-instance=", &d],
+            vec!["--launch-instance=local-1", "--launch-instance=local-2", &d],
+            vec!["--server-console", "--launch-instance=local-1", &d],
+            vec!["--launch-instance=local-1", "--server-console", &d],
+            vec![&d, "--launch-instance=local-1", &d],
         ] {
-            assert!(parse(args.into_iter().map(OsString::from)).is_err())
+            assert!(parse(args.iter().map(OsString::from)).is_err(), "{args:?}");
         }
     }
 }

@@ -20,6 +20,7 @@ use ylmcl_contract::{
 use crate::{resource_install, AppService};
 
 const CONFIG_DIR: &str = "config";
+const CMD_LINE_LIMIT: usize = 8191;
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -45,6 +46,52 @@ fn invalid_argument(message: impl Into<String>) -> CommandError {
 /// enabled it.
 fn cmd_value(value: &str) -> String {
     value.replace('%', "%%")
+}
+
+fn launch_script_text(
+    launcher: &Path,
+    data_dir: &Path,
+    instance: &str,
+) -> Result<String, CommandError> {
+    let path_text = |path: &Path| {
+        path.to_str()
+            .filter(|s| !s.chars().any(|ch| ch == '"' || ch.is_control()))
+            .map(str::to_owned)
+            .ok_or_else(|| invalid_argument("此路径无法写入 Windows 启动脚本。"))
+    };
+    let launcher = path_text(launcher)?;
+    let mut profile = path_text(data_dir)?;
+    let unicode = !launcher.is_ascii() || !profile.is_ascii();
+    // CreateProcess's argument parser treats backslashes before a quote as
+    // escapes. This matters if the profile is itself a volume or share root.
+    let trailing = profile.bytes().rev().take_while(|b| *b == b'\\').count();
+    profile.extend(std::iter::repeat_n('\\', trailing));
+    let launcher = cmd_value(&launcher);
+    let profile = cmd_value(&profile);
+    let command = format!("\"{launcher}\" --launch-instance={instance} --data-dir=\"{profile}\"");
+    if command.encode_utf16().count() > CMD_LINE_LIMIT {
+        return Err(invalid_argument("路径过长，无法生成 Windows 启动脚本。"));
+    }
+    let mut script =
+        String::from("@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"ERRORLEVEL=\"\r\n");
+    if unicode {
+        // Read the non-ASCII literals under UTF-8, but don't leave the caller
+        // or the supervised JVM running under a modified console code page.
+        script.push_str(concat!(
+            "set \"_YLMCL_CP=\"\r\n",
+            "for /f \"tokens=2 delims=:\" %%p in ('\"%SystemRoot%\\System32\\chcp.com\"') do set \"_YLMCL_CP=%%p\"\r\n",
+            "if not defined _YLMCL_CP exit /b 1\r\n",
+            "\"%SystemRoot%\\System32\\chcp.com\" 65001 >nul || exit /b 1\r\n",
+        ));
+        script.push_str(&format!(
+            "set \"_YLMCL_EXE={launcher}\"\r\nset \"_YLMCL_PROFILE={profile}\"\r\n\"%SystemRoot%\\System32\\chcp.com\" %_YLMCL_CP% >nul || exit /b 1\r\n\"%_YLMCL_EXE%\" --launch-instance={instance} --data-dir=\"%_YLMCL_PROFILE%\"\r\n"
+        ));
+    } else {
+        script.push_str(&command);
+        script.push_str("\r\n");
+    }
+    script.push_str("exit /b %ERRORLEVEL%\r\n");
+    Ok(script)
 }
 
 use crc32fast::hash as crc32;
@@ -502,8 +549,6 @@ impl AppService {
         let parent = target
             .parent()
             .ok_or_else(|| invalid_argument("the target path has no parent directory"))?;
-        fs::create_dir_all(parent).map_err(|error| storage_error(parent, "create", error))?;
-
         let launcher = std::env::current_exe().map_err(|error| {
             CommandError::new(
                 ErrorCode::InstallFailed,
@@ -512,12 +557,8 @@ impl AppService {
         })?;
         let launcher = std::path::absolute(&launcher).unwrap_or(launcher);
         let data_dir = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
-        let script = format!(
-            "@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"{}\" --launch-instance={} --data-dir=\"{}\"\r\n",
-            cmd_value(&launcher.display().to_string()),
-            cmd_value(&request.instance_id),
-            cmd_value(&data_dir.display().to_string())
-        );
+        let script = launch_script_text(&launcher, &data_dir, &request.instance_id)?;
+        fs::create_dir_all(parent).map_err(|error| storage_error(parent, "create", error))?;
 
         let mut temp = tempfile::NamedTempFile::new_in(parent)
             .map_err(|e| storage_error(parent, "create temporary script", e))?;
