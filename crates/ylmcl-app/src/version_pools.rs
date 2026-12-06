@@ -980,6 +980,7 @@ pub(crate) struct ScanTask {
     pub(crate) id: String,
     cancel: AtomicBool,
     progress: Mutex<ScanProgress>,
+    changed: tokio::sync::watch::Sender<()>,
 }
 
 struct ScanProgress {
@@ -1000,6 +1001,7 @@ impl ScanTask {
         Self {
             id,
             cancel: AtomicBool::new(false),
+            changed: tokio::sync::watch::Sender::new(()),
             progress: Mutex::new(ScanProgress {
                 state: VersionScanState::Scanning,
                 scope: if include_fixed_volumes {
@@ -1040,6 +1042,10 @@ impl ScanTask {
         !self.progress.lock().unwrap().state.is_terminal()
     }
 
+    pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
     /// Returns true while the scan is still running. The worker observes the
     /// flag between enumeration steps and records the terminal state itself; a
     /// request after that terminal state is refused instead of claiming a
@@ -1055,20 +1061,25 @@ impl ScanTask {
 
     fn push_pool(&self, pool: VersionPoolSnapshot) {
         self.progress.lock().unwrap().pools.push(pool);
+        self.changed.send_replace(());
     }
 
     fn push_candidate(&self, path: PathBuf) {
         self.progress.lock().unwrap().candidates.push(path);
+        self.changed.send_replace(());
     }
 
     fn push_issue(&self, issue: VersionPoolIssue) {
         self.progress.lock().unwrap().issues.push(issue);
+        self.changed.send_replace(());
     }
 
     fn set_current(&self, path: &Path, visited: u64) {
         let mut progress = self.progress.lock().unwrap();
         progress.current = Some(path.to_string_lossy().into_owned());
         progress.directories_visited = visited;
+        drop(progress);
+        self.changed.send_replace(());
     }
 
     fn cancelled(&self) -> bool {
@@ -1085,6 +1096,8 @@ impl ScanTask {
         progress.current = None;
         progress.directories_visited = directories_visited;
         progress.error = error;
+        drop(progress);
+        self.changed.send_replace(());
     }
 }
 
@@ -2008,6 +2021,27 @@ mod tests {
             .unwrap();
         }
         assert_eq!(read_registry(data.path()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scan_watch_coalesces_notifications_and_publishes_terminal_state() {
+        let task = ScanTask::new("watch-test".to_owned(), true);
+        let mut changes = task.changes();
+        assert!(!changes.has_changed().unwrap());
+        task.set_current(Path::new("candidate"), 25);
+        task.push_candidate(PathBuf::from("candidate"));
+        assert!(changes.has_changed().unwrap());
+        drop(changes.borrow_and_update());
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(task.status().directories_visited, 25);
+        assert!(task.cancel());
+        assert!(!changes.has_changed().unwrap()); // request is not terminal
+        task.finish(VersionScanState::Cancelled, None, 26);
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(task.status().state, VersionScanState::Cancelled);
+        drop(changes.borrow_and_update());
+        task.finish(VersionScanState::Completed, None, 27);
+        assert!(!changes.has_changed().unwrap());
     }
 
     #[test]

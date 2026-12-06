@@ -1,3 +1,5 @@
+pub(crate) mod discovery;
+
 use crate::Desktop;
 use gpui_kit::{
     assets::IconName,
@@ -13,25 +15,10 @@ use gpui_kit::{
 use ylmcl_contract::VersionCategory;
 impl Desktop {
     pub(crate) fn read_pools(&mut self, cx: &mut Context<Self>) {
-        self.pool_epoch += 1;
-        let epoch = self.pool_epoch;
-        let service = self.service.clone();
-        let task = self
-            .runtime
-            .spawn_blocking(move || service.list_version_pools());
-        cx.spawn(async move |v, cx| {
-            let r = task
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.message));
-            let _ = v.update(cx, |s, cx| {
-                if epoch == s.pool_epoch {
-                    s.pools = Some(r);
-                    cx.notify()
-                }
-            });
-        })
-        .detach()
+        self.discovery.update(cx, |d, cx| {
+            d.bootstrap(cx);
+            d.refresh(cx);
+        });
     }
     pub(crate) fn library_view(&self, cx: &Context<Self>) -> Div {
         let rule = cx.theme().border;
@@ -105,18 +92,9 @@ impl Desktop {
                             })),
                     ),
             );
-        if let Some(Ok(pools)) = &self.pools {
-            for issue in &pools.issues {
-                page = page.child(
-                    div()
-                        .text_sm()
-                        .text_color(mute)
-                        .child(issue.message.clone()),
-                );
-            }
-        } else if let Some(Err(e)) = &self.pools {
-            page = page.child(div().text_color(cx.theme().danger).child(e.clone()))
-        }
+        page = page.child(self.discovery.clone());
+        let discovery = self.discovery.read(cx);
+        let active_pool = discovery.active_pool();
         if let Some(s) = &self.shelf {
             let rows = s.visible(&self.library_search.read(cx).value(), true);
             let active = s.current();
@@ -129,7 +107,11 @@ impl Desktop {
                 let group: Vec<_> = rows
                     .iter()
                     .copied()
-                    .filter(|r| r.category() == cat && (!self.only_favorites || r.favorite))
+                    .filter(|r| {
+                        discovery.accepts(r)
+                            && r.category() == cat
+                            && (!self.only_favorites || r.favorite)
+                    })
                     .collect();
                 if group.is_empty() {
                     continue;
@@ -151,6 +133,56 @@ impl Desktop {
                             cx,
                         )
                     })));
+            }
+            if let Some(folder) = active_pool {
+                let query = self.library_search.read(cx).value().trim().to_lowercase();
+                let without_record = folder
+                    .versions
+                    .iter()
+                    .filter(|entry| entry.instance_id.is_none())
+                    .filter(|entry| !self.only_favorites || entry.favorite)
+                    .filter(|entry| {
+                        query.is_empty()
+                            || entry.display_name.to_lowercase().contains(&query)
+                            || entry.version_id.to_lowercase().contains(&query)
+                    })
+                    .collect::<Vec<_>>();
+                if !without_record.is_empty() {
+                    count += without_record.len();
+                    page = page
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("尚未登记的版本"),
+                        )
+                        .children(without_record.into_iter().map(|entry| {
+                            div()
+                                .border_b_1()
+                                .border_color(rule)
+                                .py_2()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(entry.display_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(mute)
+                                        .child(entry.version_dir.display().to_string()),
+                                )
+                                .children(entry.issues.iter().map(|issue| {
+                                    div()
+                                        .text_sm()
+                                        .text_color(mute)
+                                        .child(issue.message.clone())
+                                }))
+                        }));
+                }
             }
             if count == 0 {
                 page = page.child(div().text_color(mute).child("没有匹配的实例。"));

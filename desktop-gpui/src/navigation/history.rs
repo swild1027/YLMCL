@@ -10,7 +10,7 @@ const LIMIT: usize = 12;
 enum Surface {
     Simple,
     Home(String),
-    Library(String, bool),
+    Library(String, bool, String),
     Editor {
         view: Entity<Manage>,
         from: Page,
@@ -50,6 +50,7 @@ impl Desktop {
             Page::Library => Surface::Library(
                 self.library_search.read(cx).value().to_string(),
                 self.only_favorites,
+                self.discovery.read(cx).source_id().into(),
             ),
             Page::Manage => Surface::Editor {
                 view: self.manager.as_ref().expect("editor").clone(),
@@ -136,8 +137,10 @@ impl Desktop {
                 self.search.update(cx, |i, cx| i.set_value(text, w, cx));
                 self.refresh_player(None)
             }
-            Surface::Library(text, only) => {
+            Surface::Library(text, only, source) => {
                 self.only_favorites = only;
+                self.discovery
+                    .update(cx, |d, cx| d.select_source(source, w, cx));
                 self.library_search
                     .update(cx, |i, cx| i.set_value(text, w, cx));
                 self.refresh_player(None);

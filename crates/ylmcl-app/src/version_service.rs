@@ -160,9 +160,22 @@ impl AppService {
 
     /// Incremental state for the current or most recently finished scan.
     pub fn version_scan_status(&self, scan_id: &str) -> Result<VersionScanStatus, CommandError> {
+        Ok(self.version_scan_task(scan_id)?.status())
+    }
+
+    /// Coalesced wakeups for native observers. Subscribe before reading the
+    /// initial status; the signal carries no cloned pools or file paths.
+    pub fn subscribe_version_scan(
+        &self,
+        scan_id: &str,
+    ) -> Result<tokio::sync::watch::Receiver<()>, CommandError> {
+        Ok(self.version_scan_task(scan_id)?.changes())
+    }
+
+    fn version_scan_task(&self, scan_id: &str) -> Result<Arc<version_pools::ScanTask>, CommandError> {
         let guard = self.version_scan.lock().unwrap();
         match guard.as_ref() {
-            Some(task) if task.id == scan_id => Ok(task.status()),
+            Some(task) if task.id == scan_id => Ok(Arc::clone(task)),
             Some(task) => Err(CommandError::invalid_argument(format!(
                 "scan id {scan_id} is not the current scan; status is available for {}",
                 task.id

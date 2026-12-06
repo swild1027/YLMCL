@@ -80,8 +80,8 @@ struct Desktop {
     manage_from: Page,
     library_search: Entity<component::input::InputState>,
     _library_sub: Subscription,
-    pools: Option<Result<ylmcl_contract::ListVersionPoolsResponse, String>>,
-    pool_epoch: u64,
+    discovery: Entity<player::library::discovery::Discovery>,
+    _discovery_events: Subscription,
     only_favorites: bool,
     resources: Option<Entity<player::resources::Resources>>,
     resource_art: [Arc<Image>; 5],
@@ -257,6 +257,38 @@ impl Desktop {
                 cx.notify()
             }
         });
+        let discovery = cx.new(|cx| {
+            player::library::discovery::Discovery::new(
+                service.clone(),
+                file_work::FileWork::Tokio(runtime.clone()),
+                window,
+                cx,
+            )
+        });
+        let discovery_events = cx.subscribe(
+            &discovery,
+            |s: &mut Self, _, change: &player::library::discovery::Changed, cx| {
+                use player::library::discovery::Changed;
+                match change {
+                    Changed::Registry => s.refresh_player(None),
+                    Changed::Added => {
+                        s.only_favorites = false;
+                        let field = s.library_search.clone();
+                        let window = s.window;
+                        cx.defer(move |cx| {
+                            let _ = window.update(cx, |_, w, cx| {
+                                field.update(cx, |i, cx| i.set_value("", w, cx))
+                            });
+                        });
+                        s.refresh_player(None);
+                    }
+                    Changed::Filter => {}
+                }
+                if s.page == Page::Library {
+                    cx.notify();
+                }
+            },
+        );
         let portrait = cx.new(|cx| {
             let mut p = portrait::Portrait::new(service.clone(), runtime.clone(), data.clone(), cx);
             p.bind_window(window, cx);
@@ -340,8 +372,8 @@ impl Desktop {
             account_trigger: cx.focus_handle(),
             library_search,
             _library_sub,
-            pools: None,
-            pool_epoch: 0,
+            discovery,
+            _discovery_events: discovery_events,
             only_favorites: false,
             resources: None,
             resource_art: player::resources::items(),
@@ -387,6 +419,7 @@ impl Desktop {
         if start_operator {
             this.open_operator(window, cx)
         } else {
+            this.discovery.update(cx, |d, cx| d.bootstrap(cx));
             this.refresh_player(None)
         };
         this
@@ -573,6 +606,15 @@ impl Desktop {
                         catalog::CatalogEvent::ManualCreated(id) => {
                             s.before_page(Page::Library, cx);
                             s.page = Page::Library;
+                            let panel = s.discovery.clone();
+                            let win = s.window;
+                            cx.defer(move |cx| {
+                                let _ = win.update(cx, |_, w, cx| {
+                                    panel.update(cx, |p, cx| {
+                                        p.select_source("managed".into(), w, cx)
+                                    })
+                                });
+                            });
                             s.refresh_player(Some(id.clone()));
                             s.read_pools(cx);
                         }
@@ -651,6 +693,7 @@ impl Desktop {
                             })
                         });
                     });
+                    s.discovery.update(cx, |d, cx| d.bootstrap(cx));
                     if s.shelf.is_none() {
                         s.refresh_player(None)
                     }

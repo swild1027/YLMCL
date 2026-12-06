@@ -1,7 +1,7 @@
 pub(crate) mod archive;
 mod home;
 pub mod import;
-mod library;
+pub(crate) mod library;
 pub mod manage;
 mod mods;
 pub mod resources;
