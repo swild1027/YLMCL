@@ -389,6 +389,48 @@ impl AppService {
         Ok(version_settings::response(&instance))
     }
 
+    /// Merge changes from the launch-options form into the current instance.
+    /// Unchanged fields and fields owned by separate editors are not written.
+    /// If an edited field changed since the form loaded, keep the whole
+    /// transaction unchanged so the player can reread it before deciding.
+    pub fn save_instance_launch_options(
+        &self,
+        id: &str,
+        expected: &VersionSettingsOverrides,
+        draft: &VersionSettingsOverrides,
+    ) -> Result<VersionSettingsResponse, CommandError> {
+        let instance = self.try_change_version_settings(id, |current| {
+            macro_rules! merge {
+                ($($key:ident => $label:literal),+ $(,)?) => {$(
+                    if draft.$key != expected.$key {
+                        if current.$key != expected.$key && current.$key != draft.$key {
+                            return Err(CommandError::invalid_argument(concat!(
+                                $label, "已在别处修改。请重新读取实例设置后再保存。"
+                            )));
+                        }
+                        current.$key.clone_from(&draft.$key);
+                    }
+                )+};
+            }
+            merge! {
+                memory => "内存分配",
+                window => "游戏窗口模式",
+                window_title => "游戏窗口标题",
+                gc => "垃圾收集策略",
+                jvm_arguments => "Java 虚拟机参数",
+                game_arguments => "游戏参数",
+                pre_launch_command => "实例启动前命令",
+                pre_launch_wait => "执行顺序",
+                isolation_policy => "实例目录隔离",
+                auto_join_server => "自动进入服务器",
+                disable_mod_updates => "Mod 更新",
+                pre_launch_file_check => "启动前文件复核",
+            }
+            Ok(())
+        })?;
+        Ok(version_settings::response(&instance))
+    }
+
     /// Save just the login override; never replace a concurrently edited version document.
     pub fn save_instance_login_policy(
         &self,

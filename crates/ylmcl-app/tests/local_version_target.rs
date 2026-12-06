@@ -41,6 +41,71 @@ fn config(data_dir: PathBuf) -> AppConfig {
 }
 
 #[test]
+fn instance_launch_options_merge_without_clobbering_other_edits() {
+    let temp = test_root();
+    let game = temp.path().join("Game directory");
+    version(
+        &game,
+        "1.20.1",
+        json!({"id":"1.20.1","mainClass":"example.Main"}),
+    );
+    let data = temp.path().join("launcher");
+    let svc = AppService::new(config(data.clone())).unwrap();
+    let pool = svc
+        .add_version_root(AddVersionRootRequest { path: game })
+        .unwrap();
+    let id = pool.versions[0].instance_id.as_deref().unwrap();
+    let read = |app: &AppService| {
+        app.version_settings(&ylmcl_contract::GetVersionSettingsRequest {
+            instance_id: id.to_owned(),
+        })
+        .unwrap()
+        .settings
+    };
+    let base = read(&svc);
+    let mut draft = base.clone();
+    draft.window_title = Some("当前实例".into());
+    draft.window = Some(ylmcl_contract::GameWindow::Default);
+    draft.pre_launch_file_check = Some(false);
+    // The controls for login and notes live in separate editors.
+    draft.play_note = Some("不属于启动设置".into());
+    let other = AppService::new(config(data)).unwrap();
+    other
+        .set_play_note(id, None, Some("另一个窗口的便签".into()))
+        .unwrap();
+    other
+        .save_instance_login_policy(id, None, Some(VersionLogin::Offline))
+        .unwrap();
+    let saved = svc
+        .save_instance_launch_options(id, &base, &draft)
+        .unwrap()
+        .settings;
+    assert_eq!(saved.play_note.as_deref(), Some("另一个窗口的便签"));
+    assert_eq!(saved.login, Some(VersionLogin::Offline));
+    assert_eq!(saved.window, Some(ylmcl_contract::GameWindow::Default));
+    assert_eq!(saved.pre_launch_file_check, Some(false));
+    let mut conflicting = base.clone();
+    conflicting.auto_join_server = Some("test.invalid".into());
+    conflicting.pre_launch_file_check = Some(false);
+    conflicting.window_title = Some("过期草稿".into());
+    assert!(other
+        .save_instance_launch_options(id, &base, &conflicting)
+        .is_err());
+    assert_eq!(read(&svc), saved);
+    let mut inherit = saved.clone();
+    inherit.window = None;
+    inherit.window_title = None;
+    inherit.pre_launch_file_check = None;
+    assert_eq!(
+        other
+            .save_instance_launch_options(id, &saved, &inherit)
+            .unwrap()
+            .settings,
+        inherit
+    );
+}
+
+#[test]
 fn pcl_cover_and_personalization_share_the_registered_version_identity() {
     let temp = test_root();
     let game = temp.path().join("PCL sample");
