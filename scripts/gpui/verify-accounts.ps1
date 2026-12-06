@@ -24,7 +24,7 @@ try{
  Invoke-Control '当前身份与外观';Invoke-Control '账号管理';[void](Control '选择账号 RiverPilot · 离线身份 · 当前默认')
  Invoke-Control '关闭';ButtonGone '添加离线账号'
  Invoke-Control '管理实例';Invoke-Control '设置';[void](Control '版本登录方式')
- Focus-TestControl '版本登录方式';Send-TestKeys '{ENTER}';[void](Control '搜索');Click-TestPointAt '离线登录';[void](Wait-Value {if((Control '版本登录方式').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq '离线登录'){$true}} 'selected scoped policy');Invoke-Control '保存登录方式';[void](Wait-Value {if((gc -Raw $doc|ConvertFrom-Json).settings.login -eq 'offline'){$true}} 'instance policy stored')
+ Select-TestChoice '版本登录方式' '搜索' '离线登录' -SearchMode Hidden;Invoke-Control '保存登录方式';[void](Wait-Value {if((gc -Raw $doc|ConvertFrom-Json).settings.login -eq 'offline'){$true}} 'instance policy stored')
  if(!(IndexState).selected_account_id){throw 'Instance override changed global default'}
  Write-Output "Passed: two independent saved identities, fallback, keep/remove, wardrobe handoff, scoped login preference ($dir)"
 }finally{Close-Pilot}

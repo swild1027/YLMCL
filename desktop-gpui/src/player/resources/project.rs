@@ -14,15 +14,18 @@ impl Resources {
                     .label("返回资源目录")
                     .on_click(cx.listener(|s, _, w, cx| {
                         s.project = None;
-                        s.file_epoch += 1;
+                        s.stop_fetching_files();
                         s.files_error = None;
-                        let pos = s.saved_position;
-                        let scroll = s.scroll.clone();
+                        // The listing was not rebuilt: its logical scroll anchor
+                        // still names the same row. Restore focus only if a newer
+                        // user action did not already move it elsewhere.
                         let focus = s.return_row.as_ref().map(|r| r.1.clone());
+                        let before = w.focused(cx);
                         w.on_next_frame(move |w, cx| {
-                            scroll.set_offset(pos);
-                            if let Some(f) = focus {
-                                f.focus(w, cx)
+                            if let Some(focus) = focus
+                                && (w.focused(cx).is_none() || w.focused(cx) == before)
+                            {
+                                focus.focus(w, cx);
                             }
                         });
                         cx.notify()

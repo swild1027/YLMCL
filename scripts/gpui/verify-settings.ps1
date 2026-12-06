@@ -7,10 +7,12 @@ function NamedEdit([string]$Name){
     Wait-Value {$ui::FromHandle($app.MainWindowHandle).FindFirst($scope,[Windows.Automation.AndCondition]::new(
       [Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Name),[Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)))} "edit: $Name"
 }
-function SetField([string]$Name,[string]$Value){(NamedEdit $Name).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Value)}
+function SetField([string]$Name,[string]$Value){
+    (NamedEdit $Name).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
+    [void](Wait-Value { if((NamedEdit $Name).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Value){$true} } "set $Name")
+}
 function Choice([string]$Field,[string]$Label){
-    Focus-TestControl $Field;Send-TestKeys '{ENTER}';[void](Control '搜索');Click-TestPointAt $Label
-    [void](Wait-Value {if((Control $Field).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $Label){$true}} "chosen $Field = $Label")
+    Select-TestChoice $Field '搜索' $Label -SearchMode Hidden
 }
 function Saved([string]$Path,[scriptblock]$Test){[void](Wait-Value {if((Test-Path -LiteralPath $Path) -and (& $Test (Get-Content -Raw -LiteralPath $Path|ConvertFrom-Json))){$true}} "persisted $Path")}
 $app=Start-Pilot

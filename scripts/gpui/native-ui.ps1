@@ -88,29 +88,69 @@ function Focus-TestControl([string]$Name){
     $control=Control $Name;$shell=New-Object -ComObject WScript.Shell
     if(!$shell.AppActivate($app.Id)){throw 'Cannot activate test window'};$control.SetFocus()
 }
-function Select-TestChoice([string]$Label,[string]$Search,[string]$Query,[switch]$Escape) {
-    Focus-TestControl $Label;Send-TestKeys '{ENTER}';[void](Control $Search)
-    # Insert the filter through the native text provider. ASCII letters sent as
-    # virtual keys can legitimately remain in composition under a Chinese IME.
-    # Enter/Escape below test the actual keyboard commit/cancel separately.
-    $edit=Control $Search
-    $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
-    [void](Wait-Value {if($edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Query){$true}} "typed filter: $Label = $Query")
-    # Wait for the actual filtered option, rather than racing IME or layout.
+function Test-PickerControl([string]$Name){
+    Wait-Value {
+        $root=$ui::FromHandle($app.MainWindowHandle)
+        $el=$root.FindFirst($scope,[Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Name),
+            [Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::ComboBox)))
+        if($el -and $el.Current.IsEnabled){$el}
+    } "selector: $Name"
+}
+function Get-TestPickerValue([string]$Name){
+    (Test-PickerControl $Name).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+}
+# Search is a property of the option set, not of a particular caller. Look
+# for the popup's actual edit *or* option role before trying to use either.
+function Open-TestPicker([string]$Label,[string]$Search,[ValidateSet('Auto','Shown','Hidden')][string]$SearchMode='Auto') {
+    $el=Test-PickerControl $Label;$shell=New-Object -ComObject WScript.Shell
+    if(!$shell.AppActivate($app.Id)){throw 'Cannot activate test window'};$el.SetFocus();Send-TestKeys '{ENTER}'
+    $found=Wait-Value {
+        $root=$ui::FromHandle($app.MainWindowHandle)
+        $choices=$root.FindAll($scope,[Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::ListItem))
+        $edit=$root.FindFirst($scope,[Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Search),
+            [Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)))
+        if($edit -and !$edit.Current.IsOffscreen){[pscustomobject]@{Search=$edit}}
+        elseif($choices.Count){[pscustomobject]@{Search=$null}}
+    } "opened picker: $Label"
+    if($SearchMode -eq 'Shown' -and !$found.Search){throw "Picker did not expose search: $Label"}
+    if($SearchMode -eq 'Hidden' -and $found.Search){throw "Short picker exposed search: $Label"}
+    $found
+}
+function Select-TestChoice([string]$Label,[string]$Search,[string]$Query,[switch]$Escape,
+    [ValidateSet('Auto','Shown','Hidden')][string]$SearchMode='Auto',[switch]$AssertFocus) {
+    $before=Get-TestPickerValue $Label
+    $picker=Open-TestPicker $Label $Search $SearchMode
+    if($picker.Search){
+        # UIA Value avoids ASCII virtual keys being held by a Chinese IME.
+        $val=$picker.Search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern);$val.SetValue($Query)
+        [void](Wait-Value {if($val.Current.Value -ceq $Query){$true}} "typed filter: $Label = $Query")
+    }
     $option=Wait-Value {
-        $ui::FromHandle($app.MainWindowHandle).FindAll($scope,([Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::ListItem)))|
-            Where-Object {$_.Current.Name -like "*$Query*"}|Select-Object -First 1
+        $ui::FromHandle($app.MainWindowHandle).FindAll($scope,[Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::ListItem))|
+            Where-Object {$_.Current.Name -eq $Query -and !$_.Current.IsOffscreen}|Select-Object -First 1
     } "matching option: $Query"
-    if($Escape){Send-TestKeys '{ESC}'}else{Send-TestKeys '{ENTER}'}
-    [void](Wait-Value {if($ui::FocusedElement.Current.Name -eq $Label){$true}} "focus returned: $Label ($Query, Escape=$Escape)")
+    if($Escape){
+        if(!$picker.Search){Send-TestKeys '{DOWN}'}
+        Send-TestKeys '{ESC}'
+    }elseif($picker.Search){
+        Send-TestKeys '{ENTER}'
+    }else{
+        Click-TestElement $option $Query
+    }
+    $wanted=if($Escape){$before}else{$Query}
+    [void](Wait-Value {if((Get-TestPickerValue $Label) -eq $wanted){$true}} "committed value: $Label = $wanted")
+    if($AssertFocus){[void](Wait-Value {if($ui::FocusedElement.Current.Name -eq $Label){$true}} "focus returned: $Label ($Query, Escape=$Escape)")}
 }
 
 # Inject a real down/up sequence through our test window's message queue, not
 # UIA Invoke: the two activate on different edges of a mouse gesture.
-function Click-TestPointAt([string]$Name) {
+function Click-TestPointAt([string]$Name) { Click-TestElement (Control $Name) $Name }
+function Click-TestElement($el,[string]$Name) {
     $previous=[NativeUiQA]::SetThreadDpiAwarenessContext([IntPtr](-4))
     try {
-        $el=Control $Name;$bounds=$el.Current.BoundingRectangle
+        $bounds=$el.Current.BoundingRectangle
         if($el.Current.ProcessId -ne $app.Id -or $bounds.IsEmpty -or $el.Current.IsOffscreen){throw "No visible test control: $Name"}
         $point=[NativeUiQA+Point]::new()
         $point.x=[int]($bounds.X+$bounds.Width/2);$point.y=[int]($bounds.Y+$bounds.Height/2)

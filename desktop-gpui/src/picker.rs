@@ -1,6 +1,7 @@
 //! Product-styled single selection. Base Select owns native combobox semantics,
 //! focus and keyboard opening; Kit List owns IME search, virtualization,
-//! highlight navigation and Enter/Escape. Only confirmation changes the value.
+//! highlight navigation and Enter/Escape. A small list opens directly to its
+//! choices; only a long unfiltered list warrants a search field.
 use crate::disclosure::Disclosure;
 use gpui_kit::{
     base::{self, Align, Placement, Positioner, StyledExt as _},
@@ -11,6 +12,11 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+const SEARCH_MIN_OPTIONS: usize = 16;
+fn has_search(options: usize) -> bool {
+    options >= SEARCH_MIN_OPTIONS
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub value: String,
@@ -189,7 +195,7 @@ pub struct Model {
 impl EventEmitter<Confirm> for Model {}
 pub fn new(window: &mut Window, cx: &mut App) -> Picker {
     cx.new(|cx| {
-        let list = cx.new(|cx| ListState::new(Choices::default(), window, cx).searchable(true));
+        let list = cx.new(|cx| ListState::new(Choices::default(), window, cx));
         let sub = cx.subscribe(&list, |s: &mut Model, list, event: &ListEvent, cx| {
             let (confirmed, cancel) = match event {
                 ListEvent::Confirm(ix) => (list.read(cx).delegate().at(*ix).cloned(), false),
@@ -256,7 +262,9 @@ impl Model {
         self.token = Some(base::GlobalState::register_deferred_popover(cx));
         let key = self.selected.as_ref().map(|v| v.value.clone());
         self.list.update(cx, |l, cx| {
-            l.set_query("", w, cx);
+            if has_search(l.delegate().all.len()) {
+                l.set_query("", w, cx);
+            }
             let d = l.delegate_mut();
             d.filter("");
             d.committed = key.clone();
@@ -289,7 +297,9 @@ pub fn sync(
         s.close(cx);
         s.selected = choice.cloned();
         let committed = s.selected.as_ref().map(|row| row.value.clone());
+        let searchable = has_search(rows.len());
         s.list.update(cx, |l, cx| {
+            l.set_searchable(searchable, cx);
             let d = l.delegate_mut();
             d.all = rows;
             d.filter("");
@@ -463,7 +473,14 @@ impl Render for Model {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Choice, Choices};
+    use super::{Choice, Choices, has_search};
+    #[test]
+    fn only_more_than_fifteen_options_show_search() {
+        assert!(!has_search(0));
+        assert!(!has_search(15));
+        assert!(has_search(16));
+    }
+
     #[test]
     fn exact_version_precedes_a_newer_partial_match() {
         let mut d = Choices {

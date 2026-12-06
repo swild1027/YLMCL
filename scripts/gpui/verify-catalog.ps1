@@ -15,9 +15,10 @@ $app=Start-Pilot
 try{
     Invoke-Control '下载中心'
     function FindGame([string]$value){
-        $el=Control '搜索游戏版本';$val=$el.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern);$val.SetValue($value)
-        [void](Wait-Value {if($val.Current.Value -eq $value){$true}} 'updated version query')
-        Invoke-Control ("选择 Minecraft "+$value)
+        Focus-TestControl '搜索游戏版本'
+        (Control '搜索游戏版本').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+        [void](Wait-Value {if((Control '搜索游戏版本').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $value){$true}} 'updated version query')
+        Click-TestPointAt ("选择 Minecraft "+$value)
     }
     FindGame '1.21.11';Invoke-Control '仅创建实例';[void](Wait-Value {Record '1.21.11'} 'exact 1.21.11 in instance')
     Invoke-Control '返回游戏版本列表';if((Control '搜索游戏版本').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne '1.21.11'){throw 'Back lost version search'}

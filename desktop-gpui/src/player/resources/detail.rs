@@ -46,13 +46,17 @@ impl Resources {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.saved_position = self.scroll.offset();
         self.return_row = Some((
             format!("{}:{}", p.source_id, p.project_id),
             cx.focus_handle(),
         ));
-        self.scroll.set_offset(point(px(0.), px(0.)));
-        self.loader_id.clear();
+        self.detail_scroll.set_offset(point(px(0.), px(0.)));
+        self.loader_id = self
+            .filters
+            .selected
+            .loader(self.category)
+            .unwrap_or_default()
+            .to_owned();
         let back = self.back.clone();
         w.on_next_frame(move |w, cx| back.focus(w, cx));
         self.file_epoch += 1;
@@ -63,13 +67,21 @@ impl Resources {
         let mut games = p.game_versions.clone();
         games.sort_by(|a, b| release(b).cmp(&release(a)).then_with(|| b.cmp(a)));
         games.dedup();
-        self.game_id = self
-            .scope
-            .as_ref()
-            .and_then(|r| r.instance.game_version())
-            .and_then(|v| games.iter().find(|x| x.as_str() == v))
-            .or_else(|| games.first())
-            .cloned();
+        let filter = self.filters.selected.game();
+        self.game_id = filter.map(str::to_owned).or_else(|| {
+            self.scope
+                .as_ref()
+                .and_then(|r| r.instance.game_version())
+                .or_else(|| self.filters.current_game())
+                .and_then(|v| games.iter().find(|g| g.as_str() == v))
+                .or_else(|| games.first())
+                .cloned()
+        });
+        // Scope set on the browse page is authoritative for this lookup. A provider
+        // can omit the version from the project summary; still try its exact files.
+        if let Some(id) = filter.filter(|v| !games.iter().any(|g| g == *v)) {
+            games.insert(0, id.to_owned());
+        }
         picker::sync(
             &self.game,
             games.into_iter().map(|g| Choice::new(&g, &g, "")).collect(),
@@ -83,6 +95,13 @@ impl Resources {
         }
         cx.notify()
     }
+    pub(super) fn stop_fetching_files(&mut self) {
+        self.file_epoch += 1;
+        if let Some(task) = self.file_request.take() {
+            task.abort();
+        }
+    }
+
     pub(super) fn read_files(&mut self, offset: u32, cx: &mut Context<Self>) {
         let Some(p) = &self.project else { return };
         let (Some(source), Some(game)) = (source(p), self.game_id.clone()) else {
@@ -105,12 +124,13 @@ impl Resources {
         if offset == 0 {
             self.files = None
         }
-        self.file_epoch += 1;
+        self.stop_fetching_files();
         let serial = self.file_epoch;
         let svc = self.service.clone();
         let task = self
             .rt
             .spawn(async move { svc.list_resource_files(q).await });
+        self.file_request = Some(task.abort_handle());
         cx.spawn(async move |v, cx| {
             let r = task
                 .await
@@ -121,6 +141,7 @@ impl Resources {
                     return;
                 }
                 s.file_busy = false;
+                s.file_request = None;
                 match r {
                     Ok(mut next) => {
                         if offset > 0

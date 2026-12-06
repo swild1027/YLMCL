@@ -8,9 +8,12 @@ use std::{
     time::Duration,
 };
 const CAP: usize = 160;
+// The largest project artwork is 72 logical pixels. Keep a 2x thumbnail
+// instead of either retaining the original decode or enlarging a 1x icon.
+const THUMB_AXIS: u32 = 144;
 enum Status {
     Loading,
-    Ready(Arc<Image>),
+    Ready(Arc<RenderImage>),
     Unavailable,
 }
 pub(super) struct Gallery {
@@ -56,10 +59,10 @@ pub(super) fn site(raw: Option<&str>, hosts: &[&str]) -> Option<String> {
         .then(|| u.to_string())
 }
 impl Gallery {
-    pub(super) fn image(&self, url: Option<&str>, fallback: &Arc<Image>) -> Arc<Image> {
+    pub(super) fn image(&self, url: Option<&str>, fallback: &Arc<Image>) -> ImageSource {
         match url.and_then(|u| self.items.get(u)) {
-            Some(Status::Ready(im)) => im.clone(),
-            _ => fallback.clone(),
+            Some(Status::Ready(im)) => im.clone().into(),
+            _ => fallback.clone().into(),
         }
     }
     pub(super) fn want(&mut self, url: Option<&str>, cx: &mut Context<Self>) {
@@ -83,7 +86,9 @@ impl Gallery {
                 return;
             };
             let k = self.order.remove(pos).unwrap();
-            self.items.remove(&k);
+            if let Some(Status::Ready(image)) = self.items.remove(&k) {
+                crate::portrait::retire_image(image, cx);
+            }
         }
         let Ok(client) = self.client.clone() else {
             return;
@@ -119,10 +124,16 @@ impl Gallery {
                 {
                     return None;
                 }
-                let pic = image::load_from_memory(&buf).ok()?.thumbnail(96, 96);
-                let mut out = Cursor::new(vec![]);
-                pic.write_to(&mut out, image::ImageFormat::Png).ok()?;
-                Some(out.into_inner())
+                let mut pixels = image::load_from_memory(&buf)
+                    .ok()?
+                    .thumbnail(THUMB_AXIS, THUMB_AXIS)
+                    .into_rgba8();
+                // GPUI's atlas expects BGRA. Supply an already decoded image so the
+                // UI image cache does not decode a second PNG or outlive our bounded cache.
+                for pixel in pixels.pixels_mut() {
+                    pixel.0.swap(0, 2);
+                }
+                Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
             })
             .await
             .ok()
@@ -131,12 +142,8 @@ impl Gallery {
         cx.spawn(async move |v, cx| {
             let img = job.await.ok().flatten();
             let _ = v.update(cx, |s, cx| {
-                s.items.insert(
-                    key,
-                    img.map_or(Status::Unavailable, |b| {
-                        Status::Ready(Arc::new(Image::from_bytes(ImageFormat::Png, b)))
-                    }),
-                );
+                s.items
+                    .insert(key, img.map_or(Status::Unavailable, Status::Ready));
                 cx.notify()
             });
         })

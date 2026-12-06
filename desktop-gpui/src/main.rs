@@ -173,6 +173,11 @@ impl Desktop {
                                                 )
                                             })
                                         }
+                                        if let Some(resources) = &this.resources {
+                                            resources.update(cx, |r, cx| {
+                                                r.refresh_browse_context(&shelf, cx)
+                                            });
+                                        }
                                         this.shelf = Some(shelf)
                                     }
                                     Err(e) => this.player_note = e,

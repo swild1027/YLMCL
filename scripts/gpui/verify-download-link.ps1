@@ -23,4 +23,11 @@ try{
  [void](Wait-Value {if(!(Test-Path -LiteralPath (Join-Path "$data/acquisition/tasks" ($fact.task_id+'.json')))){$true}} 'history dismissed')
  if((Get-FileHash -LiteralPath $file -Algorithm SHA1).Hash -ne $sha){throw 'Record dismissal changed the downloaded file'}
  Write-Output "Passed: local URL through normal form, committed SHA-1 receipt, keep/dismiss without deleting bytes ($dir)"
-}finally{if($app){Close-Pilot};[IO.File]::WriteAllText((Join-Path $dir "stop-fixture"),"stop");if(!(Wait-Job $server -Timeout 5)){Stop-Job $server};Remove-Job $server}
+}finally{
+    try { if($app){Close-Pilot} }
+    finally {
+        [IO.File]::WriteAllText((Join-Path $dir "stop-fixture"),"stop")
+        if(!(Wait-Job $server -Timeout 5)){Stop-Job $server}
+        Remove-Job $server
+    }
+}

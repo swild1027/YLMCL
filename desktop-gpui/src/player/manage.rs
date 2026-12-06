@@ -433,11 +433,28 @@ impl Render for Manage {
                             .child("本地 Mod"),
                     )
                     .child(
-                        Button::new("refresh-mods")
-                            .ghost()
-                            .label("刷新")
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|s, _, _, cx| s.read_mods(None, cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("browse-instance-mods")
+                                    .outline()
+                                    .label("查找适配 Mod")
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        let id = s.row.instance.id.clone();
+                                        let _ = s.owner.update(cx, |d, cx| {
+                                            d.browse_mods_for_instance(&id, w, cx)
+                                        });
+                                    })),
+                            )
+                            .child(
+                                Button::new("refresh-mods")
+                                    .ghost()
+                                    .label("刷新")
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(|s, _, _, cx| s.read_mods(None, cx))),
+                            ),
                     ),
             );
             if let Some(list) = &self.list {
