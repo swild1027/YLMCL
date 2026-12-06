@@ -120,14 +120,14 @@ pub fn context(data: &Path, id: &str) -> Result<ContextInfo, String> {
         lineage: rpc(data, id, "lineage")?,
     })
 }
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Telemetry {
     pub online_players: Option<u64>,
     pub tps: Option<f64>,
     pub heap_percent: Option<f64>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 pub struct Status {
     pub generation: Option<String>,
     pub state: String,
@@ -163,13 +163,11 @@ pub struct Tail {
     capture_error: Option<String>,
     raw_logs: Option<Vec<String>>,
 }
-pub fn observe(data: &Path, id: &str, cursor: Option<Cursor>) -> Result<(Status, Tail), String> {
-    let status = rpc(data, id, "status")?;
-    let tail = decode(
+fn log_since(data: &Path, id: &str, cursor: Option<Cursor>) -> Result<Tail, String> {
+    decode(
         request(data, json!({"op":"logTail","id":id,"cursor":cursor}))?,
         "logTail",
-    )?;
-    Ok((status, tail))
+    )
 }
 #[derive(Default)]
 struct Journal {
@@ -193,7 +191,9 @@ impl Journal {
         {
             return Err("终端日志批次不连续".into());
         }
-        let changed = tail.reset || count != 0;
+        let paths = tail.raw_logs.unwrap_or_default();
+        let changed =
+            tail.reset || count != 0 || self.warning != tail.capture_error || self.paths != paths;
         if tail.reset {
             self.lines.clear();
             self.ink = Ink::default();
@@ -213,7 +213,7 @@ impl Journal {
         }
         self.cursor = Some(tail.cursor);
         self.warning = tail.capture_error;
-        self.paths = tail.raw_logs.unwrap_or_default();
+        self.paths = paths;
         Ok(changed)
     }
 }
@@ -317,6 +317,35 @@ fn fleet_choices(rows: &[ServerRow]) -> Vec<crate::picker::Choice> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn steady_log_batches_do_not_invalidate_but_metadata_changes_do() {
+        let sample = |reset, warning: Option<&str>, paths: &[&str]| Tail {
+            cursor: Cursor {
+                generation: "run".into(),
+                offset: 0,
+            },
+            reset,
+            lines: Vec::new(),
+            channels: Vec::new(),
+            capture_error: warning.map(str::to_owned),
+            raw_logs: Some(paths.iter().map(|path| (*path).to_owned()).collect()),
+        };
+        let mut journal = Journal::default();
+        assert!(journal.apply(sample(true, None, &[])).unwrap());
+        assert!(!journal.apply(sample(false, None, &[])).unwrap());
+        assert!(
+            journal
+                .apply(sample(false, Some("capture warning"), &[]))
+                .unwrap()
+        );
+        assert!(
+            !journal
+                .apply(sample(false, Some("capture warning"), &[]))
+                .unwrap()
+        );
+        assert!(journal.apply(sample(false, None, &["latest.log"])).unwrap());
+    }
+
     #[test]
     fn duplicate_names_use_distinct_nearby_folders_and_keep_ids() {
         let row = |id: &str, root: &str| ServerRow {

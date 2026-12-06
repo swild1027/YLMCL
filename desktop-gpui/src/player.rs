@@ -4,7 +4,7 @@ mod library;
 pub mod manage;
 pub mod resources;
 use gpui_kit::{Image, ImageFormat};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use ylmcl_app::AppService;
 use ylmcl_contract::{InstanceSummary, SelectInstanceRequest, VersionCoverKind};
 
@@ -106,20 +106,33 @@ fn fallback(row: &InstanceSummary, broken: bool) -> Arc<Image> {
             include_bytes!(concat!("../../frontend/src/assets/covers/", $file)) as &[u8]
         };
     }
+    // Asset identity belongs to the built-in illustration, not the shelf refresh.
+    // Sharing it lets the native image cache keep one decode/atlas entry per glyph.
+    static BUILTIN: LazyLock<[Arc<Image>; 6]> = LazyLock::new(|| {
+        [
+            png!("crafting_table.png"),
+            png!("Fabric.png"),
+            png!("Anvil.png"),
+            png!("NeoForge.png"),
+            png!("Quilt.png"),
+            png!("RedstoneBlock.png"),
+        ]
+        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())))
+    });
     let loader = row
         .components
         .iter()
         .find(|c| c.id != "game")
         .map(|c| c.id.as_str());
-    let bytes = match (broken, loader) {
-        (true, _) => png!("RedstoneBlock.png"),
-        (_, Some("fabric")) => png!("Fabric.png"),
-        (_, Some("forge")) => png!("Anvil.png"),
-        (_, Some("neoforge")) => png!("NeoForge.png"),
-        (_, Some("quilt")) => png!("Quilt.png"),
-        _ => png!("crafting_table.png"),
+    let index = match (broken, loader) {
+        (true, _) => 5,
+        (_, Some("fabric")) => 1,
+        (_, Some("forge")) => 2,
+        (_, Some("neoforge")) => 3,
+        (_, Some("quilt")) => 4,
+        _ => 0,
     };
-    Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+    BUILTIN[index].clone()
 }
 
 pub fn subtitle(item: &InstanceSummary) -> String {

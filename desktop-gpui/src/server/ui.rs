@@ -62,6 +62,7 @@ fn nav_button(
 }
 impl Workspace {
     pub(super) fn goto(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let needs_console = tab.reads_console() && !self.tab.reads_console();
         let linked = self.linked.take();
         if tab != self.tab
             && let Some(work) = &self.workshop
@@ -140,6 +141,9 @@ impl Workspace {
             });
         }
         self.tab = tab;
+        if needs_console {
+            self.read(false, cx);
+        }
         if tab == Tab::Duty
             && let Some(id) = self.selected.clone()
         {

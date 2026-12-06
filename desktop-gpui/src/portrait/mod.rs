@@ -44,6 +44,8 @@ pub struct Portrait {
     error: Option<String>,
     outside: Option<Point<Pixels>>,
     outside_task: Option<Task<()>>,
+    outside_epoch: u64,
+    _motion: Subscription,
     activation: Option<Subscription>,
     pub wardrobe: bool,
     focus: FocusHandle,
@@ -107,6 +109,17 @@ impl Portrait {
             error: None,
             outside: None,
             outside_task: None,
+            outside_epoch: 0,
+            _motion: cx.observe_global::<crate::preferences::Preferences>(|s, cx| {
+                if s.outside_task.is_some()
+                    && (cx.reduce_motion()
+                        || cx.global::<crate::preferences::Preferences>().reduce_motion)
+                {
+                    s.stop_outside();
+                    cx.notify();
+                }
+            }),
+
             activation: None,
         }
     }
@@ -349,10 +362,15 @@ impl Portrait {
                             && w.is_window_active()
                             && !cx.reduce_motion()
                         {
-                            let _ = view.update(cx, |s, cx| {
-                                s.stop_outside();
-                                cx.notify()
-                            });
+                            if view
+                                .read_with(cx, |s, _| s.outside_task.is_some())
+                                .unwrap_or(false)
+                            {
+                                let _ = view.update(cx, |s, _| s.stop_outside());
+                            }
+                            // A new native pointer event needs a frame, not an
+                            // update to the portrait/account's owned state.
+                            cx.notify(view.entity_id());
                         }
                     });
                 },

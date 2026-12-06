@@ -157,7 +157,11 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().flex_1().child(Input::new(&self.filter)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.filter).aria_label("筛选日志内容")),
+                    )
                     .child(
                         Checkbox::new("follow-log")
                             .label("跟随输出")
@@ -192,9 +196,11 @@ impl Workspace {
                     .gap_2()
                     .items_center()
                     .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.command).disabled(!can_send)),
+                        div().flex_1().child(
+                            Input::new(&self.command)
+                                .aria_label("输入服务器指令，例如 list")
+                                .disabled(!can_send),
+                        ),
                     )
                     .child(
                         Button::new("send-command")

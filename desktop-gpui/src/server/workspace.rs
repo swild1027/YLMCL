@@ -6,6 +6,7 @@ use gpui_kit::{
 };
 use std::time::Duration;
 use tokio::runtime::Handle;
+mod observation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -20,6 +21,11 @@ pub(super) enum Tab {
     Extensions,
     Preferences,
     Duty,
+}
+impl Tab {
+    pub(super) fn reads_console(self) -> bool {
+        matches!(self, Self::Overview | Self::Terminal)
+    }
 }
 pub struct ToPlayer;
 impl EventEmitter<ToPlayer> for Workspace {}
@@ -385,122 +391,6 @@ impl Workspace {
             self.scroll = UniformListScrollHandle::new();
         }
         self.read(true, cx)
-    }
-    fn read(&mut self, full: bool, cx: &mut Context<Self>) {
-        let ticket = self.next_read();
-        if !self.active || self.writing {
-            self.loading = false;
-            return;
-        }
-        let Some(row) = self.selected_row() else {
-            self.loading = false;
-            cx.notify();
-            return;
-        };
-        if row.provider.is_some() {
-            self.loading = false;
-            cx.notify();
-            return;
-        }
-        let id = row.id.clone();
-        let data = self.data.clone();
-        let cursor = self.journal.cursor.clone();
-        self.loading = full && self.details.is_none();
-        let task = self.run_read(move || {
-            let detail = full.then(|| context(&data, &id));
-            let live = observe(&data, &id, cursor);
-            Ok((detail, live))
-        });
-        cx.spawn(async move |view, cx| {
-            let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
-            let _ = view.update(cx, |s, cx| {
-                if !s.active || s.ticket != ticket {
-                    return;
-                }
-                s.loading = false;
-                let (info, live) = match result {
-                    Ok(v) => v,
-                    Err(e) => {
-                        s.read_error = Some(e.to_string());
-                        s.status = None;
-                        cx.notify();
-                        return;
-                    }
-                };
-                s.read_error = None;
-                if let Some(info) = info {
-                    match info {
-                        Ok(info) => {
-                            let jars = info
-                                .details
-                                .jars
-                                .iter()
-                                .map(|jar| Choice::new(jar, jar, ""))
-                                .collect();
-                            let selected = info.jar.clone();
-                            s.details = Some(info);
-                            s.with_window(cx, move |s, w, cx| {
-                                if s.ticket == ticket {
-                                    picker::sync(&s.jar_picker, jars, selected.as_ref(), w, cx);
-                                    cx.notify()
-                                }
-                            });
-                        }
-                        Err(e) => {
-                            s.read_error = Some(e);
-                            s.details = None
-                        }
-                    }
-                }
-                let mut phase_changed = false;
-                match live.and_then(|(status, tail)| {
-                    s.journal.apply(tail).map(|changed| (status, changed))
-                }) {
-                    Ok((status, changed)) => {
-                        phase_changed = s.status.as_ref().is_some_and(|a| {
-                            a.state != status.state || a.generation != status.generation
-                        });
-                        s.status = Some(status);
-                        if changed && s.follow && s.tab == Tab::Terminal {
-                            s.scroll_to_tail(cx)
-                        }
-                    }
-                    Err(e) => {
-                        s.status = None;
-                        s.read_error = Some(e);
-                        s.journal.cursor = None
-                    }
-                }
-                s.schedule(phase_changed || s.details.is_none(), cx);
-                cx.notify()
-            });
-        })
-        .detach();
-        cx.notify()
-    }
-    fn schedule(&mut self, full: bool, cx: &mut Context<Self>) {
-        if !self.active || self.selected.is_none() || self.writing {
-            return;
-        }
-        let delay = if self.read_error.is_some() {
-            4000
-        } else {
-            match self.status.as_ref().map(|s| s.state.as_str()) {
-                Some("starting" | "stopping") => 450,
-                Some("running") => 1000,
-                _ => 4000,
-            }
-        };
-        let timer = cx.background_executor().timer(Duration::from_millis(delay));
-        let ticket = self.ticket;
-        self.timer = Some(cx.spawn(async move |view, cx| {
-            timer.await;
-            let _ = view.update(cx, |s, cx| {
-                if s.active && s.ticket == ticket {
-                    s.read(full, cx)
-                }
-            });
-        }));
     }
     pub(super) fn selected_row(&self) -> Option<&ServerRow> {
         self.selected
