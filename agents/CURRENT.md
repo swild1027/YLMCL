@@ -28,7 +28,7 @@
 
 建服交接产品 `f4178dbdafa98ae8b11a5458e1cb2632d53f09bf`：双壳宿主可与新版签名套件协商短回执；管理器认领后持有任务租约，活动任务阻止退役，旧协议同步兼容。GPUI 接入观察器在窗口重建时重绑。后台两项共享建服回归、签名 QA 夹具准备和锁定 GPUI Release 构建通过。无游戏时在隔离资料前台真实点击“继续创建”，用登记锁延迟完成；关闭桌面时原桌面 PID 已退出、第 2 次任务仍在发布阶段，签名管理器仍存活；锁释放后完成、重开读到一个已登记的离线服务器。夹具核心未改、`eula=false`，没有实际下载安装核心、接受 EULA、启动 JVM 或走遍暂停下载；冷启动重开和同进程停放重建仍分别看证据。证据在 `lab/diagnostics/runs/gpui-native-pilot/creation-ownership-parity/`（`shared-creation-tests.log`、`gpui-signed-build.log`、`final-receipt.json`），全部测试进程已退出。详见[建服交接](../docs/GPUI-OPERATOR-INTAKE.md#建服任务交接与重开)。
 
-用户再次明确前台测试偏好：有游戏进程或不能确认疑似游戏时转后台；否则前台可直接使用键鼠快速完成，无需因普通活动降速。结束关窗并复查专用进程；见[桌面验证](../docs/UI-VERIFICATION.md)。
+最新前端测试偏好：主动选择能证明同一行为的最快方式，能用 GPUI Kit 无头、已有专用自动化或更快的接口验证就不使用 Computer Use。仅真窗依赖再打开隔离窗口；非游戏时可前台，有游戏进程或无法确认时转后台。结束关窗并复查专用进程；见[桌面验证](../docs/UI-VERIFICATION.md)。
 
 试恢复副本回正式服产品 `c89aa743eb64baf355d91be232c420ddb749ba84`，`<workspace>/dev/main` / `main`：原生可把单项插件或配置加入正式服草稿，确认明示原服目录与目标，不写正式服文件或启停服务器。原生和旧 WebView 都用同款合成配置在签名真窗实操；新壳取消无草稿，确认后原服恰好一项，两边草稿字节一致、正式服原文件哈希不变。最终候选实点空稿到扩展库存、下载中心（保留副本目标），并看到来源备份与原正式服。锁定 Release、管理器定向回归通过（另覆盖 JAR、重试、冲突、过期修订、运行中拒绝、拒绝整服配置）。未启动 JVM；细微手感不由自动化签字。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/trial-promotion-parity/`，所有专用进程已退出。见[试恢复副本与正式服草稿](../docs/GPUI-OPERATOR-INTAKE.md#试恢复副本与正式服草稿)。
 
@@ -38,7 +38,9 @@
 
 工作台显示和终端命令产品 `8ed23ebd70817c53916ae6f0646f58268ff1229a`，`<workspace>/dev/main` / `main`：恢复默认只改显示和顺序；按服务器保留快捷命令草稿，修订比对保存；终端快捷键只填入，显式发送后才计入每服最近 50 条历史，↑ / ↓ 可回到未发草稿。双壳前台实际重置并读回其他已存项不变；原生前台核对离线状态。签名真控件无头测试把合成 JVM 的标准输入验成恰好 `say test|shortcut` 一条，另核对快捷填入不发、保存与重置分离、按键找回草稿。管理器及原生定向回归、最终锁定 Release 通过。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/operator-workbench-parity/`，所有专用进程已退出，未启动 Minecraft 或验真人 IME。见[工作台与快捷命令](../docs/GPUI-OPERATOR-INTAKE.md#工作台显示与终端快捷命令)。
 
-**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧 `server-suite-ui/console.js` 工作台「解除管理」以 `detach` 移除本机服务器登记，保留原目录、世界、插件、备份和管理记录。管理器拒绝正在运行或有待执行预约的服务器；GPUI 当前只具备远程面板解绑，未接本机解除管理。禁止把登记移除接成目录删除或自动停服，实测要覆盖取消、阻止条件、同名隔离和原目录重新接入。继续核查备份、权限和维护的条件分支，区分已有代码缺实操（预约和模板已有入口）和真正缺失。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
+本机解除管理产品 `afe3f4d369e8a97c44ff66e70475aab2dfb7123e`，`<workspace>/dev/main` / `main`：同名确认显示简短区分标签及完整目录，管理器确认后才返回库，重新识别不等于重新接入。后端回归覆盖预约、登记租约、同名隔离、原目录和档案保留及目录移走后的清理。GPUI Kit 无头签名集成实走合成 JVM 运行、停服、预约阻止与取消、确认取消、解除及用原目录重接；原 ID、备份和维护草稿均读回。旧 WebView 前台确认入口，GPUI 最终 Release 前台核对确认和取消，未用宿主 UI 执行移除。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/local-detach-parity/`，所有测试进程已退出，未运行 Minecraft。详见[解除管理](../docs/GPUI-OPERATOR-INTAKE.md#解除本机服管理与重新接入)。
+
+**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧签名控制台「配置与扩展 → 模组插件」实际挂载 `frontend/src/suite/ServerEnvironment.tsx`，含扩展文件对照、副本依赖排查和 `ServerRules.tsx` 的玩家必需 Mod 声明；GPUI `server/workshop/extensions.rs` 尚未接这些入口。沿已存在的 `extensionEnvironment`、`ylmcl_contract::compare_extension_snapshots` 和 `serverRequirements` / `saveServerRequirements` 查证，保留“观察到的磁盘文件并非玩家必装清单”的边界。继续区分真正未接、已有代码未实操和局部视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
 
 ## 仓库智能体上下文
 
