@@ -46,7 +46,9 @@
 
 游戏时刻与首页取景产品 `ca456070ad79dfb63d1a1f0fd826584afbbf0e5f`，`<workspace>/dev/main` / `main`。实例概览恢复三项快捷操作的层次；相册沿共享 `PinMoment` / `ListMoments` / `MomentImage` 读写，按需显示一张图，只有显式应用才写首页图库。GPUI Kit 无头操作真实组件和引擎：仅便签、仅截图、取消/移除附件、重新打开与翻看旧记录、严格按实例隔离；移除原始夹具后依然可取景，取消不写、应用才更换，已有取景和对单回归一起通过。3 项执行 2.29 秒（不含编译），锁定 Release 通过。未开桌面窗口、未验 OS 选图或实际动态；无专用测试进程残留。[游戏时刻](../docs/GPUI-INSTANCE-DETAIL.md#游戏时刻)，证据 `lab/diagnostics/runs/gpui-native-pilot/player-moments-parity/`。
 
-**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧 `LaunchRecord.tsx` 的 `ModTrialPanel.tsx` 提供玩家按实例生成含依赖的 Mod 分组、跑完整基线或独立副本、刷新真实观察和退出记录、复现后继续细分。GPUI 现有的整合包并排试装不是同一能力；诊断未接这些入口。沿 `PlanModTrials` / `ListTrials` / `CreateTrial` / `RunTrial` / `TrialRuns` 接现有引擎，尊重“不复制原世界、不把 15 秒观察当通过、不自动关闭副本”的边界。继续区分未迁、待实操与局部视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
+玩家 Mod 分组副本诊断产品 `46db7dc3f555227bac0f045f06c2b832a8e1e4d4`，`<workspace>/dev/main` / `main`。运行与诊断接回建议分组、完整基线、单组副本、刷新真实结果和复现后细分；计划和读回绑定实例与令牌。GPUI Kit 无头用两个合成 JVM 在界面拿到不同真实退出码，前置保留、原世界不复制、原 Mod 和首页选中不变；另用 100 毫秒短观察期限验证未结束进程不被关闭、自然退出后刷新取回同一条回执。修复退出探测早于回执的竞态及跨启动器 PID 的历史排序。无头执行 2.89 秒（不含编译），锁定 Release、启动计划和分发格式真实 JVM 矩阵、历史排序通过；未进 Minecraft 或开桌面窗口，全部测试进程已退出。[Mod 副本诊断](../docs/GPUI-INSTANCE-DETAIL.md#在独立副本里排查-mod)，证据 `lab/diagnostics/runs/gpui-native-pilot/player-mod-trials-parity/`。
+
+**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧 `Personalization.tsx` / `HomeLandscape.tsx` 有独立可选且可重新取景的「蓝夜营地」；GPUI 仍只有山谷和用户图库，旧内置场景的资源、预设取景和选择语义未覆盖。保留原图，沿首页场景所有者接入内置预设（非图库副本），核查旧资料导入时保留选择；之后继续按可达路径区分未迁、待实操与局部精修。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
 
 ## 仓库智能体上下文
 
