@@ -42,7 +42,9 @@
 
 扩展环境工具和玩家入服声明核对产品 `15b059298522e23c75584182b57ed7823e60ec0c`，`<workspace>/dev/main` / `main`。原生服主扩展页接回文件三方对照、依赖排查建议和显式入服声明，玩家实例模组页可粘贴声明并只读核对。签名无头集成实走两端：公开摘要无路径、本机快照有相对文件名、差异分类、展开分组、跨工具保留草稿、保存并复制，玩家拒绝把磁盘摘要当声明、正确报告真实声明缺项。没有修改 Mod、插件或启动 Minecraft。执行 8.41 秒（不含编译），锁定 Release、管理器公开摘要与共享比较回归通过。本轮未用 Computer Use，全部隔离管理器已退出。证据 `lab/diagnostics/runs/gpui-native-pilot/server-environment-parity/`，见[两端流程](../docs/GPUI-OPERATOR-INTAKE.md#扩展环境对照副本排查与入服声明)。
 
-**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧 `frontend/src/components/PlayChecklist.tsx` 除入服声明外，仍有本机对单、导出清单、与朋友对比和可分享下载来源。原生目前只迁了服主声明的接收核对；沿 `play_checklist`、`compare_play_checklists`、`PlayerRequest::EnvironmentRecipe` / `ExportEnvironmentRecipe` 查证其余可达操作，先复用无头和已有专用测试。注意只分享公开下载引用，不打包本机文件、账号、配置或存档。继续区分未迁、待实操与局部视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
+开黑对单与公开下载清单产品 `caf80ab58499e99bf92e976d56fc425b0fe3c601`，`<workspace>/dev/main` / `main`。实例概览接回本机清单预览、保存和朋友文件比较，三种用途共用窗口；入服声明接收仍可从模组页直达。公开下载清单沿共享预览令牌导出，手动项不被臆测为下载。GPUI Kit 无头实操概览入口，注入选择和取消，验证带 UTF-8 BOM 的朋友文件可比、已有文件不覆盖、公开包产物不含合成私有本体、切回对比仍保留结果及原有声明页可核对。执行 2.51 秒（不含编译）；锁定 Release、共享引擎的匿名 Mod 手动项和公开引用回归通过。本轮无 Computer Use 或真实系统选择器，未启动 JVM，无专用进程残留。[对单说明](../docs/GPUI-INSTANCE-DETAIL.md#开黑前对单)，证据 `lab/diagnostics/runs/gpui-native-pilot/player-checklist-parity/`。
+
+**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧 `NativeInstanceEditor.tsx` 可打开 `InstanceMoments.tsx`，通过 `PinMoment` / `ListMoments` / `MomentImage` 写下、浏览本实例的游戏时刻，并将已保存的图片交给首页取景编辑器。GPUI 实例详情仍无游戏时刻入口；沿真实记录接口与已有 GPUI 首页图库/取景路径补齐，保留原截图、实例归属与“显式应用而非立即替换首页”的语义。继续区分未迁、待实操与局部视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
 
 ## 仓库智能体上下文
 
