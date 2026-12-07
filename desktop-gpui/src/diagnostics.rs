@@ -1,5 +1,6 @@
 //! A diagnostic selection is local to this workspace; it never selects the
 //! next game to launch. Attempt id, session id and instance id stay distinct.
+mod mod_trials;
 mod repair;
 mod view;
 use crate::{
@@ -44,6 +45,8 @@ pub(crate) struct Diagnostics {
     technical: Disclosure,
     stages: Disclosure,
     broken: Disclosure,
+    trial_section: Disclosure,
+    mod_trials: Option<Entity<mod_trials::Panel>>,
     log: Entity<TextareaState>,
     log_text: Option<String>,
     log_error: Option<String>,
@@ -204,6 +207,9 @@ impl Diagnostics {
             self.reset_log();
             self.compare = None
         }
+        if self.target != id {
+            self.reset_trials();
+        }
         self.target = id;
         self.record = record;
         self.refresh(cx)
@@ -272,6 +278,8 @@ impl Diagnostics {
             technical: Default::default(),
             stages: Default::default(),
             broken: Default::default(),
+            trial_section: Default::default(),
+            mod_trials: None,
             log,
             log_text: None,
             log_error: None,
@@ -290,6 +298,9 @@ impl Diagnostics {
         self.notice = None
     }
     fn choose(&mut self, target: Option<String>, cx: &mut Context<Self>) {
+        if self.target != target {
+            self.reset_trials();
+        }
         self.target = target;
         self.record = None;
         self.compare = None;
@@ -298,6 +309,27 @@ impl Diagnostics {
         self.model = None;
         self.reset_log();
         self.refresh(cx)
+    }
+    fn reset_trials(&mut self) {
+        self.trial_section = Default::default();
+        self.mod_trials = None;
+    }
+    fn toggle_mod_trials(&mut self, cx: &mut Context<Self>) {
+        let Some(instance) = self.target.clone().filter(|id| {
+            self.rows
+                .iter()
+                .any(|row| row.instance.id == *id && row.instance.installed)
+        }) else {
+            return;
+        };
+        self.trial_section.toggle(cx.reduce_motion());
+        if self.trial_section.open() && self.mod_trials.is_none() {
+            self.mod_trials =
+                Some(cx.new(|_| {
+                    mod_trials::Panel::new(instance, self.svc.clone(), self.files.clone())
+                }));
+        }
+        cx.notify();
     }
     pub(crate) fn update_rows(
         &mut self,

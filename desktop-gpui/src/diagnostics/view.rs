@@ -528,6 +528,17 @@ impl Render for Diagnostics {
             }
         }
         d.children(self.notice.clone().map(|n| small(n, cx)))
+            .when(row.instance.installed, |d| {
+                d.child(
+                    self.trial_section
+                        .button("diagnostics-mod-trials", "在独立副本里排查 Mod", w, cx)
+                        .aria_expanded(self.trial_section.open())
+                        .on_click(cx.listener(|s, _, _, cx| s.toggle_mod_trials(cx))),
+                )
+                .when(self.trial_section.open(), |d| {
+                    d.children(self.mod_trials.clone())
+                })
+            })
     }
 }
 impl Render for Summary {

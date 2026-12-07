@@ -3,7 +3,7 @@ use crate::resource_install::{instance_receipts, resource_root};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
-use ylmcl_contract::{LaunchRequest, ListLocalModsRequest};
+use ylmcl_contract::{LaunchRequest, ListLocalModsRequest, SessionReport, SessionState};
 
 const PLAY_DIRS: &[&str] = &[
     "mods",
@@ -16,6 +16,52 @@ const PLAY_DIRS: &[&str] = &[
     "options.txt",
     "optionsshaders.txt",
 ];
+
+fn observe_run(run: &mut TrialRun, session: &SessionReport) -> bool {
+    run.exit_code = session.exit_code;
+    run.pid = Some(session.pid);
+    run.observation = match session.exit_code {
+        Some(0) => "exited_zero",
+        Some(_) => "exited_nonzero",
+        None if run.observation == "ended_without_exit_code"
+            || session.process_alive == Some(false)
+            || matches!(
+                session.state,
+                SessionState::Exited | SessionState::Terminated
+            ) =>
+        {
+            "ended_without_exit_code"
+        }
+        None => "process_started",
+    }
+    .into();
+    // SessionReport may project Exited from a PID probe before the monitor
+    // has committed its terminal receipt. Keep observing until that receipt
+    // arrives or the caller's observation deadline expires.
+    session.exit_code.is_some() || session.ended_unix_ms.is_some()
+}
+
+fn run_order(attempt: &str) -> Option<(u64, u64, u32)> {
+    let mut parts = attempt.strip_prefix("trial-")?.split('-');
+    // The identifier starts with the launcher PID, not the observation
+    // timestamp. Lexical ordering returns the wrong latest run after restart.
+    let pid = parts.next()?.parse().ok()?;
+    let unix_ms = parts.next()?.parse().ok()?;
+    let sequence = parts.next()?.parse().ok()?;
+    parts.next().is_none().then_some((unix_ms, sequence, pid))
+}
+
+#[cfg(test)]
+#[test]
+fn trial_history_orders_by_time_across_launcher_restarts() {
+    let mut ids = ["trial-100-901-3", "trial-900-900-5", "trial-100-901-10"];
+    ids.sort_by_key(|id| run_order(id));
+    assert_eq!(
+        ids,
+        ["trial-900-900-5", "trial-100-901-3", "trial-100-901-10"]
+    );
+}
+
 fn tree(
     src: &Path,
     dst: Option<&Path>,
@@ -611,25 +657,13 @@ impl AppService {
                 let deadline = Instant::now() + Duration::from_millis(timeout_ms);
                 while Instant::now() < deadline {
                     let sessions = self.list_instance_sessions(&replica.id)?;
-                    if let Some(s) = sessions
+                    if sessions
                         .sessions
                         .iter()
                         .find(|s| Some(&s.session_id) == run.session_id.as_ref())
+                        .is_some_and(|s| observe_run(&mut run, s))
                     {
-                        run.exit_code = s.exit_code;
-                        if let Some(code) = s.exit_code {
-                            run.observation = if code == 0 {
-                                "exited_zero"
-                            } else {
-                                "exited_nonzero"
-                            }
-                            .into();
-                            break;
-                        }
-                        if s.process_alive == Some(false) {
-                            run.observation = "ended_without_exit_code".into();
-                            break;
-                        }
+                        break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
@@ -680,20 +714,16 @@ impl AppService {
                         .into_iter()
                         .find(|s| s.session_id == *session)
                     {
-                        run.exit_code = s.exit_code;
-                        if let Some(code) = s.exit_code {
-                            run.observation = if code == 0 {
-                                "exited_zero"
-                            } else {
-                                "exited_nonzero"
-                            }
-                            .into();
-                        }
+                        observe_run(run, &s);
                     }
                 }
             }
         }
-        runs.sort_by(|a, b| a.attempt_id.cmp(&b.attempt_id));
+        runs.sort_by(|a, b| {
+            run_order(&a.attempt_id)
+                .cmp(&run_order(&b.attempt_id))
+                .then_with(|| a.attempt_id.cmp(&b.attempt_id))
+        });
         Ok(runs)
     }
     pub(super) fn trial_report(&self, a: &str, b: &str) -> Result<ExperimentReport> {
