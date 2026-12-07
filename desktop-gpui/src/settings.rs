@@ -33,6 +33,7 @@ pub(crate) use editor::{Editor, LaunchOptionsSaved};
 pub(crate) struct Workspace {
     prefs: Entity<preferences::Panel>,
     home_scene: Entity<crate::home_scene::HomeScene>,
+    home_layout: Entity<crate::home_layout::Panel>,
     music: Entity<crate::music::Music>,
     notices: Entity<crate::notices::Panel>,
     _prefs: Subscription,
@@ -115,6 +116,7 @@ impl Workspace {
     pub(crate) fn new(
         prefs: Entity<preferences::Panel>,
         home_scene: Entity<crate::home_scene::HomeScene>,
+        home_layout: Entity<crate::home_layout::Panel>,
         music: Entity<crate::music::Music>,
         notices: Entity<crate::notices::Panel>,
         svc: Arc<AppService>,
@@ -127,6 +129,7 @@ impl Workspace {
         Self {
             prefs,
             home_scene,
+            home_layout,
             music,
             notices,
             _prefs: sub,
@@ -480,6 +483,7 @@ impl Render for Workspace {
                     .overflow_y_scroll()
                     .child(div().w_full().flex().flex_col().gap_4()
                         .child(section(cx).child(self.home_scene.clone()))
+                        .child(self.home_layout.clone())
                         .child(section(cx).child(self.music.clone()))
                         .child(self.appearance(w, cx))),
             ),

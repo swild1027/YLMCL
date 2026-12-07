@@ -459,73 +459,27 @@ impl Desktop {
                     .when(wide, |d| d.flex_1())
                     .when(!wide, |d| d.w_full()),
             );
-        if let (Some(s), Some(active)) = (shelf, active) {
-            let filter = self.search.read(cx).value();
-            let rows = s.visible(&filter, false);
-            let mut list = div()
-                .id("shortlist-scroll")
-                .max_h(px(352.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col();
-            for row in rows.iter() {
-                list = list.child(self.home_row(row, row.instance.id == active.instance.id, cx))
-            }
-            if rows.is_empty() {
-                list = list.child(
-                    div().py_3().child(quiet("没有匹配的实例。", cx)).child(
-                        Button::new("clear-shelf")
-                            .ghost()
-                            .label("清除搜索")
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                s.search.update(cx, |i, cx| i.set_value("", w, cx))
-                            })),
-                    ),
-                );
-            }
+        let layout = self.home_layout.read(cx).layout();
+        let mut shelves = layout.shelves(active.is_some(), !self.player_busy || shelf.is_some());
+        let companion = shelves.next();
+        let later = shelves.next();
+        let companion_width =
+            ((width - if width >= 1100. { 192. } else { 176. } - 79. - gap) / 2.65).max(276.);
+        let render_shelf = |kind, width| match kind {
+            crate::home_layout::Shelf::Library => shelf
+                .zip(active)
+                .map(|(s, row)| self.home_shortlist(s, row, cx)),
+            crate::home_layout::Shelf::Resources => Some(self.resource_links(width, cx)),
+        };
+        if let Some(side) = companion
+            .and_then(|kind| render_shelf(kind, if wide { companion_width } else { width }))
+        {
             bands = bands.child(
                 div()
-                    .when(wide, |d| {
-                        d.w(px(((width
-                            - if width >= 1100. { 192. } else { 176. }
-                            - 79.
-                            - gap)
-                            / 2.65)
-                            .max(276.)))
-                    })
+                    .min_w_0()
+                    .when(wide, |d| d.w(px(companion_width)))
                     .when(!wide, |d| d.w_full())
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .h(px(40.))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("我的实例"),
-                            )
-                            .child(quiet(s.rows.len().to_string(), cx))
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("home-library")
-                                    .ghost()
-                                    .label("打开实例库")
-                                    .child(glyph(IconName::ChevronRight))
-                                    .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
-                            ),
-                    )
-                    .child(
-                        Input::new(&self.search)
-                            .aria_label("查找实例")
-                            .prefix(glyph(IconName::Search))
-                            .h(px(36.)),
-                    )
-                    .child(list),
+                    .child(side),
             );
         }
         div()
@@ -600,8 +554,74 @@ impl Desktop {
                         ),
                 )
             })
-            .when(!self.player_busy || shelf.is_some(), |d| {
-                d.child(self.resource_links(width, cx))
-            })
+            .children(layout.note().map(|note| {
+                quiet(note.to_owned(), cx)
+                    .id("home-layout-player-note")
+                    .border_l_2()
+                    .border_color(t.primary.opacity(0.65))
+                    .pl_3()
+                    .py_1()
+            }))
+            .children(later.and_then(|kind| render_shelf(kind, width)))
+    }
+
+    fn home_shortlist(&self, s: &player::Shelf, active: &Row, cx: &Context<Self>) -> Div {
+        let filter = self.search.read(cx).value();
+        let rows = s.visible(&filter, false);
+        let mut list = div()
+            .id("shortlist-scroll")
+            .max_h(px(352.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col();
+        for row in rows.iter() {
+            list = list.child(self.home_row(row, row.instance.id == active.instance.id, cx))
+        }
+        if rows.is_empty() {
+            list = list.child(
+                div().py_3().child(quiet("没有匹配的实例。", cx)).child(
+                    Button::new("clear-shelf")
+                        .ghost()
+                        .label("清除搜索")
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.search.update(cx, |i, cx| i.set_value("", w, cx))
+                        })),
+                ),
+            );
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .h(px(40.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("我的实例"),
+                    )
+                    .child(quiet(s.rows.len().to_string(), cx))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("home-library")
+                            .ghost()
+                            .label("打开实例库")
+                            .child(glyph(IconName::ChevronRight))
+                            .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
+                    ),
+            )
+            .child(
+                Input::new(&self.search)
+                    .aria_label("查找实例")
+                    .prefix(glyph(IconName::Search))
+                    .h(px(36.)),
+            )
+            .child(list)
     }
 }

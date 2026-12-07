@@ -281,11 +281,13 @@ impl Desktop {
         self.leave_java(cx);
         self.leave_catalog(cx);
         self.leave_transfers(cx);
+        self.home_layout.update(cx, |s, cx| s.prepare(w, cx));
         if self.settings_page.is_none() {
             self.settings_page = Some(cx.new(|cx| {
                 crate::settings::Workspace::new(
                     self.settings.clone(),
                     self.home_scene.clone(),
+                    self.home_layout.clone(),
                     self.music.clone(),
                     self.notices.clone(),
                     self.service.clone(),

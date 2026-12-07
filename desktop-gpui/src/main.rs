@@ -8,6 +8,7 @@ mod disclosure;
 mod download_center;
 mod entry;
 mod file_work;
+mod home_layout;
 mod home_scene;
 mod legacy_media;
 mod music;
@@ -123,6 +124,8 @@ struct Desktop {
     launch_message: String,
     player_note: String,
     home_scene: Entity<home_scene::HomeScene>,
+    home_layout: Entity<home_layout::Panel>,
+    _home_layout_changes: Subscription,
     music: Entity<music::Music>,
     notices: Entity<notices::Panel>,
     _notice_events: Subscription,
@@ -372,6 +375,23 @@ impl Desktop {
         let archives = cx
             .new(|_| player::archive::Archives::new(service.clone(), files.clone(), data.clone()));
         let home_scene = cx.new(|_| home_scene::HomeScene::new(data.clone(), files.clone()));
+        let home_layout = cx.new(|_| {
+            home_layout::Panel::new(data.clone(), files.clone(), service.clone(), runtime.clone())
+        });
+        let home_layout_changes = cx.subscribe(&home_layout, |s: &mut Self, _, event: &home_layout::Event, cx| {
+            match event {
+                home_layout::Event::Changed if s.page == Page::Player => cx.notify(),
+                home_layout::Event::SubscriptionNotRefreshed if s.page != Page::Operator => {
+                    let window = s.window;
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, w, cx| {
+                            w.push_notification("首页订阅未刷新，已保留上次布局。", cx);
+                        });
+                    });
+                }
+                _ => (),
+            }
+        });
         let music = cx.new(|_| music::Music::new(data.clone(), service.clone(), files.clone()));
         let notices = cx.new(|_| {
             notices::Panel::new(data.clone(), service.clone(), runtime.clone(), files.clone())
@@ -428,6 +448,8 @@ impl Desktop {
             manager: None,
             archives,
             home_scene,
+            home_layout,
+            _home_layout_changes: home_layout_changes,
             music,
             notices,
             _notice_events: notice_events,
@@ -470,6 +492,7 @@ impl Desktop {
             self.open_operator(window, cx)
         } else {
             self.home_scene.update(cx, |s, cx| s.set_home_visible(true, cx));
+            self.home_layout.update(cx, |s, cx| s.player_mode(true, cx));
             self.music.update(cx, |s, cx| s.player_mode(true, cx));
             self.notices.update(cx, |s, cx| s.player_mode(true, cx));
             self.discovery.update(cx, |d, cx| d.bootstrap(cx));
@@ -535,6 +558,7 @@ impl Desktop {
         if self.page != next {
             self.page = next;
             self.home_scene.update(cx, |s, cx| s.set_home_visible(next == Page::Player, cx));
+            self.home_layout.update(cx, |s, cx| s.player_mode(next != Page::Operator, cx));
             self.music.update(cx, |m, cx| m.player_mode(next != Page::Operator, cx));
             self.notices.update(cx, |s, cx| s.player_mode(next != Page::Operator, cx));
         }
