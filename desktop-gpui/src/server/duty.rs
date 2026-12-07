@@ -1,5 +1,9 @@
 //! Handover notes use the manager's linked-object check, request receipt and
 //! record revision. Changing the selected server invalidates only observation.
+mod report;
+#[cfg(all(test, windows, feature = "headless-ui"))]
+mod tests;
+
 use super::*;
 use gpui_kit::{
     component::{
@@ -40,6 +44,8 @@ pub(super) struct Duty {
     window: AnyWindowHandle,
     title: Entity<InputState>,
     memo: Entity<InputState>,
+    operator_note: Entity<InputState>,
+    report: Option<Entity<report::Panel>>,
     editing: Option<String>,
     rows: Vec<Todo>,
     next: Option<usize>,
@@ -59,6 +65,8 @@ impl Duty {
             window: w.window_handle(),
             title: cx.new(|cx| InputState::new(w, cx).placeholder("接下来要做什么")),
             memo: cx.new(|cx| InputState::new(w, cx).placeholder("实际处理结果")),
+            operator_note: cx.new(|cx| InputState::new(w, cx).placeholder("记下这次处理经过")),
+            report: None,
             editing: None,
             rows: vec![],
             next: None,
@@ -68,7 +76,7 @@ impl Duty {
             intent: None,
         }
     }
-    pub fn open(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, id: String, caption: String, w: &mut Window, cx: &mut Context<Self>) {
         self.window = w.window_handle();
         if self.server.as_ref() != Some(&id) {
             self.serial += 1;
@@ -80,12 +88,65 @@ impl Duty {
             self.intent = None;
             self.title.update(cx, |v, cx| v.set_value("", w, cx));
             self.memo.update(cx, |v, cx| v.set_value("", w, cx));
+            self.operator_note
+                .update(cx, |v, cx| v.set_value("", w, cx));
             self.updated = None;
-            self.server = Some(id)
+            self.error = None;
+            self.report = Some(cx.new(|_| {
+                report::Panel::new(super::workshop::Binding::new(
+                    self.data.clone(),
+                    id.clone(),
+                    caption,
+                    self.runtime.clone(),
+                ))
+            }));
+            self.server = Some(id);
         }
         if !self.busy {
             self.load(0, cx)
         }
+    }
+
+    fn save_operator_note(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.server.clone().filter(|_| !self.busy) else {
+            return;
+        };
+        let value = self.operator_note.read(cx).value();
+        let text = value.trim();
+        if text.is_empty() {
+            return;
+        }
+        let text = text.to_owned();
+        self.busy = true;
+        self.error = None;
+        self.serial += 1;
+        let serial = self.serial;
+        let data = self.data.clone();
+        let task = self.runtime.spawn_blocking(move || {
+            request(&data, json!({"op":"note","id":id,"text":text})).map(drop)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                if s.serial != serial {
+                    return;
+                }
+                s.busy = false;
+                match result {
+                    Ok(()) => {
+                        let field = s.operator_note.clone();
+                        let _ = s.window.update(cx, |_, w, cx| {
+                            field.update(cx, |i, cx| i.set_value("", w, cx))
+                        });
+                        s.load(0, cx);
+                    }
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
     fn open_link(&mut self, key: String, link: Value, cx: &mut Context<Self>) {
         let Some(id) = self.server.clone() else {
@@ -396,12 +457,37 @@ impl Render for Duty {
                     .on_click(cx.listener(move |s, _, _, cx| s.load(next, cx))),
             )
         }
-        let mut history = div().flex().flex_col().gap_2().child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("维护记录"),
-        );
+        let mut history = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("维护记录"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div().flex_1().min_w(px(170.)).child(
+                            Input::new(&self.operator_note)
+                                .aria_label("服主备注")
+                                .disabled(self.busy),
+                        ),
+                    )
+                    .child(
+                        Button::new("save-operator-note")
+                            .outline()
+                            .label("保存备注")
+                            .disabled(self.busy || self.server.is_none())
+                            .on_click(cx.listener(|s, _, _, cx| s.save_operator_note(cx))),
+                    ),
+            );
         if self.history.is_empty() && !self.busy {
             history = history.child(
                 div()
@@ -449,9 +535,17 @@ impl Render for Duty {
         }
         div()
             .flex()
+            .flex_col()
             .gap_5()
-            .items_start()
-            .child(div().flex_1().min_w_0().child(notes))
-            .child(div().flex_1().min_w_0().child(history))
+            .children(self.report.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_5()
+                    .items_start()
+                    .child(div().flex_1().min_w(px(245.)).child(notes))
+                    .child(div().flex_1().min_w(px(245.)).child(history)),
+            )
     }
 }

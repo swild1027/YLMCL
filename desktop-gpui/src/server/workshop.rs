@@ -42,13 +42,19 @@ impl Binding {
             rt,
         }
     }
+    pub(super) fn caption(&self) -> &str {
+        &self.caption
+    }
+    pub(super) fn profile(&self) -> &std::path::Path {
+        &self.data
+    }
     fn call<T: DeserializeOwned>(&self, op: &str, mut args: Value) -> Result<T, String> {
         let o = args.as_object_mut().ok_or("管理器参数无效")?;
         o.insert("op".into(), op.into());
         o.insert("id".into(), self.id.clone().into());
         decode(request(&self.data, args)?, op)
     }
-    async fn get<T: DeserializeOwned + Send + 'static>(
+    pub(super) async fn get<T: DeserializeOwned + Send + 'static>(
         self,
         op: &'static str,
         args: Value,

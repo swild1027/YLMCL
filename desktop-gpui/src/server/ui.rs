@@ -164,11 +164,12 @@ impl Workspace {
             self.read(false, cx);
         }
         if tab == Tab::Duty
-            && let Some(id) = self.selected.clone()
+            && let Some(row) = self.selected_row().filter(|r| r.provider.is_none())
         {
+            let (id, caption) = (row.id.clone(), row.name.clone());
             self.with_window(cx, move |s, w, cx| {
                 if s.tab == Tab::Duty && s.selected.as_ref() == Some(&id) {
-                    s.duty.update(cx, |d, cx| d.open(id, w, cx));
+                    s.duty.update(cx, |d, cx| d.open(id, caption, w, cx));
                 }
             });
         }
