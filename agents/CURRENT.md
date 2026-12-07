@@ -40,7 +40,9 @@
 
 本机解除管理产品 `afe3f4d369e8a97c44ff66e70475aab2dfb7123e`，`<workspace>/dev/main` / `main`：同名确认显示简短区分标签及完整目录，管理器确认后才返回库，重新识别不等于重新接入。后端回归覆盖预约、登记租约、同名隔离、原目录和档案保留及目录移走后的清理。GPUI Kit 无头签名集成实走合成 JVM 运行、停服、预约阻止与取消、确认取消、解除及用原目录重接；原 ID、备份和维护草稿均读回。旧 WebView 前台确认入口，GPUI 最终 Release 前台核对确认和取消，未用宿主 UI 执行移除。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/local-detach-parity/`，所有测试进程已退出，未运行 Minecraft。详见[解除管理](../docs/GPUI-OPERATOR-INTAKE.md#解除本机服管理与重新接入)。
 
-**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧签名控制台「配置与扩展 → 模组插件」实际挂载 `frontend/src/suite/ServerEnvironment.tsx`，含扩展文件对照、副本依赖排查和 `ServerRules.tsx` 的玩家必需 Mod 声明；GPUI `server/workshop/extensions.rs` 尚未接这些入口。沿已存在的 `extensionEnvironment`、`ylmcl_contract::compare_extension_snapshots` 和 `serverRequirements` / `saveServerRequirements` 查证，保留“观察到的磁盘文件并非玩家必装清单”的边界。继续区分真正未接、已有代码未实操和局部视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
+扩展环境工具和玩家入服声明核对产品 `15b059298522e23c75584182b57ed7823e60ec0c`，`<workspace>/dev/main` / `main`。原生服主扩展页接回文件三方对照、依赖排查建议和显式入服声明，玩家实例模组页可粘贴声明并只读核对。签名无头集成实走两端：公开摘要无路径、本机快照有相对文件名、差异分类、展开分组、跨工具保留草稿、保存并复制，玩家拒绝把磁盘摘要当声明、正确报告真实声明缺项。没有修改 Mod、插件或启动 Minecraft。执行 8.41 秒（不含编译），锁定 Release、管理器公开摘要与共享比较回归通过。本轮未用 Computer Use，全部隔离管理器已退出。证据 `lab/diagnostics/runs/gpui-native-pilot/server-environment-parity/`，见[两端流程](../docs/GPUI-OPERATOR-INTAKE.md#扩展环境对照副本排查与入服声明)。
+
+**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧 `frontend/src/components/PlayChecklist.tsx` 除入服声明外，仍有本机对单、导出清单、与朋友对比和可分享下载来源。原生目前只迁了服主声明的接收核对；沿 `play_checklist`、`compare_play_checklists`、`PlayerRequest::EnvironmentRecipe` / `ExportEnvironmentRecipe` 查证其余可达操作，先复用无头和已有专用测试。注意只分享公开下载引用，不打包本机文件、账号、配置或存档。继续区分未迁、待实操与局部视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
 
 ## 仓库智能体上下文
 
