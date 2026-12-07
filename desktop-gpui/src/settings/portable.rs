@@ -16,6 +16,37 @@ use std::{path::PathBuf, sync::Arc};
 use ylmcl_app::AppService;
 use ylmcl_contract::{GameWindow, MemorySetting, SourcePreference};
 
+#[derive(Clone)]
+pub(super) struct Workbench {
+    pub layout: Entity<crate::home_layout::Panel>,
+    pub scene: Entity<crate::home_scene::HomeScene>,
+    pub chrome: Entity<crate::player_chrome::Panel>,
+    pub music: Entity<crate::music::Music>,
+    pub notices: Entity<crate::notices::Panel>,
+}
+
+impl Workbench {
+    fn busy(&self, group: backup::Group, cx: &App) -> bool {
+        match group {
+            backup::Group::Layout => self.layout.read(cx).backup_busy(),
+            backup::Group::Scene => !self.scene.read(cx).can_migrate(),
+            backup::Group::Chrome => self.chrome.read(cx).backup_busy(),
+            backup::Group::Music => !self.music.read(cx).can_migrate(),
+            backup::Group::Notices => self.notices.read(cx).backup_busy(),
+        }
+    }
+
+    fn reload(&self, group: backup::Group, cx: &mut App) {
+        match group {
+            backup::Group::Layout => self.layout.update(cx, |p, cx| p.reload_after_backup(cx)),
+            backup::Group::Scene => self.scene.update(cx, |p, cx| p.reload_after_backup(cx)),
+            backup::Group::Chrome => self.chrome.update(cx, |p, cx| p.reload_after_backup(cx)),
+            backup::Group::Music => self.music.update(cx, |p, cx| p.reload_after_backup(cx)),
+            backup::Group::Notices => self.notices.update(cx, |p, cx| p.reload_after_backup(cx)),
+        }
+    }
+}
+
 pub(super) struct Applied;
 impl EventEmitter<Applied> for Panel {}
 
@@ -23,6 +54,7 @@ pub(super) struct Panel {
     svc: Arc<AppService>,
     files: FileWork,
     prefs: Entity<preferences::Panel>,
+    workbench: Workbench,
     data: PathBuf,
     plan: Option<backup::Plan>,
     work: Option<&'static str>,
@@ -47,12 +79,14 @@ impl Panel {
         svc: Arc<AppService>,
         files: FileWork,
         prefs: Entity<preferences::Panel>,
+        workbench: Workbench,
         data: PathBuf,
     ) -> Self {
         Self {
             svc,
             files,
             prefs,
+            workbench,
             data,
             plan: None,
             work: None,
@@ -196,6 +230,12 @@ impl Panel {
         let Some(plan) = self.plan.clone().filter(backup::Plan::changed) else {
             return;
         };
+        let groups: Vec<_> = plan.groups().collect();
+        if let Some(group) = groups.iter().copied().find(|g| self.workbench.busy(*g, cx)) {
+            self.result = Some(Err(format!("{}正在保存或读取，请稍候再应用。", group.label())));
+            cx.notify();
+            return;
+        }
         self.work = Some("正在应用偏好");
         self.result = None;
         cx.refresh_windows();
@@ -211,6 +251,9 @@ impl Panel {
                 match result {
                     Ok(prefs) => {
                         s.prefs.update(cx, |p, cx| p.accept_backup(prefs, cx));
+                        for group in groups {
+                            s.workbench.reload(group, cx);
+                        }
                         s.plan = None;
                         s.result = Some(Ok("偏好已应用。账号、实例与启动命令未更改。"));
                         cx.emit(Applied);
@@ -278,7 +321,7 @@ impl Panel {
                 source_name(plan.old_game.transfers.sources.file_downloads).into(),
                 source_name(plan.game.transfers.sources.file_downloads).into(),
             ),
-        ] {
+        ].into_iter().chain(plan.workbench_comparisons()) {
             let value = if before == after {
                 after
             } else {
@@ -354,7 +397,7 @@ impl Render for Panel {
         section(cx)
             .child(title("迁移设置"))
             .child(muted(
-                "用 JSON 备份转移外观、启动和下载偏好。导入前先预览；不搬动实例、账号或媒体文件。",
+                "用 JSON 备份转移外观、工作台、启动和下载偏好。导入前先预览；不搬动实例、账号、订阅地址或媒体文件。",
                 cx,
             ))
             .child(
@@ -434,7 +477,7 @@ fn source_name(value: SourcePreference) -> &'static str {
 
 #[cfg(all(test, feature = "headless-ui"))]
 mod tests {
-    use super::Panel;
+    use super::{Panel, Workbench};
     use crate::{file_work::FileWork, preferences};
     use gpui_kit::{
         AppContext as _, TestAppContext,
@@ -467,7 +510,12 @@ mod tests {
                 "format": "ylmcl-preferences/1",
                 "appearance": {"theme": "light", "biome": "cherry", "reduceMotion": true},
                 "windowPolicy": "keep_open",
-                "workspace": {},
+                "workspace": {
+                    "layout": {"library": false, "resources": true, "order": "resources", "note": "新首页留言"},
+                    "title": "归档工作台", "hidden": ["java"], "titleAlign": "center",
+                    "releases": true, "announcements": "important", "volume": 18,
+                    "feed": "https://external.invalid/should-not-import",
+                },
                 "game": backup,
             }))
             .unwrap(),
@@ -486,7 +534,16 @@ mod tests {
         let window = cx.open_window(size(px(900.), px(750.)), |w, cx| {
             let prefs = cx.new(|_| prefs);
             let files = FileWork::Headless(cx.background_executor().clone());
-            let panel = cx.new(|_| Panel::new(svc.clone(), files, prefs, data.clone()));
+            let handle = rt.handle().clone();
+            let scene = cx.new(|_| crate::home_scene::HomeScene::new(data.clone(), files.clone()));
+            let workbench = Workbench {
+                layout: cx.new(|_| crate::home_layout::Panel::new(data.clone(), files.clone(), svc.clone(), handle.clone())),
+                chrome: cx.new(|cx| crate::player_chrome::Panel::new(data.clone(), files.clone(), scene.clone(), cx)),
+                music: cx.new(|_| crate::music::Music::new(data.clone(), svc.clone(), files.clone())),
+                notices: cx.new(|_| crate::notices::Panel::new(data.clone(), svc.clone(), handle, files.clone())),
+                scene,
+            };
+            let panel = cx.new(|_| Panel::new(svc.clone(), files, prefs, workbench, data.clone()));
             Root::new(panel, w, cx)
         });
         let limit = Duration::from_secs(4);
@@ -497,6 +554,7 @@ mod tests {
             cx.wait_for(window.into(), limit, |w, _| w.try_find(button).is_some())
                 .await;
             assert_eq!(svc.launch_defaults().unwrap().window, GameWindow::Default);
+            assert!(!data.join("native-desktop/home-layout.json").exists());
             cx.update_window(window.into(), |_, w, cx| {
                 w.simulate_next_frame(cx);
                 w.click(button, cx);
@@ -509,6 +567,14 @@ mod tests {
             svc.launch_defaults().unwrap().window,
             GameWindow::Fullscreen
         );
+        let layout = crate::home_layout::store::load(&data).unwrap();
+        assert_eq!(layout.layout.note(), Some("新首页留言"));
+        let chrome = crate::player_chrome::store::load(&data).unwrap();
+        assert_eq!(chrome.title, "归档工作台");
+        assert!(chrome.hidden.contains(&crate::player_chrome::Nav::Java));
+        let notices = crate::notices::store::load(&data).unwrap();
+        assert!(notices.releases && notices.feed.is_empty());
+        assert_eq!(crate::music::storage::read(&data).unwrap().options.volume, 18);
         cx.update(|cx| {
             assert_eq!(
                 cx.global::<preferences::Preferences>().color,

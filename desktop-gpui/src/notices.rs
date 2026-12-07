@@ -1,7 +1,7 @@
 //! Player-workspace subscription state. Reads start from lifecycle/input
 //! events, not render; only the small settings entity observes their results.
 mod feed;
-mod store;
+pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -140,6 +140,14 @@ impl Panel {
                 });
             });
         }
+    }
+
+    pub(crate) fn backup_busy(&self) -> bool {
+        self.reading || self.saving
+    }
+
+    pub(crate) fn reload_after_backup(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {

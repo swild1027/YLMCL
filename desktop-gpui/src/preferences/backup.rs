@@ -5,6 +5,8 @@ use serde_json::{Map, Value};
 use std::io::{Read, Write};
 use ylmcl_app::AppService;
 use ylmcl_contract::{LaunchDefaults, MemorySetting, PortableSettings};
+mod workbench;
+pub(crate) use workbench::Group;
 
 const FORMAT: &str = "ylmcl-preferences/1";
 const MAX_BYTES: u64 = 256 * 1024;
@@ -60,6 +62,7 @@ pub(crate) struct Plan {
     pub(crate) old_game: PortableSettings,
     pub(crate) game: PortableSettings,
     pub(crate) notes: Vec<&'static str>,
+    workbench: workbench::Changes,
 }
 
 fn read_backup(path: &Path) -> Result<Backup, String> {
@@ -103,12 +106,8 @@ pub(crate) fn preview(svc: &AppService, dir: &Path, source: PathBuf) -> Result<P
     let mut backup = read_backup(&source)?;
     let old_shell = read(dir)?;
     let old_game = svc.portable_settings().map_err(|e| e.message)?;
-    let carry_workspace = backup.workspace.keys().any(|k| {
-        !matches!(
-            k.as_str(),
-            "catalog" | "naming" | "modTitle" | "feed" | "homeUrl"
-        )
-    });
+    let mut notes = Vec::new();
+    let workbench = workbench::preview(dir, &backup.workspace, &mut notes)?;
     let community: Community = serde_json::from_value(Value::Object(backup.workspace))
         .map_err(|e| format!("社区资源偏好无效：{e}"))?;
     let shell = Preferences {
@@ -128,7 +127,6 @@ pub(crate) fn preview(svc: &AppService, dir: &Path, source: PathBuf) -> Result<P
     };
     let game = &mut backup.game;
     game.transfers.validate().map_err(|e| e.message)?;
-    let mut notes = Vec::new();
     for (target, previous, note) in [
         (
             &mut game.transfers.download.target_dir,
@@ -170,9 +168,6 @@ pub(crate) fn preview(svc: &AppService, dir: &Path, source: PathBuf) -> Result<P
     }
     .validate()
     .map_err(|e| e.message)?;
-    if carry_workspace {
-        notes.push("旧版首页布局、图片、音乐与通知偏好不会在这一版原生界面中应用；原备份不变。");
-    }
     Ok(Plan {
         source,
         old_shell,
@@ -180,12 +175,23 @@ pub(crate) fn preview(svc: &AppService, dir: &Path, source: PathBuf) -> Result<P
         old_game,
         game: backup.game,
         notes,
+        workbench,
     })
 }
 
 impl Plan {
     pub(crate) fn changed(&self) -> bool {
-        self.shell != self.old_shell || self.game != self.old_game
+        self.shell != self.old_shell || self.game != self.old_game || self.groups().next().is_some()
+    }
+
+    pub(crate) fn groups(&self) -> impl Iterator<Item = Group> + '_ {
+        self.workbench.groups()
+    }
+
+    pub(crate) fn workbench_comparisons(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, String, String)> + '_ {
+        self.workbench.comparisons()
     }
 
     pub(crate) fn apply(&self, svc: &AppService, dir: &Path) -> Result<Preferences, String> {
@@ -196,6 +202,7 @@ impl Plan {
         {
             return Err("本机设置已改变，请重新预览。".into());
         }
+        self.workbench.preflight(dir)?;
         let game_changed = self.game != self.old_game;
         let rollback = |error: String| -> String {
             // An engine error can arrive after durable settings were written
@@ -234,6 +241,14 @@ impl Plan {
                 }
             })?;
         }
+        if let Err(mut e) = self.workbench.apply(dir) {
+            if self.shell != self.old_shell
+                && let Err(error) = write_preferences(dir, self.old_shell)
+            {
+                e.push_str(&format!("；外观和窗口偏好未能恢复，请重新核对：{error}"));
+            }
+            return Err(if game_changed { rollback(e) } else { e });
+        }
         Ok(self.shell)
     }
 }
@@ -250,6 +265,21 @@ pub(crate) fn export(svc: &AppService, dir: &Path, target: &Path) -> Result<(), 
     } else {
         ModTitle::Metadata
     };
+    let mut workspace = workbench::export(dir)?;
+    workspace.extend([
+        (
+            "catalog".into(),
+            serde_json::to_value(catalog).map_err(|e| e.to_string())?,
+        ),
+        (
+            "naming".into(),
+            serde_json::to_value(p.naming).map_err(|e| e.to_string())?,
+        ),
+        (
+            "modTitle".into(),
+            serde_json::to_value(title).map_err(|e| e.to_string())?,
+        ),
+    ]);
     let backup = Backup {
         format: FORMAT.into(),
         appearance: Appearance {
@@ -258,20 +288,7 @@ pub(crate) fn export(svc: &AppService, dir: &Path, target: &Path) -> Result<(), 
             reduce_motion: p.reduce_motion,
         },
         window_policy: p.launch_window,
-        workspace: Map::from_iter([
-            (
-                "catalog".into(),
-                serde_json::to_value(catalog).map_err(|e| e.to_string())?,
-            ),
-            (
-                "naming".into(),
-                serde_json::to_value(p.naming).map_err(|e| e.to_string())?,
-            ),
-            (
-                "modTitle".into(),
-                serde_json::to_value(title).map_err(|e| e.to_string())?,
-            ),
-        ]),
+        workspace,
         game: svc.portable_settings().map_err(|e| e.message)?,
     };
     let bytes = serde_json::to_vec_pretty(&backup).map_err(|e| e.to_string())?;

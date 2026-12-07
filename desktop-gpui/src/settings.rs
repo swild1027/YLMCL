@@ -415,6 +415,13 @@ impl Workspace {
                         self.svc.clone(),
                         self.files.clone(),
                         self.prefs.clone(),
+                        portable::Workbench {
+                            layout: self.home_layout.clone(),
+                            scene: self.home_scene.clone(),
+                            chrome: self.chrome.clone(),
+                            music: self.music.clone(),
+                            notices: self.notices.clone(),
+                        },
                         self.data.clone(),
                     )
                 });

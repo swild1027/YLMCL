@@ -2,7 +2,7 @@
 //! playback cursor survive when GPUI parks the launcher's window.
 mod audio;
 mod game;
-mod storage;
+pub(crate) mod storage;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -146,14 +146,40 @@ impl Music {
     pub(crate) fn finish_migration(&mut self, result: Option<Imported>, cx: &mut Context<Self>) {
         self.working = false;
         if let Some(Imported(update)) = result {
-            // Import the autoplay preference for the next launcher start,
-            // not the previous shell's transient play/pause intent.
-            self.install_config(update.config);
-            self.notice = None;
-            self.send(audio::Command::Volume(self.volume));
-            self.reconcile(cx);
+            self.accept_library(update.config, cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn reload_after_backup(&mut self, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        self.working = true;
+        let data = self.data.clone();
+        let task = self.files.run(move || storage::read(&data));
+        cx.spawn(async move |view, cx| {
+            let result = task.await.and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                s.working = false;
+                match result {
+                    Ok(config) => s.accept_library(config, cx),
+                    Err(e) => s.notice = Some(Err(e)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn accept_library(&mut self, config: Config, cx: &mut Context<Self>) {
+        // Restore the autoplay preference for the next launcher start,
+        // not the previous shell's transient play/pause intent.
+        self.install_config(config);
+        self.notice = None;
+        self.send(audio::Command::Volume(self.volume));
+        self.reconcile(cx);
     }
 
     pub(crate) fn session_started(&mut self, instance: &str, cx: &mut Context<Self>) {

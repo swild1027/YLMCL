@@ -18,7 +18,7 @@ pub(crate) enum Nav {
 }
 
 impl Nav {
-    pub(super) const ALL: [(Nav, &str); 5] = [
+    pub(crate) const ALL: [(Nav, &str); 5] = [
         (Self::Instances, "游戏实例"),
         (Self::Download, "下载中心"),
         (Self::Java, "Java 环境"),
@@ -39,7 +39,7 @@ impl Nav {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Align {
+pub(crate) enum Align {
     #[default]
     Start,
     Center,
@@ -47,7 +47,7 @@ pub(super) enum Align {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct Config {
+pub(crate) struct Config {
     pub title: String,
     pub align: Align,
     pub image: Option<String>,
@@ -71,7 +71,7 @@ impl Config {
     }
 }
 
-pub(super) fn load(data: &Path) -> Result<Config, String> {
+pub(crate) fn load(data: &Path) -> Result<Config, String> {
     let file = match File::open(data.join("native-desktop/player-chrome.json")) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
@@ -90,7 +90,7 @@ pub(super) fn load(data: &Path) -> Result<Config, String> {
     Ok(config)
 }
 
-pub(super) fn save(data: &Path, expected: &Config, next: &Config) -> Result<(), String> {
+pub(crate) fn save(data: &Path, expected: &Config, next: &Config) -> Result<(), String> {
     next.validate()?;
     let dir = data.join("native-desktop");
     let _lease = FileLease::acquire_exclusive(&dir.join("player-chrome.lease"))

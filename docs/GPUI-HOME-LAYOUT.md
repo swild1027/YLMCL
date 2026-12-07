@@ -9,6 +9,6 @@
 - 可载入原先的 `ylmcl-home/1` JSON，或复制已应用的布局 JSON。文件限 64 KiB，只应用两个栏目开关、顺序和纯文本留言，旧版可以继续读取复制出来的布局。不会加载图片 URL、HTML、脚本或任意原生控件。文件选择取消和解析失败均不改变已应用布局。
 - 订阅复用 `AppService::read_workspace_feed` 的受限 HTTPS 读取。显式指定地址后才读取；只有解析并保存成功才替换布局。已订阅时，玩家工作区启动会尝试刷新一次；读取失败保留上次有效布局，进入服主端会停止仍在途的刷新。也可手动重新读取当前订阅，或应用本机布局并停止订阅。
 - 原生布局独立保存在当前资料的 `native-desktop/home-layout.json`，在文件租约内比较当前基线并原子保存。文件 I/O、HTTPS 和解析不在绘制路径中；首页只消费已应用配置，没有显示的附栏也不创建控件树。为条件附栏保留现有 GPUI [弹性布局与宽度约束](https://github.com/longbridge/gpui-kit/blob/main/skills/gpui-kit/references/gpui/layout-style.md)，不引入固定占位或第二个横向滚动区域。
-- 旧版 WebView 的数据不改，仍可回退。普通设置备份中的旧布局字段还未迁到 GPUI 通用设置备份；可先在旧版「主页内容」复制布局 JSON，再用本节的专用入口导入。本轮不覆盖标题栏和导航偏好。
+- 旧版 WebView 的数据不改，仍可回退。普通设置备份也可带入[可移植的主页内容](GPUI-PREFERENCES-BACKUP.md)，目标机已有订阅则保留；单独想替换布局可用本节的专用入口。
 
 验证：`cargo test --manifest-path desktop-gpui/Cargo.toml --features headless-ui --locked home_layout::tests`。定向验证旧布局可往返、有条件地排布，错误与并发修改不抹掉当前布局，以及用真实 GPUI 控件完成草稿、确认和文件导入。Windows 真窗路径和未验证项记录在当前交接。

@@ -6,7 +6,7 @@
 
 ## 实现边界
 
-- 文件是当前资料的 `native-desktop/player-chrome.json`。校验标题长度、已知导航项和图库编号，在文件租约下比较基线并原子更新。旧壳资料未改；通用设置备份仍需补接本节偏好。
+- 文件是当前资料的 `native-desktop/player-chrome.json`。校验标题长度、已知导航项和图库编号，在文件租约下比较基线并原子更新。旧壳资料未改；通用[设置备份](GPUI-PREFERENCES-BACKUP.md)也可迁移本节偏好。
 - 标题图引用现有图库的稳定编号，不另外存原图。解码在文件任务中进行，上传到 GPU 的缩略图最长边不超过 112 px；只有选中图片或本地副本变化时才重做纹理，不在绘制、其它页面切换或 F12 时重复解码。移除图片时回退为文字，不以旧的纹理假装原图片仍存在。重关联后同编号可恢复。
 - 保留 GPUI Kit 的 `TitleBar`，只让模式与命令按钮的容器隔断下方的拖动命中，空白与标题仍交给原生 caption。在当前依赖中仅挡非滚动事件仍保留底下命中栈，Windows 非客户区逻辑可能继续把按钮当成 caption；因此在控制组使用 `occlude`。参照 [Longbridge 的 Windows TitleBar 讨论](https://github.com/longbridge/gpui-kit/issues/2447)和 [Zed 对交互组的修复](https://github.com/zed-industries/zed/pull/49781)，不添加手动坐标判定或复制窗口按钮。
 - 页面卸载导致焦点丢失时，优先还给仍存在的玩家区祖先，否则回到玩家工作区的快捷键作用域；不抢对话框或抽屉的焦点。

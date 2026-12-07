@@ -1,6 +1,6 @@
 //! The player home owns an applied arrangement independently of its artwork.
 //! The settings draft is never used as the layout of the running workspace.
-mod store;
+pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -163,6 +163,14 @@ impl Panel {
             draft.note = (!note.trim().is_empty()).then_some(note);
         }
         draft
+    }
+
+    pub(crate) fn backup_busy(&self) -> bool {
+        self.working.is_some()
+    }
+
+    pub(crate) fn reload_after_backup(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {

@@ -59,7 +59,13 @@ impl Layout {
         self.note.as_deref().filter(|note| !note.trim().is_empty())
     }
 
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn normalize_note(&mut self) {
+        if self.note().is_none() {
+            self.note = None;
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self
             .note
             .as_ref()
@@ -73,7 +79,7 @@ impl Layout {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Source {
+pub(crate) enum Source {
     #[default]
     BuiltIn,
     Local,
@@ -84,7 +90,7 @@ pub(super) enum Source {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Config {
+pub(crate) struct Config {
     pub layout: Layout,
     pub source: Source,
 }
@@ -126,9 +132,7 @@ pub(super) fn decode(value: serde_json::Value) -> Result<Layout, String> {
     }
     exchange.layout.validate()?;
     // Normalize empty text; the exchange format below always emits a string.
-    if exchange.layout.note().is_none() {
-        exchange.layout.note = None;
-    }
+    exchange.layout.normalize_note();
     Ok(exchange.layout)
 }
 
@@ -186,11 +190,11 @@ fn validate(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn load(root: &Path) -> Result<Config, String> {
+pub(crate) fn load(root: &Path) -> Result<Config, String> {
     read(root)
 }
 
-pub(super) fn save(root: &Path, expected: &Config, next: &Config) -> Result<(), String> {
+pub(crate) fn save(root: &Path, expected: &Config, next: &Config) -> Result<(), String> {
     validate(next)?;
     if expected == next {
         return Ok(());

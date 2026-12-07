@@ -1,6 +1,6 @@
 //! The player shell owns chrome prefs and one small title texture. Neither
 //! the server console nor the navigation routes are controlled by visibility.
-mod store;
+pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -230,6 +230,14 @@ impl Panel {
         if changed {
             cx.emit(Applied);
         }
+    }
+
+    pub(crate) fn backup_busy(&self) -> bool {
+        self.busy
+    }
+
+    pub(crate) fn reload_after_backup(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {

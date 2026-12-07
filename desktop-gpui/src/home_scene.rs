@@ -1,7 +1,7 @@
 //! The player shell owns the applied scene. A framing dialog owns only a
 //! draft; browsing/decoding media is not permission to change the homepage.
 mod editor;
-mod storage;
+pub(crate) mod storage;
 #[cfg(all(test, feature = "headless-ui"))]
 mod tests;
 
@@ -31,11 +31,11 @@ pub(crate) enum Fit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Framing {
-    fit: Fit,
-    x: u8,
-    y: u8,
-    dim: u8,
-    blur: u8,
+    pub(crate) fit: Fit,
+    pub(crate) x: u8,
+    pub(crate) y: u8,
+    pub(crate) dim: u8,
+    pub(crate) blur: u8,
 }
 
 impl Default for Framing {
@@ -277,6 +277,10 @@ impl HomeScene {
     pub(crate) fn begin_migration(&mut self, cx: &mut Context<Self>) {
         self.working = true;
         cx.notify();
+    }
+
+    pub(crate) fn reload_after_backup(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
     }
 
     pub(crate) fn migrate(

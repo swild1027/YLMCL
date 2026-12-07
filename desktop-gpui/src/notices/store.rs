@@ -13,7 +13,7 @@ const FILE_LIMIT: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum AnnouncementMode {
+pub(crate) enum AnnouncementMode {
     #[default]
     Off,
     Important,
@@ -22,7 +22,7 @@ pub(super) enum AnnouncementMode {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct Settings {
+pub(crate) struct Settings {
     pub releases: bool,
     pub snapshots: bool,
     pub updates: bool,
@@ -92,7 +92,7 @@ fn read(root: &Path) -> Result<Document, String> {
     Ok(doc)
 }
 
-pub(super) fn load(root: &Path) -> Result<Settings, String> {
+pub(crate) fn load(root: &Path) -> Result<Settings, String> {
     read(root).map(|d| d.settings)
 }
 
@@ -120,7 +120,7 @@ fn edit<T>(
     Ok(result)
 }
 
-pub(super) fn save(root: &Path, expected: &Settings, next: Settings) -> Result<Settings, String> {
+pub(crate) fn save(root: &Path, expected: &Settings, next: Settings) -> Result<Settings, String> {
     edit(root, expected, |doc| {
         if doc.settings.feed != next.feed {
             doc.seen.retain(|key| !key.0.publisher());

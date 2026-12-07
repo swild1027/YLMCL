@@ -23,7 +23,7 @@ pub(super) struct Track {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct Options {
+pub(crate) struct Options {
     pub volume: u8,
     pub shuffle: bool,
     pub autoplay: bool,
@@ -43,8 +43,8 @@ impl Default for Options {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct Config {
-    pub tracks: Vec<Track>,
+pub(crate) struct Config {
+    pub(super) tracks: Vec<Track>,
     pub options: Options,
 }
 
@@ -93,7 +93,7 @@ pub(super) fn path(root: &Path, track: &Track) -> PathBuf {
         .join(format!("{}.audio", track.copy))
 }
 
-pub(super) fn read(root: &Path) -> Result<Config, String> {
+pub(crate) fn read(root: &Path) -> Result<Config, String> {
     let file = match File::open(directory(root).join("library.json")) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
@@ -111,6 +111,10 @@ pub(super) fn read(root: &Path) -> Result<Config, String> {
         serde_json::from_slice(&bytes).map_err(|e| format!("背景音乐记录无效：{e}"))?;
     config.validate()?;
     Ok(config)
+}
+
+pub(crate) fn restore_options(root: &Path, expected: &Config, options: Options) -> Result<(), String> {
+    change(root, expected.clone(), Change::Options(options)).map(|_| ())
 }
 
 pub(super) enum Change {

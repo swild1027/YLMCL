@@ -20,7 +20,7 @@ const MAX_IMAGES: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Asset {
+pub(crate) struct Asset {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,7 +35,7 @@ impl Asset {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct Config {
+pub(crate) struct Config {
     pub assets: Vec<Asset>,
     pub active: Option<String>,
     pub framing: Framing,
@@ -137,13 +137,13 @@ fn photo_path(root: &Path, id: &str) -> PathBuf {
     directory(root).join("images").join(format!("{id}.image"))
 }
 
-pub(super) fn is_present(root: &Path, asset: &Asset) -> bool {
+pub(crate) fn is_present(root: &Path, asset: &Asset) -> bool {
     valid_id(asset.copy_id())
         && fs::symlink_metadata(photo_path(root, asset.copy_id()))
             .is_ok_and(|m| m.file_type().is_file())
 }
 
-pub(super) fn read(root: &Path) -> Result<Config, String> {
+pub(crate) fn read(root: &Path) -> Result<Config, String> {
     let file = match File::open(directory(root).join("scene.json")) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
@@ -330,6 +330,29 @@ fn save(dir: &Path, config: &Config) -> Result<(), String> {
     config.validate()?;
     let bytes = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
     write_atomic_blocking(dir.join("scene.json"), &bytes).map_err(|e| e.to_string())
+}
+
+pub(crate) fn restore_selection(
+    root: &Path,
+    expected: &Config,
+    next: &Config,
+) -> Result<(), String> {
+    if next.assets != expected.assets {
+        return Err("设置备份不能替换本机图库。".into());
+    }
+    let dir = directory(root);
+    let _lease =
+        FileLease::acquire_exclusive(&dir.join("scene.lease")).map_err(|e| e.to_string())?;
+    if read(root)? != *expected {
+        return Err("首页图库已更改，请重新预览。".into());
+    }
+    if next.active != expected.active
+        && let Some(asset) = next.selected()
+        && !is_present(root, asset)
+    {
+        return Err("已选图片的本机副本找不到，请重新预览。".into());
+    }
+    save(&dir, next)
 }
 
 pub(super) fn collect(root: &Path, expected: Config, paths: &[PathBuf]) -> Result<Config, String> {
