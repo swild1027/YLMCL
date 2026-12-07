@@ -4,6 +4,36 @@ impl Workspace {
     pub(super) fn library(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let mut body = div().flex().flex_col().gap_4();
+        if let Some(detached) = &self.detached {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .min_w_0()
+                            .child(format!("已从列表移出「{}」", detached.name))
+                            .child(small("原目录与管理记录保留。", cx)),
+                    )
+                    .child(
+                        Button::new("review-detached-path")
+                            .outline()
+                            .label("重新识别原目录…")
+                            .disabled(self.writing || self.import.reading)
+                            .on_click(cx.listener(|s, _, _, cx| s.inspect_detached_path(cx))),
+                    ),
+            );
+        }
         if !self.rows.is_empty() {
             body = body
                 .child(

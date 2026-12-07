@@ -117,6 +117,7 @@ impl Workspace {
                 match result {
                     Ok(row) => {
                         s.import = Import::default();
+                        s.detached = None;
                         if s.active {
                             let wanted = if s.tab == Tab::Library {
                                 s.tab = Tab::Overview;

@@ -25,6 +25,9 @@ mod client_join_tests;
 #[cfg(test)]
 #[path = "workbench_pref_tests.rs"]
 mod workbench_pref_tests;
+#[cfg(test)]
+#[path = "detach_tests.rs"]
+mod detach_tests;
 use ylmcl_suite_ipc::creation::{Journal, Phase};
 
 pub struct Service {

@@ -10,6 +10,9 @@ mod library;
 mod client_links;
 mod observation;
 mod command_input;
+pub(super) mod detach;
+#[cfg(all(test, windows))]
+mod detach_fixture;
 pub(super) mod workbench;
 #[cfg(all(test, windows, feature = "headless-ui"))]
 mod workbench_fixture;
@@ -62,6 +65,7 @@ pub struct Workspace {
     pub(super) rows: Vec<ServerRow>,
     pub(super) selected: Option<String>,
     pub(super) import: library::Import,
+    pub(super) detached: Option<detach::LocalRegistration>,
     pub(super) connection: Option<Entity<super::remote::Connect>>,
     pub(super) remote: Option<Entity<super::remote::Session>>,
     panel_gateway: super::remote::Gateway,
@@ -205,6 +209,7 @@ impl Workspace {
             rows: vec![],
             selected: None,
             import: library::Import::default(),
+            detached: None,
             intake: None,
             connection: None,
             remote: None,
@@ -426,6 +431,15 @@ impl Workspace {
         cx.notify()
     }
     fn change_selection(&mut self, id: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.update_selection(id, cx) {
+            self.command.update(cx, |i, cx| i.set_value("", w, cx));
+            self.filter.update(cx, |i, cx| i.set_value("", w, cx));
+        }
+        self.sync_remote(cx);
+        self.read(true, cx)
+    }
+
+    fn update_selection(&mut self, id: Option<String>, cx: &mut Context<Self>) -> bool {
         let changed = self.selected != id;
         if changed {
             let owner = id.clone();
@@ -461,13 +475,10 @@ impl Workspace {
             self.reviewed = false;
             self.notice = None;
             self.read_error = None;
-            self.command.update(cx, |i, cx| i.set_value("", w, cx));
             self.command_history.finish_browse();
-            self.filter.update(cx, |i, cx| i.set_value("", w, cx));
             self.scroll = UniformListScrollHandle::new();
         }
-        self.sync_remote(cx);
-        self.read(true, cx)
+        changed
     }
     pub(super) fn selected_row(&self) -> Option<&ServerRow> {
         self.selected

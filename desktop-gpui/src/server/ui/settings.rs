@@ -4,7 +4,19 @@ use gpui_kit::component::input::Textarea;
 impl Workspace {
     pub(super) fn preferences(&self, cx: &Context<Self>) -> Div {
         let Some(info) = &self.details else {
-            return small("正在读取工作台设置…", cx);
+            return div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(small(
+                    if self.read_error.is_some() {
+                        "无法读取当前目录的工作台设置。"
+                    } else {
+                        "正在读取工作台设置…"
+                    },
+                    cx,
+                ))
+                .children(self.local_detach_section(cx));
         };
         let mut result = div()
             .flex()
@@ -73,7 +85,11 @@ impl Workspace {
                     .child(
                         Button::new("restore-default-overview")
                             .outline()
-                            .label(if default { "已是默认显示" } else { "恢复默认显示" })
+                            .label(if default {
+                                "已是默认显示"
+                            } else {
+                                "恢复默认显示"
+                            })
                             .disabled(self.writing || default)
                             .on_click(cx.listener(|s, _, _, cx| s.reset_overview_display(cx))),
                     )
@@ -81,6 +97,44 @@ impl Workspace {
             )
             .child(self.shortcut_settings(info, cx))
             .child(self.client_links_settings(info, cx))
+            .children(self.local_detach_section(cx))
+    }
+
+    fn local_detach_section(&self, cx: &Context<Self>) -> Option<Div> {
+        let row = self.selected_row().filter(|row| row.provider.is_none())?;
+        let id = row.id.clone();
+        let running = self.status.as_ref().is_some_and(|status| !status.stopped());
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .pt_2()
+                .child(section("解除管理", cx))
+                .child(small(
+                    "仅从服务器列表移除。保留原目录、世界、备份和管理记录，之后可以重新接入。",
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("remove-local-registration")
+                                .outline()
+                                .label("从列表移出…")
+                                .disabled(self.writing || running)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.confirm_local_detach(&id, w, cx)
+                                })),
+                        )
+                        .when(running, |r| {
+                            r.child(small("这台服尚未离线，请先正常停服。", cx))
+                        }),
+                ),
+        )
     }
 
     fn shortcut_settings(&self, info: &ContextInfo, cx: &Context<Self>) -> Div {

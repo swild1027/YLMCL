@@ -33,3 +33,5 @@
 [本机客户端关联与单次直连](GPUI-OPERATOR-INTAKE.md#关联本机客户端并直连)：`savePreferences.expectedClients` 只在比对成功后修改关联清单，`clientJoinTarget` 核对登记、就绪状态、启动代次及本次端口。玩家引擎仍统一接收单次 `LaunchRequest.local_server_port`。
 
 [工作台显示与终端快捷命令](GPUI-OPERATOR-INTAKE.md#工作台显示与终端快捷命令)：`savePreferences.resetOverviewDisplay` 只恢复显示项和顺序，`savePreferences.expectedCommands` 比对并更新快捷命令。终端填入、历史浏览不发 RPC；显式发送才使用已有的 `command`。
+
+[本机服解除管理与重新接入](GPUI-OPERATOR-INTAKE.md#解除本机服管理与重新接入)：`status` 和 `scheduleInfo` 提供确认前提示，`detach` 在管理器中再次核对状态并仅移除登记；同一原目录仍用 `inspect` / `register` 重新接入。
