@@ -67,52 +67,89 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_3()
             .child(section("Java 与开服程序", cx))
-            .child(pair(
-                "Java",
-                info.java.as_ref().map_or_else(
-                    || "按 Minecraft 版本准备".into(),
-                    |p| p.display().to_string(),
-                ),
-                cx,
-            ))
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap_6()
                     .child(
-                        Button::new("choose-java")
-                            .outline()
-                            .label("选择 Java 可执行文件")
-                            .disabled(self.writing)
-                            .on_click(cx.listener(|s, _, _, cx| s.choose(Pick::Java, cx))),
+                        div()
+                            .flex_1()
+                            .min_w(rems(19.))
+                            .max_w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(small("Java", cx))
+                            .child(div().child(info.java.as_ref().map_or_else(
+                                || {
+                                    if info.details.version.is_some() {
+                                        "按游戏版本自动准备".into()
+                                    } else {
+                                        "未识别游戏版本，可选择本机 Java。".into()
+                                    }
+                                },
+                                |p| p.display().to_string(),
+                            )))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("choose-java")
+                                            .outline()
+                                            .label("选择 Java 可执行文件")
+                                            .disabled(self.writing)
+                                            .on_click(
+                                                cx.listener(|s, _, _, cx| s.choose(Pick::Java, cx)),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("auto-java")
+                                            .ghost()
+                                            .label("使用自动 Java")
+                                            .disabled(self.writing || info.java.is_none())
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.set_preference("java", Value::Null, cx)
+                                            })),
+                                    ),
+                            ),
                     )
                     .child(
-                        Button::new("auto-java")
-                            .ghost()
-                            .label("使用自动 Java")
-                            .disabled(self.writing || info.java.is_none())
-                            .on_click(
-                                cx.listener(|s, _, _, cx| {
-                                    s.set_preference("java", Value::Null, cx)
-                                }),
-                            ),
+                        div()
+                            .flex_1()
+                            .min_w(rems(19.))
+                            .max_w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(small("开服程序", cx))
+                            .child(
+                                div().h_9().max_w(rems(25.)).child(
+                                    Select::new(&self.jar_picker)
+                                        .accessibility_label("开服程序")
+                                        .placeholder("选择目录中的 JAR")
+                                        .disabled(info.details.jars.is_empty() || self.writing),
+                                ),
+                            )
+                            .child(small(
+                                info.jar.as_ref().map_or_else(
+                                    || {
+                                        if info.details.jars.is_empty() {
+                                            "目录里没有可选的 JAR；仍可保存 JVM 参数。".into()
+                                        } else {
+                                            "选择用来开服的 JAR，而不是模组或插件。".into()
+                                        }
+                                    },
+                                    |jar| format!("当前启动目标：{jar}"),
+                                ),
+                                cx,
+                            )),
                     ),
             )
-            .child(small("开服程序", cx))
-            .child(
-                div().h(px(36.)).w(px(360.)).child(
-                    Select::new(&self.jar_picker)
-                        .accessibility_label("开服程序")
-                        .placeholder("选择目录中的 JAR")
-                        .disabled(info.details.jars.is_empty() || self.writing),
-                ),
-            )
-            .children(
-                info.jar
-                    .as_ref()
-                    .map(|jar| small(format!("当前启动目标：{jar}"), cx)),
-            )
+            .children(self.workshop.as_ref().and_then(|w| w.startup_view()))
     }
 }

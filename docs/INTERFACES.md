@@ -27,3 +27,5 @@
 ## 可选服主控制台
 
 [IPC 契约](../crates/ylmcl-suite-ipc/src/lib.rs) · [管理请求所有者](../crates/ylmcl-server-suite/src/service.rs) · [套件签名打包](../scripts/pack-server-suite.mjs) · [权限查询插件](DEVELOPMENT.md#构建服主套件的权限查询插件)。
+
+[服主 JVM 字符范围及额度](../crates/ylmcl-contract/src/server_jvm.rs) · [签名套件保存、旧版回退与实际验收](GPUI-SERVER-JVM.md)。

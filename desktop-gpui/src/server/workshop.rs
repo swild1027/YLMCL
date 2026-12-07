@@ -7,6 +7,7 @@ mod extensions;
 mod handoff;
 mod maintenance;
 mod points;
+mod startup;
 use super::{
     decode,
     workspace::{Tab, Workspace},
@@ -22,7 +23,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use tokio::runtime::Handle;
 use ylmcl_desktop_host::suite::request;
 #[derive(Clone)]
@@ -65,6 +66,7 @@ pub(super) struct Workshop {
     pub config: Entity<config::Editor>,
     pub maintenance: Entity<maintenance::Plan>,
     pub backups: Entity<backups::Archive>,
+    startup: Option<Entity<startup::Editor>>,
 }
 impl Workshop {
     pub fn attach(&mut self, w: &mut Window, cx: &mut App) {
@@ -72,6 +74,9 @@ impl Workshop {
             self.window = w.window_handle();
             self.config.update(cx, |s, cx| s.rebind(w, cx));
             self.backups.update(cx, |s, cx| s.rebind(w, cx));
+            if let Some(startup) = &self.startup {
+                startup.update(cx, |s, cx| s.rebind(w, cx));
+            }
         }
     }
     pub fn suspend(&self, cx: &mut App) {
@@ -87,7 +92,25 @@ impl Workshop {
             config: cx.new(|cx| config::Editor::new(b.clone(), owner.clone(), w, cx)),
             maintenance: cx.new(|cx| maintenance::Plan::new(b.clone(), owner.clone(), w, cx)),
             backups: cx.new(|cx| backups::Archive::new(b, owner, w, cx)),
+            startup: None,
         }
+    }
+
+    pub fn open_startup(
+        &mut self,
+        b: Binding,
+        svc: Arc<ylmcl_app::AppService>,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let view = self
+            .startup
+            .get_or_insert_with(|| cx.new(|cx| startup::Editor::new(b, svc, w, cx)));
+        view.update(cx, |s, cx| s.enter(w, cx));
+    }
+
+    pub fn startup_view(&self) -> Option<AnyElement> {
+        self.startup.clone().map(IntoElement::into_any_element)
     }
 }
 fn route(owner: &WeakEntity<Workspace>, tab: Tab, cx: &mut App) {

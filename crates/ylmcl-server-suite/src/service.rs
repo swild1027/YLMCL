@@ -826,6 +826,19 @@ impl Service {
                 return serde_json::to_value(prefs).map_err(|e| e.to_string());
             }
             "savePreferences" => {
+                if let Some(expected) = req.get("expectedJvmArgs") {
+                    let expected = expected.as_str().ok_or("JVM 基线格式无效")?;
+                    let next = req["preferences"]["jvmArgs"].as_str().ok_or("缺少 JVM 参数")?;
+                    // This branch runs under the registered server's dispatch
+                    // mutex. Check and change only the edited field.
+                    let mut p = Preferences::load(&dir)?;
+                    if p.jvm_args.as_deref() != Some(expected) {
+                        return Err("这台服务器的 JVM 参数已在别处保存；请重新读取后再修改。".into());
+                    }
+                    p.jvm_args = Some(next.into());
+                    p.save(&dir)?;
+                    return Ok(Value::Null);
+                }
                 let mut p: Preferences = serde_json::from_value(req["preferences"].clone())
                     .map_err(|e| e.to_string())?;
                 p.save(&dir)?;
@@ -1168,6 +1181,38 @@ mod schedule_tests {
             .unwrap();
         }
         assert_eq!(svc.poll_plans().unwrap(), Some(times[1]));
+    }
+}
+
+#[cfg(test)]
+mod jvm_preference_tests {
+    use super::*;
+
+    #[test]
+    fn jvm_preference_patch_keeps_other_fields_and_rejects_a_stale_editor() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data = fixture.path().join("manager");
+        let root = fixture.path().join("local-server");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("server.properties"), "server-port=25565").unwrap();
+        let svc = Service::new(data);
+        let row = svc.dispatch(json!({"op":"register","root":root})).unwrap();
+        let id = &row["id"];
+        let mut latest = svc.dispatch(json!({"op":"preferences","id":id})).unwrap();
+        let base = latest["jvmArgs"].clone();
+        let mut draft = latest.clone();
+        latest["showBackups"] = false.into();
+        svc.dispatch(json!({"op":"savePreferences","id":id,"preferences":latest})).unwrap();
+        draft["jvmArgs"] = "-Xmx4097M -Dscope=isolated-fixture".into();
+        let save = json!({"op":"savePreferences","id":id,"expectedJvmArgs":base,"preferences":draft});
+        svc.dispatch(save.clone()).unwrap();
+        let actual = svc.dispatch(json!({"op":"preferences","id":id})).unwrap();
+        assert_eq!(actual["jvmArgs"], draft["jvmArgs"]);
+        assert_eq!(actual["showBackups"], false);
+        assert!(svc.dispatch(save).is_err());
+        assert_eq!(svc.dispatch(json!({"op":"preferences","id":id})).unwrap(), actual);
+        assert_eq!(svc.dispatch(json!({"op":"status","id":id})).unwrap()["state"], "stopped");
     }
 }
 
