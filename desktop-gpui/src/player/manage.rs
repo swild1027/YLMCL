@@ -57,7 +57,7 @@ impl Desktop {
         };
         let archives = self.archives.clone();
         let owner = cx.weak_entity();
-        let landscape = self.landscape.clone();
+        let landscape = self.home_scene.read(cx).preset_valley();
         let service = self.service.clone();
         let data = self.data.clone();
         let runtime = self.runtime.clone();

@@ -8,6 +8,7 @@ mod disclosure;
 mod download_center;
 mod entry;
 mod file_work;
+mod home_scene;
 mod java;
 mod launch_java;
 mod modules;
@@ -118,7 +119,8 @@ struct Desktop {
     last_launch: Option<String>,
     launch_message: String,
     player_note: String,
-    landscape: Arc<Image>,
+    home_scene: Entity<home_scene::HomeScene>,
+    _home_scene_updates: Subscription,
     grass: Arc<Image>,
     portrait: Entity<portrait::Portrait>,
     settings: Entity<preferences::Panel>,
@@ -361,6 +363,8 @@ impl Desktop {
         ];
         let archives = cx
             .new(|_| player::archive::Archives::new(service.clone(), files.clone(), data.clone()));
+        let home_scene = cx.new(|_| home_scene::HomeScene::new(data.clone(), files.clone()));
+        let home_scene_updates = cx.observe(&home_scene, |_, _, cx| cx.notify());
         let mut this = Self {
             settings,
             settings_page: None,
@@ -404,6 +408,8 @@ impl Desktop {
             source_pref: cx.global::<preferences::Preferences>().catalog,
             manager: None,
             archives,
+            home_scene,
+            _home_scene_updates: home_scene_updates,
             manage_from: Page::Player,
             return_focus: None,
             manage_scroll: point(px(0.), px(0.)),
@@ -432,10 +438,6 @@ impl Desktop {
                 ImageFormat::Png,
                 include_bytes!("../../frontend/src/assets/covers/Grass.png").to_vec(),
             )),
-            landscape: Arc::new(Image::from_bytes(
-                ImageFormat::Webp,
-                include_bytes!("../../frontend/src/assets/taiga-valley.webp").to_vec(),
-            )),
         };
         this.bind_appearance(window, cx);
         this
@@ -445,6 +447,7 @@ impl Desktop {
         if start_operator {
             self.open_operator(window, cx)
         } else {
+            self.home_scene.update(cx, |s, cx| s.ensure_loaded(cx));
             self.discovery.update(cx, |d, cx| d.bootstrap(cx));
             self.refresh_player(None)
         }
@@ -500,6 +503,7 @@ impl Desktop {
         self.leave_catalog(cx);
         self.leave_transfers(cx);
         self.page = Page::Player;
+        self.home_scene.update(cx, |s, cx| s.ensure_loaded(cx));
         self.refresh_player(None);
         cx.notify()
     }
@@ -692,6 +696,9 @@ impl Desktop {
                 |s, view, _: &server::workspace::ToPlayer, cx| {
                     view.update(cx, |v, cx| v.leave(cx));
                     s.page = s.before_operator;
+                    if matches!(s.page, Page::Player | Page::Settings) {
+                        s.home_scene.update(cx, |s, cx| s.ensure_loaded(cx));
+                    }
                     let win = s.window;
                     let owner = cx.weak_entity();
                     cx.defer(move |cx| {

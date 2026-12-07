@@ -1,0 +1,355 @@
+//! Profile-local images; never read a path from a saved manifest. The source
+//! file is only read when selected and is never edited or removed.
+use super::*;
+use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage, imageops::FilterType};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::{self, Cursor, Read, Write},
+    path::Path,
+};
+use ylmcl_storage::{FileLease, write_atomic_blocking};
+
+const BYTES: u64 = 24 * 1024 * 1024;
+const MAX_PIXELS: u64 = 24_000_000;
+const MAX_SIDE: u32 = 8192;
+const TEXTURE_SIDE: u32 = 4096;
+const MAX_IMAGES: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Asset {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Config {
+    pub assets: Vec<Asset>,
+    pub active: Option<String>,
+    pub framing: Framing,
+}
+
+impl Config {
+    pub fn selected(&self) -> Option<&Asset> {
+        let id = self.active.as_ref()?;
+        self.assets.iter().find(|a| &a.id == id)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let f = &self.framing;
+        let ids = self
+            .assets
+            .iter()
+            .map(|a| &a.id)
+            .collect::<std::collections::HashSet<_>>();
+        if self.assets.len() > MAX_IMAGES
+            || ids.len() != self.assets.len()
+            || self
+                .assets
+                .iter()
+                .any(|a| !valid_id(&a.id) || !valid_name(&a.name))
+            || self.active.as_ref().is_some_and(|id| !ids.contains(id))
+            || f.x > 100
+            || f.y > 100
+            || f.dim > 85
+            || f.blur > 16
+        {
+            return Err("首页取景记录无效，未覆盖原文件。".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) enum Selection {
+    New(PathBuf),
+    Known(Asset),
+}
+
+#[derive(Clone)]
+pub(super) struct Photo {
+    pub asset: Asset,
+    pixels: Arc<RgbaImage>,
+    plain: Arc<RenderImage>,
+    // Only a not-yet-imported photo retains the source bytes in memory.
+    source: Option<Arc<[u8]>>,
+}
+
+impl Photo {
+    pub fn render(&self, blur: u8) -> Arc<RenderImage> {
+        if blur == 0 {
+            return self.plain.clone();
+        }
+        // GPUI paints an immutable texture. Debounced preparation happens on
+        // FileWork, so dragging never decodes or blurs in the paint callback.
+        let scale = self.pixels.width().max(self.pixels.height()) as f32 / 1600.;
+        texture(image::imageops::fast_blur(
+            &*self.pixels,
+            f32::from(blur) * scale.max(0.5),
+        ))
+    }
+
+    pub fn saved(mut self) -> Self {
+        self.source = None;
+        self
+    }
+}
+
+fn texture(mut image: RgbaImage) -> Arc<RenderImage> {
+    let bytes: &mut [u8] = image.as_mut();
+    for pixel in bytes.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= 255 && !s.chars().any(char::is_control)
+}
+
+fn directory(root: &Path) -> PathBuf {
+    root.join("native-desktop/home-scene")
+}
+
+fn photo_path(root: &Path, id: &str) -> PathBuf {
+    directory(root).join("images").join(format!("{id}.image"))
+}
+
+pub(super) fn read(root: &Path) -> Result<Config, String> {
+    let file = match File::open(directory(root).join("scene.json")) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(e) => return Err(format!("无法读取首页场景：{e}")),
+    };
+    let mut bytes = Vec::new();
+    const MAX: u64 = 128 * 1024;
+    file.take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX {
+        return Err("首页取景记录过大。".into());
+    }
+    let config: Config =
+        serde_json::from_slice(&bytes).map_err(|e| format!("首页取景记录无效：{e}"))?;
+    config.validate()?;
+    Ok(config)
+}
+
+fn raster(path: &Path) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|e| format!("无法读取图片：{e}"))?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > BYTES {
+        return Err("请选择不超过 24 MiB 的图片文件。".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > BYTES {
+        return Err("请选择不超过 24 MiB 的图片文件。".into());
+    }
+    Ok(bytes)
+}
+
+fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
+    let format =
+        image::guess_format(bytes).map_err(|_| "无法识别图片，请选择 PNG、JPEG 或 WebP。")?;
+    if !matches!(
+        format,
+        image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP
+    ) {
+        return Err("只支持 PNG、JPEG 和 WebP 图片。".into());
+    }
+    let mut r = ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_PIXELS * 8);
+    r.limits(limits);
+    let mut decoder = r.into_decoder().map_err(|e| format!("无法解码图片：{e}"))?;
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err("图片尺寸超出 2400 万像素。请选择较小的图片。".into());
+    }
+    let orientation = decoder
+        .orientation()
+        .map_err(|e| format!("无法读取图片方向：{e}"))?;
+    let mut image =
+        DynamicImage::from_decoder(decoder).map_err(|e| format!("无法解码图片：{e}"))?;
+    image.apply_orientation(orientation);
+    if width.max(height) > TEXTURE_SIDE {
+        image = image.resize(TEXTURE_SIDE, TEXTURE_SIDE, FilterType::Triangle);
+    }
+    Ok(image.into_rgba8())
+}
+
+fn photo(asset: Asset, bytes: Vec<u8>, is_new: bool) -> Result<Photo, String> {
+    let pixels = decode(&bytes)?;
+    let plain = texture(pixels.clone());
+    Ok(Photo {
+        asset,
+        pixels: Arc::new(pixels),
+        plain,
+        source: is_new.then(|| Arc::<[u8]>::from(bytes)),
+    })
+}
+
+pub(super) fn import(path: &Path) -> Result<Photo, String> {
+    let name = path
+        .file_name()
+        .ok_or("请选择图片文件。")?
+        .to_string_lossy()
+        .into_owned();
+    if !valid_name(&name) {
+        return Err("图片文件名无效。".into());
+    }
+    photo(
+        Asset {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            name,
+        },
+        raster(path)?,
+        true,
+    )
+}
+
+pub(super) fn open(root: &Path, asset: &Asset) -> Result<Photo, String> {
+    if !valid_id(&asset.id) || !valid_name(&asset.name) {
+        return Err("图片记录无效。".into());
+    }
+    let path = photo_path(root, &asset.id);
+    if fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
+        return Err("图片副本不是普通文件。".into());
+    }
+    photo(asset.clone(), raster(&path)?, false)
+}
+
+pub(super) fn select(
+    root: &Path,
+    expected: Config,
+    picture: Option<&Photo>,
+    framing: Framing,
+) -> Result<Config, String> {
+    let dir = directory(root);
+    let _lease =
+        FileLease::acquire_exclusive(&dir.join("scene.lease")).map_err(|e| e.to_string())?;
+    let mut next = read(root)?;
+    if next != expected {
+        return Err("首页画面已在其他窗口改变。请重新读取后再取景。".into());
+    }
+    let mut added = None;
+    if let Some(photo) = picture {
+        if let Some(bytes) = &photo.source {
+            if next.assets.len() == MAX_IMAGES {
+                return Err("首页图片库已达到 100 张的上限。".into());
+            }
+            let path = photo_path(root, &photo.asset.id);
+            let parent = path.parent().expect("profile-owned image folder");
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+            temp.write_all(bytes)
+                .and_then(|()| temp.as_file().sync_all())
+                .map_err(|e| e.to_string())?;
+            temp.persist_noclobber(&path).map_err(|e| e.to_string())?;
+            next.assets.push(photo.asset.clone());
+            added = Some(path);
+        } else if !photo_path(root, &photo.asset.id).is_file() {
+            return Err("这张图片的副本已找不到，请重新选择图片。".into());
+        }
+        next.active = Some(photo.asset.id.clone());
+    } else {
+        next.active = None;
+    }
+    next.framing = framing;
+    let result = next.validate().and_then(|()| {
+        let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+        write_atomic_blocking(dir.join("scene.json"), &bytes).map_err(|e| e.to_string())
+    });
+    if let Err(e) = result {
+        if let Some(path) = added
+            && let Err(cleanup) = fs::remove_file(path)
+        {
+            return Err(format!(
+                "首页未保存：{e}；未能清理这次产生的素材副本：{cleanup}"
+            ));
+        }
+        return Err(format!("首页未保存：{e}"));
+    }
+    Ok(next)
+}
+
+pub(super) fn collect(root: &Path, expected: Config, paths: &[PathBuf]) -> Result<Config, String> {
+    if paths.is_empty() || expected.assets.len().saturating_add(paths.len()) > MAX_IMAGES {
+        return Err("每个首页图片库最多保存 100 张图片。".into());
+    }
+    let dir = directory(root);
+    let image_dir = dir.join("images");
+    fs::create_dir_all(&image_dir).map_err(|e| e.to_string())?;
+    let mut staged = Vec::new();
+    let mut total = 0;
+    for path in paths {
+        let name = path
+            .file_name()
+            .ok_or("请选择图片文件。")?
+            .to_string_lossy()
+            .into_owned();
+        if !valid_name(&name) {
+            return Err("图片文件名无效。".into());
+        }
+        let bytes = raster(path)?;
+        total += bytes.len();
+        if total > 256 * 1024 * 1024 {
+            return Err("单次导入不能超过 256 MiB。".into());
+        }
+        // Verify each image before changing the library. Keep neither decoded
+        // pixels nor the whole collection in RAM.
+        decode(&bytes).map_err(|e| format!("{name}：{e}"))?;
+        let asset = Asset {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            name,
+        };
+        let mut temp = tempfile::NamedTempFile::new_in(&image_dir).map_err(|e| e.to_string())?;
+        temp.write_all(&bytes)
+            .and_then(|()| temp.as_file().sync_all())
+            .map_err(|e| e.to_string())?;
+        staged.push((asset, temp));
+    }
+    let _lease =
+        FileLease::acquire_exclusive(&dir.join("scene.lease")).map_err(|e| e.to_string())?;
+    let mut next = read(root)?;
+    if next != expected {
+        return Err("首页画面已在其他窗口改变。请重新读取图片库。".into());
+    }
+    let mut published = Vec::new();
+    let result: Result<(), String> = (|| {
+        for (asset, temp) in staged {
+            let path = photo_path(root, &asset.id);
+            temp.persist_noclobber(&path).map_err(|e| e.to_string())?;
+            published.push(path);
+            next.assets.push(asset);
+        }
+        next.validate()?;
+        let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+        write_atomic_blocking(dir.join("scene.json"), &bytes).map_err(|e| e.to_string())
+    })();
+    if let Err(e) = result {
+        let cleanup = published
+            .into_iter()
+            .filter(|p| fs::remove_file(p).is_err())
+            .count();
+        return Err(if cleanup == 0 {
+            e
+        } else {
+            format!("{e}；有 {cleanup} 份本次生成的副本未能清理。")
+        });
+    }
+    Ok(next)
+}

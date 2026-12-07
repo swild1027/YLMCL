@@ -168,6 +168,7 @@ impl Desktop {
     fn scene(&self, active: Option<&Row>, width: f32, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let rule = theme.border.opacity(0.8);
+        let using_fallback = self.home_scene.read(cx).missing_active_picture();
         let mut scene = div()
             .flex()
             .flex_col()
@@ -178,28 +179,34 @@ impl Desktop {
             .overflow_hidden()
             .bg(theme.secondary)
             .child(
+                div().w_full().flex_shrink_0().child(
+                    self.home_scene
+                        .read(cx)
+                        .backdrop(crate::home_scene::hero_height(width)),
+                ),
+            )
+            .children(using_fallback.then(|| {
                 div()
-                    .w_full()
-                    .relative()
-                    .overflow_hidden()
-                    .flex_shrink_0()
-                    .h(px((width * 0.17).clamp(140., 254.)))
+                    .px_4()
+                    .pt_2()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(quiet("首页图片不可用，已显示默认山谷。", cx))
                     .child(
-                        img(self.landscape.clone())
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .rounded_t(px(11.)),
+                        Button::new("home-scene-missing")
+                            .ghost()
+                            .label("重新选择图片…")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.show_preferences(w, cx);
+                                if let Some(settings) = &s.settings_page {
+                                    settings
+                                        .update(cx, |settings, cx| settings.show_appearance(cx));
+                                }
+                            })),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded_t(px(11.))
-                            .bg(black().opacity(0.24)),
-                    ),
-            );
+            }));
         if let Some(row) = active {
             let item = &row.instance;
             let id = item.id.clone();

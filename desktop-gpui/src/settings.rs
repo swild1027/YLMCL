@@ -31,6 +31,7 @@ use editor::Kind;
 pub(crate) use editor::{Editor, LaunchOptionsSaved};
 pub(crate) struct Workspace {
     prefs: Entity<preferences::Panel>,
+    home_scene: Entity<crate::home_scene::HomeScene>,
     _prefs: Subscription,
     svc: Arc<AppService>,
     rt: Handle,
@@ -49,7 +50,7 @@ fn title(label: &'static str) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .child(label)
 }
-fn muted(label: impl Into<SharedString>, cx: &App) -> Div {
+pub(crate) fn muted(label: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
@@ -96,6 +97,11 @@ fn tab(label: &'static str, active: bool, cx: &App) -> Button {
         )
 }
 impl Workspace {
+    pub(crate) fn show_appearance(&mut self, cx: &mut Context<Self>) {
+        self.tab = Tab::Look;
+        cx.notify();
+    }
+
     pub(crate) fn show_game_defaults(&mut self, cx: &mut Context<Self>) {
         self.tab = Tab::Game;
         self.isolation = false;
@@ -104,6 +110,7 @@ impl Workspace {
 
     pub(crate) fn new(
         prefs: Entity<preferences::Panel>,
+        home_scene: Entity<crate::home_scene::HomeScene>,
         svc: Arc<AppService>,
         rt: Handle,
         files: FileWork,
@@ -113,6 +120,7 @@ impl Workspace {
         let sub = cx.observe(&prefs, |_, _, cx| cx.notify());
         Self {
             prefs,
+            home_scene,
             _prefs: sub,
             svc,
             rt,
@@ -458,7 +466,9 @@ impl Render for Workspace {
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
-                    .child(self.appearance(w, cx)),
+                    .child(div().w_full().flex().flex_col().gap_4()
+                        .child(section(cx).child(self.home_scene.clone()))
+                        .child(self.appearance(w, cx))),
             ),
             Tab::Window => body.child(
                 div()

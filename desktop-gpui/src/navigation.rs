@@ -271,6 +271,13 @@ impl Desktop {
             return;
         }
         self.before_page(Page::Settings, cx);
+        let sample = self.shelf.as_ref().and_then(|s| s.current()).map(|row| {
+            (row.instance.name.clone(), crate::player::subtitle(&row.instance))
+        });
+        self.home_scene.update(cx, |s, cx| {
+            s.set_sample(sample, cx);
+            s.ensure_loaded(cx);
+        });
         self.leave_java(cx);
         self.leave_catalog(cx);
         self.leave_transfers(cx);
@@ -278,6 +285,7 @@ impl Desktop {
             self.settings_page = Some(cx.new(|cx| {
                 crate::settings::Workspace::new(
                     self.settings.clone(),
+                    self.home_scene.clone(),
                     self.service.clone(),
                     self.runtime.clone(),
                     self.files.clone(),
