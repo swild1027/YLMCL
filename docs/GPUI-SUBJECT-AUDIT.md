@@ -18,7 +18,7 @@
 | 已签名套件 → 接入本机服／建服 → 持久任务 → 进入服务器 | [接入与建服](GPUI-OPERATOR-INTAKE.md)有签名登记、接管、持久回执和回到原服务；本机库、关闭停放与回退必须视为不同边界。 | 例如联网建服下载阶段、暂停恢复与 EULA 分支不能靠隔离历史任务夹具签字。 |
 | 运行 → 终端、玩家与「维护与交班」 | 运行与终端的合成进程回执、本机客户端联动有证据；本轮发现旧版可达的备注、预览删减后导出和运行诊断未接 GPUI，已补原生入口和管理器落盘检查。 | 远程服不显示本机交班入口，沿旧产品边界；真实 LuckPerms 权限与实际 spark 插件响应需要真环境，发送查询并不证明插件存在。 |
 | 配置与扩展 → 修改草稿 → 预约／执行 → 回到运行 | [模板与预约](GPUI-OPERATOR-INTAKE.md#维护模板与预约)已用签名管理器验证模板载入后的新修订、原生预览取消、持久预约与取消、到期备份／写盘／启动及原生自动读回；[资源到草稿](GPUI-OPERATOR-INTAKE.md#资源下载与待执行改动)走过实际发行版。 | 合成 JVM 不证明真实生产服插件、世界或外部数据库的维护结果；运行中停服、启动失败恢复等分支单独追证。 |
-| 备份 → 回退点、整服备份、书签与外部材料 → 独立副本 | 两种备份分开；原生有[在线取点、部分恢复](../desktop-gpui/src/server/workshop/points.rs)、[书签](../desktop-gpui/src/server/workshop/backups/bookmarks.rs)、[外部材料](../desktop-gpui/src/server/workshop/backups/materials.rs)入口；试恢复及回正式服草稿已有实际记录。 | **已确认局部差异：**旧回退点详情在进入恢复确认前就对比当前存储配置；原生在详情只显示取点范围，在恢复确认才对比。不是漏掉存储一致性检查或允许越界恢复。 |
+| 备份 → 回退点、整服备份、书签与外部材料 → 独立副本 | 两种备份分开；[在线取点和资产范围](GPUI-OPERATOR-INTAKE.md#回退点的资产范围提示)已以最新原生界面实测本机 Fabric 1.20.1 在线取点与恢复副本，且补回详情的提前差异提示。原生有[书签](../desktop-gpui/src/server/workshop/backups/bookmarks.rs)、[外部材料](../desktop-gpui/src/server/workshop/backups/materials.rs)入口；试恢复及回正式服草稿另有实际记录。 | 合成资产配置对照不代表真实 Cobblemon／BEconomy 进程或外部数据库事务；其他 Loader 与玩家实际游玩状态不从单一服务器样本外推。 |
 | 远程面板 → 配置、终端、备份 | [远程面板](GPUI-REMOTE-PANEL.md)分列翼龙与 MCSManager 以及回环证据，不能把面板按钮视为本机 JVM 入口。 | 真实面板的账号和权限组合仍待验。不能以本机 JVM 代替远程面板实测，也不去绑定用户未授权的面板。 |
 
 **盘点边界。** 旧 Tauri 注册与签名套件字面分派用 [源码索引脚本](../scripts/gpui/protocol-inventory.mjs)提取，再向两侧实际消费者和管理器追。索引中的不匹配混有共享服务别名、内联协议、旧壳导航／启动，不能直接算缺口。旧版签名窗口的 `operator-traced/observations.json` 确实记录了交接与诊断控件；记录不证明那些按钮都被操作过。本轮索引和新增验证工件在 `lab/diagnostics/runs/gpui-native-pilot/subject-audit-26ca99d/`。已有实测与动态人审边界仍以[切换门槛](GPUI-PARITY.md)和[桌面验证](UI-VERIFICATION.md)为准，旧壳保持默认及回退。

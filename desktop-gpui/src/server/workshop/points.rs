@@ -1,6 +1,11 @@
 use super::*;
-use gpui_kit::component::{WindowExt, checkbox::Checkbox};
+use gpui_kit::{
+    base::TestSupportExt as _,
+    component::{WindowExt, checkbox::Checkbox},
+};
 use std::collections::BTreeMap;
+#[cfg(all(test, windows, feature = "headless-ui"))]
+mod tests;
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PointInfo {
@@ -12,6 +17,7 @@ struct PointInfo {
     logical_bytes: u64,
     added_packed_bytes: u64,
     asset_scope: Option<Stores>,
+    asset_scope_source: Option<String>,
 }
 #[derive(Clone, Deserialize, serde::Serialize, PartialEq)]
 struct Stores {
@@ -34,6 +40,10 @@ struct RestoreOptions {
 struct Listing {
     points: Vec<PointInfo>,
     repository_bytes: u64,
+}
+struct SavedPoints {
+    listing: Listing,
+    current_scope: Result<Stores, String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,19 +77,82 @@ struct Activity {
 struct State {
     mode: Mode,
     job: Option<Activity>,
-    list: Listing,
+    saved: SavedPoints,
 }
 fn storage(k: &str) -> &str {
     match k {
         "none" => "未检测到",
         "unknown" => "未核实",
         "nbt" => "本地 NBT",
-        "json" => "本地 JSON",
+        "json" | "localJson" => "本地 JSON",
         "sqlite" => "SQLite",
         "mysql" => "MySQL",
         "mongodb" => "MongoDB",
-        k => k,
+        "postgresql" => "PostgreSQL",
+        _ => "未核实",
     }
+}
+
+impl Stores {
+    fn has_assets(&self) -> bool {
+        self.cobblemon != "none" || self.beconomy != "none"
+    }
+}
+
+fn compare_asset_scope(
+    point: &PointInfo,
+    current: &Result<Stores, String>,
+    cx: &App,
+) -> Option<Div> {
+    let saved = point.asset_scope.as_ref();
+    let known_current = current.as_ref().ok();
+    if saved.is_some_and(|scope| !scope.has_assets())
+        && known_current.is_some_and(|scope| !scope.has_assets())
+    {
+        return None;
+    }
+    let before = saved.map_or_else(
+        || "这个旧点未记录资产范围，不能据此确认宝可梦或余额。".into(),
+        |scope| {
+            let source = match point.asset_scope_source.as_deref() {
+                Some("stoppedConfig") => "停服配置",
+                Some("runtime") => "当次运行",
+                _ => "取点记录",
+            };
+            format!("取点范围（{source}）：{}", scope_text(scope))
+        },
+    );
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(quiet(before, cx))
+            .child(match current {
+                Ok(scope) => quiet(format!("当前配置：{}", scope_text(scope)), cx),
+                Err(e) => quiet(format!("未能读取当前资产配置：{e}"), cx),
+            })
+            .children(
+                saved
+                    .zip(known_current)
+                    .filter(|(before, now)| before != now)
+                    .map(|(before, now)| {
+                        let changed = [
+                            (before.cobblemon != now.cobblemon).then_some("宝可梦存储"),
+                            (before.beconomy != now.beconomy).then_some("余额存储"),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join("、");
+                        let label = format!("{changed}与取点时不同，恢复前将重新核对可恢复范围。");
+                        quiet(label.clone(), cx)
+                            .id("world-point-asset-drift")
+                            .aria_label(label)
+                            .test_support()
+                    }),
+            ),
+    )
 }
 fn scope_text(s: &Stores) -> String {
     format!(
@@ -177,12 +250,17 @@ impl Points {
             let in_progress = job
                 .as_ref()
                 .is_some_and(|j| matches!(j.phase.as_str(), "packing" | "capturing"));
-            let list = if full || (!in_progress && key != previous) {
-                Some(b.call::<Listing>("worldPoints", json!({}))?)
+            let saved = if full || (!in_progress && key != previous) {
+                Some(SavedPoints {
+                    listing: b.call("worldPoints", json!({}))?,
+                    // Configuration evidence is independent of the saved
+                    // points. A failed read must not hide the time machine.
+                    current_scope: b.call("worldPointAssetSettings", json!({})),
+                })
             } else {
                 None
             };
-            Ok::<_, String>((mode, job, list))
+            Ok::<_, String>((mode, job, saved))
         });
         cx.spawn(async move |v, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
@@ -193,7 +271,7 @@ impl Points {
                     }
                     s.reading = false;
                     match r {
-                        Ok((mode, job, list)) => {
+                        Ok((mode, job, saved)) => {
                             let poll = s.writing
                                 || mode.pending.is_some()
                                 || mode.probing
@@ -208,11 +286,13 @@ impl Points {
                             } else {
                                 2000
                             };
-                            if let Some(list) = list.or_else(|| s.snap.take().map(|old| old.list)) {
+                            if let Some(saved) =
+                                saved.or_else(|| s.snap.take().map(|old| old.saved))
+                            {
                                 if s.selected.is_none() {
-                                    s.selected = list.points.first().map(|p| p.id.clone())
+                                    s.selected = saved.listing.points.first().map(|p| p.id.clone())
                                 }
-                                s.snap = Some(State { mode, job, list })
+                                s.snap = Some(State { mode, job, saved })
                             }
                             if poll && s.active(cx) {
                                 s.arm(win, delay, cx)
@@ -754,8 +834,8 @@ impl Render for Points {
         d = d.child(title("已保存的回退点")).child(quiet(
             format!(
                 "{} 个回退点 · 仓库文件合计 {}",
-                state.list.points.len(),
-                crate::transfers::bytes(state.list.repository_bytes)
+                state.saved.listing.points.len(),
+                crate::transfers::bytes(state.saved.listing.repository_bytes)
             ),
             cx,
         ));
@@ -765,7 +845,7 @@ impl Render for Points {
             .overflow_y_scroll()
             .flex()
             .flex_col();
-        for (i, p) in state.list.points.iter().enumerate() {
+        for (i, p) in state.saved.listing.points.iter().enumerate() {
             let id = p.id.clone();
             choices = choices.child(
                 Button::new(("choose-point", i))
@@ -783,7 +863,8 @@ impl Render for Points {
         }
         d = d.child(choices);
         if let Some(p) = state
-            .list
+            .saved
+            .listing
             .points
             .iter()
             .find(|p| Some(&p.id) == self.selected.as_ref())
@@ -809,7 +890,7 @@ impl Render for Points {
                     ),
                     cx,
                 ))
-                .children(p.asset_scope.as_ref().map(|v| quiet(scope_text(v), cx)))
+                .children(compare_asset_scope(p, &state.saved.current_scope, cx))
                 .child(
                     row()
                         .child(
