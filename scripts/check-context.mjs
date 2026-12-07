@@ -6,6 +6,27 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+const rootInstructionBudget = 1024;
+
+export function instructionErrors(paths, rootBytes) {
+  const separatelyLoaded = file => /(?:^|\/)(?:AGENTS(?:\.override)?|CLAUDE|GEMINI|SKILL)\.md$/i.test(file)
+    || /(?:^|\/)\.cursorrules$|\.mdc$/i.test(file)
+    || /(?:^|\/)\.github\/(?:copilot-instructions\.md$|instructions\/)/i.test(file)
+    || /(?:^|\/)\.(?:agents|claude|codex|cursor)\/(?:skills|rules|instructions)\//i.test(file);
+  const errors = paths.filter(file => file !== 'AGENTS.md' && separatelyLoaded(file))
+    .map(file => file + ': extra agent instruction surface; justify with a new ablation before changing the startup context');
+  if (rootBytes > rootInstructionBudget) {
+    errors.push('AGENTS.md: ' + rootBytes + ' bytes exceeds the ' + rootInstructionBudget + ' byte startup context budget');
+  }
+  return errors;
+}
+
+function indexedPaths(root) {
+  return execFileSync('git', ['-C', root, 'ls-files', '--cached', '-z'], {
+    maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', windowsHide: true,
+  }).split('\0').filter(Boolean);
+}
+
 const manifestPath = ['docs/archive/context-2026-11-05/manifest.json', 'docs/archive/2026-11-15-workspace/manifest.json'];
 const markdown = p => p.endsWith('.md');
 const entries = (root, dir) => fs.readdirSync(path.join(root, dir)).filter(markdown).map(p => `${dir}/${p}`);
@@ -83,7 +104,17 @@ export function checkContext(root, { documents, manifest = [], archiveRef } = {}
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const historical = process.argv.includes('--historical')
     ? { manifest: manifestPath, archiveRef: '9b73dc7d14bb800d039a12c5e8aa52ac9234b32a' } : {};
-  const result = checkContext(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), historical);
-  console.log(JSON.stringify(result, null, 2));
-  process.exitCode = result.errors.length ? 1 : 0;
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  try {
+    const indexed = indexedPaths(root);
+    const documents = indexed.filter(file => markdown(file)
+      && (!file.startsWith('docs/archive/') || file === 'docs/archive/README.md'));
+    const result = checkContext(root, { ...historical, documents });
+    if (!historical.archiveRef) result.errors.push(...instructionErrors(indexed, fs.statSync(path.join(root, 'AGENTS.md')).size));
+    console.log(JSON.stringify(result, null, 2));
+    process.exitCode = result.errors.length ? 1 : 0;
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }

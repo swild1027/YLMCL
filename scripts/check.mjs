@@ -38,7 +38,14 @@ export function checksFor(scope, packageName) {
   const browser = [task('node', ['tests/browser.mjs'], 'frontend')];
   const jvm = task('node', ['scripts/check-launch-jvm.mjs']);
   const launch = [task('cargo', ['test', '--locked', '-p', 'ylmcl-core', '--test', 'classpath', '--test', 'launch_plan', '--test', 'install_plan_parity']), jvm];
-  const groups = { repository, rust, launch, frontend, native, browser, all: [...repository, ...rust, ...frontend, ...native, jvm] };
+  const sharedEngine = ['ylmcl-storage', 'ylmcl-download', 'ylmcl-orchestrator', 'ylmcl-app'];
+  const architecture = [
+    task('node', ['scripts/check-architecture.mjs']),
+    task('node', ['--test', 'scripts/check-architecture.test.mjs']),
+    task('cargo', ['clippy', ...sharedEngine.flatMap(name => ['-p', name]), '--lib', '--locked',
+      '--', '-D', 'clippy::print_stdout', '-D', 'clippy::print_stderr']),
+  ];
+  const groups = { repository, architecture, rust, launch, frontend, native, browser, all: [...repository, ...architecture, ...rust, ...frontend, ...native, jvm] };
   if (!Object.hasOwn(groups, scope)) throw new Error(`Unknown scope: ${scope}`);
   return groups[scope];
 }
@@ -54,7 +61,7 @@ export function main(args) {
     plan = values.plan;
   } catch (error) {
     console.error(error.message);
-    console.error('Usage: node scripts/check.mjs --scope repository|rust|frontend|native|browser|launch|all [--package NAME (rust only)] [--plan]');
+    console.error('Usage: node scripts/check.mjs --scope repository|architecture|rust|frontend|native|browser|launch|all [--package NAME (rust only)] [--plan]');
     return 2;
   }
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

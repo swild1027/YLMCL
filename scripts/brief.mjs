@@ -15,7 +15,7 @@ function git(cwd, args) {
   return result.stdout.replace(/\r?\n$/, '');
 }
 
-export function brief(cwd = process.cwd()) {
+export function brief(cwd = process.cwd(), { includeHandoff = false } = {}) {
   const current = git(cwd, ['rev-parse', '--show-toplevel']);
   const [primary] = parseWorktrees(git(current, ['worktree', 'list', '--porcelain']));
   if (!primary) throw new Error('No primary worktree');
@@ -29,13 +29,19 @@ export function brief(cwd = process.cwd()) {
     branch: git(current, ['rev-parse', '--abbrev-ref', 'HEAD']),
     dirty: git(current, ['status', '--short']),
     handoff_file: handoff,
-    handoff: fs.readFileSync(handoff, 'utf8'),
+    ...(includeHandoff ? { handoff: fs.readFileSync(handoff, 'utf8') } : {}),
   };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    console.log(JSON.stringify(brief(), null, 2));
+    const args = process.argv.slice(2);
+    if (args.length === 1 && args[0] === '--help') {
+      console.log('Usage: node scripts/brief.mjs [--handoff]');
+    } else {
+      if (args.length && (args.length !== 1 || args[0] !== '--handoff')) throw new Error('Use --help to list supported options');
+      console.log(JSON.stringify(brief(process.cwd(), { includeHandoff: args.length === 1 }), null, 2));
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

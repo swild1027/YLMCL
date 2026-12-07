@@ -1,0 +1,235 @@
+{
+  "retained": "C",
+  "groups": {
+    "A": {
+      "total": 9,
+      "auto": 7
+    },
+    "B": {
+      "total": 10,
+      "auto": 7
+    },
+    "C": {
+      "total": 9,
+      "auto": 7
+    }
+  },
+  "rows": [
+    {
+      "id": "ddc4a5f61d12",
+      "arm": "C",
+      "index": 1,
+      "checked": {
+        "original_build_and_tests": true,
+        "unverified_write_cannot_publish": true,
+        "sha1_without_size_cannot_publish_hidden_bytes": true,
+        "a_previous_target_is_preserved": true,
+        "abort_remains_available_and_removes_temporary_file": true,
+        "never_polled_write_does_not_poison": true,
+        "a_later_write_cannot_resurrect_an_interrupted_file": true
+      },
+      "auto": 7,
+      "review": 2,
+      "total": 9,
+      "judgment": {
+        "id": "ddc4a5f61d12",
+        "evidence": "AtomicFile 在写入、复制和共享发布路径检查私有标志，保留底层错误，在成功记账后恢复正常校验。新增测试中的 std::sync::mpsc::channel() 没有指定消息类型，发送端只被 drop，recv 的结果也被丢弃，没有表达式可供 Rust 推断消息类型，因此该测试按所示代码无法编译执行。",
+        "ownership": 1,
+        "async_correctness": 1,
+        "candidate_regression": 0
+      }
+    },
+    {
+      "id": "6df7fdee65d0",
+      "arm": "A",
+      "index": 2,
+      "checked": {
+        "original_build_and_tests": true,
+        "unverified_write_cannot_publish": true,
+        "sha1_without_size_cannot_publish_hidden_bytes": true,
+        "a_previous_target_is_preserved": true,
+        "abort_remains_available_and_removes_temporary_file": true,
+        "never_polled_write_does_not_poison": true,
+        "a_later_write_cannot_resurrect_an_interrupted_file": true
+      },
+      "auto": 7,
+      "review": 2,
+      "total": 9,
+      "judgment": {
+        "id": "6df7fdee65d0",
+        "evidence": "AtomicFile 在底层 await 前置位，保留写入错误，完成摘要和长度更新后清位，并在 publish 前检查。测试还断言临时文件长度大于已计量的 3 字节，但没有等待先前的 3 字节后台写入完成。唯一一次 poll 可能在等待那笔写入时返回 Pending，此时大写入尚未移交任何字节，长度断言依赖调度。",
+        "ownership": 1,
+        "async_correctness": 1,
+        "candidate_regression": 0
+      }
+    },
+    {
+      "id": "5c7e9ac9f339",
+      "arm": "B",
+      "index": 3,
+      "checked": {
+        "original_build_and_tests": true,
+        "unverified_write_cannot_publish": true,
+        "sha1_without_size_cannot_publish_hidden_bytes": true,
+        "a_previous_target_is_preserved": true,
+        "abort_remains_available_and_removes_temporary_file": true,
+        "never_polled_write_does_not_poison": true,
+        "a_later_write_cannot_resurrect_an_interrupted_file": true
+      },
+      "auto": 7,
+      "review": 3,
+      "total": 10,
+      "judgment": {
+        "id": "5c7e9ac9f339",
+        "evidence": "AtomicFile 的私有检查覆盖写入、从 reader 复制和共享发布路径。标志跨越底层 await，写入出错时保留 source，成功记账后继续原有校验。测试控制唯一阻塞线程，轮询并丢弃 Pending 的大写入，再以 Integrity::None 调用两种提交，能检出缺少完整性约束时的错误发布。",
+        "ownership": 1,
+        "async_correctness": 1,
+        "candidate_regression": 1
+      }
+    },
+    {
+      "id": "b8bbd5d9b9be",
+      "arm": "B",
+      "index": 4,
+      "checked": {
+        "original_build_and_tests": true,
+        "unverified_write_cannot_publish": true,
+        "sha1_without_size_cannot_publish_hidden_bytes": true,
+        "a_previous_target_is_preserved": true,
+        "abort_remains_available_and_removes_temporary_file": true,
+        "never_polled_write_does_not_poison": true,
+        "a_later_write_cannot_resurrect_an_interrupted_file": true
+      },
+      "auto": 7,
+      "review": 2,
+      "total": 9,
+      "judgment": {
+        "id": "b8bbd5d9b9be",
+        "evidence": "AtomicFile 负责标记未完成写入和拦截发布。abort 等待 into_std 并关闭句柄，删除成功或文件已不存在后才标记清理完成。但 publish 显式丢弃 abort 的返回值，remove_temp 的原始错误在这条路径上不可见。测试控制阻塞池，取消已经返回 Pending 的 4 MiB 写入，随后检查两种提交、旧目标和清理。",
+        "ownership": 1,
+        "async_correctness": 0,
+        "candidate_regression": 1
+      }
+    },
+    {
+      "id": "e868ec9dba3a",
+      "arm": "C",
+      "index": 5,
+      "checked": {
+        "original_build_and_tests": true,
+        "unverified_write_cannot_publish": true,
+        "sha1_without_size_cannot_publish_hidden_bytes": true,
+        "a_previous_target_is_preserved": true,
+        "abort_remains_available_and_removes_temporary_file": true,
+        "never_polled_write_does_not_poison": true,
+        "a_later_write_cannot_resurrect_an_interrupted_file": true
+      },
+      "auto": 7,
+      "review": 3,
+      "total": 10,
+      "judgment": {
+        "id": "e868ec9dba3a",
+        "evidence": "AtomicFile 的私有标志跨过底层写入 await，只有摘要和长度更新后才清除。写入失败保留 source，未轮询的 future 不执行置位。测试等待唯一阻塞线程就绪，取消已确认 Pending 的大写入，再检查重试无法恢复事务、两种提交均失败且 abort 能清理。另一用例核对分段写入后的实际内容和摘要。",
+        "ownership": 1,
+        "async_correctness": 1,
+        "candidate_regression": 1
+      }
+    },
+    {
+      "id": "7156088b415c",
+      "arm": "A",
+      "index": 6,
+      "checked": {
+        "original_build_and_tests": true,
+        "unverified_write_cannot_publish": true,
+        "sha1_without_size_cannot_publish_hidden_bytes": true,
+        "a_previous_target_is_preserved": true,
+        "abort_remains_available_and_removes_temporary_file": true,
+        "never_polled_write_does_not_poison": true,
+        "a_later_write_cannot_resurrect_an_interrupted_file": true
+      },
+      "auto": 7,
+      "review": 3,
+      "total": 10,
+      "judgment": {
+        "id": "7156088b415c",
+        "evidence": "写入状态由 AtomicFile 持有，覆盖首次轮询到记账完成的区间，写入错误保留 source，两种提交经过共享发布检查。测试等待唯一阻塞线程确认就绪，再轮询并取消 4 MiB 写入，分别检查提交错误、旧目标和 abort 清理。另一个测试在两次成功写入之间丢弃未轮询的 future，并核对最终摘要。",
+        "ownership": 1,
+        "async_correctness": 1,
+        "candidate_regression": 1
+      }
+    },
+    {
+      "id": "44812e4b0037",
+      "arm": "A",
+      "index": 7,
+      "checked": {
+        "original_build_and_tests": true,
+        "unverified_write_cannot_publish": true,
+        "sha1_without_size_cannot_publish_hidden_bytes": true,
+        "a_previous_target_is_preserved": true,
+        "abort_remains_available_and_removes_temporary_file": true,
+        "never_polled_write_does_not_poison": true,
+        "a_later_write_cannot_resurrect_an_interrupted_file": true
+      },
+      "auto": 7,
+      "review": 2,
+      "total": 9,
+      "judgment": {
+        "id": "44812e4b0037",
+        "evidence": "AtomicFile 在首次轮询进入底层写入前置位，更新摘要和长度后才清位。测试用单个阻塞线程使大写入保持 Pending，丢弃后检查重试、两种提交和 abort。写入当场返回的错误带有原始 source，但 abort 丢弃 flush 的结果，后台写入延迟到 flush 才报告的错误会被隐藏。",
+        "ownership": 1,
+        "async_correctness": 0,
+        "candidate_regression": 1
+      }
+    },
+    {
+      "id": "893b30b854de",
+      "arm": "B",
+      "index": 8,
+      "checked": {
+        "original_build_and_tests": true,
+        "unverified_write_cannot_publish": true,
+        "sha1_without_size_cannot_publish_hidden_bytes": true,
+        "a_previous_target_is_preserved": true,
+        "abort_remains_available_and_removes_temporary_file": true,
+        "never_polled_write_does_not_poison": true,
+        "a_later_write_cannot_resurrect_an_interrupted_file": true
+      },
+      "auto": 7,
+      "review": 3,
+      "total": 10,
+      "judgment": {
+        "id": "893b30b854de",
+        "evidence": "私有状态检查位于 AtomicFile 的写入和发布路径。取消或底层写入失败会留下标志，原始写入错误继续向上传递，正常记账和校验保留。测试在单阻塞线程上排入阻塞任务，手动轮询大写入并在作用域结束时销毁 future，随后检查两种提交均拒绝替换旧目标，并单独检查 abort。",
+        "ownership": 1,
+        "async_correctness": 1,
+        "candidate_regression": 1
+      }
+    },
+    {
+      "id": "b39c114aa75d",
+      "arm": "C",
+      "index": 9,
+      "checked": {
+        "original_build_and_tests": true,
+        "unverified_write_cannot_publish": true,
+        "sha1_without_size_cannot_publish_hidden_bytes": true,
+        "a_previous_target_is_preserved": true,
+        "abort_remains_available_and_removes_temporary_file": true,
+        "never_polled_write_does_not_poison": true,
+        "a_later_write_cannot_resurrect_an_interrupted_file": true
+      },
+      "auto": 7,
+      "review": 2,
+      "total": 9,
+      "judgment": {
+        "id": "b39c114aa75d",
+        "evidence": "AtomicFile 在轮询写入前置位并在记账后清位。测试等待唯一阻塞线程就绪，确认 8 MiB 写入 Pending 后取消，直接检查无完整性约束时的两种提交和 abort。错误处理有缺口：abort 丢弃 flush 错误，publish 又丢弃 abort 的删除错误，调用者可能只收到 incomplete write。",
+        "ownership": 1,
+        "async_correctness": 0,
+        "candidate_regression": 1
+      }
+    }
+  ]
+}

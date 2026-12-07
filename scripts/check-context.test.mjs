@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { checkContext } from './check-context.mjs';
+import { checkContext, instructionErrors } from './check-context.mjs';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ylmcl-context-check-'));
@@ -35,4 +35,15 @@ test('missing target, stale section and altered evidence are actionable failures
   assert.ok(errors.some(e => e.includes('missing missing.md')));
   assert.ok(errors.some(e => e.includes('missing anchor')));
   assert.ok(errors.some(e => e.includes('archived bytes differ')));
+});
+
+test('context budget distinguishes auto-load instructions from human reference material', () => {
+  const paths = ['AGENTS.md', 'docs/ARCHITECTURE.md', 'docs/archive/README.md', 'crates/helper/README.md'];
+  assert.deepEqual(instructionErrors(paths, 1024), []);
+  const extras = ['crates/helper/AGENTS.override.md', '.cursor/rules/native.mdc',
+    '.agents/skills/ui/SKILL.md', '.github/copilot-instructions.md', '.claude/rules/ui.md'];
+  const errors = instructionErrors([...paths, ...extras], 1025);
+  for (const file of extras) assert.ok(errors.some(error => error.startsWith(file + ':')));
+  assert.ok(errors.some(error => error.includes('1025 bytes')));
+  assert.equal(errors.length, extras.length + 1);
 });

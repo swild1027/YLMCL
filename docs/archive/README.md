@@ -57,3 +57,14 @@ node scripts/check-context.mjs --historical
 <a id="history-6d4a52f557"></a>
 - verification/CODE-REVIEW-2026-11-16.md：
   `git show 9b73dc7d14bb800d039a12c5e8aa52ac9234b32a:docs/archive/verification/CODE-REVIEW-2026-11-16.md`
+
+## 2026-12-07 智能体上下文基线
+
+完整指令、失败原件、上一份桌面交接和架构资料保存在本地 Git 提交 `8ebb5033898a57a1b3991d2789e420207c2532e6`。原件的当前路径与提交内路径相同，无需引入归档副本。
+
+~~~sh
+git show 8ebb5033898a57a1b3991d2789e420207c2532e6:agents/FAILURES.md
+git show 8ebb5033898a57a1b3991d2789e420207c2532e6:docs/ARCHITECTURE-REPORT.md
+~~~
+
+它们是历史证据和研究，不是当前指令。独立 checkout 的常规构建不读取它们。

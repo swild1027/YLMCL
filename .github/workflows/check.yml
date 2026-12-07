@@ -34,6 +34,8 @@ jobs:
           fallback: none
       - name: Repository hygiene
         run: node scripts/check.mjs --scope repository
+      - name: Cargo architecture boundaries
+        run: node scripts/check.mjs --scope architecture
       - name: Locked frontend dependencies
         working-directory: frontend
         run: pnpm install --frozen-lockfile

@@ -64,3 +64,15 @@ test('launch compatibility is runnable alone and the full check cannot omit its 
   assert.ok(checksFor('all').some(witness));
   assert.ok(launch.some(task => task.command === 'cargo' && task.args.includes('launch_plan') && task.args.includes('install_plan_parity')));
 });
+
+test('architecture check gates direct Cargo edges and infallible business logging', () => {
+  const gate = checksFor('architecture');
+  assert.ok(gate.some(t => t.args.includes('scripts/check-architecture.mjs')));
+  const lint = gate.find(t => t.command === 'cargo' && t.args[0] === 'clippy');
+  for (const value of ['--locked', '--lib', 'ylmcl-app', 'ylmcl-download',
+    'ylmcl-orchestrator', 'ylmcl-storage', 'clippy::print_stdout', 'clippy::print_stderr']) {
+    assert.ok(lint.args.includes(value));
+  }
+  assert.ok(!lint.args.includes('ylmcl-cli'));
+  assert.ok(checksFor('all').some(t => t.args.includes('scripts/check-architecture.mjs')));
+});
