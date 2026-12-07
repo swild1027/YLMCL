@@ -92,7 +92,20 @@ impl Change {
 
     fn comparison(&self) -> (&'static str, String, String) {
         let (before, after) = match self {
-            Self::Layout(a, b) => (describe_layout(&a.layout), describe_layout(&b.layout)),
+            Self::Layout(a, b) => {
+                let (mut before, mut after) =
+                    (describe_layout(&a.layout), describe_layout(&b.layout));
+                if a.source != b.source {
+                    let title = |source: &layout::Source| match source {
+                        layout::Source::BuiltIn => "预设布局",
+                        layout::Source::Local => "本机布局",
+                        layout::Source::Subscription { .. } => "订阅布局",
+                    };
+                    before = format!("{} · {before}", title(&a.source));
+                    after = format!("{} · {after}", title(&b.source));
+                }
+                (before, after)
+            }
             Self::Scene(a, b) => (describe_scene(a), describe_scene(b)),
             Self::Chrome(a, b) => {
                 let mut after = describe_chrome(b);
@@ -102,7 +115,14 @@ impl Change {
                 (describe_chrome(a), after)
             }
             Self::Music(a, b) => (describe_music(&a.options), describe_music(&b.options)),
-            Self::Notices(a, b) => (describe_notices(a), describe_notices(b)),
+            Self::Notices(a, b) => {
+                let (mut before, mut after) = (describe_notices(a), describe_notices(b));
+                if a.feed != b.feed {
+                    before.push_str(" · 已配置通知源");
+                    after.push_str(" · 不配置通知源");
+                }
+                (before, after)
+            }
         };
         (self.group().label(), before, after)
     }
@@ -257,6 +277,50 @@ impl Changes {
         }
         Ok(())
     }
+}
+
+pub(super) fn reset(root: &Path, group: super::ResetGroup) -> Result<Changes, String> {
+    use super::ResetGroup;
+    let mut changes = Changes::default();
+    match group {
+        ResetGroup::Appearance => {
+            let previous = layout::load(root)?;
+            let next = layout::Config::default();
+            if previous != next {
+                changes.0.push(Change::Layout(previous, next));
+            }
+            let previous = scene::read(root)?;
+            let next = scene::Config {
+                assets: previous.assets.clone(),
+                ..Default::default()
+            };
+            if previous != next {
+                changes.0.push(Change::Scene(previous, next));
+            }
+        }
+        ResetGroup::MusicWindowNav => {
+            let previous = chrome::load(root)?;
+            let next = chrome::Config::default();
+            if previous != next {
+                changes.0.push(Change::Chrome(previous, next));
+            }
+            let previous = music::read(root)?;
+            let mut next = previous.clone();
+            next.options = music::Options::default();
+            if previous != next {
+                changes.0.push(Change::Music(previous, next));
+            }
+        }
+        ResetGroup::Notices => {
+            let previous = notices::load(root)?;
+            let next = notices::Settings::default();
+            if previous != next {
+                changes.0.push(Change::Notices(previous, next));
+            }
+        }
+        ResetGroup::Community | ResetGroup::Launch | ResetGroup::Transfers => (),
+    }
+    Ok(changes)
 }
 
 #[derive(Deserialize)]

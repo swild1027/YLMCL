@@ -449,6 +449,15 @@ impl Music {
         self.reconcile(cx);
     }
 
+    pub(crate) fn wants_playback(&self) -> bool {
+        self.wanted
+    }
+
+    pub(crate) fn pause_after_preferences_reset(&mut self, cx: &mut Context<Self>) {
+        self.request_play(false, cx);
+        cx.notify();
+    }
+
     fn next(&mut self, wanted: bool, cx: &mut Context<Self>) {
         if let Some(cfg) = self.config.as_ref().filter(|c| !c.tracks.is_empty()) {
             let len = cfg.tracks.len();

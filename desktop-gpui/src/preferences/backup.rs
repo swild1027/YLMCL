@@ -5,7 +5,9 @@ use serde_json::{Map, Value};
 use std::io::{Read, Write};
 use ylmcl_app::AppService;
 use ylmcl_contract::{LaunchDefaults, MemorySetting, PortableSettings};
+mod reset;
 mod workbench;
+pub(crate) use reset::ResetGroup;
 pub(crate) use workbench::Group;
 
 const FORMAT: &str = "ylmcl-preferences/1";
@@ -55,14 +57,30 @@ enum ModTitle {
 }
 
 #[derive(Clone)]
+pub(crate) enum Target {
+    File(PathBuf),
+    Defaults(ResetGroup),
+}
+
+impl Target {
+    pub(crate) fn reset_group(&self) -> Option<ResetGroup> {
+        match self {
+            Self::File(_) => None,
+            Self::Defaults(group) => Some(*group),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct Plan {
-    pub(crate) source: PathBuf,
+    pub(crate) source: Target,
     pub(crate) old_shell: Preferences,
     pub(crate) shell: Preferences,
     pub(crate) old_game: PortableSettings,
     pub(crate) game: PortableSettings,
     pub(crate) notes: Vec<&'static str>,
     workbench: workbench::Changes,
+    old_launch: Option<LaunchDefaults>,
 }
 
 fn read_backup(path: &Path) -> Result<Backup, String> {
@@ -169,19 +187,37 @@ pub(crate) fn preview(svc: &AppService, dir: &Path, source: PathBuf) -> Result<P
     .validate()
     .map_err(|e| e.message)?;
     Ok(Plan {
-        source,
+        source: Target::File(source),
         old_shell,
         shell,
         old_game,
         game: backup.game,
         notes,
         workbench,
+        old_launch: None,
     })
+}
+
+pub(crate) fn preview_target(svc: &AppService, dir: &Path, target: Target) -> Result<Plan, String> {
+    match target {
+        Target::File(path) => preview(svc, dir, path),
+        Target::Defaults(group) => reset::preview(svc, dir, group),
+    }
 }
 
 impl Plan {
     pub(crate) fn changed(&self) -> bool {
-        self.shell != self.old_shell || self.game != self.old_game || self.groups().next().is_some()
+        self.shell != self.old_shell
+            || self.game != self.old_game
+            || self.groups().next().is_some()
+            || self
+                .old_launch
+                .as_ref()
+                .is_some_and(|old| *old != LaunchDefaults::default())
+    }
+
+    pub(crate) fn launch_reset(&self) -> Option<&LaunchDefaults> {
+        self.old_launch.as_ref()
     }
 
     pub(crate) fn groups(&self) -> impl Iterator<Item = Group> + '_ {
@@ -203,6 +239,18 @@ impl Plan {
             return Err("本机设置已改变，请重新预览。".into());
         }
         self.workbench.preflight(dir)?;
+        if let Some(expected) = &self.old_launch {
+            // Portable settings cannot clear global Java, arguments or
+            // local launch commands; do it through the full owner only.
+            let defaults = LaunchDefaults::default();
+            if *expected != defaults {
+                svc.save_launch_defaults(defaults, expected.clone())
+                    .map_err(|e| e.message)?;
+            } else if svc.launch_defaults().map_err(|e| e.message)? != *expected {
+                return Err("本机启动默认值已改变，请重新预览。".into());
+            }
+            return Ok(self.old_shell);
+        }
         let game_changed = self.game != self.old_game;
         let rollback = |error: String| -> String {
             // An engine error can arrive after durable settings were written

@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use std::{path::PathBuf, sync::Arc};
 use ylmcl_app::AppService;
-use ylmcl_contract::{GameWindow, MemorySetting, SourcePreference};
+use ylmcl_contract::{GameWindow, LaunchDefaults, MemorySetting, SourcePreference};
 
 #[derive(Clone)]
 pub(super) struct Workbench {
@@ -59,6 +59,7 @@ pub(super) struct Panel {
     plan: Option<backup::Plan>,
     work: Option<&'static str>,
     result: Option<Result<&'static str, String>>,
+    for_reset: bool,
 }
 
 struct Preview {
@@ -91,6 +92,7 @@ impl Panel {
             plan: None,
             work: None,
             result: None,
+            for_reset: false,
         }
     }
 
@@ -99,6 +101,7 @@ impl Panel {
             return;
         }
         self.plan = None;
+        self.for_reset = false;
         self.work = Some("正在选择设置文件");
         self.result = None;
         let window = w.window_handle();
@@ -116,7 +119,7 @@ impl Panel {
                 .map(|paths| paths.and_then(|p| p.into_iter().next()));
             let _ = window.update(cx, |_, w, cx| {
                 view.update(cx, |s, cx| match selection {
-                    Ok(Some(path)) => s.read_preview(path, true, w, cx),
+                    Ok(Some(path)) => s.read_preview(backup::Target::File(path), true, w, cx),
                     Ok(None) => {
                         s.work = None;
                         cx.notify();
@@ -133,13 +136,27 @@ impl Panel {
         cx.notify();
     }
 
-    fn read_preview(&mut self, path: PathBuf, open: bool, w: &Window, cx: &mut Context<Self>) {
-        self.work = Some("正在读取设置预览");
+    fn read_preview(
+        &mut self,
+        target: backup::Target,
+        open: bool,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reset = target.reset_group();
+        self.for_reset = reset.is_some();
+        self.work = Some(if reset.is_some() {
+            "正在读取本组设置"
+        } else {
+            "正在读取设置预览"
+        });
         self.result = None;
         let svc = self.svc.clone();
         let data = self.data.clone();
         let window = w.window_handle();
-        let task = self.files.run(move || backup::preview(&svc, &data, path));
+        let task = self
+            .files
+            .run(move || backup::preview_target(&svc, &data, target));
         cx.spawn(async move |view, cx| {
             let result = task.await.and_then(|r| r);
             let ready = result.is_ok();
@@ -169,7 +186,10 @@ impl Panel {
                         d.centered()
                             .w((w.viewport_size().width - px(36.)).min(px(620.)))
                             .max_h((w.viewport_size().height - px(36.)).min(px(660.)))
-                            .title("预览设置迁移")
+                            .title(reset.map_or_else(
+                                || "预览设置迁移".to_owned(),
+                                |g| format!("恢复「{}」", g.label()),
+                            ))
                             .entrance(DialogEntrance::FadeSlide)
                             .keyboard(idle)
                             .overlay_closable(idle)
@@ -187,6 +207,7 @@ impl Panel {
         if self.work.is_some() {
             return;
         }
+        self.for_reset = false;
         self.work = Some("正在选择导出位置");
         self.result = None;
         let picker = cx.prompt_for_new_path(&self.data, Some("ylmcl-preferences.json"));
@@ -227,16 +248,31 @@ impl Panel {
         if self.work.is_some() || self.prefs.read(cx).busy {
             return;
         }
-        let Some(plan) = self.plan.clone().filter(backup::Plan::changed) else {
+        let Some(plan) = self.plan.clone().filter(|p| self.has_changes(p, cx)) else {
             return;
         };
+        let reset = plan.source.reset_group();
         let groups: Vec<_> = plan.groups().collect();
-        if let Some(group) = groups.iter().copied().find(|g| self.workbench.busy(*g, cx)) {
-            self.result = Some(Err(format!("{}正在保存或读取，请稍候再应用。", group.label())));
+        if reset == Some(backup::ResetGroup::MusicWindowNav)
+            && self.workbench.busy(backup::Group::Music, cx)
+        {
+            self.result = Some(Err("背景音乐正在读取或保存，请稍候再恢复。".into()));
             cx.notify();
             return;
         }
-        self.work = Some("正在应用偏好");
+        if let Some(group) = groups.iter().copied().find(|g| self.workbench.busy(*g, cx)) {
+            self.result = Some(Err(format!(
+                "{}正在保存或读取，请稍候再应用。",
+                group.label()
+            )));
+            cx.notify();
+            return;
+        }
+        self.work = Some(if reset.is_some() {
+            "正在恢复本组默认"
+        } else {
+            "正在应用偏好"
+        });
         self.result = None;
         cx.refresh_windows();
         let svc = self.svc.clone();
@@ -250,12 +286,21 @@ impl Panel {
                 s.work = None;
                 match result {
                     Ok(prefs) => {
+                        if reset == Some(backup::ResetGroup::MusicWindowNav) {
+                            s.workbench
+                                .music
+                                .update(cx, |p, cx| p.pause_after_preferences_reset(cx));
+                        }
                         s.prefs.update(cx, |p, cx| p.accept_backup(prefs, cx));
                         for group in groups {
                             s.workbench.reload(group, cx);
                         }
                         s.plan = None;
-                        s.result = Some(Ok("偏好已应用。账号、实例与启动命令未更改。"));
+                        s.result = Some(Ok(if reset.is_some() {
+                            "本组已恢复默认。现有实例、世界和素材未删除。"
+                        } else {
+                            "偏好已应用。账号、实例与启动命令未更改。"
+                        }));
                         cx.emit(Applied);
                     }
                     Err(e) => s.result = Some(Err(e)),
@@ -269,6 +314,12 @@ impl Panel {
         })
         .detach();
         cx.notify();
+    }
+
+    fn has_changes(&self, plan: &backup::Plan, cx: &App) -> bool {
+        plan.changed()
+            || (plan.source.reset_group() == Some(backup::ResetGroup::MusicWindowNav)
+                && self.workbench.music.read(cx).wants_playback())
     }
 
     fn feedback(&self, cx: &App) -> Option<Stateful<Div>> {
@@ -292,12 +343,57 @@ impl Panel {
         };
         let busy = self.work.is_some();
         let retry = owner.clone();
-        let path = plan.source.clone();
-        let source = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
+        let target = plan.source.clone();
+        let reset = target.reset_group();
+        let source = match &target {
+            backup::Target::File(path) => path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            backup::Target::Defaults(group) => group.scope().to_owned(),
+        };
+        let has_changes = self.has_changes(plan, cx);
+        let mut extra = Vec::new();
+        if let Some(old) = plan.launch_reset() {
+            let default = LaunchDefaults::default();
+            for (changed, label, value) in [
+                (
+                    old.java != default.java,
+                    "Java",
+                    "手动或指定来源 → 自动匹配".to_owned(),
+                ),
+                (
+                    old.jvm_arguments != default.jvm_arguments,
+                    "JVM 参数",
+                    arguments(old.jvm_arguments.as_ref().map(Vec::len)),
+                ),
+                (
+                    old.game_arguments != default.game_arguments,
+                    "游戏参数",
+                    arguments(old.game_arguments.as_ref().map(Vec::len)),
+                ),
+                (
+                    old.pre_launch_command != default.pre_launch_command,
+                    "启动前命令",
+                    "已设置 → 移除全局命令".into(),
+                ),
+                (
+                    old.pre_launch_wait != default.pre_launch_wait,
+                    "启动等待规则",
+                    "自定义 → 默认".into(),
+                ),
+            ] {
+                if changed {
+                    extra.push((label, String::new(), value));
+                }
+            }
+        }
+        if reset == Some(backup::ResetGroup::MusicWindowNav)
+            && self.workbench.music.read(cx).wants_playback()
+        {
+            extra.push(("当前播放", "已请求播放".into(), "暂停".into()));
+        }
         let mut rows = div().flex().flex_col().gap_2();
         for (label, before, after) in [
             ("外观", appearance(plan.old_shell), appearance(plan.shell)),
@@ -321,8 +417,13 @@ impl Panel {
                 source_name(plan.old_game.transfers.sources.file_downloads).into(),
                 source_name(plan.game.transfers.sources.file_downloads).into(),
             ),
-        ].into_iter().chain(plan.workbench_comparisons()) {
-            let value = if before == after {
+        ]
+        .into_iter()
+        .chain(plan.workbench_comparisons())
+        .chain(extra)
+        .filter(|(_, a, b)| reset.is_none() || a != b)
+        {
+            let value = if before.is_empty() || before == after {
                 after
             } else {
                 format!("{before} → {after}")
@@ -370,7 +471,11 @@ impl Panel {
                 .child(rows)
                 .children((!additional.is_empty()).then(|| muted(format!("同时更新：{}。", additional.join("、")), cx)))
                 .children(plan.notes.iter().map(|note| muted(*note, cx)))
-                .child(muted(if plan.changed() {
+                .child(muted(if !has_changes && reset.is_some() {
+                    "这组已是默认值，无需更改。"
+                } else if reset.is_some() {
+                    "只恢复这一组；不会删除实例、世界、图片或音乐。"
+                } else if has_changes {
                     "仅应用启动器偏好，不移动实例，也不会载入账号、密钥、订阅地址或启动命令。"
                 } else {
                     "可应用的偏好与本机相同。"
@@ -380,13 +485,14 @@ impl Panel {
                 .children(self.result.as_ref().is_some_and(Result::is_err).then(|| {
                     Button::new("backup-review-again").ghost().label("重新预览").disabled(busy)
                         .on_click(move |_, w, cx| {
-                            let _ = retry.update(cx, |s, cx| s.read_preview(path.clone(), false, w, cx));
+                            let _ = retry.update(cx, |s, cx| s.read_preview(target.clone(), false, w, cx));
                         })
                 }))
                 .child(Button::new("backup-cancel").outline().label("取消").disabled(busy)
                     .on_click(|_, w, cx| w.close_dialog(cx)))
-                .child(Button::new("backup-apply").primary().label("应用这份偏好")
-                    .disabled(busy || !plan.changed() || self.prefs.read(cx).busy)
+                .child(Button::new("backup-apply").primary()
+                    .label(if reset.is_some() { "恢复本组默认" } else { "应用这份偏好" })
+                    .disabled(busy || !has_changes || self.prefs.read(cx).busy)
                     .on_click(move |_, w, cx| { let _ = owner.update(cx, |s, cx| s.apply(w, cx)); })))
     }
 }
@@ -394,7 +500,7 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.work.is_some();
-        section(cx)
+        let backup = section(cx)
             .child(title("迁移设置"))
             .child(muted(
                 "用 JSON 备份转移外观、工作台、启动和下载偏好。导入前先预览；不搬动实例、账号、订阅地址或媒体文件。",
@@ -420,8 +526,36 @@ impl Render for Panel {
                             .on_click(cx.listener(|s, _, _, cx| s.export(cx))),
                     ),
             )
-            .children(self.feedback(cx))
+            .children((!self.for_reset).then(|| self.feedback(cx)).flatten());
+        div().flex().flex_col().gap_3().child(backup).child(
+            section(cx)
+                .child(title("分组恢复默认"))
+                .child(muted(
+                    "选一组查看会还原哪些设置，不删除实例、世界或素材。",
+                    cx,
+                ))
+                .child(div().flex().flex_wrap().gap_2().children(
+                    backup::ResetGroup::ALL.into_iter().map(|group| {
+                        Button::new(group.id())
+                            .outline()
+                            .label(group.label())
+                            .tooltip(group.scope())
+                            .disabled(busy)
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if s.work.is_none() {
+                                    s.plan = None;
+                                    s.read_preview(backup::Target::Defaults(group), true, w, cx);
+                                }
+                            }))
+                    }),
+                ))
+                .children(self.for_reset.then(|| self.feedback(cx)).flatten()),
+        )
     }
+}
+
+fn arguments(count: Option<usize>) -> String {
+    count.map_or_else(|| "默认".into(), |n| format!("自定义（{n} 项） → 默认"))
 }
 
 fn appearance(p: Preferences) -> String {
@@ -491,7 +625,7 @@ mod tests {
     use ylmcl_contract::GameWindow;
 
     #[gpui_kit::test]
-    async fn backup_dialog_can_cancel_then_apply_to_the_current_profile(cx: &mut TestAppContext) {
+    async fn backup_and_group_reset_dialogs_preview_cancel_and_apply(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("portable.json");
         let data = dir.path().join("profile");
@@ -537,10 +671,22 @@ mod tests {
             let handle = rt.handle().clone();
             let scene = cx.new(|_| crate::home_scene::HomeScene::new(data.clone(), files.clone()));
             let workbench = Workbench {
-                layout: cx.new(|_| crate::home_layout::Panel::new(data.clone(), files.clone(), svc.clone(), handle.clone())),
-                chrome: cx.new(|cx| crate::player_chrome::Panel::new(data.clone(), files.clone(), scene.clone(), cx)),
-                music: cx.new(|_| crate::music::Music::new(data.clone(), svc.clone(), files.clone())),
-                notices: cx.new(|_| crate::notices::Panel::new(data.clone(), svc.clone(), handle, files.clone())),
+                layout: cx.new(|_| {
+                    crate::home_layout::Panel::new(
+                        data.clone(),
+                        files.clone(),
+                        svc.clone(),
+                        handle.clone(),
+                    )
+                }),
+                chrome: cx.new(|cx| {
+                    crate::player_chrome::Panel::new(data.clone(), files.clone(), scene.clone(), cx)
+                }),
+                music: cx
+                    .new(|_| crate::music::Music::new(data.clone(), svc.clone(), files.clone())),
+                notices: cx.new(|_| {
+                    crate::notices::Panel::new(data.clone(), svc.clone(), handle, files.clone())
+                }),
                 scene,
             };
             let panel = cx.new(|_| Panel::new(svc.clone(), files, prefs, workbench, data.clone()));
@@ -574,12 +720,61 @@ mod tests {
         assert!(chrome.hidden.contains(&crate::player_chrome::Nav::Java));
         let notices = crate::notices::store::load(&data).unwrap();
         assert!(notices.releases && notices.feed.is_empty());
-        assert_eq!(crate::music::storage::read(&data).unwrap().options.volume, 18);
+        assert_eq!(
+            crate::music::storage::read(&data).unwrap().options.volume,
+            18
+        );
         cx.update(|cx| {
             assert_eq!(
                 cx.global::<preferences::Preferences>().color,
                 preferences::ColorMode::Light
             );
+        });
+        for button in ["backup-cancel", "backup-apply"] {
+            cx.update_window(window.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.click("reset-appearance", cx);
+            })
+            .unwrap();
+            cx.wait_for(window.into(), limit, |w, _| w.try_find(button).is_some())
+                .await;
+            assert_eq!(
+                crate::home_layout::store::load(&data)
+                    .unwrap()
+                    .layout
+                    .note(),
+                Some("新首页留言")
+            );
+            cx.update_window(window.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.click(button, cx);
+            })
+            .unwrap();
+            cx.wait_for(window.into(), limit, |w, _| w.try_find(button).is_none())
+                .await;
+        }
+        assert!(
+            crate::home_layout::store::load(&data)
+                .unwrap()
+                .layout
+                .note()
+                .is_none()
+        );
+        assert_eq!(crate::player_chrome::store::load(&data).unwrap(), chrome);
+        assert_eq!(crate::notices::store::load(&data).unwrap(), notices);
+        assert_eq!(
+            crate::music::storage::read(&data).unwrap().options.volume,
+            18
+        );
+        assert_eq!(
+            svc.launch_defaults().unwrap().window,
+            GameWindow::Fullscreen
+        );
+        cx.update(|cx| {
+            assert_eq!(
+                cx.global::<preferences::Preferences>().color,
+                preferences::ColorMode::Dark
+            )
         });
     }
 }
