@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YLMCL 整窗回放</title>
+<style>
+  :root { color-scheme: light dark; --rule: color-mix(in srgb, CanvasText 20%, Canvas); --marked: color-mix(in srgb, LinkText 11%, Canvas); }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: CanvasText; background: Canvas; }
+  main { max-width: 1680px; margin: auto; padding: clamp(16px, 3vw, 48px); }
+  header { border-bottom: 1px solid var(--rule); padding-bottom: 16px; margin-bottom: 20px; }
+  h1, h2, p, figure { margin: 0; }
+  h1 { font-size: clamp(24px, 4vw, 38px); }
+  h2 { font-size: 18px; margin-bottom: 7px; }
+  p, figcaption { margin-top: 6px; }
+  .report { display: grid; grid-template-columns: minmax(185px, 255px) minmax(0, 1fr); gap: clamp(12px, 3vw, 32px); align-items: start; }
+  ol { padding: 0; margin: 0; list-style: none; }
+  li + li { margin-top: 3px; }
+  button { width: 100%; min-height: 44px; font: inherit; text-align: left; padding: 5px 9px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+  button:hover { border-color: var(--rule); }
+  button[aria-current="step"] { background: var(--marked); border-color: var(--rule); font-weight: 650; }
+  button small { display: block; font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
+  figure { border: 1px solid var(--rule); }
+  #original img { display: block; width: 100%; height: auto; }
+  figcaption { padding: 9px 12px 12px; font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 2px solid LinkText; outline-offset: 2px; }
+  #failure:empty { display: none; }
+  #failure { border-left: 3px solid currentColor; padding-left: 10px; margin-bottom: 14px; overflow-wrap: anywhere; }
+  @media (max-width: 650px) { .report { grid-template-columns: 1fr; } }
+  #steps { max-height: 68vh; overflow: auto; padding: 3px; }
+  .motion { display: grid; gap: 10px; margin-top: 14px; }
+  .motion[hidden] { display: none; }
+  .transport { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .transport[hidden] { display: none; }
+  #original[data-detail="true"] { display: block; overflow: hidden; aspect-ratio: 4 / 3; }
+  #original[data-detail="true"] img { width: 250%; max-width: none; margin-left: -150%; }
+  .transport button { width: auto; border-color: var(--rule); text-align: center; }
+  .transport button:disabled { opacity: .5; cursor: default; }
+  .transport input { flex: 1 1 130px; min-width: 0; min-height: 44px; }
+  .motion-note { font-size: 14px; margin: 0; }
+  #trajectory { display: block; width: 100%; max-height: 230px; border: 1px solid var(--rule); }
+  @media(max-width: 650px) { nav:has(~ section .motion:not([hidden])) #steps { max-height: 26vh; } }
+</style>
+<main>
+  <header>
+    <h1 id="title">YLMCL 整窗回放</h1>
+    <p id="summary"></p>
+    <p><a href="trace.json">查看原始时序记录（JSON）</a></p>
+  </header>
+  <p id="failure" role="status"></p>
+  <div class="report">
+    <nav aria-labelledby="steps-title">
+      <h2 id="steps-title">验证步骤</h2>
+      <ol id="steps"></ol>
+    </nav>
+    <section aria-labelledby="frame-title">
+      <h2 id="frame-title">所选步骤</h2>
+        <div id="transport" class="transport" aria-label="取样回放控制" hidden>
+          <button id="prev" type="button">上一帧</button>
+          <button id="play" type="button">慢放入场</button>
+          <button id="next" type="button">下一帧</button>
+          <button id="detail" type="button" aria-pressed="false">放大抽屉</button>
+          <input id="scrub" type="range" min="1" step="1" aria-label="选择取样帧">
+        </div>
+      <figure id="evidence" hidden>
+        <a id="original" aria-label="打开完整尺寸的 PNG"><img id="frame" alt=""></a>
+        <figcaption id="caption"></figcaption>
+      </figure>
+      <p id="empty">本次没有画面可查看。</p>
+      <section id="motion" class="motion" aria-label="逐帧动效分析" hidden>
+        <p id="motion-summary"></p>
+        <p id="motion-note" class="motion-note"></p>
+        <svg id="trajectory" viewBox="0 0 640 190" role="img" aria-label="抽屉位置随时间变化图" hidden></svg>
+      </section>
+    </section>
+  </div>
+</main>
+<script>
+  const trace = /*EMBEDDED_TRACE*/null;
+  const names = {
+    "home": "玩家首页", "library": "游戏实例", "download-catalog": "下载中心",
+    "download-tasks": "下载任务列表", "task-detail": "失败任务详情",
+    "tasks-restored": "返回任务列表", "java": "Java 环境", "diagnostics": "运行与诊断",
+    "settings": "启动器设置", "home-restored": "回到首页", "operator": "服主工作区",
+    "modules-entry": "扩展抽屉 · 进入途中", "modules-open": "扩展抽屉 · 完全展开",
+    "operator-restored": "关闭抽屉", "player": "切回玩家端",
+  };
+  const $ = (id) => document.getElementById(id);
+  const ms = (n) => n + " ms";
+  const nameOf = (step) => {
+    const m = step.motion;
+    if (!m) return names[step.name.replace(/^\d+-/, "")] || step.name;
+    if (m.phase === "enter") return "抽屉滑入 · " + ms(m.actual_ms.toFixed(1));
+    return ({closed: "点击前", interrupted: "中途按 Esc", reopened: "立即再打开"})[m.phase];
+  };
+  const kind = trace.scene === "operator-motion" ? "服主抽屉逐帧精查" : trace.scene === "operator" ? "服主路径" : "玩家路径";
+  const verdict = trace.status === "passed" ? "通过" : "未通过";
+  $("title").textContent += " / " + kind;
+  $("summary").textContent = verdict + " · " + trace.steps.length + " 步 · 运行 " +
+    ms(trace.elapsed_ms) + " · 夹具 " + ms(trace.fixture_ms) + " · 写图 " + ms(trace.png_write_ms);
+  if (trace.error) $("failure").textContent = trace.error;
+  const buttons = [];
+  let selected = 0;
+  let playing = false;
+  let timer;
+  let playToken = 0;
+  let cursor;
+  let plotX;
+  let plotEnd;
+  const entryIndices = trace.steps.flatMap((step, index) => step.motion?.phase === "enter" ? [index] : []);
+  const hasMotion = trace.steps.some((step) => step.motion);
+  $("motion").hidden = !hasMotion;
+  $("transport").hidden = !hasMotion;
+  $("scrub").max = Math.max(1, trace.steps.length);
+  $("play").disabled = !entryIndices.length;
+  const analysis = trace.motion_analysis;
+  function stop() {
+    playing = false;
+    playToken++;
+    clearTimeout(timer);
+    $("play").textContent = "慢放入场";
+  }
+  function renderTrajectory() {
+    const svg = $("trajectory");
+    if (!analysis) return;
+    const pixelFrames = entryIndices.map((i) => trace.steps[i].motion).filter((step) => step.anchor_left_px != null);
+    const layout = analysis.uninterrupted;
+    const settled = pixelFrames.at(-1).anchor_left_px;
+    const zero = 148;
+    const maxPx = Math.max(10, ...[...pixelFrames, ...layout].map((x) => x.anchor_left_px - settled));
+    plotEnd = Math.max(1, pixelFrames.at(-1).actual_ms, layout.at(-1).actual_ms);
+    plotX = (ms) => 45 + 571 * ms / plotEnd;
+    const plotY = (x) => zero - (zero - 35) * (x - settled) / maxPx;
+    function mark(type, attrs, content) {
+      const el = document.createElementNS("http://www.w3.org/2000/svg", type);
+      Object.entries(attrs).forEach(([key, value]) => el.setAttribute(key, value));
+      if (content != null) el.textContent = content;
+      svg.append(el);
+      return el;
+    }
+    for (const tick of [0, 50, 100, 150, 200].filter((tick) => tick <= plotEnd)) {
+      const x = plotX(tick);
+      mark("line", { x1: x, x2: x, y1: 30, y2: zero, stroke: "var(--rule)" });
+      mark("text", { x, y: 168, fill: "CanvasText", "text-anchor": "middle", "font-size": 12 }, tick + " ms");
+    }
+    mark("line", { x1: 45, x2: 616, y1: zero, y2: zero, stroke: "var(--rule)" });
+    mark("text", { x: 45, y: 21, fill: "CanvasText", "font-size": 13 }, "距停靠位置（px）");
+    mark("text", { x: 43, y: 39, fill: "CanvasText", "font-size": 11, "text-anchor": "end" }, Math.round(maxPx));
+    mark("text", { x: 43, y: zero, fill: "CanvasText", "font-size": 11, "text-anchor": "end" }, "0");
+    mark("polyline", {
+      points: layout.map((m) => plotX(m.actual_ms) + "," + plotY(m.anchor_left_px)).join(" "),
+      fill: "none", stroke: "CanvasText", "stroke-dasharray": "5 4", "stroke-width": 1.5,
+    });
+    for (const m of pixelFrames) {
+      mark("circle", { cx: plotX(m.actual_ms), cy: plotY(m.anchor_left_px), r: 4, fill: "LinkText" });
+    }
+    cursor = mark("line", { x1: 45, x2: 45, y1: 28, y2: zero, stroke: "LinkText", "stroke-width": 1, visibility: "hidden" });
+    mark("text", { x: 616, y: 21, fill: "CanvasText", "text-anchor": "end", "font-size": 12 }, "圆点：图片取样　虚线：同一次操作连续记录位置");
+    svg.hidden = false;
+  }
+  if (analysis) {
+    $("motion-summary").textContent = "抽屉移动 " + analysis.travel_px.toFixed(0) + " px；最早一帧背景已变暗 " +
+      analysis.first_dim_pct.toFixed(0) + "%；约 " + ms(analysis.escaped_after_ms.toFixed(1)) + " 按 Esc，抽屉与遮罩都已消失。";
+    $("motion-note").textContent = analysis.samples + " 张独立重放的入场图；滑入阶段相邻取样间隔最多 " + ms(analysis.max_slide_gap_ms.toFixed(1)) + "。慢放用于看细节，不代表原机帧率。";
+    renderTrajectory();
+  }
+  function select(index, focus = false) {
+    const step = trace.steps[index];
+    if (!step) return;
+    buttons.forEach((button, i) => {
+      if (i === index) button.setAttribute("aria-current", "step");
+      else button.removeAttribute("aria-current");
+    });
+    selected = index;
+    $("scrub").value = index + 1;
+    $("scrub").setAttribute("aria-valuetext", nameOf(step));
+    $("prev").disabled = index <= 0;
+    $("next").disabled = index + 1 >= trace.steps.length;
+    if (cursor) {
+      const isEntry = step.motion?.phase === "enter";
+      cursor.setAttribute("visibility", isEntry ? "visible" : "hidden");
+      if (isEntry) {
+        const x = plotX(step.motion.actual_ms);
+        cursor.setAttribute("x1", x);
+        cursor.setAttribute("x2", x);
+      }
+    }
+    $("frame-title").textContent = nameOf(step);
+    $("evidence").hidden = !step.image;
+    $("empty").hidden = Boolean(step.image);
+    $("empty").textContent = "快速检查模式：此步未取图。";
+    if (step.image) {
+      $("original").href = step.image;
+      $("frame").src = step.image;
+      $("frame").alt = nameOf(step) + "的 GPUI 整窗画面";
+      $("frame").width = step.dimensions[0];
+      $("frame").height = step.dimensions[1];
+      $("caption").textContent = step.dimensions.join(" × ") + " px · 读回 " + ms(step.readback_ms) +
+        (step.motion ? " · 目标 " + ms(step.motion.target_ms) + " / 实际 " + ms(step.motion.actual_ms.toFixed(1)) +
+          (step.motion.anchor_left_px == null ? "" : " · 控件左缘 " + step.motion.anchor_left_px.toFixed(0) + " px") :
+          step.from_action_ms == null ? "" : " · 点击后约 " + ms(step.from_action_ms) + " · 独立重放取帧") +
+        " · 点击图片查看原尺寸";
+    }
+    if (focus) buttons[index].focus();
+  }
+  trace.steps.forEach((step, index) => {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    const timing = document.createElement("small");
+    button.type = "button";
+    button.textContent = String(index + 1).padStart(2, "0") + "  " + nameOf(step);
+    timing.textContent = step.motion ? (step.motion.anchor_left_px == null ? "抽屉不在画面" : "控件左缘 " + step.motion.anchor_left_px.toFixed(0) + " px") : ms(step.elapsed_ms);
+    button.append(timing);
+    button.addEventListener("click", () => { stop(); select(index); });
+    button.addEventListener("keydown", (event) => {
+      const offset = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      if (offset) { event.preventDefault(); stop(); select(index + offset, true); }
+    });
+    buttons.push(button);
+    li.append(button);
+    $("steps").append(li);
+  });
+  $("detail").addEventListener("click", () => {
+    const next = $("detail").getAttribute("aria-pressed") !== "true";
+    $("detail").setAttribute("aria-pressed", String(next));
+    $("detail").textContent = next ? "还原整窗" : "放大抽屉";
+    $("original").dataset.detail = String(next);
+  });
+  $("prev").addEventListener("click", () => { stop(); select(selected - 1); });
+  $("next").addEventListener("click", () => { stop(); select(selected + 1); });
+  $("scrub").addEventListener("input", (e) => { stop(); select(Number(e.target.value) - 1); });
+  $("play").addEventListener("click", async () => {
+    if (playing) { stop(); return; }
+    playing = true;
+    $("play").textContent = "暂停";
+    const token = ++playToken;
+    await Promise.allSettled(entryIndices.map((index) => {
+      const image = new Image();
+      image.src = trace.steps[index].image;
+      return image.decode();
+    }));
+    if (token !== playToken) return;
+    let cursorIndex = entryIndices.indexOf(selected);
+    if (cursorIndex < 0 || cursorIndex + 1 === entryIndices.length) cursorIndex = 0;
+    function advance() {
+      select(entryIndices[cursorIndex]);
+      if (cursorIndex + 1 === entryIndices.length) { stop(); return; }
+      const now = trace.steps[entryIndices[cursorIndex++]].motion.actual_ms;
+      const next = trace.steps[entryIndices[cursorIndex]].motion.actual_ms;
+      timer = setTimeout(advance, Math.max(60, (next - now) * 7));
+    }
+    advance();
+  });
+  if (trace.steps.length) select(0);
+</script>
+</html>

@@ -1,0 +1,143 @@
+# GPUI 后台交互与整窗回放
+
+这条路线用于 Windows 上的局部动效审查，不替换 [UI 验证规则](UI-VERIFICATION.md) 中的无头行为测试和系统真窗抽查。
+
+## 给 Agent 的通用会话
+
+这是当前原生 GPUI 启动器的开发测试入口，不操作正在使用的启动器。它与固定场景共用真实窗口和独立夹具，但动作不再编译进 Rust：同一份开发构建可以反复换 JSON 用例，或者由 Agent 边看控件边发下一条指令。
+
+先按下文构建带 `ui-replay` 特性的开发版，之后运行已有示例：
+
+```powershell
+$out = Join-Path ([IO.Path]::GetTempPath()) ("ylmcl-pointer-" + [guid]::NewGuid().ToString("N"))
+node scripts/gpui/agent-client.mjs ./target/gpui-replay/debug/ylmcl-gpui.exe player $out scripts/gpui/pointer-sweep.json
+```
+
+也可以直接起 `ylmcl-gpui --ui-replay agent-player <新目录>` 或 `agent-operator`，走协议 1 的标准输入输出。进程先发 `{"event":"ready","protocol":1,"backend":"gpui",...}`；每次发送一行 `{"id":1,"action":{"op":"inspect"}}`，收到带相同 ID 的 `ok` 结果或错误，再根据结果继续。脚本助手也可作为 JS 模块引入 `startReplay`，在同一个窗口里按结果决策。
+
+| 能力 | 指令和注意事项 |
+| --- | --- |
+| 发现当前控件 | `inspect` 列出实际可见、可观察控件的标签、角色、ID、路径、位置，以及已暴露的 disabled / checked / selected / expanded；它不是所有自绘节点的完整树。 |
+| 稳定定位 | `target` 可以用 `{"by":"label","name":"游戏实例","role":"Button"}`、`{"by":"id","id":"instance-library"}` 或 `{"by":"path","path":[...]}`。重名会报错并返回匹配路径，不会随便点第一个。未暴露语义的区域用 `{"by":"point","x":0.5,"y":0.8}`；这是当前窗口内的比例坐标，不是桌面坐标。 |
+| 鼠标与键盘 | `move`、`sweep {to,ms,steps}`、`click`、`down`、`up`、`scroll {dx,dy}`、`press {key}`、`type {text}`。不按鼠标键的扫动不会触发点击；按住后可以用扫动构造应用内拖拽。输入事件送出不等于应用处理成功，应检查结果。 |
+| 等待与证据 | `wait_for {target,timeout_ms,absent?}` 等控件出现或移除；`pause {ms}` 用于悬停计时；`screenshot` 返回原尺寸 PNG 路径；`resize {width,height}` 请求隐藏窗口的逻辑尺寸并读回实际结果。 |
+| 可重复动效 | `sample_motion {trigger,reset,times_ms,reset_ms?}`。触发和复位动作支持 click、move、press；首帧前由调用方准备初始状态。每个检查点独立重放；返回目标时间、实际时间及 PNG，不冒充实时录像。不能安全复位的操作不适用。 |
+
+开发接入自检：`node scripts/gpui/agent-smoke.mjs <开发版 exe> <新输出目录>`。它验证从真实窗口发现控件、输入过滤、目标缺失拒绝、按下与松开分离、同一标签在两个尺寸下导航，以及自行指定抽屉入场取样时间。纯悬停示例独立保存移入前、移入后、移开后的图片。
+
+### 不提前写脚本，边看边做
+
+开发构建完成后，打开一个持续的终端会话，使用全新的输出目录：
+
+```powershell
+node scripts/gpui/agent-client.mjs ./target/gpui-replay/debug/ylmcl-gpui.exe operator $out --live
+```
+
+等 `ready`，输入一行 JSON（不需要手写请求 ID）。先发 `{"op":"describe"}` 查看动作和限制，或发 `{"op":"inspect","query":"扩展","limit":5}` 只查需要的控件。按回复决定是用 ID、标签、完整路径还是比例坐标，再发下一条动作。目标不存在或条件没有满足时，会返回错误，通常可以重新观察，不用重跑已完成的操作。发送 `{"op":"close"}` 或关闭 stdin 结束。
+
+终端日志如果换行或被截断，另开一条普通命令读原始 JSON。省略数字可读取最新一条非关闭响应：
+
+```powershell
+node scripts/gpui/agent-client.mjs --reply $out 4
+```
+
+`wait_for` 可显式选择 `visible`、`absent`、`disabled`、`checked`、`unchecked`、`selected`、`unselected`、`expanded` 或 `collapsed`。只有该语义状态真实可观察时才算满足；输入成功不代表状态达成。超时会同时报告目标是否可见和是否有可用的状态。原先的批处理 JSON、JS 客户端和固定回放并行保留。
+
+
+用当前控件名或 ID 复用用例，改版后位置改变无需改脚本；如果控件语义变化、隐藏在未展开层级、或不再提供同一功能，请重新观察并调整选择器或步骤。视觉不变或截图文件存在都不能代替业务断言。
+
+该入口只接受本地、受信任的测试指令，不监听网络，也不能附加到真实启动器。测试配置是一次性的，但它不是 OS 权限沙盒；不要向它输入账号、密钥，不操作真实外部下载、文件选择器或其他系统界面。关会话用 `close` 或关闭 stdin。闲置、命令数、图像数均有限制；`agent.ndjson` 保留结果，PNG 按需保存。系统焦点、原生拖出窗口、窗口外鼠标跟随、IME 和一次性掉帧不是此入口的验收范围。
+
+
+### 真人节奏：一条连续时间线
+
+在 Agent 会话发 `timeline`，就能让测试窗口按一只真实鼠标的顺序过事件，而不是先点、截图、再点。时间从本次动作序列开始算，单位毫秒：
+
+```json
+{"op":"timeline","lateness_ms":25,"events":[
+  {"at_ms":0,"event":{"op":"move","target":{"by":"id","id":"suite-package"}}},
+  {"at_ms":12,"event":{"op":"down"}},
+  {"at_ms":32,"event":{"op":"up"}},
+  {"at_ms":55,"event":{"op":"expect","target":{"by":"id","id":"activate-suite"},"state":"visible"}},
+  {"at_ms":100,"event":{"op":"press","key":"escape"}},
+  {"at_ms":133,"event":{"op":"expect","target":{"by":"id","id":"activate-suite"},"state":"absent"}}
+]}
+```
+
+- **动作：**移动、按下、松开、滚轮和按键走真实 GPUI 事件入口。移动可以越过禁用控件；按下和松开要成对结束。按键目前是立即按下与松开的一次键击，不是物理键盘长按。
+- **同一轮观察：**`expect` 检查当前控件状态；`paint` 看同一位置已有的背景绘制指令，适合对照悬停和浮层，不是读回截图。事件期间不写图；要看像素细节，用 `sample_motion` 另行重放。
+- **判断是否成功：**命令返回表示时间线报告已生成，不等于测试通过。检查 `result.passed`，以及 `timing_ok`、`expectations_pass` 和每步 `target_ms / actual_ms / late_ms`。如果部分手势失败且仍按着鼠标，关闭本会话重试，不偷偷补一个可能提交操作的松手。
+- **允许的物理差异：**在隐藏窗中维持约 60 Hz 的绘制机会，有延迟时先发到期的输入；这里的绘制次数不是 Windows 或显卡的实际呈现帧率。需要真实系统焦点、物理鼠标捕获或真实掉帧证据时，用隔离真窗另验。
+- **验收：**`node scripts/gpui/agent-timeline-smoke.mjs <开发版 exe> <新目录>`。验收两段连续输入：不停顿扫过控件，提前离开不出提示，返回停够才出现，最后移开消失；动画入场中按 Esc，紧接着再打开然后关闭。没有在动作中截图。
+
+把低层事件与等待分开的设计参考 [W3C WebDriver Actions](https://www.w3.org/TR/webdriver2/#actions) 和 [Playwright Mouse](https://playwright.dev/docs/api/class-mouse)，但此工具直接驱动 YLMCL 的 GPUI 窗口，不依赖浏览器。
+
+
+## 整窗回放
+
+整窗工具不是另一个前端。它和正常入口共用 `Workbench::open`，挂载真实 GPUI 工作区；只在 Windows 开发构建显式启用 `ui-replay` 时接收测试命令。它不替换旧 Tauri 的 Playwright 用例。
+
+在仓库根目录的 PowerShell：
+
+```powershell
+$env:CARGO_PROFILE_DEV_DEBUG = '0'
+$env:CARGO_PROFILE_DEV_INCREMENTAL = 'false'
+cargo +1.100.0 build --locked --manifest-path desktop-gpui/Cargo.toml --target-dir target/gpui-replay --features ui-replay --bin ylmcl-gpui
+$replay = './target/gpui-replay/debug/ylmcl-gpui.exe'
+$player = Join-Path ([IO.Path]::GetTempPath()) ("ylmcl-player-" + [guid]::NewGuid().ToString("N"))
+$operator = Join-Path ([IO.Path]::GetTempPath()) ("ylmcl-operator-" + [guid]::NewGuid().ToString("N"))
+& $replay --ui-replay player $player
+& $replay --ui-replay operator $operator
+```
+
+目录必须全新；打开里面的 `index.html` 可按步骤看原图。加 `--check` 则只运行交互断言，不取图，仍保留 `trace.json` 和报告。以后改完代码要重建；重复检查同一构建则直接重跑对应命令。
+
+| 场景 | 当前覆盖 |
+| --- | --- |
+| `player` | 首页、实例库、下载目录、下载任务、失败详情及返回、Java 环境、运行诊断、设置、回首页 |
+| `operator` | 未载入签名套件的服主工作区、扩展抽屉滑入和展开、Esc 关闭、切回玩家端 |
+
+- **隔离：**测试入口不接收产品资料目录。每次新建临时资料，使用回环版本数据，通过真实应用服务建立两份样本实例和一个故意失败的整合包任务。预先消费自动扫描标记；不触发全盘扫描、联网安装、登录或 JVM。测试结束退出并回收资料，只保留证据。
+- **可重复：**复用真实控件 ID，通过 GPUI Kit 注入窗口内事件，等待实际页面和任务详情就绪，而不是直接改路由冒充用户操作。取图前和操作前后核对隐藏/非前台状态。有些页面仅验到达；通过不等于验证了所有业务状态。
+- **视觉：**保留原分辨率的 GPUI 绘制结果。玩家首页取图另外等待默认横幅在实际像素中绘制，不能把图片未解码时的占位当作完成。抽屉用独立重放分别采过渡中和展开后，不能当作连续录像或真机帧时间。服主套件内部、系统文件选择器、IME 和旧壳不在这次整窗回放的覆盖内。
+- **实测：**本机记录到 10 张玩家图、5 张服主图，尺寸 2858×1526；抽屉过渡图约在触发后 56 ms。全图模式把交互、读回和写图分开计时。该次玩家运行 2.15 秒、写图 2.00 秒；服主运行 1.47 秒、写图 0.97 秒；玩家不取图约 0.94 秒。均不含编译，另有约 50 ms 的测试资料准备时间。
+- **配置边界：**其他 GPUI 项目能借用后台帧读回和证据组织方式，但本工具不会连接或接管任意 GPUI 应用。入口、数据和用例目前都由 YLMCL 持有。新增用例优先复用现有场景和测试控件，不另写一份页面。隔离方式参考 [Playwright 的测试上下文](https://playwright.dev/docs/browser-contexts)；语义操作与像素分别验证，沿用 [GPUI Kit 测试指南](https://gpui-kit.com/docs/test/)。
+
+## 整窗动效精查
+
+```powershell
+$motion = Join-Path ([IO.Path]::GetTempPath()) ("ylmcl-motion-" + [guid]::NewGuid().ToString("N"))
+& $replay --ui-replay operator-motion $motion
+```
+
+用的是与普通回放相同的构建。这是单独的深度场景，不增加 `player`、`operator` 或 `--check` 的常规开销。报告支持前后切帧、拖动、慢放入场、放大抽屉和打开整窗原图。
+
+- **输入基准：**时间从窗口内释放鼠标键起算，不把前置移动和按下的耗时混入入场时间。报告分别显示目标取样时间和实际绘制时间。
+- **两种证据：**独立重放 12 次，每次只读回目标画面，避免同步像素读取拖迟后续输入。另做一次连续打开，只记录按钮左边缘的物理像素位置，不在动作期间读回图像。曲线、圆点和当前播放位置用实际时间对齐。
+- **中断：**采集动作前、入场途中按 Esc 后、以及不隔着取图立刻重新打开的画面。比较中断后的背景采样值与动作前基线，同时检查抽屉控制是否仍存在。
+- **适用边界：**它能检查可复现动画的位移、遮挡、背景明暗变化、取消和重开。它不是高帧率连续录屏；不能保证捕获偶发的一帧，也不是 GPU 呈现帧时间。报告的“背景变暗”是固定区域的 RGB 加权值变化，不是测光结果。真实掉帧和手感仍用独立 Windows 会话验收。
+
+
+## 单控件动效取帧试验
+
+在仓库根目录的 PowerShell 执行。先构建一次，之后直接复用同一可执行文件：
+
+```powershell
+$env:CARGO_PROFILE_DEV_DEBUG = '0'
+$env:CARGO_PROFILE_DEV_INCREMENTAL = 'false'
+cargo +1.100.0 build --locked --manifest-path desktop-gpui/Cargo.toml --target-dir target/gpui-replay --features headless-ui --example ui-replay
+
+$out = Join-Path ([IO.Path]::GetTempPath()) ("ylmcl-picker-" + [guid]::NewGuid().ToString("N"))
+& ./target/gpui-replay/debug/examples/ui-replay.exe $out 1
+```
+
+末尾的数字是同一进程内重跑次数（1–20）。每轮检查业务回执、键盘焦点和关键像素；保留最后一轮的七张 PNG，或第一轮像素检查失败的 PNG（非零退出）。`replay.json` 分开记录窗口初始化、预热、各轮取证、PNG 写入，以及每帧读回耗时。采样时间相对于该次打开或对应动作，不是一条连续视频的时间轴。
+
+## 证据与取舍
+
+- 独立开发示例挂载生产版本选择器，只给它合成版本数据；不启动玩家工作区，不连接真实账户或世界。输入走 GPUI Kit 的窗口内事件。每次输入和取帧前后检查测试窗是否隐藏、是否抢到系统前台。
+- Windows 的 GPUI 无头交互后端不提供像素。本试验使用隐藏的 Windows 原生窗，调用 DirectX 渲染器的 `Window::render_to_image()`。窗口像素以控件附近的原生分辨率裁切，不截图桌面、不回退到系统全局键鼠。
+- 同一次动画连续读回会拖慢后续输入。初次观察单帧同步读回约 120 ms，拖过了 150 ms 的打开动画。改用相同初始条件独立重放，分别取 20/50/80 ms 附近的样本；测试中断和立即重打开的回合，在动作之前不读回。
+- 2026-12-07 的本机实测：单次进程端到端 **2.26–2.28 秒**（三次；不含编译）；同进程六次，单轮 **1.30–1.34 秒**（不含启动、预热和写图），均通过检查。增加取景一致性检查后重建复测三次，单轮 1.40–1.44 秒，也均通过。复用主要省掉一次性启动与预热，以及不需要的写盘；不是采集能力的来源，不推荐为此先做跨命令常驻服务。
+- 这是有重复条件的视觉采样。不能检出一切只发生一次的闪动，也不是 Windows 合成器、物理输入、IME 或玩家设备帧率的证据。以 [Playwright Trace Viewer](https://playwright.dev/docs/trace-viewer) 的时间与动作对齐为参考；不把这组样本冒充连续录像。
+- [WinApp CLI v0.8.0](https://github.com/microsoft/winappCli/releases/tag/v0.8.0) 在本机便携执行通过，官方沙盒预检失败。该机器为 Windows 11 家庭中文版，[Windows Sandbox 不支持 Home](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/)。没有启用功能、启动来宾或在宿主注入全局输入。需要真实系统手势或连续录屏时，在受支持的隔离 Windows 环境验证。

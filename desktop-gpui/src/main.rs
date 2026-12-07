@@ -29,6 +29,8 @@ mod settings;
 mod theme;
 mod transfers;
 mod view;
+#[cfg(all(windows, feature = "ui-replay"))]
+mod replay;
 
 use gpui_kit::{component::WindowExt as _, *};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -1022,7 +1024,68 @@ async fn run_game(
     Ok(Finish::Ended("游戏会话已结束".into()))
 }
 
+/// The real desktop root and its startup path. Developer automation only
+/// changes the window options and supplies a fresh profile and local sources.
+struct Workbench {
+    data: PathBuf,
+    service: Arc<AppService>,
+    handle: tokio::runtime::Handle,
+    settings: preferences::Panel,
+    prefs: preferences::Preferences,
+}
+
+impl Workbench {
+    fn new(data: PathBuf, service: Arc<AppService>, handle: tokio::runtime::Handle) -> Self {
+        let (settings, prefs) = preferences::Panel::load(data.clone(), handle.clone());
+        Self {
+            data,
+            service,
+            handle,
+            settings,
+            prefs,
+        }
+    }
+
+    fn open(
+        self,
+        start_operator: bool,
+        configure: impl FnOnce(&mut WindowOptions),
+        cx: &mut App,
+    ) -> gpui_kit::Result<(AnyWindowHandle, Entity<Desktop>)> {
+        let Self {
+            data,
+            service,
+            handle,
+            settings,
+            prefs,
+        } = self;
+        init(cx);
+        navigation::init(cx);
+        cx.set_global(prefs);
+        preferences::apply_motion(cx);
+        let settings = cx.new(|_| settings);
+        session_window::init(cx);
+        view::install_theme(Page::Player, cx);
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let mut options = session_window::options(WindowBounds::Windowed(bounds));
+        configure(&mut options);
+        open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                let files = file_work::FileWork::Tokio(handle.clone());
+                let mut desktop = Desktop::new(data, service, handle, settings, files, window, cx);
+                desktop.start(start_operator, window, cx);
+                desktop
+            })
+        })
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(windows, feature = "ui-replay"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ui-replay")) {
+        replay::run(std::env::args_os().skip(2))?;
+        return Ok(());
+    }
     // Opt-in pilot: no implicit migration and no fallback to the active profile.
     let (data, mode) = entry::parse(std::env::args_os().skip(1))?;
     if matches!(mode, entry::Mode::Instance(_)) {
@@ -1066,35 +1129,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         entry::Mode::Player => false,
         entry::Mode::Operator => true,
     };
-    let handle = runtime.handle().clone();
-    let (settings, prefs) = preferences::Panel::load(data.clone(), handle.clone());
     let shutdown_service = service.clone();
+    let workbench = Workbench::new(data, service, runtime.handle().clone());
     application()
         .with_quit_mode(QuitMode::Explicit)
         .with_assets(art::Art)
         .run(move |cx| {
-            init(cx);
-            navigation::init(cx);
-            cx.set_global(prefs);
-            preferences::apply_motion(cx);
-            let settings = cx.new(|_| settings);
-            session_window::init(cx);
-            view::install_theme(Page::Player, cx);
-            let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
-            open_window(
-                session_window::options(WindowBounds::Windowed(bounds)),
-                cx,
-                move |window, cx| {
-                    cx.new(|cx| {
-                        let files = file_work::FileWork::Tokio(handle.clone());
-                        let mut desktop =
-                            Desktop::new(data, service, handle, settings, files, window, cx);
-                        desktop.start(start_operator, window, cx);
-                        desktop
-                    })
-                },
-            )
-            .expect("创建原生工作台");
+            workbench
+                .open(start_operator, |_| {}, cx)
+                .expect("创建原生工作台");
             cx.activate(true);
         });
     // Only an actual application exit reaches this point. Parking the window

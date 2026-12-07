@@ -20,4 +20,6 @@ WinApp CLI 当前仍是预览工具。先用 `winapp target snapshot sandbox --j
 
 无头示例：在 Windows MSVC 开发环境运行 `cargo +1.100.0 test --locked --manifest-path desktop-gpui/Cargo.toml --features headless-ui panel_grants_are_independent`。它点击生产接入表单的权限控件，验证默认不授权、两项权限独立，以及控件没有相互遮挡，不创建真实前台窗口。
 
+**整窗回放与局部动效取帧。** [隐藏窗口交互取帧](GPUI-UI-REPLAY.md) 支持从真实 GPUI 工作区走玩家端和服主端的约定场景。默认保存整窗证据；快速检查不写图。它不代替真实窗口连续录像或系统集成验收。
+
 **细微体验仍由人验收。** 截图、测试和客观性能指标只回答它们能观察到的问题。对于只有使用者能察觉的微卡、手感和观感，必要时只问一个具体场景；无反馈标「待人工验收」，不阻塞其他工程。

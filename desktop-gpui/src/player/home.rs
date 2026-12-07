@@ -6,6 +6,7 @@ use crate::{
 };
 use gpui_kit::{
     assets::IconName,
+    base::TestSupportExt as _,
     component::{
         ActiveTheme, Disableable, Icon,
         button::{Button, ButtonVariants},
@@ -179,11 +180,16 @@ impl Desktop {
             .overflow_hidden()
             .bg(theme.secondary)
             .child(
-                div().w_full().flex_shrink_0().child(
-                    self.home_scene
-                        .read(cx)
-                        .backdrop(crate::home_scene::hero_height(width)),
-                ),
+                div()
+                    .id("home-hero-art")
+                    .w_full()
+                    .flex_shrink_0()
+                    .child(
+                        self.home_scene
+                            .read(cx)
+                            .backdrop(crate::home_scene::hero_height(width)),
+                    )
+                    .test_support(),
             )
             .children(using_fallback.then(|| {
                 div()

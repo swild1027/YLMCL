@@ -1,0 +1,12 @@
+[
+  {"op":"wait_for","target":{"by":"id","id":"instance-library"},"timeout_ms":3000},
+  {"op":"inspect"},
+  {"op":"move","target":{"by":"point","x":0.47,"y":0.82}},
+  {"op":"screenshot"},
+  {"op":"sweep","to":{"by":"label","name":"游戏实例","role":"Button"},"ms":360,"steps":18},
+  {"op":"pause","ms":350},
+  {"op":"screenshot"},
+  {"op":"move","target":{"by":"point","x":0.47,"y":0.82}},
+  {"op":"screenshot"},
+  {"op":"inspect"}
+]
