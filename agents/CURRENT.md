@@ -31,7 +31,11 @@
 
 **Windows 实例启动脚本。** 产品 `4c77ef0` 在实例「导出」并列提供 ZIP 与启动脚本，独立保存回执、不覆盖已有文件。使用 `--launch-instance=<ID>` 和明确资料目录，原生入口不创建窗口、不扫描、不改首页，不会无效时回退启动其他实例。两个桌面壳共用等待 JVM 与转交实际退出码的逻辑。隔离复现旧 UTF-8 路径在 CP 437 下打不开，新脚本在解析中文和特殊字符后恢复控制台代码页。证据根 `player-launch-script/`：`clean-release-script-resume.log`、`clean-release-subsystem.log` 为干净 GUI 子系统发行版 cmd → GPUI → JDK 25 夹具的退出码 37，核对目标实例、会话、默认项保留以及无效/缺失路径的拒绝；`clean-launch-compatibility.log` 是 25 项启动计划/classpath/安装对照及十种分发格式（含有图、无图，共 20 次）JDK 17 真 JVM。仍不把夹具当真实 Minecraft 游戏窗口或进入世界。同一干净基线的入口解析 2 项通过；等价合并归档入口条件的 `86dafaf` 复验 `clean-headless-export-final.log` 的 ZIP 与脚本保存 2 项、`clean-clippy-final.log` 和 `clean-tauri-check.log` 均通过。GPUI 失败仅标准错误和退出码，尚未迁入旧壳桌面失败弹窗。 未抢前台或做视觉动效审查，见[协议及验收](../docs/GPUI-INSTANCE-DETAIL.md)与[反例](FAILURES.md#f134--windows-启动脚本要实际经过-cmd-与-jvm-两道边界)。
 
-**不满足用户的停止条件。** 下一步按 `frontend/src/components/NativeWorkspace.tsx` 和 `scripts/repair-journey-window.mjs` 的旧行为，补诊断 → 指定实例/全局设置 → 保存后回到原失败尝试和显式重试；再接资料迁入及个人媒体。 旧端仍为默认/回退。真实网络及权限组合、所有可达界面、窄窗、焦点/键盘、真实账号与用户进游戏世界没有全量验收。全局范围见[全量对照](../docs/GPUI-PARITY.md)。先补主体再精修；明确视觉问题主动验，细微手感和观感按人工反馈，不因等待反馈停掉可继续的工程。
+**玩家进程状态与诊断修复。** 主仓 `dev/main`、`main`，产品 `a4d659faff9a5f1854a32c7e156dbc3771e5b534`。真实进程退出不再被历史 `started` 回执覆盖；查询失败标明未确认，旧端自动重查，原生诊断可见且状态未结束时才定期仅读会话，本地会话启动和结束定点刷新。两壳仍沿同一个会话协议；服主端是独立管理器进程协议，本次不改。GPUI 已接全局/单实例启动前命令失败 → 同作用域编辑 → 保存返回该次失败 → 显式重试生成新尝试，保留首页选择和原记录。未纳入已有 36 个未提交改动，未推送或发布。
+
+证据根同上，子目录 `player-diagnostic-repair/`：`status-runtime-unit.log` 隔离归档与此次引擎增量的 7 项运行状态回归（含 Windows 真退出码 259）；`status-launch-compatibility.log` 25 项启动规划与十种分发格式合计 20 次无窗真 JVM；`status-legacy-build-final.log` / `status-legacy-browser-final.log` 本工作树旧前端构建及浏览器 IPC 夹具中「运行→查询中断→自动恢复并解除运行提示」。`status-native-final.log` 同一工作树的两条 GPUI Kit 无头路径，分别修全局、修实例；均实启 JDK 17 夹具、验证运行与退出两态和同一目标。有隔离 Release 候选窗口启动，但桌面工具两次返回 `foreground window did not report a process id`，未完成真窗点击、捕获、动效或视觉验收；Debug 启动栈溢出，未证实根因。用户明确非游戏时**默认直接做真实前台 UI 验证**，见 [工程协议](../AGENTS.md) 与 [桌面验证](../docs/UI-VERIFICATION.md)。
+
+**不满足用户的停止条件。** 下一步补资料迁入、个人媒体及剩余分支；原生和旧版实际前台、各资源权限组合、所有可达界面、窄窗、焦点/键盘、真实账号和进入游戏世界尚未全量验收。旧端仍为默认/回退。范围见[全量对照](../docs/GPUI-PARITY.md)。先补主体再精修；明确视觉问题主动验，细微手感按人工反馈，不等待反馈阻塞其他工作。
 
 ## 上一份桌面体验制品
 
