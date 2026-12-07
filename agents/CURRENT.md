@@ -44,7 +44,9 @@
 
 开黑对单与公开下载清单产品 `caf80ab58499e99bf92e976d56fc425b0fe3c601`，`<workspace>/dev/main` / `main`。实例概览接回本机清单预览、保存和朋友文件比较，三种用途共用窗口；入服声明接收仍可从模组页直达。公开下载清单沿共享预览令牌导出，手动项不被臆测为下载。GPUI Kit 无头实操概览入口，注入选择和取消，验证带 UTF-8 BOM 的朋友文件可比、已有文件不覆盖、公开包产物不含合成私有本体、切回对比仍保留结果及原有声明页可核对。执行 2.51 秒（不含编译）；锁定 Release、共享引擎的匿名 Mod 手动项和公开引用回归通过。本轮无 Computer Use 或真实系统选择器，未启动 JVM，无专用进程残留。[对单说明](../docs/GPUI-INSTANCE-DETAIL.md#开黑前对单)，证据 `lab/diagnostics/runs/gpui-native-pilot/player-checklist-parity/`。
 
-**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧 `NativeInstanceEditor.tsx` 可打开 `InstanceMoments.tsx`，通过 `PinMoment` / `ListMoments` / `MomentImage` 写下、浏览本实例的游戏时刻，并将已保存的图片交给首页取景编辑器。GPUI 实例详情仍无游戏时刻入口；沿真实记录接口与已有 GPUI 首页图库/取景路径补齐，保留原截图、实例归属与“显式应用而非立即替换首页”的语义。继续区分未迁、待实操与局部视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
+游戏时刻与首页取景产品 `ca456070ad79dfb63d1a1f0fd826584afbbf0e5f`，`<workspace>/dev/main` / `main`。实例概览恢复三项快捷操作的层次；相册沿共享 `PinMoment` / `ListMoments` / `MomentImage` 读写，按需显示一张图，只有显式应用才写首页图库。GPUI Kit 无头操作真实组件和引擎：仅便签、仅截图、取消/移除附件、重新打开与翻看旧记录、严格按实例隔离；移除原始夹具后依然可取景，取消不写、应用才更换，已有取景和对单回归一起通过。3 项执行 2.29 秒（不含编译），锁定 Release 通过。未开桌面窗口、未验 OS 选图或实际动态；无专用测试进程残留。[游戏时刻](../docs/GPUI-INSTANCE-DETAIL.md#游戏时刻)，证据 `lab/diagnostics/runs/gpui-native-pilot/player-moments-parity/`。
+
+**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧 `LaunchRecord.tsx` 的 `ModTrialPanel.tsx` 提供玩家按实例生成含依赖的 Mod 分组、跑完整基线或独立副本、刷新真实观察和退出记录、复现后继续细分。GPUI 现有的整合包并排试装不是同一能力；诊断未接这些入口。沿 `PlanModTrials` / `ListTrials` / `CreateTrial` / `RunTrial` / `TrialRuns` 接现有引擎，尊重“不复制原世界、不把 15 秒观察当通过、不自动关闭副本”的边界。继续区分未迁、待实操与局部视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
 
 ## 仓库智能体上下文
 
