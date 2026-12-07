@@ -1,8 +1,12 @@
 use super::*;
 use crate::disclosure::Disclosure;
 use chrono::{Local, NaiveDateTime, TimeZone};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::checkbox::Checkbox;
+use std::time::Duration;
 mod promotion;
+#[cfg(all(test, windows, feature = "headless-ui"))]
+mod schedule_tests;
 #[derive(Clone, Deserialize)]
 struct Change {
     kind: String,
@@ -44,7 +48,7 @@ struct Step {
     time: u64,
     detail: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Schedule {
     at: u64,
     state: String,
@@ -88,6 +92,8 @@ pub(in crate::server) struct Plan {
     writing: bool,
     generation: u64,
     notice: Option<Result<String, String>>,
+    schedule_observer: Option<Task<()>>,
+    schedule_error: Option<String>,
     java: Entity<InputState>,
     jar: Entity<InputState>,
     at: Entity<InputState>,
@@ -158,6 +164,7 @@ impl Plan {
         self.approval = None;
         self.generation += 1;
         self.raw = false;
+        self.schedule_observer = None;
     }
     pub(super) fn new(
         b: Binding,
@@ -194,6 +201,8 @@ impl Plan {
             writing: false,
             generation: 0,
             notice: None,
+            schedule_observer: None,
+            schedule_error: None,
             java,
             jar,
             at,
@@ -232,6 +241,8 @@ impl Plan {
         self.raw = false;
         self.busy = true;
         self.load_error = None;
+        self.schedule_observer = None;
+        self.schedule_error = None;
         let read = self.read;
         let b = self.b.clone();
         let rt = b.rt.clone();
@@ -309,12 +320,85 @@ impl Plan {
                             s.snap = None
                         }
                     }
+                    s.observe_schedule(w, cx);
                     cx.notify()
                 })
             });
         })
         .detach();
         cx.notify()
+    }
+
+    fn observe_schedule(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.schedule_observer = None;
+        if self.busy || self.writing || !self.is_current(cx) {
+            return;
+        }
+        let Some(waiting) = self
+            .snap
+            .as_ref()
+            .and_then(|snap| snap.schedule.as_ref().ok()?.as_ref())
+            .filter(|sc| sc.state == "waiting")
+        else {
+            return;
+        };
+        // Before the deadline, cheaply check whether another window changed
+        // the appointment. At and after the deadline, wait for the manager's
+        // receipt without refreshing the whole form or invalidating its draft.
+        let now = Local::now().timestamp().max(0) as u64;
+        let delay = if waiting.at > now {
+            (waiting.at - now).min(45)
+        } else {
+            2
+        };
+        let read = self.read;
+        let b = self.b.clone();
+        let win = w.window_handle();
+        self.schedule_observer = Some(cx.spawn(async move |v, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(delay))
+                .await;
+            let active = v
+                .update(cx, |s, cx| {
+                    s.read == read && !s.busy && !s.writing && s.is_current(cx)
+                })
+                .unwrap_or(false);
+            if !active {
+                return;
+            }
+            let result = b.get::<Option<Schedule>>("scheduleInfo", json!({})).await;
+            let _ = win.update(cx, |_, w, cx| {
+                v.update(cx, |s, cx| {
+                    if s.read != read || s.busy || s.writing || !s.is_current(cx) {
+                        return;
+                    }
+                    match result {
+                        Ok(latest) => {
+                            let changed = s
+                                .snap
+                                .as_ref()
+                                .is_some_and(|snap| snap.schedule.as_ref().ok() != Some(&latest));
+                            if changed {
+                                // Once the appointment changes, refresh its linked
+                                // receipt and the now-current draft as one screen.
+                                s.load(w, cx);
+                                return;
+                            }
+                            if s.schedule_error.take().is_some() {
+                                cx.notify();
+                            }
+                        }
+                        Err(e) => {
+                            if s.schedule_error.as_ref() != Some(&e) {
+                                s.schedule_error = Some(e);
+                                cx.notify();
+                            }
+                        }
+                    }
+                    s.observe_schedule(w, cx);
+                })
+            });
+        }));
     }
     fn conditions(&self, schedule: bool, cx: &App) -> Result<Conditions, String> {
         let plan = &self.snap.as_ref().ok_or("维护清单尚未读取")?.plan;
@@ -471,6 +555,7 @@ impl Plan {
             return;
         }
         self.writing = true;
+        self.schedule_observer = None;
         self.generation += 1;
         self.approval = None;
         self.notice = Some(Ok("正在等待这台服务器的管理器回执…".into()));
@@ -722,11 +807,23 @@ impl Render for Plan {
         }
         match &snap.schedule {
             Ok(Some(sc)) => {
-                out = out.child(title("维护预约")).child(format!(
-                    "{} · {}",
-                    moment(sc.at),
-                    sc.error.as_deref().unwrap_or(&sc.state)
-                ));
+                let state = match sc.state.as_str() {
+                    "waiting" => "等待管理器执行回执",
+                    "done" => "已完成",
+                    "failed" => "失败",
+                    _ => "未识别的预约状态",
+                };
+                out = out
+                    .child(title("维护预约"))
+                    .child(
+                        div()
+                            .id("maintenance-schedule-state")
+                            .role(Role::Status)
+                            .aria_label(state)
+                            .test_support()
+                            .child(format!("{} · {state}", moment(sc.at))),
+                    )
+                    .children(sc.error.as_ref().map(|e| quiet(e.clone(), cx)));
                 if sc.state == "waiting"
                     && let Some(id) = sc.request["requestId"].as_str()
                 {
@@ -754,6 +851,11 @@ impl Render for Plan {
             Err(e) => out = out.child(quiet(format!("预约未能读取：{e}"), cx)),
             _ => {}
         }
+        out = out.children(
+            self.schedule_error
+                .as_ref()
+                .map(|e| quiet(format!("暂未取得最新预约状态：{e}"), cx)),
+        );
         if !plan.changes.is_empty() || snap.templates.as_ref().is_ok_and(|v| !v.is_empty()) {
             out = out.child(
                 self.templates
