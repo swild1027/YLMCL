@@ -1,8 +1,9 @@
 use super::{Read, path_text, policy_text};
 use crate::picker::{self, Choice, Confirm, Field, Picker};
 use gpui_kit::{
+    assets::IconName,
     component::{
-        ActiveTheme, Disableable,
+        ActiveTheme, Disableable, Icon,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
     },
@@ -281,27 +282,49 @@ impl Policy {
 }
 impl Render for Policy {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut d = div().min_w_0().flex().flex_col().gap_3().child(
+        let ready = matches!(&self.baseline, Read::Ready(_));
+        let heading = div()
+            .flex()
+            .gap_3()
+            .items_center()
+            .child(
+                Icon::from(IconName::Cpu)
+                    .size(px(17.))
+                    .text_color(cx.theme().primary),
+            )
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("游戏 Java"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.kind == "auto" {
+                        "跟随启动器"
+                    } else {
+                        "仅此实例"
+                    }),
+            );
+        let mut d = crate::settings::section(cx).p_4().child(
             div()
                 .flex()
-                .gap_3()
+                .flex_wrap()
                 .items_center()
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("游戏 Java"),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if self.kind == "auto" {
-                            "跟随启动器"
-                        } else {
-                            "仅此实例"
-                        }),
-                ),
+                .justify_between()
+                .gap_3()
+                .child(heading)
+                .when(ready, |d| {
+                    d.child(
+                        div().w(rems(16.)).max_w_full().h(px(36.)).child(
+                            Field::new(&self.mode)
+                                .accessibility_label("Java 选择方式")
+                                .disabled(self.busy),
+                        ),
+                    )
+                }),
         );
         match &self.baseline {
             Read::Loading => return d.child("正在读取版本设置…"),
@@ -315,20 +338,17 @@ impl Render for Policy {
             }
             Read::Ready(_) => {}
         }
-        d = d.child("Java 选择方式").child(
-            div().h(px(38.)).child(
-                Field::new(&self.mode)
-                    .accessibility_label("Java 选择方式")
-                    .disabled(self.busy),
-            ),
-        );
         match self.kind.as_str() {
             "range" => {
-                d = d.child(div().flex().gap_3().children(
+                d = d.child(div().max_w(rems(26.)).flex().gap_3().children(
                     [(&self.min, "最低主版本"), (&self.max, "最高主版本")].map(|(i, l)| {
                         div()
+                            .min_w_0()
                             .flex_1()
-                            .child(l)
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_sm().child(l))
                             .child(Input::new(i).aria_label(l).disabled(self.busy))
                     }),
                 ))
@@ -336,6 +356,7 @@ impl Render for Policy {
             "path" => {
                 d = d.child(
                     div()
+                        .max_w(rems(46.))
                         .flex()
                         .items_center()
                         .gap_2()
@@ -349,6 +370,7 @@ impl Render for Policy {
                         .child(
                             Button::new("choose-policy-java")
                                 .outline()
+                                .flex_shrink_0()
                                 .label("选择文件")
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|s, _, _, cx| s.choose(cx))),
@@ -359,22 +381,7 @@ impl Render for Policy {
         }
         let dirty =
             matches!(&self.baseline,Read::Ready(base) if self.draft(cx).as_ref().ok()!=Some(base));
-        d.when(self.kind != "auto", |d| {
-            d.child(
-                div().child(
-                    Button::new("inherit-java")
-                        .ghost()
-                        .disabled(self.busy)
-                        .label("恢复跟随启动器")
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.kind = "auto".into();
-                            s.sync(w, cx);
-                            cx.notify()
-                        })),
-                ),
-            )
-        })
-        .children(self.error.clone().map(|e| {
+        d.children(self.error.clone().map(|e| {
             div().text_color(cx.theme().danger).child(e).child(
                 Button::new("reload-policy")
                     .ghost()
@@ -384,31 +391,55 @@ impl Render for Policy {
             )
         }))
         .children(self.notice.clone())
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("discard-java")
-                        .ghost()
-                        .label("放弃更改")
-                        .disabled(self.busy || !dirty)
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            if let Read::Ready(j) = &s.baseline {
-                                s.apply(&j.clone(), w, cx);
-                                s.error = None;
-                                cx.notify()
-                            }
-                        })),
-                )
-                .child(
-                    Button::new("save-java")
-                        .primary()
-                        .label("保存启动选项")
-                        .disabled(self.busy || !dirty)
-                        .on_click(cx.listener(|s, _, _, cx| s.save(cx))),
-                ),
-        )
+        .when(dirty || self.kind != "auto", |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .when(self.kind != "auto", |bar| {
+                        bar.child(
+                            Button::new("inherit-java")
+                                .ghost()
+                                .disabled(self.busy)
+                                .label("恢复跟随启动器")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.kind = "auto".into();
+                                    s.sync(w, cx);
+                                    picker::focus(&s.mode, w, cx);
+                                    cx.notify()
+                                })),
+                        )
+                        .child(div().flex_1())
+                    })
+                    .when(dirty, |bar| {
+                        bar.child(
+                            Button::new("discard-java")
+                                .ghost()
+                                .label("放弃更改")
+                                .disabled(self.busy || !dirty)
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    if let Read::Ready(j) = &s.baseline {
+                                        s.apply(&j.clone(), w, cx);
+                                        s.error = None;
+                                        picker::focus(&s.mode, w, cx);
+                                        cx.notify()
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("save-java")
+                                .primary()
+                                .label("保存启动选项")
+                                .disabled(self.busy || !dirty)
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    picker::focus(&s.mode, w, cx);
+                                    s.save(cx);
+                                })),
+                        )
+                    }),
+            )
+        })
     }
 }

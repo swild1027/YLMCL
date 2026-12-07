@@ -1,5 +1,6 @@
 use super::*;
 use crate::picker::{self, Choice, Confirm, Field, Picker};
+use gpui_kit::component::Icon;
 use ylmcl_contract::GetVersionSettingsRequest;
 pub(crate) struct Policy {
     svc: Arc<AppService>,
@@ -245,40 +246,60 @@ impl Policy {
 }
 impl Render for Policy {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut d = div()
-            .pt_4()
-            .border_t_1()
-            .border_color(cx.theme().border)
+        let heading = div()
             .flex()
-            .flex_col()
-            .gap_2()
+            .items_center()
+            .gap_3()
             .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("启动身份"),
+                Icon::from(assets::IconName::UserRound)
+                    .size(px(17.))
+                    .text_color(cx.theme().primary),
             )
             .child(
                 div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("只影响这个实例，不改变启动器的默认账号。"),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(crate::settings::title("启动身份"))
+                    .child(crate::settings::muted(
+                        "只影响这个实例，不改变启动器的默认账号。",
+                        cx,
+                    )),
             );
+        let mut d = crate::settings::section(cx).p_4().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(heading)
+                .when(self.before.is_some(), |d| {
+                    d.child(
+                        div().w(rems(16.)).max_w_full().h(px(36.)).child(
+                            Field::new(&self.mode)
+                                .accessibility_label("版本登录方式")
+                                .disabled(self.busy),
+                        ),
+                    )
+                }),
+        );
         if self.before.is_some() {
-            d = d.child("登录方式").child(
-                div().h(px(36.)).child(
-                    Field::new(&self.mode)
-                        .accessibility_label("版本登录方式")
-                        .disabled(self.busy),
-                ),
-            );
             if let Some(VersionLogin::Online { .. }) = &self.draft {
-                d = d.child("正版账号").child(
-                    div().h(px(36.)).child(
-                        Field::new(&self.account)
-                            .accessibility_label("版本正版账号")
-                            .disabled(self.busy || self.accounts.is_err()),
-                    ),
+                d = d.child(
+                    div()
+                        .max_w(rems(26.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_sm().child("正版账号"))
+                        .child(
+                            div().h(px(36.)).child(
+                                Field::new(&self.account)
+                                    .accessibility_label("版本正版账号")
+                                    .disabled(self.busy || self.accounts.is_err()),
+                            ),
+                        ),
                 );
                 if let Err(e) = &self.accounts {
                     d = d.child(div().text_color(cx.theme().danger).child(e.clone()))
@@ -288,44 +309,53 @@ impl Render for Policy {
             d = d.child("正在读取登录设置…")
         }
         let dirty = self.before.as_ref().is_some_and(|b| b != &self.draft);
+        let retry = self.error.is_some() || self.accounts.is_err();
         d.children(
             self.error
                 .clone()
                 .map(|e| div().text_color(cx.theme().danger).child(e)),
         )
         .children(self.notice.clone())
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .justify_end()
-                .gap_2()
-                .when(self.error.is_some() || self.accounts.is_err(), |d| {
-                    d.child(
-                        Button::new("reload-login-policy")
-                            .outline()
-                            .label("重新读取登录设置")
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|s, _, _, cx| s.load(cx))),
-                    )
-                })
-                .child(
-                    Button::new("discard-login")
-                        .ghost()
-                        .label("放弃登录更改")
-                        .disabled(!dirty || self.busy)
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.draft = s.before.clone().flatten();
-                            s.changed(cx)
-                        })),
-                )
-                .child(
-                    Button::new("save-version-login")
-                        .primary()
-                        .label("保存登录方式")
-                        .disabled(!dirty || self.busy)
-                        .on_click(cx.listener(|s, _, _, cx| s.save(cx))),
-                ),
-        )
+        .when(dirty || retry, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .when(retry, |d| {
+                        d.child(
+                            Button::new("reload-login-policy")
+                                .outline()
+                                .label("重新读取登录设置")
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|s, _, _, cx| s.load(cx))),
+                        )
+                    })
+                    .when(dirty, |bar| {
+                        bar.child(
+                            Button::new("discard-login")
+                                .ghost()
+                                .label("放弃登录更改")
+                                .disabled(!dirty || self.busy)
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.draft = s.before.clone().flatten();
+                                    s.changed(cx);
+                                    picker::focus(&s.mode, w, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("save-version-login")
+                                .primary()
+                                .label("保存登录方式")
+                                .disabled(!dirty || self.busy)
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    picker::focus(&s.mode, w, cx);
+                                    s.save(cx);
+                                })),
+                        )
+                    }),
+            )
+        })
     }
 }

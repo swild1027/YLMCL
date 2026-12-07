@@ -161,6 +161,9 @@ impl ListDelegate for Choices {
 }
 pub struct Confirm(pub String);
 pub type Picker = Entity<Model>;
+pub(crate) fn focus(picker: &Picker, w: &mut Window, cx: &mut App) {
+    picker.read(cx).focus.clone().focus(w, cx);
+}
 struct Options {
     label: SharedString,
     placeholder: SharedString,

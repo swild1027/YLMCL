@@ -3,8 +3,9 @@ use super::{fields::*, muted, section, title};
 use crate::file_work::FileWork;
 use crate::picker::{self, Choice, Field};
 use gpui_kit::{
+    assets::IconName,
     component::{
-        ActiveTheme, Disableable, Selectable,
+        ActiveTheme, Disableable, Icon, Selectable,
         button::{Button, ButtonGroup, ButtonVariants},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         slider::{Slider, SliderEvent, SliderState, SliderValue},
@@ -484,21 +485,11 @@ impl Editor {
                     ));
             }
             Control::Choice(p) => {
-                picker::sync(
-                    p,
-                    options_for(key)
-                        .iter()
-                        .map(|(k, l)| Choice::new(*k, *l, ""))
-                        .collect(),
-                    self.values.get(key),
-                    w,
-                    cx,
-                );
                 r = r.child(
                     div()
                         .max_w(px(410.))
                         .h(px(36.))
-                        .child(Field::new(p).accessibility_label(key).disabled(self.busy)),
+                        .child(self.choice_field(key, p, w, cx)),
                 )
             }
             Control::Text {
@@ -633,6 +624,125 @@ impl Editor {
                 })),
         )
     }
+    fn choice_field(
+        &self,
+        key: &'static str,
+        p: &picker::Picker,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Field {
+        picker::sync(
+            p,
+            options_for(key)
+                .iter()
+                .map(|(k, l)| Choice::new(*k, *l, ""))
+                .collect(),
+            self.values.get(key),
+            w,
+            cx,
+        );
+        Field::new(p).accessibility_label(key).disabled(self.busy)
+    }
+
+    fn policy_icon(name: IconName, cx: &App) -> Icon {
+        Icon::from(name)
+            .size(px(17.))
+            .text_color(cx.theme().primary)
+    }
+
+    fn policy_line(
+        name: &'static str,
+        detail: &'static str,
+        icon: IconName,
+        control: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        section(cx).p_4().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_between()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(Self::policy_icon(icon, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                                .child(muted(detail, cx)),
+                        ),
+                )
+                .child(div().w(rems(16.)).max_w_full().h(px(36.)).child(control)),
+        )
+    }
+
+    fn java_policy(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let Control::Choice(picker) = &self.controls[JAVA] else {
+            unreachable!("Java strategy is a choice")
+        };
+        let detail = match self.values[JAVA].as_str() {
+            "range" => "在指定版本范围内匹配 Java。",
+            "path" => "使用你选择的本机 Java。",
+            _ => "按游戏版本和加载器的要求匹配 Java。",
+        };
+        let pane = Self::policy_line(
+            JAVA,
+            detail,
+            IconName::Cpu,
+            self.choice_field(JAVA, picker, w, cx),
+            cx,
+        );
+        let fields = match self.values[JAVA].as_str() {
+            "range" => div().flex().flex_wrap().gap_3().children(
+                [MIN, MAX].map(|key| div().w(rems(12.)).max_w_full().child(self.row(key, w, cx))),
+            ),
+            "path" => self.row(EXE, w, cx),
+            _ => return pane,
+        };
+        pane.child(
+            div()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_3()
+                .child(fields),
+        )
+    }
+
+    fn instance_short_policies(&self, w: &mut Window, cx: &mut Context<Self>) -> [Div; 2] {
+        let Control::Choice(isolation) = &self.controls[INSTANCE_ISOLATION] else {
+            unreachable!("Directory isolation is a choice")
+        };
+        let Control::Text { input, .. } = &self.controls[AUTO_JOIN] else {
+            unreachable!("A server address is text")
+        };
+        [
+            Self::policy_line(
+                INSTANCE_ISOLATION,
+                "更改目录隔离策略不会移动现有存档。",
+                IconName::FolderOpen,
+                self.choice_field(INSTANCE_ISOLATION, isolation, w, cx),
+                cx,
+            ),
+            Self::policy_line(
+                AUTO_JOIN,
+                "留空时不自动连接服务器。",
+                IconName::Server,
+                Input::new(input)
+                    .id(AUTO_JOIN)
+                    .aria_label(AUTO_JOIN)
+                    .disabled(self.busy),
+                cx,
+            ),
+        ]
+    }
+
     fn group(
         &mut self,
         label: &'static str,
@@ -644,7 +754,26 @@ impl Editor {
         let mark = self.open.entry(label).or_default();
         let open = mark.open();
         let arrow = mark.arrow(w, cx);
-        let mut pane = section(cx).p(px(14.));
+        let icon = if matches!(self.kind, Kind::Game) {
+            match label {
+                "内存分配" => Some(IconName::MemoryStick),
+                "游戏窗口" => Some(IconName::Monitor),
+                "高级启动选项" => Some(IconName::SlidersHorizontal),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let (leading, trailing) = if let Some(icon) = icon {
+            (Self::policy_icon(icon, cx).into_any_element(), Some(arrow))
+        } else {
+            (arrow.into_any_element(), None)
+        };
+        let mut pane = if matches!(self.kind, Kind::Game) {
+            section(cx).p_4()
+        } else {
+            section(cx).p(px(14.))
+        };
         pane = pane.child(
             Button::new(label)
                 .ghost()
@@ -652,6 +781,7 @@ impl Editor {
                 .accessibility_label(label)
                 .w_full()
                 .h(px(42.))
+                .when(matches!(self.kind, Kind::Game), |b| b.px_0())
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.open.entry(label).or_default().toggle(cx.reduce_motion());
                     cx.notify()
@@ -662,10 +792,12 @@ impl Editor {
                         .w_full()
                         .items_center()
                         .gap_2()
-                        .child(arrow)
+                        .when(matches!(self.kind, Kind::Game), |d| d.gap_3())
+                        .child(leading)
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                         .child(div().flex_1())
-                        .child(muted(summary, cx)),
+                        .child(muted(summary, cx))
+                        .children(trailing),
                 ),
         );
         if open {
@@ -943,7 +1075,7 @@ impl Render for Editor {
                     d = d.child(self.row(WAIT, w, cx));
                 }
             }
-        } else {
+        } else if !instance {
             d = d.child(title(name)).child(muted(desc, cx));
         }
         if loaded && !self.command_only {
@@ -1023,24 +1155,11 @@ impl Render for Editor {
                             w,
                             cx,
                         ))
-                        .child(self.group(
-                            "游戏目录",
-                            self.summary(INSTANCE_ISOLATION),
-                            &[INSTANCE_ISOLATION],
-                            w,
-                            cx,
-                        ))
-                        .child(self.group("自动加入服务器", String::new(), &[AUTO_JOIN], w, cx))
+                        .children(self.instance_short_policies(w, cx))
                         .child(self.group("高级启动选项", self.summary(GC), &advanced, w, cx));
                 }
                 Kind::Game => {
-                    let mut ks = vec![JAVA];
-                    match self.values[JAVA].as_str() {
-                        "range" => ks.extend([MIN, MAX]),
-                        "path" => ks.push(EXE),
-                        _ => {}
-                    }
-                    d = d.child(self.group("游戏 Java 策略", self.summary(JAVA), &ks, w, cx));
+                    d = d.child(self.java_policy(w, cx));
                     let mut ks = vec![MEMORY];
                     if self.values[MEMORY] == "fixed" {
                         ks.push(MB)
@@ -1132,7 +1251,7 @@ impl Render for Editor {
 
 #[cfg(all(test, feature = "headless-ui"))]
 mod tests {
-    use super::{Control, Editor, FileWork, Kind, MB, TITLE};
+    use super::{Control, Editor, FileWork, JAVA, Kind, MB, TITLE};
     use gpui_kit::{
         AppContext as _, TestAppContext,
         component::{Root, slider::SliderValue},
@@ -1176,6 +1295,11 @@ mod tests {
         })
         .await;
         cx.update_window(window.into(), |_, w, cx| {
+            assert!(
+                w.try_find_by_label(JAVA)
+                    .is_some_and(|control| control.visible())
+            );
+            assert!(w.try_find_by_label("游戏 Java 策略").is_none());
             let rail = w.find_by_label(&label);
             let id = rail.path().last().unwrap().clone();
             let center = rail.bounds().center();

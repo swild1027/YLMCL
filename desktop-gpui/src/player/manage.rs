@@ -556,22 +556,41 @@ impl Render for Manage {
         let mut body = div().flex_1().min_w_0().flex().flex_col().gap_3();
         if self.tab == Section::Settings {
             body = body
+                .max_w(rems(62.))
                 .child(
-                    div().flex().justify_end().child(
-                        Button::new("view-launch-defaults")
-                            .ghost()
-                            .label("查看全局默认值")
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                let _ = s.owner.update(cx, |owner, cx| {
-                                    owner.show_preferences(w, cx);
-                                    if owner.page == Page::Settings
-                                        && let Some(p) = &owner.settings_page
-                                    {
-                                        p.update(cx, |panel, cx| panel.show_game_defaults(cx));
-                                    }
-                                });
-                            })),
-                    ),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(crate::settings::title("这份游戏的启动配置"))
+                                .child(crate::settings::muted(
+                                    "单独设置只影响这个实例，其余项目跟随启动器。",
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            Button::new("view-launch-defaults")
+                                .ghost()
+                                .label("查看全局默认值")
+                                .icon(Icon::from(assets::IconName::ArrowRight).size(px(16.)))
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    let _ = s.owner.update(cx, |owner, cx| {
+                                        owner.show_preferences(w, cx);
+                                        if owner.page == Page::Settings
+                                            && let Some(p) = &owner.settings_page
+                                        {
+                                            p.update(cx, |panel, cx| panel.show_game_defaults(cx));
+                                        }
+                                    });
+                                })),
+                        ),
                 )
                 .child(self.policy.as_ref().expect("settings opened").clone())
                 .children(self.login.clone())
@@ -701,13 +720,15 @@ impl Render for Manage {
             body = body.children(self.mods.clone());
         }
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_4()
             .child(
-                div().child(
+                div().flex().items_center().child(
                     Button::new("back-instance")
                         .ghost()
+                        .icon(Icon::from(assets::IconName::ArrowLeft).size(px(16.)))
                         .track_focus(&self.back_focus)
                         .label(match self.owner.upgrade().map(|e| e.read(cx).manage_from) {
                             Some(Page::Library) => "返回实例库",
@@ -742,12 +763,13 @@ impl Render for Manage {
                     .child(
                         div()
                             .relative()
-                            .w(relative(0.55))
+                            .w(relative(0.65))
                             .min_h(px(100.))
-                            .p_4()
+                            .py_4()
+                            .px_5()
                             .flex()
                             .items_center()
-                            .gap_3()
+                            .gap_4()
                             .child(
                                 img(row.art.clone())
                                     .size(px(48.))
@@ -757,13 +779,22 @@ impl Render for Manage {
                             .child(
                                 div()
                                     .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
                                     .child(
                                         div()
-                                            .text_size(px(26.))
-                                            .font_weight(FontWeight::BOLD)
+                                            .text_size(rems(2.))
+                                            .line_height(rems(2.375))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .child(row.instance.name.clone()),
                                     )
-                                    .child(div().text_color(muted).child(subtitle(&row.instance)))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .child(subtitle(&row.instance)),
+                                    )
                                     .children(self.description.iter().map(|description| {
                                         div()
                                             .mt_1()
@@ -777,82 +808,94 @@ impl Render for Manage {
             .child(
                 div()
                     .flex()
-                    .gap_5()
-                    .child(
-                        div()
-                            .w(px(132.))
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .children(
-                                [
-                                    (Section::Overview, "概览"),
-                                    (Section::Settings, "设置"),
-                                    (Section::Mods, "Mod 管理"),
-                                    (Section::Archive, "导出"),
-                                ]
-                                .map(|(tab, label)| {
-                                    Button::new(label)
-                                        .ghost()
-                                        .justify_start()
-                                        .when(self.tab == tab, |b| b.bg(t.accent))
-                                        .label(label)
-                                        .on_click(cx.listener(move |s, _, w, cx| {
-                                            if tab == Section::Settings {
-                                                s.show_settings(w, cx);
-                                                return;
-                                            }
-                                            if tab == Section::Archive && s.archive.is_none() {
-                                                s.archive = Some(cx.new(|cx| {
-                                                    super::archive::Panel::new(
-                                                        s.archives.clone(),
-                                                        s.row.instance.id.clone(),
-                                                        s.row.instance.name.clone(),
-                                                        cx,
-                                                    )
-                                                }));
-                                            }
-                                            #[cfg(windows)]
-                                            if tab == Section::Archive
-                                                && let Some(panel) = &s.archive
-                                            {
-                                                // The editor may have survived an install while away.
-                                                let ready = s
-                                                    .owner
-                                                    .upgrade()
-                                                    .and_then(|d| {
-                                                        d.read(cx).shelf.as_ref().and_then(
-                                                            |shelf| {
-                                                                shelf
-                                                                    .rows
-                                                                    .iter()
-                                                                    .find(|r| {
-                                                                        r.instance.id
-                                                                            == s.row.instance.id
-                                                                    })
-                                                                    .map(|r| r.instance.installed)
-                                                            },
-                                                        )
-                                                    })
-                                                    .unwrap_or(s.row.instance.installed);
-                                                panel.update(cx, |p, cx| {
-                                                    p.set_script_installed(ready);
-                                                    cx.notify();
-                                                });
-                                            }
-                                            if tab == Section::Mods {
-                                                s.show_mods(w, cx);
-                                                return;
-                                            }
-                                            s.tab = tab;
-                                            cx.notify()
-                                        }))
-                                }),
-                            ),
-                    )
-                    .child(body),
+                    .flex_wrap()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(rule)
+                    .children(
+                        [
+                            (Section::Overview, "概览", assets::IconName::Box),
+                            (Section::Settings, "设置", assets::IconName::Wrench),
+                            (Section::Mods, "Mod 管理", assets::IconName::Puzzle),
+                            (Section::Archive, "导出", assets::IconName::Package),
+                        ]
+                        .map(|(tab, label, icon)| {
+                            let active = self.tab == tab;
+                            Button::new(label)
+                                .ghost()
+                                .accessibility_label(label)
+                                .h(px(40.))
+                                .rounded(px(0.))
+                                .p_0()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .px_3()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .border_b_2()
+                                        .border_color(if active {
+                                            t.primary
+                                        } else {
+                                            transparent_black()
+                                        })
+                                        .text_color(if active { t.foreground } else { muted })
+                                        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                        .child(Icon::from(icon).size(px(16.)))
+                                        .child(label),
+                                )
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    if tab == Section::Settings {
+                                        s.show_settings(w, cx);
+                                        return;
+                                    }
+                                    if tab == Section::Archive && s.archive.is_none() {
+                                        s.archive = Some(cx.new(|cx| {
+                                            super::archive::Panel::new(
+                                                s.archives.clone(),
+                                                s.row.instance.id.clone(),
+                                                s.row.instance.name.clone(),
+                                                cx,
+                                            )
+                                        }));
+                                    }
+                                    #[cfg(windows)]
+                                    if tab == Section::Archive
+                                        && let Some(panel) = &s.archive
+                                    {
+                                        // The editor may have survived an install while away.
+                                        let ready = s
+                                            .owner
+                                            .upgrade()
+                                            .and_then(|d| {
+                                                d.read(cx).shelf.as_ref().and_then(|shelf| {
+                                                    shelf
+                                                        .rows
+                                                        .iter()
+                                                        .find(|r| {
+                                                            r.instance.id == s.row.instance.id
+                                                        })
+                                                        .map(|r| r.instance.installed)
+                                                })
+                                            })
+                                            .unwrap_or(s.row.instance.installed);
+                                        panel.update(cx, |p, cx| {
+                                            p.set_script_installed(ready);
+                                            cx.notify();
+                                        });
+                                    }
+                                    if tab == Section::Mods {
+                                        s.show_mods(w, cx);
+                                        return;
+                                    }
+                                    s.tab = tab;
+                                    cx.notify()
+                                }))
+                        }),
+                    ),
             )
+            .child(body)
             .children(
                 self.error
                     .clone()

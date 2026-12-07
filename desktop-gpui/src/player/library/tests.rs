@@ -73,7 +73,14 @@ async fn virtual_library_keeps_the_tail_anchor_and_focus_through_the_real_detail
         .build()
         .unwrap();
     let rows: Vec<_> = (0..300)
-        .map(|i| record(&app, format!("实例 {i:03}")))
+        .map(|i| {
+            let title = if i == 1 {
+                "带有明显更长名称的整合包 · Extra Long Modpack Name".to_owned()
+            } else {
+                format!("实例 {i:03}")
+            };
+            record(&app, title)
+        })
         .collect();
     let ids: Vec<_> = rows.iter().map(|row| row.instance.id.clone()).collect();
     let first = &ids[0];
@@ -90,6 +97,23 @@ async fn virtual_library_keeps_the_tail_anchor_and_focus_through_the_real_detail
     let initial = cx
         .update_window(window.into(), |_, w, cx| {
             w.render_frame(cx);
+            let header = w.find("library-header").bounds();
+            let first_row = w
+                .find(SharedString::from(format!("library-row:{first}")))
+                .bounds();
+            let long_row = w
+                .find(SharedString::from(format!("library-row:{}", ids[1])))
+                .bounds();
+            assert_eq!(first_row.origin.x, header.origin.x);
+            assert_eq!(first_row.size.width, header.size.width);
+            assert_eq!(long_row.size.width, first_row.size.width);
+            let more_x = |id: &str| {
+                w.find(SharedString::from(format!("library-more:{id}")))
+                    .bounds()
+                    .origin
+                    .x
+            };
+            assert_eq!(more_x(first), more_x(&ids[1]));
             ids.iter()
                 .filter(|id| {
                     w.try_find(SharedString::from(format!("library-row:{id}")))

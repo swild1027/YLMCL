@@ -96,11 +96,24 @@ impl Desktop {
         match self.library_rows.items.get(ix) {
             Some(Item::Header) => self.library_header(cx).into_any_element(),
             Some(Item::Group(label, count)) => div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
                 .pt_4()
                 .pb_2()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{label}　{count}"))
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(*label),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(count.to_string()),
+                )
                 .into_any_element(),
             Some(Item::Instance(_, record)) => {
                 let shelf = self
@@ -118,6 +131,7 @@ impl Desktop {
             }
             Some(Item::Unregistered(entry)) => row_view::unregistered(entry, cx).into_any_element(),
             Some(Item::Empty) => div()
+                .w_full()
                 .py_4()
                 .text_color(cx.theme().muted_foreground)
                 .child(if self.shelf.is_some() {
@@ -134,7 +148,9 @@ impl Desktop {
         let rule = cx.theme().border;
         div()
             .id("library-header")
+            .test_support()
             .track_focus(&self.library_rows.header_focus)
+            .w_full()
             .flex()
             .flex_col()
             .gap_3()
@@ -177,7 +193,7 @@ impl Desktop {
                     .items_center()
                     .gap_3()
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w_0().child(
                             Input::new(&self.library_search)
                                 .id("library-search")
                                 .aria_label("搜索实例库")

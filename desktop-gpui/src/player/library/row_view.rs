@@ -35,6 +35,7 @@ fn issue_label(code: VersionIssueCode) -> &'static str {
 pub(super) fn unregistered(entry: &LocalVersionEntry, cx: &App) -> Div {
     let t = cx.theme();
     div()
+        .w_full()
         .border_b_1()
         .border_color(t.border)
         .py_2()
@@ -85,10 +86,10 @@ impl Desktop {
             .id(format!("library-row:{id}"))
             .test_support()
             .track_focus(&record.root_focus)
+            .w_full()
             .min_h(px(66.))
             .min_w_0()
             .flex()
-            .flex_wrap()
             .items_center()
             .gap_1()
             .pr(px(4.))
@@ -101,7 +102,7 @@ impl Desktop {
                 Button::new(SharedString::from(format!("choose-{id}")))
                     .ghost()
                     .track_focus(&record.open_focus)
-                    .min_w(px(210.))
+                    .min_w_0()
                     .flex_1()
                     .min_h(px(60.))
                     .p_0()
