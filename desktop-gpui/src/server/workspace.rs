@@ -261,7 +261,7 @@ impl Workspace {
         if self.tab.is_global() && self.installed {
             self.show_intake(self.tab, cx);
         }
-        if self.workshop.is_some()
+        if self.tab == Tab::Setup || self.workshop.is_some()
             && matches!(
                 self.tab,
                 Tab::Config | Tab::Changes | Tab::Extensions | Tab::Points | Tab::Backups
@@ -506,13 +506,11 @@ impl Workspace {
                 return;
             }
             let Some(jar) = info.jar.clone() else {
-                self.tab = Tab::Setup;
-                cx.notify();
+                self.goto(Tab::Setup, cx);
                 return;
             };
             if info.java.is_none() && info.details.version.is_none() {
-                self.tab = Tab::Setup;
-                cx.notify();
+                self.goto(Tab::Setup, cx);
                 return;
             }
             Some(StartOptions {

@@ -88,7 +88,7 @@ impl Workspace {
         }
         if matches!(
             tab,
-            Tab::Config | Tab::Changes | Tab::Backups | Tab::Points | Tab::Extensions
+            Tab::Config | Tab::Changes | Tab::Backups | Tab::Points | Tab::Extensions | Tab::Setup
         ) && let Some(server) = self.selected_row().filter(|r| r.provider.is_none())
         {
             let b = super::workshop::Binding::new(
@@ -105,9 +105,10 @@ impl Workspace {
                 }
                 let work = s
                     .workshop
-                    .get_or_insert_with(|| super::workshop::Workshop::new(b, owner, w, cx));
+                    .get_or_insert_with(|| super::workshop::Workshop::new(b.clone(), owner, w, cx));
                 work.attach(w, cx);
                 match tab {
+                    Tab::Setup => work.open_startup(b, s.service.clone(), w, cx),
                     Tab::Points => work.points.update(cx, |e, cx| e.load(w, cx)),
                     Tab::Extensions => work.extensions.update(cx, |e, cx| {
                         if let Some(id) = linked.as_ref().and_then(|v| v["id"].as_str()) {

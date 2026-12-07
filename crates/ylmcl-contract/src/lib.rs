@@ -21,6 +21,7 @@ pub use java::{
 mod mods;
 mod server_creation;
 mod settings;
+pub mod server_jvm;
 pub use server_creation::{
     ServerExtensionChoice, ServerPackChoice, ServerPackCompanion, ServerPackDownload,
 };

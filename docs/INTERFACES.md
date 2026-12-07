@@ -67,6 +67,7 @@ Windows 宿主与命令行通过 `ylmcl-suite-ipc` 连接同一个本机管理�
 | 新建与继续建服 | `creationStart` 返回已持久化的任务而不是创建结果；`creationList` 的允许操作来自当前阶段。控制和重试绑定任务编号与尝试次数，状态和进度以[跨进程任务记录](../crates/ylmcl-suite-ipc/src/creation.rs)为准。宿主准备 Java 和目录来源，签名管理器接管后提交发布、登记及终态。工作租约随进程退出释放；重试不把其他任务的目录接入。 |
 | 下载、安装和撤回扩展 | 宿主的 `extensionActivity` 返回本次下载编号；`extensionControl` 按文件和任务代次暂停、继续或取消，进入最终保存后不再接受取消。`extensionLibrary` 是本机共享下载库，不是服内清单。按回执移除下载不改安装或草稿；在另一游戏版本复用同一文件时，重新核对来源发行版、文件名和摘要。每台服的 `pending` 与 `extensionInventory` 分别报告待安装项和目录内文件。撤回单项绑定草稿修订号。 |
 | 预览并执行维护 | `previewMaintenance` 绑定服务器、带代次的草稿修订、启动材料和 JVM 选项。`maintain` 复核 `settingsToken`，`maintenanceRecord` 按原请求编号给出每一步与逐文件回执。`runEvidence` 记录实际启动代次、传入的堆上限、启动前配置指纹和就绪时间。进程中断时保留最后确认过的步骤。 |
+| 修改服主 JVM 偏好 | 原生沿用 `preferences` / `savePreferences`。可选 `expectedJvmArgs` 由新版管理器在登记锁内比对；请求仍携带兼容旧管理器的 `preferences`，新版只更新其中的 `jvmArgs`。旧端和旧套件仍能工作，但旧套件不提供原子的版本比对。[交互与回执边界](GPUI-SERVER-JVM.md) |
 | 书签及试恢复 | `saveBookmark`、`bookmarkPhoto`、`notebook` 管事件、可选缩略图和备份关联。更新带原记录修订。`clone` 可自动分配新目录和回环端口，完成时副本停止。`trialCopies` 返回原备份对应的副本，`confirmWorldCheck` 只把服主本人的观察记到指定运行代次。 |
 | 核对和移交 | `backupInventory` 分类并每页返回至多 64 条。显式 `verifyBackup` 逐文件读回 SHA-256，`saveMaterial` 单独登记留存、来源、缺件或未知，`exportMaterials` 发布到新目录。导出附可写服务端、清单、已保留的外部文件和中文说明。数据库事务时间由服主核对。 |
 | 交班待办 | `saveTodo` 绑定这台服的草稿修订、插件指纹、维护回执、备份或服本身。`linkedTarget` 区分原对象、换版和移除。`previewHandoff` 先生成可删减的交接正文，`handoff` 保存确认的文本。 |
