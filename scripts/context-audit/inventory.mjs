@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const reference = '8ebb5033898a57a1b3991d2789e420207c2532e6';
+const reference = process.argv[3] ?? '8ebb5033898a57a1b3991d2789e420207c2532e6';
+if (!/^[a-f0-9]{40}$/u.test(reference)) throw new Error('Optional reference must be a full Git commit SHA');
 const git = (...args) => execFileSync('git', args, { cwd: root, windowsHide: true, maxBuffer: 24 << 20 });
 const textPath = p => /\.(?:md|mdc|markdown|cursorrules)$/i.test(p)
   || /(?:^|\/)\.(?:agents|cursor|claude|codex)\/(?:skills|rules|instructions)\//i.test(p);
@@ -38,6 +39,9 @@ const retiredActive = new Set(['ARCHITECTURE.md', 'INTERFACES.md', 'COMPATIBILIT
 // the file's general nature. Proposals and observations are not behavior claims.
 function classification(file, section, statement, line) {
   const name = stem(file);
+  if (/^scripts\/context-audit\/|^docs\/research\/AGENT-CONTEXT-AUDIT\.md$/u.test(file)) {
+    return review('J', '审计记录、阶段条件和结论的适用边界', '仅用于复查，不注入默认上下文');
+  }
   const historical = historic.has(name);
   const docChanged = historical || retiredActive.has(name);
   const action = docChanged ? '旧原文不作现行指令，从 Git 查阅' : '按需查阅，不注入上下文';
@@ -47,7 +51,7 @@ function classification(file, section, statement, line) {
     rule(/F126|断开.*stderr|诊断输出不是事务回执/u, /^FAILURES/, 'closed_diagnostic_pipe_preserves_verified_transfer; CI: clippy print_stdout/print_stderr') ||
     rule(/启动兼容回归|真实 JVM.*Windows CI|十种分发适配/u, /^(AGENTS|DEVELOPMENT|COMPATIBILITY)/, 'scripts/check-launch-jvm.mjs; .github/workflows/check.yml') ||
     rule(/依赖方向|默认图|默认客户端不依赖/u, /^(ARCHITECTURE|INTERFACES|SERVER-SUITE|COMPATIBILITY)/, 'scripts/check-architecture.mjs（仅 Cargo 本地直接边）') ||
-    rule(/锁文件|--locked|固定.*nextest|零重试|Rust 依赖审计/u, /^(AGENTS|DEVELOPMENT|CONTRIBUTING)$/i, 'scripts/check.mjs; .config/nextest.toml; .github/workflows/check.yml') ||
+    rule(/锁文件|--locked|固定.*nextest|零重试|Rust 依赖审计/u, /^(AGENTS|DEVELOPMENT|CONTRIBUTING)\.md$/i, 'scripts/check.mjs; .config/nextest.toml; .github/workflows/check.yml') ||
     rule(/运行日常检查|验收入口|仓库脚本|提交步骤|git-doctor|只放源码|node_modules|构建缓存|可再生缓存/u,
       /^(AGENTS|DEVELOPMENT|CONTRIBUTING|README|WORKSPACE)/i, 'scripts/git-doctor.mjs; scripts/workspace-hygiene.mjs（仅工具能判定的部分）') ||
     rule(/只用.*签名|验签|信任公钥|拒绝安装/u, /^(INTERFACES|SERVER-SUITE|DEVELOPMENT)/, 'scripts/pack-server-suite.mjs; suites 签名校验') ||
@@ -149,5 +153,5 @@ fs.writeFileSync(path.join(out, 'files.tsv'), tsv([
 ]));
 fs.writeFileSync(path.join(out, 'claims.jsonl'), claims.map(c => JSON.stringify(c)).join('\n') + '\n');
 const totals = Object.fromEntries(categories.map(category => [category, claims.filter(c => c.category === category).length]));
-console.log(JSON.stringify({ files: manifest.length, bytes: manifest.reduce((s, f) => s + f.bytes, 0),
+console.log(JSON.stringify({ reference, files: manifest.length, bytes: manifest.reduce((s, f) => s + f.bytes, 0),
   currentBytes: manifest.reduce((s, f) => s + f.workingTreeBytes, 0), statements: claims.length, totals }));
