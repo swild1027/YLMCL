@@ -1,5 +1,7 @@
 //! A missing runtime is a continuation of a particular click, not a new
 //! launch of whatever happens to be selected when the download finishes.
+#[cfg(all(test, windows, feature = "headless-ui"))]
+mod tests;
 use crate::{
     Desktop, Page,
     picker::{self, Choice, Confirm, Field},
@@ -22,6 +24,7 @@ pub(super) struct Intent {
     pub policy: LaunchWindow,
     pub size: (u32, u32),
     pub join: Option<crate::server::JoinTarget>,
+    pub resume_missing_java: bool,
 }
 #[derive(Clone)]
 pub(super) enum Mode {
@@ -32,6 +35,7 @@ pub(super) enum Mode {
 #[derive(Clone)]
 pub(super) struct Missing {
     pub intent: Intent,
+    pub may_resume_attempt: bool,
     pub message: String,
     pub status: Option<InstanceJavaStatus>,
     pub runtimes: Vec<JavaRuntime>,
@@ -151,7 +155,15 @@ struct Prompt {
 }
 impl Prompt {
     fn resume(&mut self, mode: Mode, w: &mut Window, cx: &mut Context<Self>) {
-        let intent = self.m.intent.clone();
+        let prior = self.m.intent.attempt.clone();
+        let mut intent = self.m.intent.clone();
+        intent.resume_missing_java = self.m.may_resume_attempt;
+        if !intent.resume_missing_java {
+            // The previous continuation has its own failed receipt. Keep it
+            // and let this explicit retry create a fresh record for the same
+            // instance, account and (if present) server generation.
+            intent.attempt = uuid::Uuid::new_v4().to_string();
+        }
         let owner = self.owner.clone();
         w.close_dialog(cx);
         cx.defer(move |cx| {
@@ -159,7 +171,7 @@ impl Prompt {
                 if !d.launching
                     && d.missing_java
                         .as_ref()
-                        .is_some_and(|p| p.intent.attempt == intent.attempt)
+                        .is_some_and(|p| p.intent.attempt == prior)
                 {
                     d.launch_message = "正在准备 Java 并启动游戏…".into();
                     d.start_intent(intent, mode);

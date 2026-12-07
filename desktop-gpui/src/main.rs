@@ -910,6 +910,7 @@ impl Desktop {
                 policy,
                 size,
                 join,
+                resume_missing_java: false,
             },
             launch_java::Mode::Check,
         );
@@ -941,16 +942,22 @@ async fn run_game(
     send: &UnboundedSender<Event>,
 ) -> Result<launch_java::Finish, String> {
     use launch_java::{Finish, Mode};
+    use std::sync::atomic::{AtomicBool, Ordering};
     let policy = intent.policy;
     let (settled, mut finished) = tokio::sync::oneshot::channel();
+    let at_java_stage = AtomicBool::new(false);
     let observe = |stage| {
+        at_java_stage.store(
+            matches!(stage, LaunchStage::SelectingJava | LaunchStage::DownloadingJava),
+            Ordering::Relaxed,
+        );
         let _ = send.send(Event::Launch(stage_label(stage).into()));
     };
     let mut request = LaunchRequest::for_instance(intent.instance.clone());
     request.account_id = intent.account.clone();
     request.attempt_id = Some(intent.attempt.clone());
     request.launcher_size = Some(intent.size);
-    request.resume_missing_java = !matches!(mode, Mode::Check);
+    request.resume_missing_java = intent.resume_missing_java;
     if let Some(target) = &intent.join {
         let _ = send.send(Event::Launch("正在核对本机服务器与客户端…".into()));
         request.local_server_port = Some(target.resolve(service.clone(), intent.instance.clone()).await?);
@@ -967,7 +974,8 @@ async fn run_game(
     {
         Ok(r) => r,
         Err(e)
-            if matches!(mode, Mode::Check) && e.code == ylmcl_contract::ErrorCode::JavaNotFound =>
+            if e.code == ylmcl_contract::ErrorCode::JavaNotFound
+                || (!matches!(mode, Mode::Check) && at_java_stage.load(Ordering::Relaxed)) =>
         {
             let (inventory, status) = tokio::try_join!(
                 service.java_inventory(false),
@@ -976,6 +984,7 @@ async fn run_game(
             .map_err(|e| e.message)?;
             return Ok(Finish::Missing(Box::new(launch_java::Missing {
                 intent,
+                may_resume_attempt: e.code == ylmcl_contract::ErrorCode::JavaNotFound,
                 message: e.message,
                 status: status.into_iter().next(),
                 runtimes: inventory
