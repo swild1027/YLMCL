@@ -114,3 +114,32 @@ async fn concurrent_writers_leave_one_complete_file_without_mixing_bytes() {
     assert!(content == b"AAAA" || content == b"BBBB");
     assert!(tmp_files(dir.path()).is_empty());
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn abort_reports_a_sharing_violation_instead_of_claiming_cleanup() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = test_dir();
+    let target = dir.path().join("client.jar");
+    fs::write(&target, b"old").await.unwrap();
+    let file = AtomicFile::create(&target, Integrity::None).await.unwrap();
+    let temp = file.temp_path().to_path_buf();
+    // Allow the writer, but withhold FILE_SHARE_DELETE to reject the unlink.
+    let hold = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x01 | 0x02)
+        .open(&temp)
+        .unwrap();
+    let error = file.abort().await.unwrap_err();
+    assert!(matches!(
+        error,
+        StorageError::Io {
+            op: "remove_temp",
+            ..
+        }
+    ));
+    assert_eq!(fs::read(&target).await.unwrap(), b"old");
+    drop(hold);
+    fs::remove_file(temp).await.unwrap();
+}

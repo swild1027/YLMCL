@@ -20,6 +20,7 @@ pub struct AtomicFile {
     file: Option<File>,
     hasher: Option<Sha1>,
     written: u64,
+    write_incomplete: bool,
     integrity: Integrity,
     committed: bool,
 }
@@ -77,6 +78,7 @@ impl AtomicFile {
                         hasher: (require_sha1 || integrity.expected_sha1().is_some())
                             .then(Sha1::new),
                         written: 0,
+                        write_incomplete: false,
                         integrity,
                         committed: false,
                     });
@@ -103,6 +105,7 @@ impl AtomicFile {
     }
 
     pub async fn write_all(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        self.ensure_complete_write()?;
         let Some(file) = self.file.as_mut() else {
             return Err(StorageError::TransactionState {
                 id: self.temp.display().to_string(),
@@ -111,6 +114,9 @@ impl AtomicFile {
             });
         };
 
+        // AsyncWriteExt::write_all can write a prefix before yielding or failing.
+        // Keep the object unusable until the byte count and digest cover that write.
+        self.write_incomplete = true;
         file.write_all(bytes)
             .await
             .map_err(|source| io_error("write_temp", &self.temp, source))?;
@@ -118,6 +124,7 @@ impl AtomicFile {
             hasher.update(bytes);
         }
         self.written += bytes.len() as u64;
+        self.write_incomplete = false;
         if let Some(expected) = self.integrity.expected_size() {
             if self.written > expected {
                 return Err(StorageError::SizeMismatch {
@@ -134,6 +141,7 @@ impl AtomicFile {
         &mut self,
         reader: &mut R,
     ) -> Result<u64, StorageError> {
+        self.ensure_complete_write()?;
         let start = self.written;
         let mut buffer = vec![0_u8; COPY_BUFFER];
         loop {
@@ -167,7 +175,19 @@ impl AtomicFile {
             .map(|digest| digest.expect("hashing was enabled"))
     }
 
+    fn ensure_complete_write(&self) -> Result<(), StorageError> {
+        if self.write_incomplete {
+            return Err(StorageError::TransactionState {
+                id: self.temp.display().to_string(),
+                state: "interrupted write",
+                expected: "complete write",
+            });
+        }
+        Ok(())
+    }
+
     async fn publish(mut self) -> Result<Option<String>, StorageError> {
+        self.ensure_complete_write()?;
         let mut file = self
             .file
             .take()
