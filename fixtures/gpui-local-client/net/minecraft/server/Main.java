@@ -24,7 +24,11 @@ public class Main {
             cleanup.start();
             System.out.println("[Server thread/INFO]: Done (0.01s)! For help, type help");
             var input = new BufferedReader(new InputStreamReader(System.in));
-            for (String line; (line = input.readLine()) != null;) if (line.equals("stop")) break;
+            for (String line; (line = input.readLine()) != null;) {
+                if (line.equals("stop")) break;
+                Files.writeString(Path.of("terminal-commands.txt"), line + "\n",
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            }
         }
     }
 }

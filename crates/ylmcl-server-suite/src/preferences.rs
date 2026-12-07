@@ -4,6 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const OVERVIEW_ORDER: [&str; 3] = ["showWorlds", "showBackups", "showMaintenance"];
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct Preferences {
@@ -28,9 +30,7 @@ impl Default for Preferences {
             jvm_args: None,
             clients: Vec::new(),
             commands: vec!["list".into(), "save-all".into()],
-            order: ["showWorlds", "showBackups", "showMaintenance"]
-                .map(String::from)
-                .to_vec(),
+            order: OVERVIEW_ORDER.map(String::from).to_vec(),
             show_worlds: true,
             show_backups: true,
             show_maintenance: true,
@@ -38,6 +38,13 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    pub fn reset_overview(&mut self) {
+        self.order = OVERVIEW_ORDER.map(String::from).to_vec();
+        self.show_worlds = true;
+        self.show_backups = true;
+        self.show_maintenance = true;
+    }
+
     pub fn load(dir: &Path) -> Result<Self, String> {
         let mut preferences: Self = match fs::read(dir.join("preferences.json")) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
@@ -50,7 +57,7 @@ impl Preferences {
     pub fn save(&mut self, dir: &Path) -> Result<(), String> {
         self.normalize();
         if self.order.len() != 3
-            || !["showWorlds", "showBackups", "showMaintenance"]
+            || !OVERVIEW_ORDER
                 .iter()
                 .all(|k| self.order.iter().any(|v| v == k))
         {

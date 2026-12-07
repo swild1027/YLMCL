@@ -147,6 +147,7 @@ impl Workspace {
             });
         }
         self.tab = tab;
+        self.load_shortcut_editor(cx);
         self.maybe_load_clients(cx);
         if tab != Tab::Connect {
             self.connection = None;

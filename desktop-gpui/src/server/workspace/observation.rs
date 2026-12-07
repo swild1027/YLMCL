@@ -95,6 +95,7 @@ impl Workspace {
                         .collect();
                     let selected = info.jar.clone();
                     self.details = Some(info);
+                    self.load_shortcut_editor(cx);
                     self.with_window(cx, move |s, w, cx| {
                         if s.ticket == ticket {
                             picker::sync(&s.jar_picker, choices, selected.as_ref(), w, cx);

@@ -31,3 +31,5 @@
 [服主 JVM 字符范围及额度](../crates/ylmcl-contract/src/server_jvm.rs) · [签名套件保存、旧版回退与实际验收](GPUI-SERVER-JVM.md)。
 
 [本机客户端关联与单次直连](GPUI-OPERATOR-INTAKE.md#关联本机客户端并直连)：`savePreferences.expectedClients` 只在比对成功后修改关联清单，`clientJoinTarget` 核对登记、就绪状态、启动代次及本次端口。玩家引擎仍统一接收单次 `LaunchRequest.local_server_port`。
+
+[工作台显示与终端快捷命令](GPUI-OPERATOR-INTAKE.md#工作台显示与终端快捷命令)：`savePreferences.resetOverviewDisplay` 只恢复显示项和顺序，`savePreferences.expectedCommands` 比对并更新快捷命令。终端填入、历史浏览不发 RPC；显式发送才使用已有的 `command`。

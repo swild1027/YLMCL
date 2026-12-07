@@ -1,4 +1,6 @@
 use super::*;
+use crate::server::workspace::workbench::{DEFAULT_OVERVIEW, parse_shortcuts};
+use gpui_kit::component::input::Textarea;
 impl Workspace {
     pub(super) fn preferences(&self, cx: &Context<Self>) -> Div {
         let Some(info) = &self.details else {
@@ -18,7 +20,8 @@ impl Workspace {
             };
             let mut row =
                 div()
-                    .w(px(450.))
+                    .w_full()
+                    .max_w(px(450.))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -58,7 +61,93 @@ impl Workspace {
             }
             result = result.child(row)
         }
-        result.child(self.client_links_settings(info, cx))
+        let default = info.order.iter().map(String::as_str).eq(DEFAULT_OVERVIEW)
+            && info.sections.len() == DEFAULT_OVERVIEW.len();
+        result
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("restore-default-overview")
+                            .outline()
+                            .label(if default { "已是默认显示" } else { "恢复默认显示" })
+                            .disabled(self.writing || default)
+                            .on_click(cx.listener(|s, _, _, cx| s.reset_overview_display(cx))),
+                    )
+                    .child(small("只恢复概况的显示项和顺序。", cx)),
+            )
+            .child(self.shortcut_settings(info, cx))
+            .child(self.client_links_settings(info, cx))
+    }
+
+    fn shortcut_settings(&self, info: &ContextInfo, cx: &Context<Self>) -> Div {
+        let card = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .pt_2()
+            .child(section("终端快捷命令", cx));
+        let Some(editor) = self
+            .command_shortcuts
+            .as_ref()
+            .filter(|e| self.selected.as_ref() == Some(&e.server))
+        else {
+            return card.child(small("正在读取快捷命令…", cx));
+        };
+        let text = editor.input.read(cx).value();
+        let parsed = parse_shortcuts(&text);
+        let dirty = text.as_str() != editor.baseline.join("\n");
+        let conflict = editor.baseline != info.commands;
+        let valid = parsed.as_ref().is_ok_and(|cmds| *cmds != info.commands);
+        card.child(
+            div().w_full().max_w(rems(37.)).child(
+                Textarea::new(&editor.input)
+                    .aria_label("终端快捷命令（每行一条）")
+                    .disabled(self.writing),
+            ),
+        )
+        .child(small(
+            "每行一条，最多 16 条。点快捷命令只填入终端，核对后再发送。",
+            cx,
+        ))
+        .children(
+            parsed
+                .err()
+                .map(|message| div().text_sm().text_color(cx.theme().danger).child(message)),
+        )
+        .when(conflict, |card| {
+            card.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child("已保存的快捷命令已变化，请先放弃当前草稿，再从最新内容编辑。"),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    Button::new("save-terminal-shortcuts")
+                        .primary()
+                        .label("保存快捷命令")
+                        .disabled(self.writing || conflict || !valid)
+                        .on_click(cx.listener(|s, _, _, cx| s.save_shortcuts(cx))),
+                )
+                .when(dirty || conflict, |row| {
+                    row.child(
+                        Button::new("discard-terminal-shortcuts")
+                            .outline()
+                            .label("放弃命令草稿")
+                            .disabled(self.writing)
+                            .on_click(cx.listener(|s, _, w, cx| s.discard_shortcuts(w, cx))),
+                    )
+                }),
+        )
     }
     pub(super) fn setup(&self, cx: &Context<Self>) -> Div {
         let Some(info) = &self.details else {

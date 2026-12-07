@@ -87,7 +87,7 @@ impl Workspace {
         .track_scroll(&self.scroll)
         .flex_1()
         .min_h_0();
-        let can_send = self.status.as_ref().is_some_and(|s| s.state == "running") && !self.writing;
+        let can_send = self.can_use_command_input();
         div()
             .flex_1()
             .min_h_0()
@@ -190,17 +190,23 @@ impl Workspace {
                     .when(len == 0, |d| d.child(small("没有匹配的输出", cx).px_3())),
             )
             .children(self.journal.warning.as_ref().map(|v| small(v.clone(), cx)))
+            .child(self.terminal_shortcuts(can_send, cx))
             .child(
                 div()
                     .flex()
                     .gap_2()
                     .items_center()
                     .child(
-                        div().flex_1().child(
-                            Input::new(&self.command)
-                                .aria_label("输入服务器指令，例如 list")
-                                .disabled(!can_send),
-                        ),
+                        div()
+                            .flex_1()
+                            .capture_key_down(
+                                cx.listener(|s, event, w, cx| s.recall_command(event, w, cx)),
+                            )
+                            .child(
+                                Input::new(&self.command)
+                                    .aria_label("输入服务器指令，例如 list")
+                                    .disabled(!can_send),
+                            ),
                     )
                     .child(
                         Button::new("send-command")
@@ -214,12 +220,35 @@ impl Workspace {
                 format!(
                     "{len} 行　·　{}",
                     if can_send {
-                        "回车发送到当前服务器"
+                        "回车发送到当前服务器 · ↑ ↓ 调出已发送命令"
                     } else {
                         "只有运行中的服务器可以接收指令"
                     }
                 ),
                 cx,
             ))
+    }
+
+    fn terminal_shortcuts(&self, can_send: bool, cx: &Context<Self>) -> Div {
+        let mut row = div().flex().flex_wrap().items_center().gap_2();
+        if let Some(info) = &self.details {
+            for (i, cmd) in info.commands.iter().enumerate() {
+                let line = cmd.clone();
+                row = row.child(
+                    Button::new(("terminal-command-shortcut", i))
+                        .outline()
+                        .accessibility_label(format!("填入命令：{cmd}"))
+                        .disabled(!can_send)
+                        .child(div().max_w(rems(16.)).truncate().child(cmd.clone()))
+                        .on_click(cx.listener(move |s, _, w, cx| s.insert_shortcut(&line, w, cx))),
+                );
+            }
+        }
+        row.child(
+            Button::new("edit-terminal-shortcuts")
+                .ghost()
+                .label("设置快捷命令")
+                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Preferences, cx))),
+        )
     }
 }

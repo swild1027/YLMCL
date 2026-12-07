@@ -22,6 +22,9 @@ mod world_check_tests;
 #[cfg(test)]
 #[path = "client_join_tests.rs"]
 mod client_join_tests;
+#[cfg(test)]
+#[path = "workbench_pref_tests.rs"]
+mod workbench_pref_tests;
 use ylmcl_suite_ipc::creation::{Journal, Phase};
 
 pub struct Service {
@@ -911,6 +914,25 @@ impl Service {
                 return serde_json::to_value(prefs).map_err(|e| e.to_string());
             }
             "savePreferences" => {
+                if req["resetOverviewDisplay"] == true {
+                    let mut prefs = Preferences::load(&dir)?;
+                    prefs.reset_overview();
+                    prefs.save(&dir)?;
+                    return Ok(Value::Null);
+                }
+                if let Some(expected) = req.get("expectedCommands") {
+                    let expected: Vec<String> = serde_json::from_value(expected.clone())
+                        .map_err(|_| "快捷命令基线无效")?;
+                    let next: Vec<String> = serde_json::from_value(req["preferences"]["commands"].clone())
+                        .map_err(|_| "快捷命令清单无效")?;
+                    let mut prefs = Preferences::load(&dir)?;
+                    if prefs.commands != expected {
+                        return Err("快捷命令已在别处更改，请重新读取后再编辑。".into());
+                    }
+                    prefs.commands = next;
+                    prefs.save(&dir)?;
+                    return Ok(Value::Null);
+                }
                 if let Some(expected) = req.get("expectedClients") {
                     let expected: Vec<String> = serde_json::from_value(expected.clone())
                         .map_err(|_| "关联客户端基线无效")?;

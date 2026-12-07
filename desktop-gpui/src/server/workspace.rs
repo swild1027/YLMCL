@@ -9,6 +9,10 @@ use tokio::runtime::Handle;
 mod library;
 mod client_links;
 mod observation;
+mod command_input;
+pub(super) mod workbench;
+#[cfg(all(test, windows, feature = "headless-ui"))]
+mod workbench_fixture;
 mod panels;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,6 +78,9 @@ pub struct Workspace {
     pub(super) players: Option<Entity<super::players::Players>>,
     pub(super) duty: Entity<super::duty::Duty>,
     pub(super) command: Entity<InputState>,
+    command_history: command_input::CommandHistory,
+    pub(super) command_shortcuts: Option<workbench::ShortcutEditor>,
+    parked_shortcuts: std::collections::HashMap<String, workbench::ShortcutDraft>,
     pub(super) filter: Entity<InputState>,
     pub(super) jar_picker: Picker,
     pub(super) evidence: Option<(Vec<Line>, usize)>,
@@ -208,6 +215,9 @@ impl Workspace {
             journal: Default::default(),
             tab: Tab::Overview,
             command,
+            command_history: Default::default(),
+            command_shortcuts: None,
+            parked_shortcuts: Default::default(),
             filter,
             jar_picker,
             evidence: None,
@@ -452,6 +462,7 @@ impl Workspace {
             self.notice = None;
             self.read_error = None;
             self.command.update(cx, |i, cx| i.set_value("", w, cx));
+            self.command_history.finish_browse();
             self.filter.update(cx, |i, cx| i.set_value("", w, cx));
             self.scroll = UniformListScrollHandle::new();
         }
@@ -575,6 +586,7 @@ impl Workspace {
         }
         let data = self.data.clone();
         let sent = line.clone();
+        let server = id.clone();
         let task = self.runtime.spawn_blocking(move || {
             request(&data, json!({"op":"command","id":id,"line":line})).map(drop)
         });
@@ -582,8 +594,11 @@ impl Workspace {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
                 if r.is_ok() {
+                    s.command_history.acknowledge(&server, sent.clone());
                     s.with_window(cx, move |s, w, cx| {
-                        if s.command.read(cx).value().as_str() == sent {
+                        if s.selected.as_deref() == Some(&server)
+                            && s.command.read(cx).value().as_str() == sent
+                        {
                             s.command.update(cx, |v, cx| v.set_value("", w, cx));
                         }
                     });
@@ -617,7 +632,12 @@ impl Workspace {
         });
         cx.spawn(async move |view, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
-            let _ = view.update(cx, |s, cx| s.finish(r, "启动配置已保存", true, cx));
+            let success = if key == "order" || workbench::DEFAULT_OVERVIEW.contains(&key) {
+                ""
+            } else {
+                "启动配置已保存"
+            };
+            let _ = view.update(cx, |s, cx| s.finish(r, success, true, cx));
         })
         .detach()
     }

@@ -879,14 +879,15 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
     drawOrder();
     card.append(
       button("恢复默认显示", async () => {
-        Object.assign(prefs, {
+        const saved = await rpc("preferences", { id: current.id });
+        Object.assign(saved, {
           order: Object.keys(orderNames),
           showWorlds: true,
           showBackups: true,
           showMaintenance: true,
         });
-        await rpc("savePreferences", { preferences: prefs });
-        await show("preferences");
+        await rpc("savePreferences", { id: current.id, preferences: saved, resetOverviewDisplay: true });
+        if (turn === epoch) await show("preferences");
       }),
     );
     const clients = await rpc("clients");

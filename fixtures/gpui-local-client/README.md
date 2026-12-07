@@ -2,6 +2,8 @@
 
 两份自编 Java 程序只在 `127.0.0.1` 交换固定文本；不包含 Minecraft 代码、素材或协议，不接受游戏 EULA。服务端测试入口使用与原版识别器匹配的类名，并用合成 `version.json` 声明 1.20.1。客户端只有收到本次测试服务的回执才写 `join-observation.txt`。错误地址不会发起连接。
 
+同一服务端夹具会原样记录标准输入命令到 `terminal-commands.txt`，不执行命令（`stop` 仅退出夹具）。用独立的新夹具资料，可将下方测试过滤词换成 `operator_workbench_keeps`，验证概况重置的写入范围、快捷命令填入与显式发送的区别，以及终端历史对未发送文字的恢复。
+
 由主仓以 PowerShell 和 JDK 17 构建到**新建的仓外测试目录**，`$env:YLMCL_OPERATOR_QA_ROOT` 指向该目录：
 
 ```powershell

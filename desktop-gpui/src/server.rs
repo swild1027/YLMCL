@@ -68,6 +68,11 @@ struct Prefs {
     order: Vec<String>,
     #[serde(default)]
     clients: Vec<String>,
+    #[serde(default = "default_shortcuts")]
+    commands: Vec<String>,
+}
+fn default_shortcuts() -> Vec<String> {
+    vec!["list".into(), "save-all".into()]
 }
 pub struct ContextInfo {
     pub order: Vec<String>,
@@ -79,6 +84,7 @@ pub struct ContextInfo {
     pub pending: Result<u64, String>,
     pub lineage: Option<Value>,
     clients: Vec<String>,
+    commands: Vec<String>,
 }
 pub fn context(data: &Path, id: &str) -> Result<ContextInfo, String> {
     let details: Details = rpc(data, id, "details")?;
@@ -128,6 +134,7 @@ pub fn context(data: &Path, id: &str) -> Result<ContextInfo, String> {
         pending,
         lineage: rpc(data, id, "lineage")?,
         clients: prefs.clients,
+        commands: prefs.commands,
     })
 }
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
