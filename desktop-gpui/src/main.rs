@@ -128,6 +128,7 @@ struct Desktop {
     last_launch: Option<String>,
     launch_message: String,
     player_note: String,
+    pack_drop_hint: Option<Result<(), &'static str>>,
     home_scene: Entity<home_scene::HomeScene>,
     chrome: Entity<player_chrome::Panel>,
     _chrome_updates: Subscription,
@@ -500,6 +501,7 @@ impl Desktop {
             last_launch: None,
             launch_message: String::new(),
             player_note: String::new(),
+            pack_drop_hint: None,
             grass: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 include_bytes!("../../frontend/src/assets/covers/Grass.png").to_vec(),
@@ -594,6 +596,7 @@ impl Desktop {
     pub(crate) fn set_page(&mut self, next: Page, cx: &mut Context<Self>) {
         if self.page != next {
             self.page = next;
+            self.pack_drop_hint = None;
             self.home_scene.update(cx, |s, cx| s.set_home_visible(next == Page::Player, cx));
             self.home_layout.update(cx, |s, cx| s.player_mode(next != Page::Operator, cx));
             self.music.update(cx, |m, cx| m.player_mode(next != Page::Operator, cx));

@@ -3,6 +3,8 @@
 pub(crate) mod policy;
 mod signin;
 mod view;
+#[cfg(all(test, feature = "headless-ui"))]
+mod tests;
 use crate::{Desktop, player::Shelf};
 use gpui_kit::{
     component::{

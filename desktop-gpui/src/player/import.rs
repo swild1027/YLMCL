@@ -3,6 +3,7 @@
 use super::super::{Desktop, Event};
 use crate::transfers::bytes;
 use gpui_kit::{
+    base::TestSupportExt as _,
     component::{
         ActiveTheme, Disableable, WindowExt,
         button::{Button, ButtonVariants},
@@ -12,6 +13,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use std::path::Path;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::runtime::Handle;
 use ylmcl_app::AppService;
@@ -19,6 +21,46 @@ use ylmcl_contract::{
     DownloadRecipe, ImportModpackRequest, LocalPackDownloadRequest,
     player::{PlayerRequest, PlayerResult},
 };
+#[cfg(all(test, feature = "headless-ui"))]
+mod tests;
+
+fn dropped_pack(paths: &ExternalPaths) -> Result<&str, &'static str> {
+    let [path] = paths.paths() else {
+        return Err("一次只能拖入一个整合包文件。");
+    };
+    if !path.is_absolute() || !ordinary_path(path) {
+        return Err("请拖入普通文件，不能使用链接、相对路径或设备路径。");
+    }
+    if !path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ["mrpack", "zip", "json"]
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+    {
+        return Err("请选择 .mrpack、整合包 .zip 或分发清单 .json。");
+    }
+    path.to_str().ok_or("该路径无法显示，请重命名后再试。")
+}
+
+#[cfg(windows)]
+fn ordinary_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(p)) if matches!(
+            p.kind(),
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) | Prefix::UNC(..) | Prefix::VerbatimUNC(..)
+        ),
+    )
+}
+#[cfg(not(windows))]
+fn ordinary_path(_: &Path) -> bool {
+    true
+}
+
 struct Import {
     service: Arc<AppService>,
     runtime: Handle,
@@ -39,10 +81,20 @@ struct Import {
 }
 impl Desktop {
     pub(crate) fn import_pack(&self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_import(String::new(), w, cx);
+    }
+
+    fn open_import(&self, initial_path: String, w: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
         let s = self.service.clone();
         let rt = self.runtime.clone();
-        let form = cx.new(|cx| Import::new(s, rt, owner, w, cx));
+        let form = cx.new(|cx| {
+            let mut import = Import::new(s, rt, owner, initial_path, w, cx);
+            if !import.path(cx).as_os_str().is_empty() {
+                import.path_changed(cx);
+            }
+            import
+        });
         w.open_dialog(cx, move |d, _, cx| {
             let can_close = !form.read(cx).busy;
             d.centered()
@@ -54,17 +106,112 @@ impl Desktop {
                 .child(form.clone())
         });
     }
+
+    pub(crate) fn pack_drop_target(
+        &self,
+        root: Div,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let accepts_drop = !w.has_active_dialog(cx) && !w.has_active_sheet(cx);
+        let hint = if cx.has_active_drag() && accepts_drop {
+            self.pack_drop_hint
+        } else {
+            None
+        };
+        root.relative()
+            .when(accepts_drop, |root| {
+                root.on_drag_move::<ExternalPaths>(cx.listener(
+                    |s, drag: &DragMoveEvent<ExternalPaths>, w, cx| {
+                        let hover = !w.has_active_dialog(cx)
+                            && !w.has_active_sheet(cx)
+                            && drag.bounds.contains(&drag.event.position);
+                        let next = hover.then(|| dropped_pack(drag.drag(cx)).map(|_| ()));
+                        if s.pack_drop_hint != next {
+                            s.pack_drop_hint = next;
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_file_drop_exit(cx.listener(|s, _, _, cx| {
+                    if s.pack_drop_hint.take().is_some() {
+                        cx.notify();
+                    }
+                }))
+                .can_drop(|item, w, cx| {
+                    item.is::<ExternalPaths>()
+                        && !w.has_active_dialog(cx)
+                        && !w.has_active_sheet(cx)
+                })
+                .on_drop(cx.listener(|s, paths: &ExternalPaths, w, cx| {
+                    s.pack_drop_hint = None;
+                    if !w.has_active_dialog(cx) && !w.has_active_sheet(cx) {
+                        match dropped_pack(paths) {
+                            Ok(path) => s.open_import(path.to_owned(), w, cx),
+                            Err(e) => w.push_notification(e, cx),
+                        }
+                    }
+                    cx.notify();
+                }))
+            })
+            .children(hint.map(|hint| drop_overlay(hint, cx)))
+    }
+}
+
+fn drop_overlay(hint: Result<(), &'static str>, cx: &App) -> impl IntoElement {
+    let t = cx.theme();
+    let (title, detail) = match hint {
+        Ok(()) => (
+            "松开以导入整合包",
+            "将打开导入确认，可先核对文件和保留选项；不会自动安装。",
+        ),
+        Err(e) => ("无法导入这项内容", e),
+    };
+    div()
+        .id("modpack-drop-hint")
+        .role(Role::Status)
+        .aria_label(title)
+        .test_support()
+        .absolute()
+        .inset_0()
+        .bg(t.background.opacity(0.76))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .rounded(px(12.))
+                .border_1()
+                .border_color(t.primary.opacity(0.7))
+                .bg(t.secondary)
+                .px_8()
+                .py_6()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.primary)
+                        .child(title),
+                )
+                .child(div().text_sm().text_color(t.muted_foreground).child(detail)),
+        )
 }
 impl Import {
     fn new(
         service: Arc<AppService>,
         runtime: Handle,
         owner: WeakEntity<Desktop>,
+        initial_path: String,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let path = cx.new(|cx| {
-            InputState::new(w, cx).placeholder("选择或粘贴 .mrpack、.zip 或 .json 文件路径")
+            InputState::new(w, cx)
+                .placeholder("选择或粘贴 .mrpack、.zip 或 .json 文件路径")
+                .default_value(initial_path)
         });
         let name = cx.new(|cx| InputState::new(w, cx).placeholder("留空使用整合包自带的名称"));
         let sub = cx.subscribe(&path, |s, _, e: &InputEvent, cx| {
@@ -264,10 +411,11 @@ impl Render for Import {
                     .flex()
                     .gap_2()
                     .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(Input::new(&self.path).disabled(self.busy || self.picking)),
+                        div().min_w_0().flex_1().child(
+                            Input::new(&self.path)
+                                .aria_label("整合包文件路径")
+                                .disabled(self.busy || self.picking),
+                        ),
                     )
                     .child(
                         Button::new("pack-browse")
@@ -278,7 +426,11 @@ impl Render for Import {
                     ),
             )
             .child("版本名称（可选）")
-            .child(Input::new(&self.name).disabled(self.busy))
+            .child(
+                Input::new(&self.name)
+                    .aria_label("版本名称（可选）")
+                    .disabled(self.busy),
+            )
             .when(has, |d| {
                 d.when(pack, |d| {
                     if let Some(cost) = &self.cost {

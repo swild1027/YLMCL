@@ -405,7 +405,7 @@ impl Render for Desktop {
                     )
                     .on_click(cx.listener(|s, _, w, cx| s.open_accounts(w, cx))),
             );
-        div()
+        let workspace = div()
             .size_full()
             .flex()
             .track_focus(&self.player_focus)
@@ -684,7 +684,8 @@ impl Render for Desktop {
                                 .child(self.transfers.as_ref().expect("tasks opened").clone())
                             }),
                     ),
-            )
+            );
+        self.pack_drop_target(workspace, window, cx)
     }
 }
 
