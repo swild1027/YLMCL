@@ -182,6 +182,10 @@ impl Service {
         if !self.idle() {
             return Err("还有服务器在运行。请保存并停服后再试。".into());
         }
+        let build_queue = Journal::new(self.data.parent().ok_or("缺少套件目录")?);
+        if build_queue.list()?.iter().any(|row| row.status.live()) {
+            return Err("还有建服任务在处理。请在建服任务结束或停止后再试。".into());
+        }
         for row in registry::instances(&self.data)?.as_array().unwrap() {
             let id = field(row, "id")?;
             let file = self.data.join("servers").join(id).join("schedule.json");
@@ -293,34 +297,36 @@ impl Service {
             return Ok(json!(true));
         }
         if req["op"] == "creationProtocol" {
-            return Ok(json!(1));
+            return Ok(if req["describe"] == true {
+                json!({"version":1,"detachedAdmission":true})
+            } else {
+                json!(1)
+            });
         }
         if req["op"] == "paperVersions" {
             return creation::paper_versions().await;
         }
         if req["op"] == "createManaged" || req["op"] == "createPack" {
+            let acknowledge = req["ackAfterAdmission"] == true;
             let tracked = if let Some(attempt) = req["creationAttempt"].as_u64() {
                 let journal = Journal::new(self.data.parent().ok_or("缺少套件目录")?);
                 Some(journal.attach(field(&req, "requestId")?, attempt)?)
             } else {
                 None
             };
-            let monitor = tracked.as_ref().map(|(run, _)| run.monitor());
-            let result = async {
-                let build = Build::new(
-                    tracked.as_ref().map(|(r, _)| r.clone()),
-                    monitor
-                        .as_ref()
-                        .map(|m| m.token.clone())
-                        .unwrap_or_default(),
-                )?;
-                self.install_server(&req, &build).await
+            if acknowledge {
+                let Some(tracked) = tracked else {
+                    return Err("缺少可接管的建服任务".into());
+                };
+                let service = self.clone();
+                tokio::spawn(async move {
+                    // Admission already moved the worker lease to this task.
+                    // The journal, not a long-lived RPC, carries its result.
+                    let _ = service.finish_install(&req, Some(tracked)).await;
+                });
+                return Ok(json!({"admitted":true}));
             }
-            .await;
-            if let Some((run, _lease)) = tracked {
-                run.finish(&result)?;
-            }
-            return result;
+            return self.finish_install(&req, tracked).await;
         }
         if req["op"] == "create" {
             let dest = registry::new_destination(&self.data, &path(&req, "root")?)?;
@@ -351,6 +357,32 @@ impl Service {
         })
         .await
         .map_err(|e| e.to_string())?
+    }
+
+    async fn finish_install(
+        &self,
+        req: &Value,
+        tracked: Option<(ylmcl_suite_ipc::creation::Run, FileLease)>,
+    ) -> Result<Value, String> {
+        let monitor = tracked.as_ref().map(|(run, _)| run.monitor());
+        let result = async {
+            let build = Build::new(
+                tracked.as_ref().map(|(run, _)| run.clone()),
+                monitor
+                    .as_ref()
+                    .map(|m| m.token.clone())
+                    .unwrap_or_default(),
+            )?;
+            self.install_server(req, &build).await
+        }
+        .await;
+        if let Some((run, _lease)) = tracked {
+            run.finish(&result).map_err(|e| {
+                ylmcl_storage::diagnostic!("无法保存建服任务 {} 的结果：{e}", run.id());
+                e
+            })?;
+        }
+        result
     }
     // The caller holds the registry writer lock; the original JVM remains independently available.
     fn trial(&self, dir: &Path, req: &Value) -> Result<Value, String> {
@@ -1219,3 +1251,97 @@ mod jvm_preference_tests {
 #[cfg(test)]
 #[path = "receipt_tests.rs"]
 mod receipt_tests;
+
+#[cfg(test)]
+mod detached_creation_tests {
+    use super::*;
+    use std::time::Duration;
+    use ylmcl_suite_ipc::creation::Status;
+
+    #[tokio::test]
+    async fn detached_creation_recovery_owns_the_job_after_the_desktop_lease_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let suite = tmp.path().join("server-suite");
+        let data = suite.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let journal = Journal::new(&suite);
+        let id = "15151515151545158515151515151515";
+        let (before, host, _) = journal
+            .start(id, Some(json!({"version":"1.20.1"})), None)
+            .unwrap();
+        before.enter(Phase::Publish).await.unwrap();
+        let parent = suite.join("instances");
+        fs::create_dir_all(&parent).unwrap();
+        let dest = parent.join(format!("server-{id}"));
+        let stage = tempfile::tempdir_in(&parent).unwrap();
+        let jar = b"fixture only; never started";
+        fs::write(stage.path().join("server.jar"), jar).unwrap();
+        let mut launch = modpacks::plain_launch(
+            "恢复建服回执".into(),
+            "1.20.1".into(),
+            "Vanilla".into(),
+            tmp.path().join("not-run.exe"),
+            "server.jar".into(),
+        );
+        launch.creation_job = Some(id.into());
+        modpacks::finish(stage.path(), &dest, launch, false).unwrap();
+        drop(host);
+        assert_eq!(journal.list().unwrap()[0].status, Status::Interrupted);
+
+        let service = Arc::new(Service::new(data.clone()));
+        assert_eq!(
+            service
+                .call(json!({"protocol":1,"op":"creationProtocol"}))
+                .await
+                .unwrap(),
+            json!(1)
+        );
+        assert_eq!(
+            service
+                .call(json!({"protocol":1,"op":"creationProtocol","describe":true}))
+                .await
+                .unwrap(),
+            json!({"version":1,"detachedAdmission":true})
+        );
+        let (retry, host, _) = journal.start(id, None, Some(1)).unwrap();
+        retry.enter(Phase::Handoff).await.unwrap();
+        let request = json!({
+            "protocol":1,"op":"createManaged","recoverOnly":true,
+            "requestId":id,"creationAttempt":2,"ackAfterAdmission":true
+        });
+        assert_eq!(
+            service.call(request.clone()).await.unwrap(),
+            json!({"admitted":true})
+        );
+        drop(host);
+        assert_eq!(journal.list().unwrap()[0].status, Status::Running);
+        assert!(service.can_retire().unwrap_err().contains("建服任务"));
+        assert!(
+            service.call(request).await.is_err(),
+            "duplicate admission must not start a worker"
+        );
+        let final_row = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let row = journal.list().unwrap().remove(0);
+                if !row.status.live() {
+                    return row;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(final_row.status, Status::Done, "{:?}", final_row.error);
+        assert_eq!(final_row.attempt, 2);
+        let entries = registry::instances(&data).unwrap();
+        let entries = entries.as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["id"], final_row.result.unwrap()["id"]);
+        assert_eq!(fs::read(dest.join("server.jar")).unwrap(), jar);
+        assert_eq!(
+            fs::read_to_string(dest.join("eula.txt")).unwrap(),
+            "eula=false\n"
+        );
+        assert!(service.can_retire().is_ok());
+    }
+}

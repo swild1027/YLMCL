@@ -90,9 +90,13 @@ pub async fn handle(service: Arc<AppService>, data: PathBuf, req: Value) -> Resu
         .await
         .map_err(|e| e.to_string())?
         .ok_or("套件正在切换")?;
-    if ask(&data, json!({"op":"creationProtocol"})).await != Ok(json!(1)) {
-        return Err("无法确认套件支持可控建服。请核对套件版本与管理器连接，未开始创建。".into());
-    }
+    let detached = match ask(&data, json!({"op":"creationProtocol","describe":true})).await {
+        Ok(reply) if reply == json!(1) => false,
+        Ok(reply) if reply["version"] == 1 && reply["detachedAdmission"] == true => true,
+        _ => {
+            return Err("无法确认套件支持可控建服。请核对套件版本与管理器连接，未开始创建。".into())
+        }
+    };
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let journal = Journal::new(&data.join("server-suite"));
@@ -101,7 +105,7 @@ pub async fn handle(service: Arc<AppService>, data: PathBuf, req: Value) -> Resu
         // No view-owned await between admission and passing on both leases.
         runtime.spawn(async move {
             let (_lease, _worker) = (lease, worker);
-            let result = prepare(&service, &data, &row.input, &row.id, &run).await;
+            let result = prepare(&service, &data, &row.input, &row.id, &run, detached).await;
             // Once the manager claims the task it writes its own terminal
             // receipt, even if the desktop closes before the reply.
             if let Err(message) = result {
@@ -119,12 +123,18 @@ async fn prepare(
     input: &Value,
     id: &str,
     run: &Run,
+    detached: bool,
 ) -> Result<Value, String> {
     if run.attempt() > 1
         && ask(data, json!({"op":"publishedCreation","requestId":id})).await? == true
     {
         run.enter(Phase::Handoff).await?;
-        return ask(data,json!({"op":"createManaged","creationAttempt":run.attempt(),"requestId":id,"recoverOnly":true})).await;
+        return handoff(
+            data,
+            json!({"op":"createManaged","creationAttempt":run.attempt(),"requestId":id,"recoverOnly":true}),
+            detached,
+        )
+        .await;
     }
     let monitor = run.monitor();
     let mut next = if let Some(p) = input.get("pack") {
@@ -150,5 +160,75 @@ async fn prepare(
     next["requestId"] = json!(id);
     next["creationAttempt"] = json!(run.attempt());
     next["acceptEula"] = json!(true);
-    ask(data, next).await
+    handoff(data, next, detached).await
+}
+
+async fn handoff(data: &Path, mut request: Value, detached: bool) -> Result<Value, String> {
+    if detached {
+        request["ackAfterAdmission"] = json!(true);
+    }
+    let response = ask(data, request).await?;
+    if detached && response["admitted"] != true {
+        return Err("服主管理器未确认接管。请刷新建服任务。".into());
+    }
+    Ok(response)
+}
+
+#[cfg(all(test, windows))]
+mod signed_qa {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    #[test]
+    #[ignore = "requires a Windows QA package matching the build's test trust key"]
+    fn prepare_creation_recovery_qa() {
+        let scratch = std::env::var_os("YLMCL_CREATION_QA_ROOT").unwrap();
+        let package = std::env::var_os("YLMCL_CREATION_QA_SUITE").unwrap();
+        let temp = tempfile::tempdir_in(scratch).unwrap();
+        let profile = temp.path().join("profile");
+        suite_install::install(&profile, Path::new(&package)).unwrap();
+        let suite = profile.join("server-suite");
+        let journal = Journal::new(&suite);
+        let id = "15151515151545158515151515151515";
+        let (run, owner, _) = journal
+            .start(
+                id,
+                Some(json!({"kind":"Vanilla","version":"1.20.1","title":"隔离建服恢复验证"})),
+                None,
+            )
+            .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(run.enter(Phase::Publish))
+            .unwrap();
+        let dest = suite.join("instances").join(format!("server-{id}"));
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("server.jar"), "non-executable recovery fixture").unwrap();
+        fs::write(dest.join("eula.txt"), "eula=false\n").unwrap();
+        ylmcl_storage::write_atomic_blocking(
+            dest.join(".ylmcl-server.json"),
+            &serde_json::to_vec(&json!({
+                "name":"隔离建服恢复验证","version":"1.20.1","kind":"Vanilla",
+                "creation_job":id,"target":{"Jar":"server.jar"},
+                "java":temp.path().join("never-launch.exe")
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        // Leave the durable row as the last writer saw it: the next real
+        // query discovers the expired owner and offers recovery.
+        drop(owner);
+        let canonical = dest.canonicalize().unwrap();
+        let owner_id = hex::encode(Sha256::digest(canonical.to_string_lossy().to_lowercase()));
+        let commit_gate = suite
+            .join("data/servers")
+            .join(owner_id)
+            .join("directory-id.lease");
+        println!("QA_ROOT={}", temp.path().display());
+        println!("QA_REGISTER_GATE={}", commit_gate.display());
+        let _ = temp.keep();
+    }
 }

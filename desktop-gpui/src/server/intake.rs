@@ -112,6 +112,16 @@ impl Intake {
         cx.notify();
     }
 
+    pub(super) fn bind_window(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let window = w.window_handle();
+        if self.window != window {
+            // A game can park the native window without dropping this
+            // workspace. Retain the draft and history, not the old callback.
+            self.show(None, cx);
+            self.window = window;
+        }
+    }
+
     fn stop_read(&mut self) {
         self.read_id += 1;
         self.timer = None;

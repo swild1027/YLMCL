@@ -253,6 +253,9 @@ impl Workspace {
     pub fn enter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.active = true;
         self.window = w.window_handle();
+        if let Some(intake) = &self.intake {
+            intake.update(cx, |i, cx| i.bind_window(w, cx));
+        }
         self.status = None;
         if self.writing {
             return;
