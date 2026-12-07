@@ -623,6 +623,14 @@ impl Render for Manage {
                         ),
                 )
                 .child(self.presentation.clone())
+                .child(div().flex().child(Button::new("open-play-checklist").outline()
+                    .label("开黑前对个单…").disabled(!row.instance.installed)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        super::checklist::open(super::checklist::Target {
+                            id: s.row.instance.id.clone(), name: Some(s.row.instance.name.clone()),
+                            directory: s.data.clone(), service: s.service.clone(), files: s.files.clone(),
+                        }, super::checklist::Purpose::Friends, w, cx);
+                    }))))
                 .child(self.maintenance_actions(cx));
         } else {
             body = body.children(self.mods.clone());

@@ -1,4 +1,5 @@
 pub(crate) mod archive;
+mod checklist;
 mod home;
 pub mod import;
 pub(crate) mod library;

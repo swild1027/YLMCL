@@ -601,7 +601,13 @@ impl Render for ModDesk {
                             .outline()
                             .label("核对入服声明…")
                             .disabled(self.pending.as_ref().is_some_and(|task| active(task.state)))
-                            .on_click(cx.listener(|s, _, w, cx| s.open_declaration_check(w, cx))),
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                super::super::checklist::open(
+                                    super::super::checklist::Target {
+                                        id: s.id.clone(), name: None, directory: s.data.clone(),
+                                        service: s.service.clone(), files: s.files.clone(),
+                                    }, super::super::checklist::Purpose::Declaration, w, cx);
+                            })),
                     )
                     .child(
                         Button::new("browse-instance-mods")

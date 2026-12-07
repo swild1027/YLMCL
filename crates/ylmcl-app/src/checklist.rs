@@ -300,6 +300,24 @@ impl AppService {
         parse(text).map(|_| ())
     }
 
+    /// Export exactly the reviewed portable text, without overwriting a file.
+    pub fn export_play_checklist(text: &str, target: &std::path::Path) -> Result<(), CommandError> {
+        use std::io::Write as _;
+        Self::validate_play_checklist(text)?;
+        if !target.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
+            return Err(CommandError::invalid_argument("请选择 .json 清单文件。"));
+        }
+        let dir = target.parent().ok_or_else(|| CommandError::invalid_argument("没有输出目录。"))?;
+        let save_error = |error: std::io::Error| CommandError::invalid_argument(
+            format!("无法保存清单（不会覆盖已有文件）：{error}")
+        );
+        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(save_error)?;
+        temp.write_all(text.as_bytes()).map_err(save_error)?;
+        temp.as_file().sync_all().map_err(save_error)?;
+        temp.persist_noclobber(target).map_err(|error| save_error(error.error))?;
+        Ok(())
+    }
+
     pub fn check_server_declaration(
         &self,
         instance_id: &str,

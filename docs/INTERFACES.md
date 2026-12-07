@@ -20,6 +20,8 @@
 
 参见[玩家后端的实物证据和限制](PLAYER-BACKEND.md)。
 
+[开黑前对单](GPUI-INSTANCE-DETAIL.md#开黑前对单)：`AppService::play_checklist`、`compare_play_checklists` 和 `export_play_checklist` 负责读、比和无覆盖保存；`environment_recipe` 和 `export_environment_recipe` 负责预览、确认并导出公开下载引用。
+
 ## 客户端安装与玩家记录
 
 [安装协调](../crates/ylmcl-app/src/install.rs) · [运行记录](../crates/ylmcl-app/src/runtime.rs) · [受管修订](../crates/ylmcl-storage/src/revision.rs) · [实例用例](../crates/ylmcl-app/src/instance_service.rs)。
