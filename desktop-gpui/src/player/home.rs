@@ -513,7 +513,12 @@ impl Desktop {
                             .items_center()
                             .flex_wrap()
                             .gap_2()
-                            .child(quiet(self.launch_message.clone(), cx))
+                            .child(
+                                quiet(self.launch_message.clone(), cx)
+                                    .id("home-launch-status")
+                                    .role(Role::Status)
+                                    .aria_label(self.launch_message.clone()),
+                            )
                             .when(self.missing_java.is_some(), |d| {
                                 d.child(
                                     Button::new("prepare-launch-java")

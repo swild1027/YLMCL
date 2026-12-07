@@ -28,6 +28,12 @@ Windows x64，Visual Studio C++ / CMake，Rust 1.100.0（独立桌面工具链�
 
 截图及实验记录在本机 `lab/diagnostics/runs/gpui-native-pilot/`，不属于构建输入。原生工作台用原有 AppService 和共享签名套件宿主，两种壳不得各自定义安装成功、启动完成或可安全停服的标准。
 
+### 最新玩家构建：真实进世界与窗口恢复
+
+锁定 Release 下从「开始游戏」点击原生启动按钮，使用独立资料和 Fabric 1.20.1 世界副本。确认真实 Minecraft 窗口后，启动器按「关闭窗口，游戏退出后恢复」回收窗口，原进程保留。实际进单人世界、保存退回标题、退出游戏；引擎写入该 JVM 的 `natural_exit` 与退出码 0，副本 `level.dat` 已写回。原启动器进程重建窗口，仍选中同一个实例，启动按钮可用，Windows UI Automation 能读取「游戏会话已结束」状态。已确认测试游戏与启动器进程都退出。
+
+真窗口用专用脚本操作，仅向已核验的隔离游戏和启动器窗口发输入。游戏截图由该游戏实例保存；不截取桌面或用户窗口。证据在 `lab/diagnostics/runs/gpui-native-pilot/player-real-launch-dc4a0b6-ad439f74/`：`parked.json`、`game-terminal.json`、`result.json`、`restored-accessibility.json` 和隔离游戏截图与日志。该次只复验关闭后恢复策略，未用这份证据外推其他整合包、真账号、多会话或视觉手感。
+
 ## 对照方法
 
 `scripts/gpui/measure-startup.ps1` 接受两份优化 EXE、各自隔离的资料目录、独立 WebView 配置目录和新的 JSON 输出路径。轮换先后顺序，以 Windows 辅助功能树中“启动游戏”按钮可用为同一终点，再等 1.8 秒枚举宿主及后代进程。工作集求和可能重复计算共享页，私有字节是提交量而非物理内存。带 `-IncludePortrait` 时，还在原生窗口人物区域采样实际像素作第二个终点，并从该终点等 1.8 秒计内存。使用与背景有对比的同一皮肤；采样不是画质断言。此检查不清 OS 页缓存，也不代表游戏性能。没有人物与资源等同工作负载的测量，不得外推成完整迁移的结论。
