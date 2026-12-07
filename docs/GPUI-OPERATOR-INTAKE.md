@@ -28,6 +28,14 @@
 
 **真窗实操。** 用相同的合成配置分别走旧 WebView 和新版 GPUI 前台：旧版从「提交到正式服维护」入草稿；新版先核对并取消，输入保留且没有草稿文件，再确认并打开原正式服，实际看到一项待执行改动。两边草稿的配置字节一致，正式服原文件哈希均不变，未执行维护、启动 JVM 或打开游戏。最终候选另外核对来源备份编号、空清单的「管理已安装扩展」及「去下载中心」，进入下载中心仍指向原副本。真窗只验了提交配置，JAR 由管理器回归覆盖。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/trial-promotion-parity/`：`legacy-after-submit.json`、`after-cancel.json`、`after-submit.json`、`delivery-navigation.json`。新旧测试窗口和专用进程均已退出。
 
-副本的运行概况已补原正式服与来源备份；旧版在有本次就绪证据时还可通过 `confirmWorldCheck` 记录人工进游戏核对，GPUI 尚未接入该条件写入分支。不以副本创建或管理器报告就绪代替人工进游戏核对。
+### 记录进游戏核对
+
+试恢复副本的运行概况在来源信息下单独显示本次就绪回执与人工结果。只有签名管理器返回对应运行的就绪回执，才可填写进游戏后核对的内容；即使副本已停服，仍可记录这次试运行的结果。记录绑定副本 ID 与运行代次，不因重新开服或切换选服而挪用。原备份下列出的试恢复副本也使用实际的人工记录状态，不再把带时间和备注的回执当成布尔值。
+
+仅在服主工作区打开本机副本的运行概况时，原生才随已有状态读取请求 `includeTrialEvidence`；旧签名套件可回退到同源 `runEvidence`。记录复用 `confirmWorldCheck`；新版请求遇到同一次的既有记录时，同内容重试返回原回执，不覆盖其他人填写的备注。旧客户端仍可发送原有请求。不能把副本创建、启动或服务端报告就绪写成已实际进游戏。
+
+管理器回归：`cargo test --locked -p ylmcl-server-suite trial_world_check`，覆盖未就绪／非副本拒绝、相同备注重试、已有备注不覆盖和上一轮记录不带入新一轮。使用合成就绪文件，不运行 JVM。
+
+**实操边界。** 旧 WebView 真窗使用合成就绪记录填写并提交备注；同一资料由 GPUI Release 前台打开，原生概况读回旧壳保存的同一段备注、就绪时间和记录时间三项，原正式服的备份页实际显示该副本「服主已在游戏中核对」。另用 GPUI Kit 无头操作真实表单，先取消确认不写入，再填写、提交并从签名管理器读回本轮代次和备注。可用现有签名夹具，给副本添加 `jar` 标为 `fixture-no-jvm.jar` 的合成启动记录及对应就绪回执，随后在仅测试资料上设置 `YLMCL_OPERATOR_QA_PROFILE`，执行 `cargo test --locked --manifest-path desktop-gpui/Cargo.toml --features headless-ui --bin ylmcl-gpui trial_world_check_uses -- --ignored`。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/trial-world-check-parity/`。没有运行真实客户端、服务端或进世界；单独区分用户的实际判断。
 
 定向回归：`cargo test --locked -p ylmcl-server-suite reviewed_trial_promotion`。测试走登记、整服备份、试恢复和草稿，覆盖配置、JAR、同编号重试、过期修订、已有待办、运行中副本租约和整服设置拒绝；无需 EULA，也不运行 JVM。真窗夹具可用 `cargo test --locked --manifest-path desktop-gpui/Cargo.toml prepare_trial_promotion_fixture -- --ignored --nocapture` 重建，需独立的 `YLMCL_OPERATOR_QA_ROOT`、QA 签名套件 `YLMCL_OPERATOR_QA_SUITE` 和对应 `YLMCL_SUITE_PUBLIC_KEY`，只用本地合成资料。

@@ -1,4 +1,5 @@
 use super::*;
+mod world_check;
 impl Workspace {
     pub(super) fn overview(&self, cx: &Context<Self>) -> Div {
         let mut body = div().flex().flex_col().pt_3().gap_4();
@@ -236,7 +237,8 @@ impl Workspace {
                         source.map_or("不在当前清单中", |row| &row.name).to_owned(),
                         cx,
                     ))
-                    .child(pair("来源备份", backup.to_owned(), cx)),
+                    .child(pair("来源备份", backup.to_owned(), cx))
+                    .child(self.trial_run_block(st, cx)),
             );
         }
         let mut recent = div()

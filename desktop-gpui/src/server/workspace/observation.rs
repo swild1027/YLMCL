@@ -25,6 +25,8 @@ impl Workspace {
         let id = row.id.clone();
         let data = self.data.clone();
         let read_tail = self.tab.reads_console();
+        let overview = self.tab == Tab::Overview;
+        let known_trial = self.details.as_ref().is_some_and(|i| i.lineage.is_some());
         let cursor = self.journal.cursor.clone();
         let loading = full && self.details.is_none();
         if self.loading != loading {
@@ -34,7 +36,12 @@ impl Workspace {
 
         let task = self.run_read(move || {
             let detail = full.then(|| context(&data, &id));
-            let status = rpc(&data, &id, "status");
+            let trial = match &detail {
+                Some(Ok(info)) => info.lineage.is_some(),
+                Some(Err(_)) => false,
+                None => known_trial,
+            };
+            let status = observe_status(&data, &id, overview && trial);
             let tail = (status.is_ok() && read_tail).then(|| log_since(&data, &id, cursor));
             Ok(Observation {
                 detail,

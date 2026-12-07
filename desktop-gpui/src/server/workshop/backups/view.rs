@@ -236,12 +236,12 @@ impl Archive {
             if let Some(r) = &self.copies {
                 match r {
                     Ok(rows) => {
-                        for (ix, c) in rows.iter().enumerate() {
+                        for c in rows {
                             let key = c.id.clone();
                             let state =
-                                if c.run.as_ref().is_some_and(|r| r["checkedInGame"] == true) {
+                                if c.run.as_ref().is_some_and(|r| r.checked_in_game.is_some()) {
                                     "服主已在游戏中核对"
-                                } else if c.run.as_ref().is_some_and(|r| !r["readyAt"].is_null()) {
+                                } else if c.run.as_ref().is_some_and(|r| r.ready_at.is_some()) {
                                     "服务端曾报告就绪"
                                 } else if c.run.is_some() {
                                     "曾发起启动"
@@ -249,10 +249,13 @@ impl Archive {
                                     "已准备，尚未启动"
                                 };
                             d = d
-                                .child(quiet(format!("{} · {state} · {}", c.name, c.root), cx))
+                                .child(quiet(
+                                    format!("{} · {state} · {}", c.name, crate::server::display_path(&c.root)),
+                                    cx,
+                                ))
                                 .child(
                                     row().child(
-                                        Button::new(("open-trial", ix))
+                                        Button::new(SharedString::from(format!("open-trial-{}", c.id)))
                                             .ghost()
                                             .label("打开这个测试副本")
                                             .on_click(cx.listener(move |s, _, _, cx| {

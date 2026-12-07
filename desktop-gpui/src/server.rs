@@ -136,10 +136,55 @@ pub struct Status {
     pub generation: Option<String>,
     pub state: String,
     pub telemetry: Option<Telemetry>,
+    #[serde(skip)]
+    trial_evidence: Option<Result<Option<TrialRun>, String>>,
 }
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct TrialRun {
+    generation: String,
+    started_at: u64,
+    ready_at: Option<u64>,
+    checked_in_game: Option<WorldCheck>,
+}
+#[derive(Clone, Deserialize, PartialEq)]
+struct WorldCheck {
+    time: u64,
+    note: String,
+}
+
+fn observe_status(data: &Path, id: &str, include_trial: bool) -> Result<Status, String> {
+    if !include_trial {
+        return rpc(data, id, "status");
+    }
+    let mut status = decode_trial_status(request(data, json!({
+        "op":"status", "id":id, "includeTrialEvidence":true
+    }))?)?;
+    if status.trial_evidence.is_none() {
+        // Installed older suites still expose the standalone evidence read.
+        status.trial_evidence = Some(rpc(data, id, "runEvidence"));
+    }
+    Ok(status)
+}
+
+fn decode_trial_status(mut reply: Value) -> Result<Status, String> {
+    let evidence = reply.get_mut("trialEvidence").map(Value::take);
+    let mut status: Status = decode(reply, "status")?;
+    // A malformed evidence record must not hide the actual running state.
+    status.trial_evidence = evidence.map(|value| {
+        decode(value, "status.trialEvidence").unwrap_or_else(Err)
+    });
+    Ok(status)
+}
+
 impl Status {
     pub fn stopped(&self) -> bool {
         matches!(self.state.as_str(), "stopped" | "failed")
+    }
+    fn matches_trial_run(&self, run: &TrialRun) -> bool {
+        // A restarted manager can retain evidence but no longer know the last
+        // process generation. Only an offline status may show that history.
+        self.generation.as_ref().map_or_else(|| self.stopped(), |id| id == &run.generation)
     }
     pub fn label(&self) -> &str {
         match self.state.as_str() {
@@ -321,6 +366,18 @@ fn fleet_choices(rows: &[ServerRow]) -> Vec<crate::picker::Choice> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trial_evidence_decode_keeps_process_state_if_the_note_is_malformed() {
+        let status = decode_trial_status(json!({
+            "state":"running", "generation":"124", "trialEvidence":{"Ok":{
+                "generation":"124", "startedAt":1, "readyAt":2, "checkedInGame":{"time":3,"note":false}
+            }}
+        })).unwrap();
+        assert_eq!(status.state, "running");
+        assert!(matches!(status.trial_evidence, Some(Err(_))));
+        let old = decode_trial_status(json!({"state":"stopped"})).unwrap();
+        assert!(old.trial_evidence.is_none());
+    }
     #[test]
     fn steady_log_batches_do_not_invalidate_but_metadata_changes_do() {
         let sample = |reset, warning: Option<&str>, paths: &[&str]| Tail {

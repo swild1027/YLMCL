@@ -33,7 +33,7 @@ struct CopyRow {
     id: String,
     name: String,
     root: String,
-    run: Option<Value>,
+    run: Option<super::super::TrialRun>,
 }
 #[derive(Deserialize)]
 struct Rollback {

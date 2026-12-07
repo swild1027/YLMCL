@@ -16,6 +16,9 @@ use ylmcl_storage::lease::FileLease;
 #[cfg(test)]
 #[path = "promotion_tests.rs"]
 mod promotion_tests;
+#[cfg(test)]
+#[path = "world_check_tests.rs"]
+mod world_check_tests;
 use ylmcl_suite_ipc::creation::{Journal, Phase};
 
 pub struct Service {
@@ -610,6 +613,7 @@ impl Service {
                 | "plugins"
                 | "previewMaintenance"
                 | "permissions"
+                | "confirmWorldCheck"
         ) {
             Some(registry::guard(&self.data, id, &root)?)
         } else {
@@ -745,11 +749,20 @@ impl Service {
                 let record = crate::duty::run_evidence(&dir)?;
                 if !dir.join("clone.json").is_file()
                     || record["generation"] != generation
-                    || record["readyAt"].is_null()
+                    || record["readyAt"].as_u64().is_none()
                 {
                     return Err("请选择这份副本已就绪的实际运行记录".into());
                 }
-                let result = json!({"time":now(),"note":crate::notebook::text(&req,"note",300)?});
+                let note = crate::notebook::text(&req, "note", 300)?;
+                let prior = &record["checkedInGame"];
+                if req["expectUnchecked"] == true && !prior.is_null() {
+                    return if prior["note"] == note {
+                        Ok(prior.clone())
+                    } else {
+                        Err("这次运行已有人工核对记录，已保留原记录。".into())
+                    };
+                }
+                let result = json!({"time":now(),"note":note});
                 store(
                     &dir.join("output")
                         .join(format!("{generation}-checked.json")),
@@ -852,7 +865,23 @@ impl Service {
                     .ok_or("这台服正在准备副本或移交材料")?;
                 return registry::detach(&self.data, id);
             }
-            "status" => return Ok(status),
+            "status" => {
+                let mut status = status;
+                // Only the visible trial overview requests this projection. Keep
+                // evidence read errors independent of the process's actual state.
+                if req["includeTrialEvidence"] == true {
+                    let evidence = crate::duty::run_evidence(&dir).map(|r| {
+                        if r.is_null() {
+                            r
+                        } else {
+                            json!({"generation":r["generation"],"startedAt":r["startedAt"],
+                                "readyAt":r["readyAt"],"checkedInGame":r["checkedInGame"]})
+                        }
+                    });
+                    status["trialEvidence"] = json!(evidence);
+                }
+                return Ok(status);
+            }
             "preferences" => {
                 let mut prefs = Preferences::load(&dir)?;
                 if let Some(launch) = modpacks::launch(&root)? {

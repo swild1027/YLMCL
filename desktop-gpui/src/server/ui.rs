@@ -65,6 +65,8 @@ impl Workspace {
     pub(super) fn goto(&mut self, tab: Tab, cx: &mut Context<Self>) {
         let from_global = self.tab.is_global();
         let needs_console = tab.reads_console() && !self.tab.reads_console();
+        let entering_trial = tab == Tab::Overview && self.tab != tab
+            && self.details.as_ref().is_some_and(|i| i.lineage.is_some());
         let linked = self.linked.take();
         if tab != self.tab
             && let Some(work) = &self.workshop
@@ -155,7 +157,7 @@ impl Workspace {
         self.show_intake(tab, cx);
         if from_global && !tab.is_global() {
             self.read(self.details.is_none(), cx);
-        } else if needs_console {
+        } else if needs_console || entering_trial {
             self.read(false, cx);
         }
         if tab == Tab::Duty
