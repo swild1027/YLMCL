@@ -287,6 +287,7 @@ impl Desktop {
                     self.settings.clone(),
                     self.home_scene.clone(),
                     self.music.clone(),
+                    self.notices.clone(),
                     self.service.clone(),
                     self.runtime.clone(),
                     self.files.clone(),

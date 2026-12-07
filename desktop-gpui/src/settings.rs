@@ -34,6 +34,7 @@ pub(crate) struct Workspace {
     prefs: Entity<preferences::Panel>,
     home_scene: Entity<crate::home_scene::HomeScene>,
     music: Entity<crate::music::Music>,
+    notices: Entity<crate::notices::Panel>,
     _prefs: Subscription,
     svc: Arc<AppService>,
     rt: Handle,
@@ -47,7 +48,7 @@ pub(crate) struct Workspace {
     backup: Option<(Entity<portable::Panel>, Subscription)>,
     media_import: Option<Entity<media::Panel>>,
 }
-fn title(label: &'static str) -> Div {
+pub(crate) fn title(label: &'static str) -> Div {
     div()
         .text_lg()
         .font_weight(FontWeight::SEMIBOLD)
@@ -59,7 +60,7 @@ pub(crate) fn muted(label: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .child(label.into())
 }
-fn section(cx: &App) -> Div {
+pub(crate) fn section(cx: &App) -> Div {
     div()
         .min_w_0()
         .flex()
@@ -115,6 +116,7 @@ impl Workspace {
         prefs: Entity<preferences::Panel>,
         home_scene: Entity<crate::home_scene::HomeScene>,
         music: Entity<crate::music::Music>,
+        notices: Entity<crate::notices::Panel>,
         svc: Arc<AppService>,
         rt: Handle,
         files: FileWork,
@@ -126,6 +128,7 @@ impl Workspace {
             prefs,
             home_scene,
             music,
+            notices,
             _prefs: sub,
             svc,
             rt,
@@ -440,10 +443,13 @@ impl Render for Workspace {
             (Tab::Maintenance, "通知与维护"),
         ] {
             nav = nav.child(
-                tab(l, self.tab == t, cx).on_click(cx.listener(move |s, _, _, cx| {
+                tab(l, self.tab == t, cx).on_click(cx.listener(move |s, _, w, cx| {
                     if s.tab != t {
                         if let Some(x) = &s.extra {
                             x.update(cx, |v, cx| v.leave(cx))
+                        }
+                        if t == Tab::Maintenance {
+                            s.notices.update(cx, |n, cx| n.prepare(w, cx));
                         }
                         s.tab = t;
                         cx.notify()
@@ -513,6 +519,7 @@ impl Render for Workspace {
                                 .flex()
                                 .flex_col()
                                 .gap_3()
+                                .child(self.notices.clone())
                                 .child(backup)
                                 .child(media)
                                 .child(e),

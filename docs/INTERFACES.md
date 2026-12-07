@@ -10,7 +10,7 @@
 
 ## 启动器工作台偏好
 
-参见[工作台说明](PLAYER-WORKBENCH.md)和[Tauri 接线](../frontend/src-tauri/src/workbench.rs)。
+参见[工作台说明](PLAYER-WORKBENCH.md)、[Tauri 接线](../frontend/src-tauri/src/workbench.rs)和[GPUI 更新与公告](GPUI-NOTICES.md)。
 
 ## 玩家流程与启动身份
 

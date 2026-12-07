@@ -15,6 +15,7 @@ mod java;
 mod launch_java;
 mod modules;
 mod navigation;
+mod notices;
 mod picker;
 mod player;
 mod portrait;
@@ -27,7 +28,7 @@ mod theme;
 mod transfers;
 mod view;
 
-use gpui_kit::*;
+use gpui_kit::{component::WindowExt as _, *};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use ylmcl_app::{AppConfig, AppService};
@@ -123,6 +124,8 @@ struct Desktop {
     player_note: String,
     home_scene: Entity<home_scene::HomeScene>,
     music: Entity<music::Music>,
+    notices: Entity<notices::Panel>,
+    _notice_events: Subscription,
     _home_scene_updates: Subscription,
     grass: Arc<Image>,
     portrait: Entity<portrait::Portrait>,
@@ -370,6 +373,16 @@ impl Desktop {
             .new(|_| player::archive::Archives::new(service.clone(), files.clone(), data.clone()));
         let home_scene = cx.new(|_| home_scene::HomeScene::new(data.clone(), files.clone()));
         let music = cx.new(|_| music::Music::new(data.clone(), service.clone(), files.clone()));
+        let notices = cx.new(|_| {
+            notices::Panel::new(data.clone(), service.clone(), runtime.clone(), files.clone())
+        });
+        let notice_events = cx.subscribe(&notices, |s: &mut Self, _, notices::Fresh(message), cx| {
+            let window = s.window;
+            let message = message.clone();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, w, cx| w.push_notification(message, cx));
+            });
+        });
         let home_scene_updates = cx.observe(&home_scene, |_, _, cx| cx.notify());
         let mut this = Self {
             settings,
@@ -416,6 +429,8 @@ impl Desktop {
             archives,
             home_scene,
             music,
+            notices,
+            _notice_events: notice_events,
             _home_scene_updates: home_scene_updates,
             manage_from: Page::Player,
             return_focus: None,
@@ -456,6 +471,7 @@ impl Desktop {
         } else {
             self.home_scene.update(cx, |s, cx| s.set_home_visible(true, cx));
             self.music.update(cx, |s, cx| s.player_mode(true, cx));
+            self.notices.update(cx, |s, cx| s.player_mode(true, cx));
             self.discovery.update(cx, |d, cx| d.bootstrap(cx));
             self.refresh_player(None)
         }
@@ -520,6 +536,7 @@ impl Desktop {
             self.page = next;
             self.home_scene.update(cx, |s, cx| s.set_home_visible(next == Page::Player, cx));
             self.music.update(cx, |m, cx| m.player_mode(next != Page::Operator, cx));
+            self.notices.update(cx, |s, cx| s.player_mode(next != Page::Operator, cx));
         }
     }
     fn open_transfers(&mut self, id: Option<String>, cx: &mut Context<Self>) {
