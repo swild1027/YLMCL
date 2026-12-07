@@ -68,3 +68,12 @@ git show 8ebb5033898a57a1b3991d2789e420207c2532e6:docs/ARCHITECTURE-REPORT.md
 ~~~
 
 它们是历史证据和研究，不是当前指令。独立 checkout 的常规构建不读取它们。
+
+## 下载引擎历史报告
+
+`fixtures/download-engine/` 下的 16 份旧跑分、冷启动与对照验证 JSON 已退出当前树。它们是输出，不是运行测试的输入；复现脚本仍保留在 `scripts/download-engine/`。完整原件可从整理前的提交读取或向仓外导出：
+
+~~~sh
+git ls-tree -r --name-only 9835e29bc6e070c0bbfb235360745b0e1ba30b9a fixtures/download-engine/
+git archive --format=zip -o ../ylmcl-download-engine-history.zip 9835e29bc6e070c0bbfb235360745b0e1ba30b9a fixtures/download-engine/
+~~~

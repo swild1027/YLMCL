@@ -13,6 +13,7 @@ The **v0.1.0 early preview** shipped a portable Windows x64 desktop executable, 
 The Git repository is the source of truth. Clone the repository and work on `main`; install the documented toolchains and restore locked dependencies. Local SDKs, private server samples, signing keys, build caches and QA workspaces are not prerequisites for a normal build. No specific drive letter or user profile is required.
 
 - [Build, run and test](docs/DEVELOPMENT.md) — prerequisites, commands by change type and Windows desktop verification.
+- [Workspace and GitHub source snapshot](docs/WORKSPACE.md) — keep downloads and build outputs out of the source payload; review the build prerequisites for an exported snapshot.
 - [Architecture](docs/ARCHITECTURE.md) and [interfaces](docs/INTERFACES.md) — module ownership, shared contracts and entry points.
 - [Architecture research report](docs/ARCHITECTURE-REPORT.md) — proposed deployment engine, trade-offs, publication model and phased validation (Chinese).
 - [Compatibility](docs/COMPATIBILITY.md) and [sample support matrix](fixtures/m3/support-matrix.json) — design boundaries and evidence for specific combinations.

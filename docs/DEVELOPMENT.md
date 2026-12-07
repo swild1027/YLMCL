@@ -41,7 +41,7 @@
 
 ## 工作树维护
 
-`node scripts/brief.mjs` 输出树、分支、脏文件和交接位置；需要正文时传 `--handoff`。[工件清理工具](../scripts/workspace-hygiene.mjs)默认只读。
+`node scripts/brief.mjs` 输出树、分支、脏文件和交接位置；需要正文时传 `--handoff`。[工作区整理和 GitHub 源码](WORKSPACE.md)列出预览／清理命令、工具存放位置和独立源码导出方法。
 
 ## 启动兼容回归
 

@@ -18,3 +18,14 @@ scripts/git-hooks/* text eol=lf
 
 # Preserve this upstream fixture's original trailing spaces.
 fixtures/m4/forge-1.20.1-47.2.0/version.json whitespace=-trailing-space
+
+# The public source snapshot omits copied media, downloaded packs and built adapters.
+/frontend/public/minecraft/*.png export-ignore
+/frontend/public/minecraft/26.2/*.png export-ignore
+/frontend/public/minecraft/26.2/ascii-provider.json export-ignore
+/frontend/public/minecraft/26.2/wide export-ignore
+/frontend/public/minecraft/26.2/slim export-ignore
+/frontend/src/assets/covers/*.png export-ignore
+/frontend/src/assets/temurin-official.png export-ignore
+/fixtures/m4/fabulously-optimized-5.4.1.mrpack export-ignore
+/server-adapters/**/*.jar export-ignore
