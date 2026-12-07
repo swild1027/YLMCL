@@ -1,4 +1,4 @@
-use super::{Fit, Framing, HomeScene, next_picture, place, storage};
+use super::{Fit, Framing, HomeScene, Preset, next_picture, place, storage};
 use crate::file_work::FileWork;
 use gpui_kit::{
     AppContext as _, Bounds, TestAppContext,
@@ -99,7 +99,7 @@ async fn home_rotation_advances_only_on_entry_without_rewriting_the_pin(cx: &mut
     let alternate = next_picture(&root, &configured, Some(&first), None)
         .unwrap()
         .unwrap();
-    assert_eq!(alternate.photo.asset.id, third);
+    assert_eq!(alternate.photo.picture.id(), third);
     let mut entity = None;
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -115,11 +115,7 @@ async fn home_rotation_advances_only_on_entry_without_rewriting_the_pin(cx: &mut
         Root::new(view, w, cx)
     });
     let view = entity.unwrap();
-    let shown = |app: &gpui_kit::App, want: &str| {
-        view.read(app)
-            .displayed_asset()
-            .is_some_and(|a| a.id == want)
-    };
+    let shown = |app: &gpui_kit::App, want: &str| view.read(app).displayed_id() == Some(want);
     let wait = Duration::from_secs(4);
     cx.wait_for(window.into(), wait, |_, app| shown(app, &third))
         .await;
@@ -139,6 +135,114 @@ async fn home_rotation_advances_only_on_entry_without_rewriting_the_pin(cx: &mut
     cx.wait_for(window.into(), wait, |_, app| shown(app, &first))
         .await;
     assert_eq!(storage::read(&root).unwrap(), configured);
+}
+
+#[gpui_kit::test]
+async fn blue_camp_uses_builtin_art_and_retains_framing_without_gallery_copy(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("profile");
+    let a = temp.path().join("a.png");
+    let b = temp.path().join("b.png");
+    picture_at(&a, [12, 34, 56]);
+    picture_at(&b, [34, 56, 78]);
+    let gallery = storage::collect(&root, Default::default(), &[a, b]).unwrap();
+    let mut scene = None;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let window = cx.open_window(size(px(1120.), px(860.)), |w, cx| {
+        let files = FileWork::Headless(cx.background_executor().clone());
+        let view = cx.new(|cx| {
+            let mut model = HomeScene::new(root.clone(), files);
+            model.ensure_loaded(cx);
+            model
+        });
+        scene = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let scene = scene.unwrap();
+    let wait = Duration::from_secs(4);
+    let camp = Preset::BLUE_CAMP_ID;
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("scene-blue-camp")
+            .is_some_and(|e| e.disabled() != Some(true))
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| w.click("scene-blue-camp", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |_, cx| {
+        scene
+            .read(cx)
+            .active
+            .as_ref()
+            .is_some_and(|s| s.photo.picture.id() == camp)
+    })
+    .await;
+    let chosen = storage::read(&root).unwrap();
+    assert_eq!(chosen.scene_name(), "蓝夜营地");
+    assert_eq!(chosen.framing, Preset::BlueCamp.framing());
+    assert!(!chosen.rotate);
+    assert_eq!(chosen.assets, gallery.assets);
+    cx.update(|cx| {
+        let art = &scene.read(cx).active.as_ref().unwrap().image;
+        assert_eq!((art.size(0).width.0, art.size(0).height.0), (2880, 960));
+        let bgra = art.as_bytes(0).unwrap();
+        assert_eq!(bgra[3], 255);
+        assert_ne!(&bgra[..4], &bgra[bgra.len() - 4..]);
+    });
+
+    for (action, fit) in [("scene-cancel", Fit::Cover), ("scene-apply", Fit::Contain)] {
+        cx.update_window(window.into(), |_, w, cx| w.click("scene-adjust", cx))
+            .unwrap();
+        cx.wait_for(window.into(), wait, |w, _| w.try_find(action).is_some())
+            .await;
+        cx.update_window(window.into(), |_, w, cx| {
+            w.click("scene-contain", cx);
+            w.click(action, cx);
+        })
+        .unwrap();
+        cx.wait_for(window.into(), wait, |w, _| w.try_find(action).is_none())
+            .await;
+        let config = storage::read(&root).unwrap();
+        assert_eq!(config.active.as_deref(), Some(camp));
+        assert_eq!(config.framing.fit, fit);
+        assert_eq!(config.assets, gallery.assets);
+    }
+    let edited = storage::read(&root).unwrap();
+    assert_eq!(
+        edited.framing,
+        Framing {
+            fit: Fit::Contain,
+            ..chosen.framing
+        }
+    );
+
+    // Reload the same preset and frame without any user file.
+    cx.update(|cx| scene.update(cx, |s, cx| s.load(cx)));
+    cx.wait_for(window.into(), wait, |_, cx| {
+        let s = scene.read(cx);
+        !s.working
+            && s.active
+                .as_ref()
+                .is_some_and(|a| a.photo.picture.id() == camp)
+    })
+    .await;
+    assert_eq!(storage::read(&root).unwrap(), edited);
+
+    cx.update_window(window.into(), |_, w, cx| w.click("scene-default", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |_, cx| {
+        let s = scene.read(cx);
+        !s.working && s.active.is_none()
+    })
+    .await;
+    let restored = storage::read(&root).unwrap();
+    assert!(restored.active.is_none());
+    assert_eq!(restored.assets, gallery.assets);
+    assert_eq!(restored.framing, Framing::default());
 }
 
 #[test]

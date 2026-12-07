@@ -10,6 +10,7 @@ import WorkbenchGroup from "./WorkbenchGroup";
 import SceneFraming, { RangeControl } from "./SceneFraming";
 import { HomeLandscape, SceneSample } from "./HomeLandscape";
 import {
+  BLUE_CAMP,
   getWorkspace,
   initialWorkspace,
   layoutDocument,
@@ -80,8 +81,8 @@ export default function Personalization() {
     return () => window.removeEventListener("workbench-track", update);
   }, []);
   const current =
-    p.picture === "blue-camp"
-      ? { id: "blue-camp", name: "蓝夜营地" }
+    p.picture === BLUE_CAMP
+      ? { id: BLUE_CAMP, name: "蓝夜营地" }
       : p.pictures.find((a) => a.id === p.picture);
 
   return (
@@ -143,7 +144,7 @@ export default function Personalization() {
           className="text-button"
           onClick={() =>
             setWorkspace({
-              picture: "blue-camp",
+              picture: BLUE_CAMP,
               rotate: false,
               x: 60,
               y: 58,

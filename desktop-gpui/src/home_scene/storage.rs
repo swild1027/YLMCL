@@ -49,6 +49,14 @@ impl Config {
         self.assets.iter().find(|a| &a.id == id)
     }
 
+    pub(crate) fn scene_name(&self) -> &str {
+        if let Some(preset) = self.active.as_deref().and_then(Preset::from_id) {
+            preset.name()
+        } else {
+            self.selected().map_or("默认山谷", |a| &a.name)
+        }
+    }
+
     fn validate(&self) -> Result<(), String> {
         let ids = self
             .assets
@@ -67,7 +75,10 @@ impl Config {
                 .assets
                 .iter()
                 .any(|a| !valid_id(&a.id) || !valid_id(a.copy_id()) || !valid_name(&a.name))
-            || self.active.as_ref().is_some_and(|id| !ids.contains(id))
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|id| Preset::from_id(id).is_none() && !ids.contains(id))
             || !self.framing.valid()
         {
             return Err("首页取景记录无效，未覆盖原文件。".into());
@@ -76,14 +87,38 @@ impl Config {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum Selection {
     New(PathBuf),
     Known(Asset),
+    Preset(Preset),
+}
+
+#[derive(Clone)]
+pub(super) enum Picture {
+    Gallery(Asset),
+    Builtin(Preset),
+}
+
+impl Picture {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Gallery(asset) => &asset.id,
+            Self::Builtin(preset) => preset.id(),
+        }
+    }
+
+    pub fn asset(&self) -> Option<&Asset> {
+        match self {
+            Self::Gallery(asset) => Some(asset),
+            Self::Builtin(_) => None,
+        }
+    }
 }
 
 #[derive(Clone)]
 pub(super) struct Photo {
-    pub asset: Asset,
+    pub picture: Picture,
     pixels: Arc<RgbaImage>,
     plain: Arc<RenderImage>,
     // Only a not-yet-imported photo retains the source bytes in memory.
@@ -223,11 +258,41 @@ fn decode_raster(
 fn prepared(asset: Asset, pixels: RgbaImage, source: Option<Arc<[u8]>>) -> Photo {
     let plain = texture(pixels.clone());
     Photo {
-        asset,
+        picture: Picture::Gallery(asset),
         pixels: Arc::new(pixels),
         plain,
         source,
     }
+}
+
+pub(super) fn open_preset(preset: Preset) -> Result<Photo, String> {
+    let svg: &[u8] = match preset {
+        Preset::BlueCamp => include_bytes!("../../../frontend/src/assets/blue-camp.svg"),
+    };
+    // Only the bundled art enters the SVG decoder. Use the locked GPUI
+    // renderer on FileWork, with a bounded texture reused by home and editor.
+    let renderer = SvgRenderer::new(Arc::new(()));
+    let parsed = renderer.parse_svg(svg).map_err(|e| e.to_string())?;
+    let plain = renderer
+        .render_parsed(
+            &parsed,
+            SvgSize::ExactSize(size(DevicePixels(2880), DevicePixels(960))),
+        )
+        .map_err(|e| format!("内置场景无法绘制：{e}"))?;
+    let mut bytes = plain.as_bytes(0).ok_or("内置场景无图像数据。")?.to_vec();
+    // GPUI's raster is BGRA; the blur pipeline works on an RGBA image.
+    for pixel in bytes.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let dimensions = plain.size(0);
+    let pixels = RgbaImage::from_raw(dimensions.width.0 as u32, dimensions.height.0 as u32, bytes)
+        .ok_or("内置场景像素尺寸不符。")?;
+    Ok(Photo {
+        picture: Picture::Builtin(preset),
+        pixels: Arc::new(pixels),
+        plain,
+        source: None,
+    })
 }
 
 fn photo(asset: Asset, bytes: Vec<u8>, is_new: bool) -> Result<Photo, String> {
@@ -310,12 +375,12 @@ pub(super) fn select(
         return Err("首页画面已在其他窗口改变。请重新读取后再取景。".into());
     }
     let mut added = None;
-    if let Some(photo) = picture {
+    if let Some((photo, asset)) = picture.and_then(|photo| Some((photo, photo.picture.asset()?))) {
         if let Some(bytes) = &photo.source {
             if next.assets.len() == MAX_IMAGES {
                 return Err("首页图片库已达到 100 张的上限。".into());
             }
-            let path = photo_path(root, &photo.asset.id);
+            let path = photo_path(root, &asset.id);
             let parent = path.parent().expect("profile-owned image folder");
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
@@ -323,15 +388,13 @@ pub(super) fn select(
                 .and_then(|()| temp.as_file().sync_all())
                 .map_err(|e| e.to_string())?;
             temp.persist_noclobber(&path).map_err(|e| e.to_string())?;
-            next.assets.push(photo.asset.clone());
+            next.assets.push(asset.clone());
             added = Some(path);
-        } else if !photo_path(root, photo.asset.copy_id()).is_file() {
+        } else if !is_present(root, asset) {
             return Err("这张图片的副本已找不到，请重新选择图片。".into());
         }
-        next.active = Some(photo.asset.id.clone());
-    } else {
-        next.active = None;
     }
+    next.active = picture.map(|photo| photo.picture.id().to_owned());
     next.framing = framing;
     next.rotate = false;
     let result = save(&dir, &next);
@@ -459,7 +522,8 @@ pub(super) fn migrate(
     let use_scene = use_scene
         && !scene.unavailable_preset
         && scene.active.as_ref().is_none_or(|id| {
-            staged.iter().any(|(a, _)| a.id == *id)
+            Preset::from_id(id).is_some()
+                || staged.iter().any(|(a, _)| a.id == *id)
                 || expected
                     .assets
                     .iter()

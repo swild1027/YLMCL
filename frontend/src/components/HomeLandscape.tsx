@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useAssetUrl } from "../lib/mediaLibrary";
-import { useWorkspace, type Workspace } from "../lib/personalWorkspace";
+import { BLUE_CAMP, useWorkspace, type Workspace } from "../lib/personalWorkspace";
 import { Play } from "lucide-react";
 import type { InstanceSummary } from "../lib/nativeInstancesGateway";
 import camp from "../assets/blue-camp.svg";
@@ -20,10 +20,10 @@ export function HomeLandscape({
   onPosition?: (x: number, y: number) => void;
 }) {
   const asset = useAssetUrl(
-    override || scene.picture === "blue-camp" ? "" : scene.picture,
+    override || scene.picture === BLUE_CAMP ? "" : scene.picture,
   );
   const [broken, setBroken] = useState("");
-  const image = override || (scene.picture === "blue-camp" ? camp : asset.url);
+  const image = override || (scene.picture === BLUE_CAMP ? camp : asset.url);
   const missing = asset.error || (image && image === broken);
   return (
     <div
@@ -101,12 +101,12 @@ export function InstanceRibbon() {
     scene.rotate && scene.pictures.some((a) => a.id === lastHomePicture)
       ? lastHomePicture
       : scene.picture;
-  const asset = useAssetUrl(id === "blue-camp" ? "" : id);
+  const asset = useAssetUrl(id === BLUE_CAMP ? "" : id);
   return (
     <img
       className="instance-scene-ribbon"
       alt=""
-      src={id === "blue-camp" ? camp : asset.url || valley}
+      src={id === BLUE_CAMP ? camp : asset.url || valley}
       style={{
         objectPosition: scene.x + "% " + scene.y + "%",
         filter: "blur(" + scene.blur + "px)",

@@ -1,5 +1,5 @@
 import { mediaBlob } from "./mediaLibrary";
-import type { Asset, Workspace } from "./personalWorkspace";
+import { BLUE_CAMP, type Asset, type Workspace } from "./personalWorkspace";
 
 const mib = 1024 * 1024;
 const magic = new TextEncoder().encode("YLMCLMEDIA1\n");
@@ -48,9 +48,11 @@ export async function buildMediaBundle(workspace: Workspace, read = mediaBlob) {
     pictures[
       workspace.pictures.findIndex(({ id }) => id === workspace.picture)
     ];
+  const active =
+    workspace.picture === BLUE_CAMP ? BLUE_CAMP : selected?.id ?? null;
   const scene = {
-    active: selected?.id ?? null,
-    unavailablePreset: !selected && workspace.picture !== "",
+    active,
+    unavailablePreset: active === null && workspace.picture !== "",
     rotate: workspace.rotate,
     framing: {
       fit: workspace.fit,

@@ -244,9 +244,15 @@ impl Render for Panel {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                     .child(muted(preview_count(&plan.pictures, "首页图片"), cx))
                     .child(muted(preview_count(&plan.tracks, "背景音乐"), cx))
+                    .children(plan.scene.preset().map(|preset| muted(format!("旧版选中的内置场景：{}", preset.name()), cx)))
                     .children(plan.pictures.iter().chain(&plan.tracks).any(|entry| !entry.available())
                         .then(|| muted("缺失素材可在旧版重新关联后再导出。", cx)))
-                    .children((!use_scene).then(|| muted("旧版当前的首页图不在迁移包内。本次可入库其他素材，但不会替换新版首页画面。", cx)))
+                    .children((!use_scene).then(|| muted(
+                        if plan.scene.unavailable_preset {
+                            "这份包没有标明旧版当前画面。若选择的是蓝夜营地，可用更新后的旧版重新导出；其他素材仍可入库。"
+                        } else {
+                            "旧版当前的首页图不在迁移包内。本次可入库其他素材，但不会替换新版首页画面。"
+                        }, cx)))
                     .child(Checkbox::new("media-migration-scene").label("同时应用旧版首页取景与轮换")
                         .checked(preview.scene).disabled(busy || !use_scene)
                         .on_click(cx.listener(|s, checked, _, cx| {

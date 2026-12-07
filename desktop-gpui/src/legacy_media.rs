@@ -1,6 +1,6 @@
 //! An explicitly selected media-only export from the old WebView.
 //! Lengths are checked against the ordinary file before any media is read.
-use crate::home_scene::Framing;
+use crate::home_scene::{Framing, Preset};
 use serde::Deserialize;
 use std::{
     collections::HashSet,
@@ -50,6 +50,12 @@ pub(crate) struct Scene {
     pub framing: Framing,
 }
 
+impl Scene {
+    pub(crate) fn preset(&self) -> Option<Preset> {
+        self.active.as_deref().and_then(Preset::from_id)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Music {
@@ -72,9 +78,11 @@ impl Bundle {
     pub(crate) fn can_apply_scene(&self) -> bool {
         !self.scene.unavailable_preset
             && self.scene.active.as_ref().is_none_or(|id| {
-                self.pictures
-                    .iter()
-                    .any(|entry| &entry.id == id && entry.available())
+                self.scene.preset().is_some()
+                    || self
+                        .pictures
+                        .iter()
+                        .any(|entry| &entry.id == id && entry.available())
             })
     }
 }
@@ -135,7 +143,8 @@ pub(crate) fn open(source: &Path) -> Result<(File, Bundle), String> {
     if bundle.music.volume > 100
         || !bundle.scene.framing.valid()
         || bundle.scene.active.as_ref().is_some_and(|id| {
-            bundle.scene.unavailable_preset || !bundle.pictures.iter().any(|p| &p.id == id)
+            bundle.scene.unavailable_preset
+                || (bundle.scene.preset().is_none() && !bundle.pictures.iter().any(|p| &p.id == id))
         })
     {
         return Err("媒体清单含无效的取景或音乐偏好。".into());

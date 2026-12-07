@@ -20,13 +20,23 @@ const PICTURE: &str = "a0000000000040008000000000000001";
 const TRACK: &str = "a0000000000040008000000000000002";
 
 fn wave() -> Vec<u8> {
-    let mut wave = b"RIFF\x34\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00+\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x10\x00\x00\x00"
+    let mut wave = b"RIFF\x34\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x10\x00\x00\x00"
         .to_vec();
     wave.extend([0; 16]);
     wave
 }
 
 fn write_package(path: &Path) {
+    write_package_with_scene(
+        path,
+        json!({
+            "active": PICTURE, "unavailablePreset": false, "rotate": true,
+            "framing": {"fit": "contain", "x": 31, "y": 62, "dim": 20, "blur": 3}
+        }),
+    );
+}
+
+fn write_package_with_scene(path: &Path, scene: Value) {
     let audio = wave();
     let manifest = serde_json::to_vec(&json!({
         "pictures": [
@@ -34,10 +44,7 @@ fn write_package(path: &Path) {
             {"id": "a0000000000040008000000000000003", "name": "旧丢失.png", "bytes": 0},
         ],
         "tracks": [{"id": TRACK, "name": "静音.wav", "bytes": audio.len()}],
-        "scene": {
-            "active": PICTURE, "unavailablePreset": false, "rotate": true,
-            "framing": {"fit": "contain", "x": 31, "y": 62, "dim": 20, "blur": 3}
-        },
+        "scene": scene,
         "music": {"volume": 0, "shuffle": true, "autoplay": true, "pauseInGame": true}
     }))
     .unwrap();
@@ -47,6 +54,80 @@ fn write_package(path: &Path) {
     bundle.extend(IMAGE);
     bundle.extend(audio);
     fs::write(path, bundle).unwrap();
+}
+
+#[gpui_kit::test]
+async fn blue_camp_media_export_applies_only_when_selected(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("profile");
+    let fallback = tmp.path().join("camp.ylmcl-media");
+    write_package_with_scene(
+        &fallback,
+        json!({
+            "active": "blue-camp", "unavailablePreset": false, "rotate": false,
+            "framing": {"fit": "contain", "x": 60, "y": 58, "dim": 8, "blur": 0}
+        }),
+    );
+    let path = std::env::var_os("YLMCL_QA_CAMP_PACKAGE").map_or(fallback, PathBuf::from);
+    let original = fs::read(&path).unwrap();
+    assert!(legacy_media::open(&path).unwrap().1.can_apply_scene());
+    let service = Arc::new(
+        AppService::new(AppConfig {
+            data_dir: Some(data.clone()),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let scene_path = data.join("native-desktop/home-scene/scene.json");
+    cx.update(|cx| gpui_kit::init(cx));
+    let window = cx.open_window(size(px(900.), px(680.)), |w, cx| {
+        let files = FileWork::Headless(cx.background_executor().clone());
+        let home = cx.new(|_| HomeScene::new(data.clone(), files.clone()));
+        let music = cx.new(|_| Music::new(data.clone(), service, files.clone()));
+        let panel = cx.new(|_| Panel::new(data.clone(), files, home, music));
+        Root::new(panel, w, cx)
+    });
+    let wait = Duration::from_secs(5);
+    let read = || crate::home_scene::storage::read(&data).unwrap();
+    for apply_scene in [false, true] {
+        cx.update_window(window.into(), |_, w, cx| {
+            w.click("media-migration-choose", cx)
+        })
+        .unwrap();
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.wait_for(window.into(), wait, |w, _| {
+            w.try_find("media-migration-apply").is_some()
+        })
+        .await;
+        assert!(read().active.is_none());
+        cx.update_window(window.into(), |_, w, cx| {
+            if apply_scene {
+                w.click("media-migration-scene", cx);
+            } else {
+                assert!(!scene_path.is_file());
+            }
+            w.click("media-migration-apply", cx);
+        })
+        .unwrap();
+        cx.wait_for(window.into(), wait, |w, _| {
+            w.try_find("media-migration-apply").is_none()
+        })
+        .await;
+        assert_eq!(read().assets.len(), 1);
+    }
+    let applied = read();
+    assert_eq!(applied.active.as_deref(), Some("blue-camp"));
+    assert_eq!(
+        applied.framing,
+        crate::home_scene::Framing {
+            fit: crate::home_scene::Fit::Contain,
+            x: 60,
+            y: 58,
+            dim: 8,
+            blur: 0,
+        }
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
 }
 
 #[gpui_kit::test]

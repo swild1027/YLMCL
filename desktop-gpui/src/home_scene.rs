@@ -21,6 +21,43 @@ use gpui_kit::{
 use std::{path::PathBuf, sync::Arc};
 use storage::{Config, Photo};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Preset {
+    BlueCamp,
+}
+
+impl Preset {
+    pub(crate) const BLUE_CAMP_ID: &str = "blue-camp";
+
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        (id == Self::BLUE_CAMP_ID).then_some(Self::BlueCamp)
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::BlueCamp => Self::BLUE_CAMP_ID,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::BlueCamp => "蓝夜营地",
+        }
+    }
+
+    fn framing(self) -> Framing {
+        match self {
+            Self::BlueCamp => Framing {
+                fit: Fit::Cover,
+                x: 60,
+                y: 58,
+                dim: 8,
+                blur: 0,
+            },
+        }
+    }
+}
+
 /// Prepared pixels and original bytes; not a library asset until Apply succeeds.
 pub(crate) struct MomentFraming(Applied);
 
@@ -78,6 +115,9 @@ impl Applied {
 }
 
 fn pinned(data: &std::path::Path, config: &Config) -> Result<Option<Applied>, String> {
+    if let Some(preset) = config.active.as_deref().and_then(Preset::from_id) {
+        return storage::open_preset(preset).map(|photo| Some(photo.framed(config.framing)));
+    }
     config
         .selected()
         .map(|asset| {
@@ -93,7 +133,7 @@ fn next_picture(
     cached: Option<Applied>,
 ) -> Result<Option<Applied>, String> {
     if config.assets.is_empty() {
-        return Ok(None);
+        return pinned(data, config);
     }
     let current = displayed.or(config.active.as_deref());
     let start = current
@@ -106,7 +146,9 @@ fn next_picture(
         .skip(start)
         .take(config.assets.len())
     {
-        if cached.as_ref().is_some_and(|a| a.photo.asset == *asset)
+        if cached
+            .as_ref()
+            .is_some_and(|a| a.photo.picture.asset() == Some(asset))
             && storage::is_present(data, asset)
         {
             return Ok(cached);
@@ -367,7 +409,7 @@ impl HomeScene {
         self.working = true;
         let data = self.data.clone();
         let active = self.active.clone();
-        let actual = self.displayed_asset().map(|a| a.id.clone());
+        let actual = self.displayed_id().map(str::to_owned);
         let job = self
             .files
             .run(move || next_picture(&data, &config, actual.as_deref(), active));
@@ -394,7 +436,7 @@ impl HomeScene {
         }
         self.working = true;
         let should_rotate = self.at_home && std::mem::take(&mut self.pending_visit);
-        let actual = self.displayed_asset().map(|a| a.id.clone());
+        let actual = self.displayed_id().map(str::to_owned);
         let data = self.data.clone();
         let job = self.files.run(move || {
             let config = storage::read(&data)?;
@@ -483,8 +525,34 @@ impl HomeScene {
         )
     }
 
-    pub(crate) fn preset_valley(&self) -> Arc<Image> {
-        self.valley.clone()
+    pub(crate) fn instance_ribbon(&self, surface: Hsla) -> impl IntoElement + use<> {
+        let mut framing = self.config.as_ref().map(|c| c.framing).unwrap_or_default();
+        let opacity = f32::from(framing.dim) / 120.;
+        framing.fit = Fit::Cover;
+        framing.dim = 0;
+        let art = if let Some(active) = &self.active {
+            framed_image(active.image.clone(), framing)
+                .size_full()
+                .into_any_element()
+        } else {
+            img(self.valley.clone())
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
+        };
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(relative(0.52))
+            .overflow_hidden()
+            .child(art)
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                90.,
+                linear_color_stop(surface, 0.),
+                linear_color_stop(surface.opacity(opacity), 1.),
+            )))
     }
 
     pub(crate) fn missing_active_picture(&self) -> bool {
@@ -494,11 +562,11 @@ impl HomeScene {
             })
     }
 
-    fn displayed_asset(&self) -> Option<&storage::Asset> {
+    fn displayed_id(&self) -> Option<&str> {
         self.active
             .as_ref()
-            .map(|a| &a.photo.asset)
-            .or_else(|| self.config.as_ref().and_then(Config::selected))
+            .map(|a| a.photo.picture.id())
+            .or_else(|| self.config.as_ref()?.active.as_deref())
     }
 
     fn choose(&mut self, purpose: Choose, w: &Window, cx: &mut Context<Self>) {
@@ -595,7 +663,7 @@ impl HomeScene {
         self.notice = None;
         let data = self.data.clone();
         let cached = self.active.clone();
-        let current = self.displayed_asset().map(|a| a.id.clone());
+        let current = self.displayed_id().map(str::to_owned);
         let window = w.window_handle();
         let job = self.files.run(move || {
             let framed = match &selection {
@@ -609,6 +677,12 @@ impl HomeScene {
                     .map(|p| (p.framed(Framing::default()), Framing::default())),
                 storage::Selection::New(path) => storage::import(path)
                     .map(|p| (p.framed(Framing::default()), Framing::default())),
+                storage::Selection::Preset(preset) => cached
+                    .map_or_else(
+                        || storage::open_preset(*preset).map(|p| p.framed(snapshot.framing)),
+                        Ok,
+                    )
+                    .map(|loaded| (loaded, snapshot.framing)),
             }?;
             Ok::<_, String>((snapshot, framed))
         });
@@ -685,31 +759,47 @@ impl HomeScene {
         });
     }
 
-    fn fallback(&mut self, cx: &mut Context<Self>) {
+    fn apply_preset(&mut self, preset: Option<Preset>, cx: &mut Context<Self>) {
         if self.working {
             return;
         }
         let Some(old) = self
             .config
             .clone()
-            .filter(|c| c.active.is_some() || c.rotate)
+            .filter(|c| preset.is_some() || c.active.is_some() || c.rotate)
         else {
             return;
         };
         self.working = true;
         let data = self.data.clone();
-        let job = self
-            .files
-            .run(move || storage::select(&data, old, None, Framing::default()));
+        let cached = self
+            .active
+            .as_ref()
+            .filter(|a| preset.is_some_and(|p| a.photo.picture.id() == p.id()))
+            .map(|a| a.photo.clone());
+        let job = self.files.run(move || {
+            let photo = match (preset, cached) {
+                (_, Some(photo)) => Some(photo),
+                (Some(preset), None) => Some(storage::open_preset(preset)?),
+                (None, None) => None,
+            };
+            let frame = preset.map(Preset::framing).unwrap_or_default();
+            let config = storage::select(&data, old, photo.as_ref(), frame)?;
+            Ok::<_, String>((config, photo.map(|photo| photo.framed(frame))))
+        });
         cx.spawn(async move |view, cx| {
             let result = job.await.and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
                 s.working = false;
                 match result {
-                    Ok(config) => s.install(
+                    Ok((config, image)) => s.install(
                         config,
-                        None,
-                        Some(Ok("首页已恢复山谷；图片仍可重新选择。")),
+                        image,
+                        Some(Ok(if preset.is_some() {
+                            "首页已切换到蓝夜营地。"
+                        } else {
+                            "首页已恢复山谷；图片仍可重新选择。"
+                        })),
                         cx,
                     ),
                     Err(e) => s.notice = Some(Err(e)),
@@ -727,7 +817,7 @@ impl HomeScene {
         let Some(expected) = self.config.clone() else {
             return;
         };
-        let actual = self.displayed_asset().map(|a| a.id.clone());
+        let actual = self.displayed_id().map(str::to_owned);
         self.working = true;
         self.notice = None;
         let data = self.data.clone();
@@ -925,7 +1015,20 @@ impl HomeScene {
 impl Render for HomeScene {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let library = self.library(w, cx);
-        let present = self.displayed_asset();
+        let current = self.displayed_id();
+        let preset = current.and_then(Preset::from_id);
+        let selected_asset = self.config.as_ref().and_then(|config| {
+            config
+                .assets
+                .iter()
+                .find(|a| Some(a.id.as_str()) == current)
+        });
+        let name = preset
+            .map(Preset::name)
+            .or_else(|| selected_asset.map(|a| a.name.as_str()));
+        let adjust = preset
+            .map(storage::Selection::Preset)
+            .or_else(|| selected_asset.cloned().map(storage::Selection::Known));
         let rotating = self.config.as_ref().is_some_and(|c| c.rotate);
         let busy = self.working;
         let panel = div()
@@ -941,7 +1044,7 @@ impl Render for HomeScene {
             )
             .child(sample_card(self.backdrop(px(124.)), &self.sample, cx))
             .child(crate::settings::muted(
-                if let Some(asset) = present {
+                if let Some(name) = name {
                     format!(
                         "{}：{}",
                         if rotating {
@@ -949,7 +1052,7 @@ impl Render for HomeScene {
                         } else {
                             "当前图片"
                         },
-                        asset.name
+                        name
                     )
                 } else {
                     "默认山谷 · 可以选择本机图片；预览满意后再应用到首页。".into()
@@ -982,21 +1085,30 @@ impl Render for HomeScene {
                             .disabled(busy || self.config.is_none())
                             .on_click(cx.listener(|s, _, w, cx| s.choose(Choose::Folder, w, cx))),
                     )
-                    .children(present.cloned().map(|asset| {
+                    .children(adjust.map(|selection| {
                         Button::new("scene-adjust")
                             .outline()
                             .label("调整当前取景…")
                             .disabled(busy)
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                s.open(storage::Selection::Known(asset.clone()), w, cx)
-                            }))
+                            .on_click(
+                                cx.listener(move |s, _, w, cx| s.open(selection.clone(), w, cx)),
+                            )
                     }))
-                    .children((present.is_some() || rotating).then(|| {
+                    .child(
+                        Button::new("scene-blue-camp")
+                            .ghost()
+                            .label("使用蓝夜营地")
+                            .disabled(busy || self.config.is_none())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.apply_preset(Some(Preset::BlueCamp), cx)
+                            })),
+                    )
+                    .children((current.is_some() || rotating).then(|| {
                         Button::new("scene-default")
                             .ghost()
                             .label("使用默认山谷")
                             .disabled(busy)
-                            .on_click(cx.listener(|s, _, _, cx| s.fallback(cx)))
+                            .on_click(cx.listener(|s, _, _, cx| s.apply_preset(None, cx)))
                     }))
                     .children(
                         (self.config.is_none() || self.notice.as_ref().is_some_and(Result::is_err))
@@ -1040,6 +1152,10 @@ fn place(frame: Bounds<Pixels>, size: Size<Pixels>, framing: Framing) -> Bounds<
 }
 
 fn picture(image: Arc<RenderImage>, framing: Framing, height: Pixels) -> impl IntoElement {
+    framed_image(image, framing).w_full().h(height)
+}
+
+fn framed_image(image: Arc<RenderImage>, framing: Framing) -> impl IntoElement + Styled {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
@@ -1060,8 +1176,6 @@ fn picture(image: Arc<RenderImage>, framing: Framing, height: Pixels) -> impl In
             window.paint_quad(fill(bounds, black().opacity(f32::from(framing.dim) / 100.)));
         },
     )
-    .w_full()
-    .h(height)
 }
 
 impl Photo {

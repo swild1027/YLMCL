@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import type { CatalogSource } from "./downloadCenter";
 
+export const BLUE_CAMP = "blue-camp";
+
 export type Asset = { id: string; name: string };
 export type Layout = {
   library: boolean;

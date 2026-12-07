@@ -2,7 +2,7 @@
 //! libraries, and only a reference which resolves here may be selected.
 use crate::{
     home_layout::{Layout, store as layout},
-    home_scene::{Fit, storage as scene},
+    home_scene::{Fit, Preset, storage as scene},
     music::storage as music,
     notices::store as notices,
     player_chrome::{Nav, store as chrome},
@@ -148,7 +148,7 @@ fn describe_layout(value: &Layout) -> String {
 }
 
 fn describe_scene(value: &scene::Config) -> String {
-    let art = value.selected().map_or("默认山谷", |a| &a.name);
+    let art = value.scene_name();
     let f = value.framing;
     format!(
         "{art} · {} · 取景 {}/{} · 暗度 {}% · 模糊 {}{}",
@@ -406,6 +406,8 @@ pub(super) fn preview(
         if let Some(reference) = p.picture {
             if reference.is_empty() {
                 next.active = None;
+            } else if Preset::from_id(&reference).is_some() {
+                next.active = Some(reference);
             } else if let Some(id) = local_image(root, &old, &reference) {
                 next.active = Some(id);
             } else {
@@ -518,9 +520,15 @@ pub(super) fn export(root: &Path) -> Result<Map<String, Value>, String> {
     let chrome = chrome::load(root)?;
     let notices = notices::load(root)?;
     let music = music::read(root)?.options;
+    let picture = scene
+        .active
+        .as_deref()
+        .filter(|id| Preset::from_id(id).is_some())
+        .map(str::to_owned)
+        .unwrap_or_else(|| legacy_reference(scene.active.as_deref()));
     let Value::Object(fields) = json!({
         "layout": layout, "homeMode": "local",
-        "picture": legacy_reference(scene.active.as_deref()), "rotate": scene.rotate,
+        "picture": picture, "rotate": scene.rotate,
         "fit": scene.framing.fit, "x": scene.framing.x, "y": scene.framing.y,
         "dim": scene.framing.dim, "blur": scene.framing.blur,
         "title": chrome.title, "titleAlign": chrome.align,
@@ -542,6 +550,25 @@ mod tests {
 
     fn fixture(fields: Value) -> Map<String, Value> {
         fields.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn blue_camp_settings_backup_keeps_the_known_preset_without_assets() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let fields =
+            fixture(json!({ "picture": "blue-camp", "fit": "contain", "x": 60, "dim": 8 }));
+        let mut notes = Vec::new();
+        let change = preview(root, &fields, &mut notes).unwrap();
+        assert!(notes.is_empty());
+        assert!(scene::read(root).unwrap().active.is_none());
+        change.preflight(root).unwrap();
+        change.apply(root).unwrap();
+        let cfg = scene::read(root).unwrap();
+        assert_eq!(cfg.active.as_deref(), Some("blue-camp"));
+        assert_eq!(cfg.framing.fit, Fit::Contain);
+        assert!(cfg.assets.is_empty());
+        assert_eq!(export(root).unwrap()["picture"], "blue-camp");
     }
 
     #[test]

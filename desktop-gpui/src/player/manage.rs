@@ -2,7 +2,10 @@ mod maintenance;
 mod presentation;
 
 use super::super::{Desktop, Event, Page};
-use crate::player::{Row, subtitle};
+use crate::{
+    home_scene::HomeScene,
+    player::{Row, subtitle},
+};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, Icon, WindowExt,
@@ -43,7 +46,8 @@ pub(crate) struct Manage {
     data: std::path::PathBuf,
     error: Option<String>,
     owner: WeakEntity<Desktop>,
-    landscape: Arc<Image>,
+    landscape: Entity<HomeScene>,
+    _landscape_changed: Subscription,
 }
 impl Desktop {
     pub(crate) fn manage(&mut self, id: &str, mods: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -57,7 +61,8 @@ impl Desktop {
         };
         let archives = self.archives.clone();
         let owner = cx.weak_entity();
-        let landscape = self.home_scene.read(cx).preset_valley();
+        let landscape = self.home_scene.clone();
+        landscape.update(cx, |s, cx| s.ensure_loaded(cx));
         let service = self.service.clone();
         let data = self.data.clone();
         let runtime = self.runtime.clone();
@@ -81,6 +86,7 @@ impl Desktop {
             let presentation_saved = cx.subscribe(&presentation, |m: &mut Manage, _, event, cx| {
                 m.presentation_changed(event, cx)
             });
+            let landscape_changed = cx.observe(&landscape, |_: &mut Manage, _, cx| cx.notify());
             let mut m = Manage {
                 row,
                 back_focus: cx.focus_handle(),
@@ -107,6 +113,7 @@ impl Desktop {
                 error: None,
                 owner,
                 landscape,
+                _landscape_changed: landscape_changed,
             };
             if mods {
                 m.show_mods(w, cx)
@@ -724,18 +731,19 @@ impl Render for Manage {
             )
             .child(
                 div()
+                    .relative()
+                    .min_h(px(102.))
+                    .bg(t.background)
                     .rounded(px(10.))
                     .overflow_hidden()
                     .border_1()
                     .border_color(rule)
-                    .child(
-                        img(self.landscape.clone())
-                            .w_full()
-                            .h(px(57.))
-                            .object_fit(ObjectFit::Cover),
-                    )
+                    .child(self.landscape.read(cx).instance_ribbon(t.background))
                     .child(
                         div()
+                            .relative()
+                            .w(relative(0.55))
+                            .min_h(px(100.))
                             .p_4()
                             .flex()
                             .items_center()
