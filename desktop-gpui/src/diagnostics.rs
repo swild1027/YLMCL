@@ -151,7 +151,7 @@ impl Desktop {
             .as_ref()
             .and_then(|s| s.current())
             .map(|r| r.instance.id.clone());
-        self.page = Page::Diagnostics;
+        self.set_page(Page::Diagnostics, cx);
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.diagnostics.as_ref().unwrap().update(cx, |s, cx| {
             s.rebind(w, cx);

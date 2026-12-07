@@ -447,7 +447,7 @@ impl Desktop {
         if start_operator {
             self.open_operator(window, cx)
         } else {
-            self.home_scene.update(cx, |s, cx| s.ensure_loaded(cx));
+            self.home_scene.update(cx, |s, cx| s.set_home_visible(true, cx));
             self.discovery.update(cx, |d, cx| d.bootstrap(cx));
             self.refresh_player(None)
         }
@@ -502,10 +502,16 @@ impl Desktop {
         self.leave_java(cx);
         self.leave_catalog(cx);
         self.leave_transfers(cx);
-        self.page = Page::Player;
-        self.home_scene.update(cx, |s, cx| s.ensure_loaded(cx));
+        self.set_page(Page::Player, cx);
         self.refresh_player(None);
         cx.notify()
+    }
+
+    pub(crate) fn set_page(&mut self, next: Page, cx: &mut Context<Self>) {
+        if self.page != next {
+            self.page = next;
+            self.home_scene.update(cx, |s, cx| s.set_home_visible(next == Page::Player, cx));
+        }
     }
     fn open_transfers(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.before_page(Page::Transfers, cx);
@@ -545,7 +551,7 @@ impl Desktop {
             self.browse_scroll = self.scroll.offset();
             self.scroll.set_offset(point(px(0.), px(0.)));
         }
-        self.page = Page::Transfers;
+        self.set_page(Page::Transfers, cx);
         self.transfers
             .as_ref()
             .unwrap()
@@ -562,7 +568,7 @@ impl Desktop {
         }
         self.browse_focus = focus;
         self.leave_transfers(cx);
-        self.page = self.browse_return;
+        self.set_page(self.browse_return, cx);
         if self.page == Page::Java {
             self.open_java(w, cx);
         }
@@ -636,12 +642,12 @@ impl Desktop {
                     match e {
                         catalog::CatalogEvent::Open(id) => {
                             s.before_page(Page::Player, cx);
-                            s.page = Page::Player;
+                            s.set_page(Page::Player, cx);
                             s.refresh_player(Some(id.clone()))
                         }
                         catalog::CatalogEvent::ManualCreated(id) => {
                             s.before_page(Page::Library, cx);
-                            s.page = Page::Library;
+                            s.set_page(Page::Library, cx);
                             s.library_rows.start();
                             let panel = s.discovery.clone();
                             let win = s.window;
@@ -668,7 +674,7 @@ impl Desktop {
             ));
             self.catalog = Some(catalog);
         }
-        self.page = Page::Catalog;
+        self.set_page(Page::Catalog, cx);
         self.catalog
             .as_ref()
             .unwrap()
@@ -695,10 +701,7 @@ impl Desktop {
                 &view,
                 |s, view, _: &server::workspace::ToPlayer, cx| {
                     view.update(cx, |v, cx| v.leave(cx));
-                    s.page = s.before_operator;
-                    if matches!(s.page, Page::Player | Page::Settings) {
-                        s.home_scene.update(cx, |s, cx| s.ensure_loaded(cx));
-                    }
+                    s.set_page(s.before_operator, cx);
                     let win = s.window;
                     let owner = cx.weak_entity();
                     cx.defer(move |cx| {
@@ -748,7 +751,7 @@ impl Desktop {
             self.before_operator = self.page;
             self.operator_return_scroll = self.scroll.offset();
         }
-        self.page = Page::Operator;
+        self.set_page(Page::Operator, cx);
         self.portrait.update(cx, |p, cx| p.set_visible(false, cx));
         view::install_theme(self.page, cx);
         self.operator

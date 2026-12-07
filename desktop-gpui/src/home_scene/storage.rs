@@ -9,6 +9,8 @@ use std::{
     path::Path,
 };
 use ylmcl_storage::{FileLease, write_atomic_blocking};
+mod library;
+pub(super) use library::{collect_folder, relink, remove, set_rotation};
 
 const BYTES: u64 = 24 * 1024 * 1024;
 const MAX_PIXELS: u64 = 24_000_000;
@@ -21,6 +23,14 @@ const MAX_IMAGES: usize = 100;
 pub(super) struct Asset {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    copy: Option<String>,
+}
+
+impl Asset {
+    fn copy_id(&self) -> &str {
+        self.copy.as_deref().unwrap_or(&self.id)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +39,8 @@ pub(super) struct Config {
     pub assets: Vec<Asset>,
     pub active: Option<String>,
     pub framing: Framing,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rotate: bool,
 }
 
 impl Config {
@@ -44,12 +56,18 @@ impl Config {
             .iter()
             .map(|a| &a.id)
             .collect::<std::collections::HashSet<_>>();
+        let copies = self
+            .assets
+            .iter()
+            .map(Asset::copy_id)
+            .collect::<std::collections::HashSet<_>>();
         if self.assets.len() > MAX_IMAGES
             || ids.len() != self.assets.len()
+            || copies.len() != self.assets.len()
             || self
                 .assets
                 .iter()
-                .any(|a| !valid_id(&a.id) || !valid_name(&a.name))
+                .any(|a| !valid_id(&a.id) || !valid_id(a.copy_id()) || !valid_name(&a.name))
             || self.active.as_ref().is_some_and(|id| !ids.contains(id))
             || f.x > 100
             || f.y > 100
@@ -123,6 +141,12 @@ fn photo_path(root: &Path, id: &str) -> PathBuf {
     directory(root).join("images").join(format!("{id}.image"))
 }
 
+pub(super) fn is_present(root: &Path, asset: &Asset) -> bool {
+    valid_id(asset.copy_id())
+        && fs::symlink_metadata(photo_path(root, asset.copy_id()))
+            .is_ok_and(|m| m.file_type().is_file())
+}
+
 pub(super) fn read(root: &Path) -> Result<Config, String> {
     let file = match File::open(directory(root).join("scene.json")) {
         Ok(f) => f,
@@ -191,15 +215,23 @@ fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
     Ok(image.into_rgba8())
 }
 
-fn photo(asset: Asset, bytes: Vec<u8>, is_new: bool) -> Result<Photo, String> {
-    let pixels = decode(&bytes)?;
+fn prepared(asset: Asset, pixels: RgbaImage, source: Option<Arc<[u8]>>) -> Photo {
     let plain = texture(pixels.clone());
-    Ok(Photo {
+    Photo {
         asset,
         pixels: Arc::new(pixels),
         plain,
-        source: is_new.then(|| Arc::<[u8]>::from(bytes)),
-    })
+        source,
+    }
+}
+
+fn photo(asset: Asset, bytes: Vec<u8>, is_new: bool) -> Result<Photo, String> {
+    let pixels = decode(&bytes)?;
+    Ok(prepared(
+        asset,
+        pixels,
+        is_new.then(|| Arc::<[u8]>::from(bytes)),
+    ))
 }
 
 pub(super) fn import(path: &Path) -> Result<Photo, String> {
@@ -215,6 +247,7 @@ pub(super) fn import(path: &Path) -> Result<Photo, String> {
         Asset {
             id: uuid::Uuid::new_v4().simple().to_string(),
             name,
+            copy: None,
         },
         raster(path)?,
         true,
@@ -222,10 +255,10 @@ pub(super) fn import(path: &Path) -> Result<Photo, String> {
 }
 
 pub(super) fn open(root: &Path, asset: &Asset) -> Result<Photo, String> {
-    if !valid_id(&asset.id) || !valid_name(&asset.name) {
+    if !valid_id(&asset.id) || !valid_id(asset.copy_id()) || !valid_name(&asset.name) {
         return Err("图片记录无效。".into());
     }
-    let path = photo_path(root, &asset.id);
+    let path = photo_path(root, asset.copy_id());
     if fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
         return Err("图片副本不是普通文件。".into());
     }
@@ -261,7 +294,7 @@ pub(super) fn select(
             temp.persist_noclobber(&path).map_err(|e| e.to_string())?;
             next.assets.push(photo.asset.clone());
             added = Some(path);
-        } else if !photo_path(root, &photo.asset.id).is_file() {
+        } else if !photo_path(root, photo.asset.copy_id()).is_file() {
             return Err("这张图片的副本已找不到，请重新选择图片。".into());
         }
         next.active = Some(photo.asset.id.clone());
@@ -269,10 +302,8 @@ pub(super) fn select(
         next.active = None;
     }
     next.framing = framing;
-    let result = next.validate().and_then(|()| {
-        let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
-        write_atomic_blocking(dir.join("scene.json"), &bytes).map_err(|e| e.to_string())
-    });
+    next.rotate = false;
+    let result = save(&dir, &next);
     if let Err(e) = result {
         if let Some(path) = added
             && let Err(cleanup) = fs::remove_file(path)
@@ -284,6 +315,12 @@ pub(super) fn select(
         return Err(format!("首页未保存：{e}"));
     }
     Ok(next)
+}
+
+fn save(dir: &Path, config: &Config) -> Result<(), String> {
+    config.validate()?;
+    let bytes = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
+    write_atomic_blocking(dir.join("scene.json"), &bytes).map_err(|e| e.to_string())
 }
 
 pub(super) fn collect(root: &Path, expected: Config, paths: &[PathBuf]) -> Result<Config, String> {
@@ -315,6 +352,7 @@ pub(super) fn collect(root: &Path, expected: Config, paths: &[PathBuf]) -> Resul
         let asset = Asset {
             id: uuid::Uuid::new_v4().simple().to_string(),
             name,
+            copy: None,
         };
         let mut temp = tempfile::NamedTempFile::new_in(&image_dir).map_err(|e| e.to_string())?;
         temp.write_all(&bytes)
@@ -336,9 +374,7 @@ pub(super) fn collect(root: &Path, expected: Config, paths: &[PathBuf]) -> Resul
             published.push(path);
             next.assets.push(asset);
         }
-        next.validate()?;
-        let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
-        write_atomic_blocking(dir.join("scene.json"), &bytes).map_err(|e| e.to_string())
+        save(&dir, &next)
     })();
     if let Err(e) = result {
         let cleanup = published

@@ -45,7 +45,7 @@ impl Desktop {
         self.leave_java(cx);
         self.leave_catalog(cx);
         self.leave_transfers(cx);
-        self.page = Page::Library;
+        self.set_page(Page::Library, cx);
         self.library_rows.start();
         self.library_search
             .update(cx, |i, cx| i.set_value("", w, cx));

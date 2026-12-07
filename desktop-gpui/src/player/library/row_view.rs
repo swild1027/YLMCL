@@ -267,7 +267,7 @@ impl Desktop {
                             move |_, _, cx| {
                                 let _ = home.update(cx, |s, cx| {
                                     s.before_page(Page::Player, cx);
-                                    s.page = Page::Player;
+                                    s.set_page(Page::Player, cx);
                                     s.refresh_player(Some(target.clone()));
                                     cx.notify();
                                 });

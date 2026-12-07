@@ -12,7 +12,8 @@ use crate::{
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, WindowExt,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonVariant, ButtonVariants},
+        checkbox::Checkbox,
         dialog::DialogEntrance,
     },
     *,
@@ -53,6 +54,66 @@ impl Default for Framing {
 struct Applied {
     photo: Photo,
     image: Arc<RenderImage>,
+}
+impl Applied {
+    fn from_photo(photo: Photo, framing: Framing) -> Self {
+        let image = photo.render(framing.blur);
+        Self { photo, image }
+    }
+}
+
+fn pinned(data: &std::path::Path, config: &Config) -> Result<Option<Applied>, String> {
+    config
+        .selected()
+        .map(|asset| {
+            storage::open(data, asset).map(|photo| Applied::from_photo(photo, config.framing))
+        })
+        .transpose()
+}
+
+fn next_picture(
+    data: &std::path::Path,
+    config: &Config,
+    displayed: Option<&str>,
+    cached: Option<Applied>,
+) -> Result<Option<Applied>, String> {
+    if config.assets.is_empty() {
+        return Ok(None);
+    }
+    let current = displayed.or(config.active.as_deref());
+    let start = current
+        .and_then(|id| config.assets.iter().position(|a| a.id == id))
+        .map_or(0, |i| i + 1);
+    for asset in config
+        .assets
+        .iter()
+        .cycle()
+        .skip(start)
+        .take(config.assets.len())
+    {
+        if cached.as_ref().is_some_and(|a| a.photo.asset == *asset)
+            && storage::is_present(data, asset)
+        {
+            return Ok(cached);
+        }
+        if let Ok(photo) = storage::open(data, asset) {
+            return Ok(Some(Applied::from_photo(photo, config.framing)));
+        }
+    }
+    Err("轮换图库没有可读的图片。请重新关联或导入图片。".into())
+}
+
+enum Choose {
+    Frame,
+    Files,
+    Folder,
+    Relink(storage::Asset),
+}
+
+enum LibraryChange {
+    Relink(storage::Asset, PathBuf),
+    Remove(storage::Asset),
+    Rotate(bool),
 }
 impl Applied {
     fn uses(&self, image: &Arc<RenderImage>) -> bool {
@@ -115,6 +176,9 @@ pub(crate) struct HomeScene {
     notice: Option<Result<&'static str, String>>,
     working: bool,
     library: Option<(AnyWindowHandle, Picker, Subscription)>,
+    library_target: Option<String>,
+    at_home: bool,
+    pending_visit: bool,
     valley: Arc<Image>,
     sample: Sample,
 }
@@ -129,6 +193,9 @@ impl HomeScene {
             notice: None,
             working: false,
             library: None,
+            library_target: None,
+            at_home: false,
+            pending_visit: false,
             valley: Arc::new(Image::from_bytes(
                 ImageFormat::Webp,
                 include_bytes!("../../frontend/src/assets/taiga-valley.webp").to_vec(),
@@ -143,22 +210,76 @@ impl HomeScene {
         }
     }
 
+    pub(crate) fn set_home_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.at_home == visible {
+            return;
+        }
+        self.at_home = visible;
+        self.pending_visit = visible;
+        self.advance_home_visit(cx);
+    }
+
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.working = false;
+        self.advance_home_visit(cx);
+        cx.notify();
+    }
+
+    fn advance_home_visit(&mut self, cx: &mut Context<Self>) {
+        if self.working || !self.pending_visit {
+            return;
+        }
+        let Some(config) = self.config.clone() else {
+            if self.notice.is_none() {
+                self.load(cx);
+            } else {
+                self.pending_visit = false;
+            }
+            return;
+        };
+        self.pending_visit = false;
+        if !config.rotate {
+            return;
+        }
+        self.working = true;
+        let data = self.data.clone();
+        let active = self.active.clone();
+        let actual = self.displayed_asset().map(|a| a.id.clone());
+        let job = self
+            .files
+            .run(move || next_picture(&data, &config, actual.as_deref(), active));
+        cx.spawn(async move |view, cx| {
+            let result = job.await.and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                if s.at_home && !s.pending_visit {
+                    if let Some(config) = s.config.clone() {
+                        match result {
+                            Ok(image) => s.install(config, image, None, cx),
+                            Err(e) => s.install(config, None, Some(Err(e)), cx),
+                        }
+                    }
+                }
+                s.settle(cx);
+            });
+        })
+        .detach();
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
         if self.working {
             return;
         }
         self.working = true;
+        let should_rotate = self.at_home && std::mem::take(&mut self.pending_visit);
+        let actual = self.displayed_asset().map(|a| a.id.clone());
         let data = self.data.clone();
         let job = self.files.run(move || {
             let config = storage::read(&data)?;
-            let applied = config
-                .selected()
-                .map(|asset| {
-                    let photo = storage::open(&data, asset)?;
-                    let image = photo.render(config.framing.blur);
-                    Ok::<_, String>(Applied { photo, image })
-                })
-                .transpose();
+            let applied = if should_rotate && config.rotate {
+                next_picture(&data, &config, actual.as_deref(), None)
+            } else {
+                pinned(&data, &config)
+            };
             Ok::<_, String>((config, applied))
         });
         cx.spawn(async move |view, cx| {
@@ -175,7 +296,7 @@ impl HomeScene {
                     }
                     Err(e) => s.notice = Some(Err(e)),
                 }
-                cx.notify();
+                s.settle(cx);
             });
         })
         .detach();
@@ -244,21 +365,39 @@ impl HomeScene {
     }
 
     pub(crate) fn missing_active_picture(&self) -> bool {
-        self.active.is_none() && self.config.as_ref().is_some_and(|s| s.active.is_some())
+        self.active.is_none()
+            && self.config.as_ref().is_some_and(|s| {
+                s.active.is_some() || s.rotate && self.notice.as_ref().is_some_and(Result::is_err)
+            })
     }
 
-    fn choose(&mut self, collect: bool, w: &Window, cx: &mut Context<Self>) {
+    fn displayed_asset(&self) -> Option<&storage::Asset> {
+        self.active
+            .as_ref()
+            .map(|a| &a.photo.asset)
+            .or_else(|| self.config.as_ref().and_then(Config::selected))
+    }
+
+    fn choose(&mut self, purpose: Choose, w: &Window, cx: &mut Context<Self>) {
         if self.working || self.config.is_none() {
             return;
         }
         self.working = true;
         self.notice = None;
         let window = w.window_handle();
+        let folder = matches!(purpose, Choose::Folder);
         let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: collect,
-            prompt: Some("选择 PNG、JPEG 或 WebP 图片".into()),
+            files: !folder,
+            directories: folder,
+            multiple: matches!(purpose, Choose::Files),
+            prompt: Some(
+                if folder {
+                    "选择图片文件夹"
+                } else {
+                    "选择 PNG、JPEG 或 WebP 图片"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |view, cx| {
             let result = prompt
@@ -269,16 +408,20 @@ impl HomeScene {
                 view.update(cx, |s, cx| {
                     s.working = false;
                     match result {
-                        Ok(Some(paths)) => {
-                            if collect && !paths.is_empty() {
-                                s.collect(paths, cx);
-                            } else if let Some(path) = paths.into_iter().next() {
-                                s.open(storage::Selection::New(path), w, cx);
+                        Ok(Some(paths)) if !paths.is_empty() => match purpose {
+                            Choose::Files => s.collect(paths, false, cx),
+                            Choose::Folder => s.collect(paths, true, cx),
+                            Choose::Frame => {
+                                s.open(storage::Selection::New(paths[0].clone()), w, cx)
                             }
-                        }
-                        Ok(None) => (),
+                            Choose::Relink(asset) => {
+                                s.change_library(LibraryChange::Relink(asset, paths[0].clone()), cx)
+                            }
+                        },
+                        Ok(_) => (),
                         Err(e) => s.notice = Some(Err(e)),
                     }
+                    s.advance_home_visit(cx);
                     cx.notify();
                 })
             });
@@ -287,15 +430,19 @@ impl HomeScene {
         cx.notify();
     }
 
-    fn collect(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn collect(&mut self, paths: Vec<PathBuf>, folder: bool, cx: &mut Context<Self>) {
         let Some(expected) = self.config.clone() else {
             return;
         };
         self.working = true;
         let data = self.data.clone();
-        let job = self
-            .files
-            .run(move || storage::collect(&data, expected, &paths));
+        let job = self.files.run(move || {
+            if folder {
+                storage::collect_folder(&data, expected, &paths[0])
+            } else {
+                storage::collect(&data, expected, &paths)
+            }
+        });
         cx.spawn(async move |view, cx| {
             let result = job.await.and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
@@ -307,7 +454,7 @@ impl HomeScene {
                     }
                     Err(e) => s.notice = Some(Err(e)),
                 }
-                cx.notify();
+                s.settle(cx);
             });
         })
         .detach();
@@ -325,17 +472,16 @@ impl HomeScene {
         self.notice = None;
         let data = self.data.clone();
         let cached = self.active.clone();
+        let current = self.displayed_asset().map(|a| a.id.clone());
         let window = w.window_handle();
         let job = self.files.run(move || {
             let framed = match &selection {
-                storage::Selection::Known(asset) if snapshot.active.as_ref() == Some(&asset.id) => {
-                    cached
-                        .map_or_else(
-                            || storage::open(&data, asset).map(|p| p.framed(snapshot.framing)),
-                            Ok,
-                        )
-                        .map(|loaded| (loaded, snapshot.framing))
-                }
+                storage::Selection::Known(asset) if current.as_ref() == Some(&asset.id) => cached
+                    .map_or_else(
+                        || storage::open(&data, asset).map(|p| p.framed(snapshot.framing)),
+                        Ok,
+                    )
+                    .map(|loaded| (loaded, snapshot.framing)),
                 storage::Selection::Known(asset) => storage::open(&data, asset)
                     .map(|p| (p.framed(Framing::default()), Framing::default())),
                 storage::Selection::New(path) => storage::import(path)
@@ -349,7 +495,7 @@ impl HomeScene {
                 view.update(cx, |s, cx| match result {
                     Ok((expected, (applied, framing))) => {
                         s.working = false;
-                        if !w.has_active_dialog(cx) {
+                        if !s.at_home && !w.has_active_dialog(cx) {
                             let owner = cx.weak_entity();
                             let data = s.data.clone();
                             let tasks = s.files.clone();
@@ -372,12 +518,12 @@ impl HomeScene {
                                     .child(draft.clone())
                             });
                         }
-                        cx.notify();
+                        s.settle(cx);
                     }
                     Err(e) => {
                         s.working = false;
                         s.notice = Some(Err(e));
-                        cx.notify();
+                        s.settle(cx);
                     }
                 })
             });
@@ -390,7 +536,11 @@ impl HomeScene {
         if self.working {
             return;
         }
-        let Some(old) = self.config.clone().filter(|c| c.active.is_some()) else {
+        let Some(old) = self
+            .config
+            .clone()
+            .filter(|c| c.active.is_some() || c.rotate)
+        else {
             return;
         };
         self.working = true;
@@ -411,18 +561,111 @@ impl HomeScene {
                     ),
                     Err(e) => s.notice = Some(Err(e)),
                 }
-                cx.notify();
+                s.settle(cx);
             });
         })
         .detach();
         cx.notify();
     }
+    fn change_library(&mut self, change: LibraryChange, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        let Some(expected) = self.config.clone() else {
+            return;
+        };
+        let actual = self.displayed_asset().map(|a| a.id.clone());
+        self.working = true;
+        self.notice = None;
+        let data = self.data.clone();
+        let job = self.files.run(move || {
+            // A None refresh keeps the existing texture. A Some refresh
+            // explicitly changes it (including to the valley on absence).
+            let result = match change {
+                LibraryChange::Relink(asset, path) => {
+                    let (config, photo, warning) =
+                        storage::relink(&data, &expected, &asset.id, &path)?;
+                    let refresh = (actual.as_ref() == Some(&asset.id))
+                        .then(|| Ok(Some(Applied::from_photo(photo, config.framing))));
+                    (
+                        config,
+                        refresh,
+                        warning,
+                        "已重新关联本地副本；源图片与原取景参数不变。",
+                    )
+                }
+                LibraryChange::Remove(asset) => {
+                    let (config, warning) = storage::remove(&data, &expected, &asset.id)?;
+                    let refresh =
+                        (actual.as_ref() == Some(&asset.id)).then(|| pinned(&data, &config));
+                    (config, refresh, warning, "已移除图库副本；源图片没有改动。")
+                }
+                LibraryChange::Rotate(enabled) => {
+                    let config = storage::set_rotation(&data, &expected, enabled)?;
+                    let refresh = (!enabled && actual.as_ref() != config.active.as_ref())
+                        .then(|| pinned(&data, &config));
+                    let label = if enabled {
+                        "下次进入首页时换一张。"
+                    } else {
+                        "已关闭轮换，恢复固定首页画面。"
+                    };
+                    (config, refresh, None, label)
+                }
+            };
+            Ok::<_, String>(result)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = job.await.and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                match result {
+                    Ok((config, refresh, warning, label)) => {
+                        let notice = Some(warning.map_or(Ok(label), Err));
+                        match refresh {
+                            Some(Ok(image)) => s.install(config, image, notice, cx),
+                            Some(Err(e)) => s.install(
+                                config,
+                                None,
+                                Some(Err(format!("{label} 固定图片暂不可用，已显示山谷。{e}"))),
+                                cx,
+                            ),
+                            None => {
+                                s.config = Some(config);
+                                s.notice = notice;
+                            }
+                        }
+                    }
+                    Err(e) => s.notice = Some(Err(e)),
+                }
+                s.settle(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_remove(&mut self, asset: storage::Asset, w: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        let owner = cx.weak_entity();
+        w.open_alert_dialog(cx, move |d, _, _| {
+            let target = asset.clone();
+            let owner = owner.clone();
+            d.confirm().centered().title(format!("移除「{}」的图库副本？", asset.name))
+                .description("只移除启动器保存的副本。不会删除你选过的原始文件；若它正在首页显示，将改用固定图片或默认山谷。")
+                .ok_text("移除副本").cancel_text("取消").ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let _ = owner.update(cx, |s, cx| s.change_library(LibraryChange::Remove(target.clone()), cx));
+                    true
+                })
+        });
+    }
+
     fn library(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let config = self.config.as_ref()?;
         let choices: Vec<_> = config
             .assets
             .iter()
-            .filter(|a| Some(&a.id) != config.active.as_ref())
             .map(|a| Choice::new(&a.id, &a.name, ""))
             .collect();
         if choices.is_empty() {
@@ -434,35 +677,103 @@ impl HomeScene {
             .is_none_or(|(old, _, _)| *old != w.window_handle())
         {
             let picker = picker::new(w, cx);
-            let sub = cx.subscribe_in(&picker, w, |s, _, Confirm(id), w, cx| {
-                if let Some(asset) = s
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.assets.iter().find(|a| &a.id == id))
-                {
-                    s.open(storage::Selection::Known(asset.clone()), w, cx);
-                }
+            let sub = cx.subscribe(&picker, |s, _, Confirm(id), cx| {
+                s.library_target = Some(id.clone());
+                cx.notify();
             });
             self.library = Some((w.window_handle(), picker, sub));
         }
         let model = &self.library.as_ref().unwrap().1;
-        picker::sync(model, choices, None, w, cx);
-        Some(
-            div().w(rems(22.)).max_w_full().h_9().child(
-                Field::new(model)
-                    .accessibility_label("重新取景已保存的图片")
-                    .placeholder("选择已保存的图片…")
-                    .search_placeholder("查找图片")
-                    .disabled(self.working),
-            ),
-        )
+        let target = self
+            .library_target
+            .as_ref()
+            .and_then(|id| config.assets.iter().find(|a| &a.id == id));
+        picker::sync(model, choices, target.map(|a| &a.id), w, cx);
+        let busy = self.working;
+        let mut library = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("背景图片库 · {} 张", config.assets.len())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div().w(rems(20.)).max_w_full().h_9().child(
+                            Field::new(model)
+                                .accessibility_label("选择图库图片")
+                                .placeholder("选择图片以取景或管理…")
+                                .search_placeholder("查找图片")
+                                .disabled(busy),
+                        ),
+                    )
+                    .children(target.cloned().map(|asset| {
+                        let frame = asset.clone();
+                        let relink = asset.clone();
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Button::new("scene-library-frame")
+                                    .outline()
+                                    .label("取景并使用…")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.open(storage::Selection::Known(frame.clone()), w, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("scene-library-relink")
+                                    .ghost()
+                                    .label("重新关联…")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.choose(Choose::Relink(relink.clone()), w, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("scene-library-remove")
+                                    .ghost()
+                                    .label("移除副本…")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.confirm_remove(asset.clone(), w, cx)
+                                    })),
+                            )
+                    })),
+            );
+        if config.rotate || config.assets.len() >= 2 {
+            library = library.child(
+                Checkbox::new("scene-rotate")
+                    .label("每次进入首页换一张")
+                    .checked(config.rotate)
+                    .disabled(busy || !config.rotate && config.assets.len() < 2)
+                    .on_click(cx.listener(|s, value, _, cx| {
+                        s.change_library(LibraryChange::Rotate(*value), cx)
+                    })),
+            );
+        }
+        Some(library)
     }
 }
 
 impl Render for HomeScene {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let library = self.library(w, cx);
-        let present = self.config.as_ref().and_then(Config::selected);
+        let present = self.displayed_asset();
+        let rotating = self.config.as_ref().is_some_and(|c| c.rotate);
         let busy = self.working;
         let panel = div()
             .flex()
@@ -478,7 +789,15 @@ impl Render for HomeScene {
             .child(sample_card(self.backdrop(px(124.)), &self.sample, cx))
             .child(crate::settings::muted(
                 if let Some(asset) = present {
-                    format!("当前图片：{}", asset.name)
+                    format!(
+                        "{}：{}",
+                        if rotating {
+                            "当前轮换图片"
+                        } else {
+                            "当前图片"
+                        },
+                        asset.name
+                    )
                 } else {
                     "默认山谷 · 可以选择本机图片；预览满意后再应用到首页。".into()
                 },
@@ -494,14 +813,21 @@ impl Render for HomeScene {
                             .outline()
                             .label("选择图片并取景…")
                             .disabled(busy || self.config.is_none())
-                            .on_click(cx.listener(|s, _, w, cx| s.choose(false, w, cx))),
+                            .on_click(cx.listener(|s, _, w, cx| s.choose(Choose::Frame, w, cx))),
                     )
                     .child(
                         Button::new("scene-add-library")
                             .ghost()
                             .label("只存入图片库…")
                             .disabled(busy || self.config.is_none())
-                            .on_click(cx.listener(|s, _, w, cx| s.choose(true, w, cx))),
+                            .on_click(cx.listener(|s, _, w, cx| s.choose(Choose::Files, w, cx))),
+                    )
+                    .child(
+                        Button::new("scene-add-folder")
+                            .ghost()
+                            .label("从文件夹导入…")
+                            .disabled(busy || self.config.is_none())
+                            .on_click(cx.listener(|s, _, w, cx| s.choose(Choose::Folder, w, cx))),
                     )
                     .children(present.cloned().map(|asset| {
                         Button::new("scene-adjust")
@@ -512,7 +838,7 @@ impl Render for HomeScene {
                                 s.open(storage::Selection::Known(asset.clone()), w, cx)
                             }))
                     }))
-                    .children(present.map(|_| {
+                    .children((present.is_some() || rotating).then(|| {
                         Button::new("scene-default")
                             .ghost()
                             .label("使用默认山谷")

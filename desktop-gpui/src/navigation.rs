@@ -294,7 +294,7 @@ impl Desktop {
                 )
             }));
         }
-        self.page = Page::Settings;
+        self.set_page(Page::Settings, cx);
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }

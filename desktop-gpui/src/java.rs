@@ -153,7 +153,7 @@ impl Desktop {
         self.before_page(Page::Java, cx);
         self.leave_catalog(cx);
         self.leave_transfers(cx);
-        self.page = Page::Java;
+        self.set_page(Page::Java, cx);
         self.scroll.set_offset(point(px(0.), px(0.)));
         let owner = cx.weak_entity();
         if self.java.is_none() {

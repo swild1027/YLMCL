@@ -1,4 +1,4 @@
-use super::{Fit, Framing, HomeScene, place, storage};
+use super::{Fit, Framing, HomeScene, next_picture, place, storage};
 use crate::file_work::FileWork;
 use gpui_kit::{
     AppContext as _, Bounds, TestAppContext,
@@ -7,6 +7,139 @@ use gpui_kit::{
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::time::Duration;
+
+fn picture_at(path: &std::path::Path, rgb: [u8; 3]) {
+    image::RgbImage::from_pixel(24, 16, image::Rgb(rgb))
+        .save(path)
+        .unwrap();
+}
+
+#[test]
+fn folder_relink_and_remove_do_not_retarget_or_touch_originals() {
+    let t = tempfile::tempdir().unwrap();
+    let profile = t.path().join("profile");
+    let source = t.path().join("pictures");
+    std::fs::create_dir_all(source.join("nested")).unwrap();
+    let a = source.join("a.png");
+    let b = source.join("nested/b.PNG");
+    let replacement = t.path().join("replacement.png");
+    picture_at(&a, [12, 23, 34]);
+    picture_at(&b, [77, 43, 23]);
+    picture_at(&replacement, [92, 43, 23]);
+    std::fs::write(source.join("not-a-picture.txt"), "ignored").unwrap();
+
+    let collected = storage::collect_folder(&profile, Default::default(), &source).unwrap();
+    assert_eq!(
+        collected
+            .assets
+            .iter()
+            .map(|p| &*p.name)
+            .collect::<Vec<_>>(),
+        ["a.png", "b.PNG"]
+    );
+    assert!(collected.active.is_none());
+    let original = collected.assets[0].clone();
+    let photo = storage::open(&profile, &original).unwrap();
+    let framing = Framing {
+        x: 77,
+        blur: 5,
+        ..Default::default()
+    };
+    let applied = storage::select(&profile, collected, Some(&photo), framing).unwrap();
+    let (relocated, _, warning) =
+        storage::relink(&profile, &applied, &original.id, &replacement).unwrap();
+    assert!(warning.is_none());
+    assert_eq!(relocated.active, applied.active);
+    assert_eq!(relocated.framing, framing);
+    assert_eq!(relocated.selected().unwrap().name, "replacement.png");
+    assert!(storage::open(&profile, &original).is_err());
+    assert!(
+        storage::remove(&profile, &applied, &original.id).is_err(),
+        "old snapshot must not remove the new copy"
+    );
+    let (removed, warning) = storage::remove(&profile, &relocated, &original.id).unwrap();
+    assert!(warning.is_none());
+    assert_eq!(removed.assets.len(), 1);
+    assert!(removed.active.is_none());
+    assert!(storage::open(&profile, relocated.selected().unwrap()).is_err());
+    assert_eq!(
+        image::open(&a).unwrap().into_rgb8().get_pixel(0, 0).0,
+        [12, 23, 34]
+    );
+    assert_eq!(
+        image::open(&replacement)
+            .unwrap()
+            .into_rgb8()
+            .get_pixel(0, 0)
+            .0,
+        [92, 43, 23]
+    );
+}
+
+#[gpui_kit::test]
+async fn home_rotation_advances_only_on_entry_without_rewriting_the_pin(cx: &mut TestAppContext) {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("profile");
+    let a = t.path().join("a.png");
+    let b = t.path().join("b.png");
+    let c = t.path().join("c.png");
+    picture_at(&a, [10, 20, 30]);
+    picture_at(&b, [20, 30, 40]);
+    picture_at(&c, [30, 40, 50]);
+    let collected = storage::collect(&root, Default::default(), &[a, b, c]).unwrap();
+    let first = collected.assets[0].id.clone();
+    let missing = &collected.assets[1].id;
+    let third = collected.assets[2].id.clone();
+    let photo = storage::open(&root, &collected.assets[0]).unwrap();
+    let pin = storage::select(&root, collected.clone(), Some(&photo), Default::default()).unwrap();
+    let configured = storage::set_rotation(&root, &pin, true).unwrap();
+    std::fs::remove_file(root.join(format!("native-desktop/home-scene/images/{missing}.image")))
+        .unwrap();
+
+    let alternate = next_picture(&root, &configured, Some(&first), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(alternate.photo.asset.id, third);
+    let mut entity = None;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+    });
+    let window = cx.open_window(size(px(950.), px(720.)), |w, cx| {
+        let files = FileWork::Headless(cx.background_executor().clone());
+        let view = cx.new(|cx| {
+            let mut model = HomeScene::new(root.clone(), files);
+            model.set_home_visible(true, cx);
+            model
+        });
+        entity = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = entity.unwrap();
+    let shown = |app: &gpui_kit::App, want: &str| {
+        view.read(app)
+            .displayed_asset()
+            .is_some_and(|a| a.id == want)
+    };
+    let wait = Duration::from_secs(4);
+    cx.wait_for(window.into(), wait, |_, app| shown(app, &third))
+        .await;
+    cx.update(|app| {
+        view.update(app, |s, cx| {
+            s.set_home_visible(true, cx);
+            assert!(!s.working);
+        })
+    });
+    cx.update(|app| assert!(shown(app, &third)));
+    cx.update(|app| {
+        view.update(app, |s, cx| {
+            s.set_home_visible(false, cx);
+            s.set_home_visible(true, cx);
+        })
+    });
+    cx.wait_for(window.into(), wait, |_, app| shown(app, &first))
+        .await;
+    assert_eq!(storage::read(&root).unwrap(), configured);
+}
 
 #[test]
 fn image_fit_uses_signed_free_space_for_both_crop_and_letterbox() {

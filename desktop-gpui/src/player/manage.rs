@@ -113,7 +113,7 @@ impl Desktop {
             }
             m
         }));
-        self.page = Page::Manage;
+        self.set_page(Page::Manage, cx);
         if let Some(editor) = &self.manager {
             let back = editor.read(cx).back_focus.clone();
             back.focus(w, cx);
@@ -131,7 +131,7 @@ impl Desktop {
             }
             return;
         }
-        self.page = self.manage_from;
+        self.set_page(self.manage_from, cx);
         match self.page {
             Page::Library => self.restore_library_focus(id, w, cx),
             _ => {

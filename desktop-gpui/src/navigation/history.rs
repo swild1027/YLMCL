@@ -147,7 +147,7 @@ impl Desktop {
         self.leave_java(cx);
         self.leave_transfers(cx);
         self.leave_catalog(cx);
-        self.page = v.page;
+        self.set_page(v.page, cx);
         match v.surface {
             Surface::Home(text) => {
                 self.search.update(cx, |i, cx| i.set_value(text, w, cx));

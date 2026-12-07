@@ -194,7 +194,7 @@ impl Desktop {
                 cx,
             )
         }));
-        self.page = Page::Resources;
+        self.set_page(Page::Resources, cx);
         cx.notify()
     }
 }
