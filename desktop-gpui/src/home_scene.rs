@@ -189,6 +189,18 @@ pub(crate) struct HomeScene {
     sample: Sample,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct TitleArt {
+    root: PathBuf,
+    asset: storage::Asset,
+}
+
+impl TitleArt {
+    pub(crate) fn thumbnail(&self) -> Result<Arc<RenderImage>, String> {
+        storage::title_thumbnail(&self.root, &self.asset)
+    }
+}
+
 pub(crate) struct Imported {
     config: Config,
     image: Result<Option<Applied>, String>,
@@ -207,6 +219,31 @@ impl Imported {
 }
 
 impl HomeScene {
+    pub(crate) fn title_choices(&self) -> impl Iterator<Item = Choice> + '_ {
+        self.config
+            .iter()
+            .flat_map(|c| &c.assets)
+            .map(|asset| Choice::new(&asset.id, &asset.name, ""))
+    }
+
+    pub(crate) fn title_library_loaded(&self) -> bool {
+        self.config.is_some()
+    }
+
+    pub(crate) fn title_art(&self, id: &str) -> Option<TitleArt> {
+        let asset = self
+            .config
+            .as_ref()?
+            .assets
+            .iter()
+            .find(|asset| asset.id == id)?
+            .clone();
+        Some(TitleArt {
+            root: self.data.clone(),
+            asset,
+        })
+    }
+
     pub(crate) fn new(data: PathBuf, files: FileWork) -> Self {
         Self {
             data,

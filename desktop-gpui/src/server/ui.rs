@@ -702,12 +702,10 @@ impl Render for Workspace {
                                 .gap_2()
                                 .items_center()
                                 .child(
-                                    div()
+                                    crate::view::caption_commands()
                                         .id("workspace-modes")
                                         .role(Role::Navigation)
                                         .aria_label("工作区模式")
-                                        .flex()
-                                        .items_center()
                                         .gap(px(2.))
                                         .child(
                                             crate::modules::mode("switch-player", false, false, cx)
@@ -724,14 +722,16 @@ impl Render for Workspace {
                                 )
                                 .child(div().flex_1())
                                 .child(
-                                    Button::new("suite-package")
-                                        .ghost()
-                                        .icon(Icon::from(Glyph::Puzzle))
-                                        .label("扩展与模块")
-                                        .disabled(self.writing)
-                                        .on_click(cx.listener(|s, _, w, cx| {
-                                            crate::modules::Modules::show(&s.modules, w, cx)
-                                        })),
+                                    crate::view::caption_commands().child(
+                                        Button::new("suite-package")
+                                            .ghost()
+                                            .icon(Icon::from(Glyph::Puzzle))
+                                            .label("扩展与模块")
+                                            .disabled(self.writing)
+                                            .on_click(cx.listener(|s, _, w, cx| {
+                                                crate::modules::Modules::show(&s.modules, w, cx)
+                                            })),
+                                    ),
                                 ),
                         ),
                     )

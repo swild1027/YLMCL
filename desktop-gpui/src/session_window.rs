@@ -92,9 +92,10 @@ pub fn restore(cx: &mut App) {
     match open_window(options(bounds), cx, move |window, cx| {
         view.update(cx, |v, cx| {
             v.window = window.window_handle();
-            v.bind_appearance(window, cx);
+            v.bind_window_observers(window, cx);
             if let Some(s) = &v.settings_page {
                 s.update(cx, |s, cx| s.rebind(cx));
+                v.chrome.update(cx, |s, cx| s.prepare(window, cx));
             }
             if let Some(j) = &v.java {
                 j.update(cx, |j, _| j.rebind(window))
@@ -122,6 +123,9 @@ pub fn restore(cx: &mut App) {
                 catalog.update(cx, |v, cx| v.enter(window, cx));
             }
             let show = v.page != super::Page::Operator;
+            if show && window.focused(cx).is_none() {
+                v.player_focus.focus(window, cx);
+            }
             v.portrait.update(cx, |p, cx| {
                 p.bind_window(window, cx);
                 p.set_visible(show, cx)

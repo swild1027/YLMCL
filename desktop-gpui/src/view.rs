@@ -1,4 +1,5 @@
 use super::{Desktop, Page};
+use crate::player_chrome::Nav;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -20,6 +21,12 @@ pub(crate) fn product_font() -> Font {
         "Microsoft YaHei UI".into(),
     ]));
     f
+}
+/// GPUI's Windows title bar marks its backdrop as caption/drag. Interactive
+/// islands must remove the caption from the hit stack entirely; keeping it
+/// as a scroll target still lets the Windows non-client hit test see it.
+pub(crate) fn caption_commands() -> Div {
+    div().flex().items_center().occlude()
 }
 fn brand_glyph(ink: Hsla) -> impl IntoElement {
     canvas(
@@ -148,6 +155,8 @@ impl Render for Desktop {
                 .child(self.operator.as_ref().expect("operator opened").clone());
         }
         let home = self.page == Page::Player;
+        let chrome = self.chrome.read(cx);
+        let visible = |item| self.reveal_nav || !chrome.hidden(item);
         let border = cx.theme().border;
         let surface = cx.theme().sidebar;
         let identity = self.portrait.read(cx).identity();
@@ -216,7 +225,7 @@ impl Render for Desktop {
                 )
                 .on_click(cx.listener(|s, _, _, cx| s.home(cx))),
             )
-            .child(
+            .children(visible(Nav::Instances).then(|| {
                 crate::art::rail_item(
                     "instance-library",
                     "游戏实例",
@@ -226,9 +235,9 @@ impl Render for Desktop {
                     None,
                     cx,
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
-            )
-            .child(
+                .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx)))
+            }))
+            .children(visible(Nav::Download).then(|| {
                 crate::art::rail_item(
                     "game-catalog",
                     "下载中心",
@@ -241,10 +250,13 @@ impl Render for Desktop {
                 .on_click(cx.listener(|s, _, w, cx| {
                     s.center_scope = None;
                     s.open_catalog(w, cx)
-                })),
+                }))
+            }))
+            .children(
+                (visible(Nav::Java) || visible(Nav::Diagnostics))
+                    .then(|| crate::art::rail_heading("管理", cx).mt(px(16.))),
             )
-            .child(crate::art::rail_heading("管理", cx).mt(px(16.)))
-            .child(
+            .children(visible(Nav::Java).then(|| {
                 crate::art::rail_item(
                     "java",
                     "Java 环境",
@@ -254,9 +266,9 @@ impl Render for Desktop {
                     None,
                     cx,
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.open_java(w, cx))),
-            )
-            .child(
+                .on_click(cx.listener(|s, _, w, cx| s.open_java(w, cx)))
+            }))
+            .children(visible(Nav::Diagnostics).then(|| {
                 crate::art::rail_item(
                     "diagnostics",
                     "运行与诊断",
@@ -266,10 +278,10 @@ impl Render for Desktop {
                     None,
                     cx,
                 )
-                .on_click(cx.listener(|d, _, w, cx| d.open_diagnostics(None, w, cx))),
-            )
+                .on_click(cx.listener(|d, _, w, cx| d.open_diagnostics(None, w, cx)))
+            }))
             .child(div().flex_1())
-            .child(
+            .children(visible(Nav::Settings).then(|| {
                 crate::art::rail_item(
                     "window-preferences",
                     "设置",
@@ -280,8 +292,8 @@ impl Render for Desktop {
                     cx,
                 )
                 .accessibility_label("启动器设置")
-                .on_click(cx.listener(|s, _, w, cx| s.show_preferences(w, cx))),
-            )
+                .on_click(cx.listener(|s, _, w, cx| s.show_preferences(w, cx)))
+            }))
             .child(
                 div()
                     .border_t_1()
@@ -396,7 +408,27 @@ impl Render for Desktop {
         div()
             .size_full()
             .flex()
+            .track_focus(&self.player_focus)
             .key_context("PlayerWorkspace")
+            .on_action(
+                cx.listener(|s, _: &crate::navigation::RevealNavigation, w, cx| {
+                    if !w.has_active_dialog(cx)
+                        && !w.has_active_sheet(cx)
+                        && s.chrome.read(cx).hidden_count() != 0
+                    {
+                        s.reveal_nav = !s.reveal_nav;
+                        w.push_notification(
+                            if s.reveal_nav {
+                                "已临时显示全部导航，再按 F12 恢复。"
+                            } else {
+                                "已恢复你的导航偏好。"
+                            },
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(
                 cx.listener(|s, _: &crate::navigation::GoBack, w, cx| s.history_step(true, w, cx)),
             )
@@ -439,12 +471,10 @@ impl Render for Desktop {
                                 .gap_2()
                                 .when(self.modules.read(cx).installed(), |d| {
                                     d.child(
-                                        div()
+                                        caption_commands()
                                             .id("workspace-modes")
                                             .role(Role::Navigation)
                                             .aria_label("工作区模式")
-                                            .flex()
-                                            .items_center()
                                             .gap(px(2.))
                                             .child(crate::modules::mode(
                                                 "client-mode",
@@ -466,115 +496,119 @@ impl Render for Desktop {
                                     )
                                 })
                                 .when(self.page != Page::Manage, |d| {
+                                    // Keep command hitboxes out of the enclosing Windows caption.
                                     d.child(
-                                        Button::new("nav-back")
-                                            .ghost()
-                                            .accessibility_label("后退")
-                                            .tooltip("后退 · Alt+←")
-                                            .icon(component::Icon::from(
-                                                assets::IconName::ArrowLeft,
-                                            ))
-                                            .disabled(!self.trail.back())
-                                            .on_click(cx.listener(|s, _, w, cx| {
-                                                s.history_step(true, w, cx)
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("nav-forward")
-                                            .ghost()
-                                            .accessibility_label("前进")
-                                            .tooltip("前进 · Alt+→")
-                                            .icon(component::Icon::from(
-                                                assets::IconName::ArrowRight,
-                                            ))
-                                            .disabled(!self.trail.forward())
-                                            .on_click(cx.listener(|s, _, w, cx| {
-                                                s.history_step(false, w, cx)
-                                            })),
+                                        caption_commands()
+                                            .child(
+                                                Button::new("nav-back")
+                                                    .ghost()
+                                                    .accessibility_label("后退")
+                                                    .tooltip("后退 · Alt+←")
+                                                    .icon(component::Icon::from(
+                                                        assets::IconName::ArrowLeft,
+                                                    ))
+                                                    .disabled(!self.trail.back())
+                                                    .on_click(cx.listener(|s, _, w, cx| {
+                                                        s.history_step(true, w, cx)
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("nav-forward")
+                                                    .ghost()
+                                                    .accessibility_label("前进")
+                                                    .tooltip("前进 · Alt+→")
+                                                    .icon(component::Icon::from(
+                                                        assets::IconName::ArrowRight,
+                                                    ))
+                                                    .disabled(!self.trail.forward())
+                                                    .on_click(cx.listener(|s, _, w, cx| {
+                                                        s.history_step(false, w, cx)
+                                                    })),
+                                            ),
                                     )
                                 })
-                                .when(width >= 1000., |d| {
-                                    d.child(subdued(
-                                        match self.page {
-                                            Page::Player => "开始游戏",
-                                            Page::Library => "游戏实例",
-                                            Page::Java => "Java 环境",
-                                            Page::Settings => "设置",
-                                            Page::Diagnostics => "运行与诊断",
-                                            Page::Manage => "管理实例",
-                                            Page::Catalog | Page::Resources => "下载中心",
-                                            Page::Transfers => "下载任务",
-                                            _ => "下载游戏",
-                                        },
-                                        cx,
-                                    ))
-                                })
-                                .child(div().flex_1())
+                                .child(self.title_slot(width, cx))
                                 .child(
-                                    Button::new("extensions")
-                                        .ghost()
-                                        .accessibility_label("扩展与模块")
-                                        .tooltip("扩展与模块")
-                                        .icon(component::Icon::from(assets::IconName::Puzzle))
-                                        .when(width >= 1100., |b| b.label("扩展与模块"))
-                                        .on_click(cx.listener(|s, _, w, cx| {
-                                            crate::modules::Modules::show(&s.modules, w, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("quick-go")
-                                        .ghost()
-                                        .accessibility_label("快速前往")
-                                        .icon(component::Icon::from(assets::IconName::Search))
-                                        .when(width >= 1100., |b| b.label("快速前往"))
-                                        .when(width >= 1180., |b| {
-                                            b.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child("Ctrl K"),
-                                            )
-                                        })
-                                        .on_click(cx.listener(|s, _, w, cx| s.quick_go(w, cx))),
-                                )
-                                .child(
-                                    Button::new("download-tasks")
-                                        .ghost()
-                                        .icon(component::Icon::from(assets::IconName::Download))
-                                        .tooltip(self.badge.description(self.starting_install))
-                                        .accessibility_label("下载任务")
-                                        .when(width >= 1000., |b| b.label("下载任务"))
-                                        .when(self.badge.count > 0, |b| {
-                                            b.child(
-                                                div()
-                                                    .px(px(5.))
-                                                    .rounded(px(7.))
-                                                    .bg(cx.theme().accent)
-                                                    .text_color(cx.theme().primary)
-                                                    .text_sm()
-                                                    .child(self.badge.count.to_string()),
-                                            )
-                                        })
-                                        .when(
-                                            self.badge.count == 0
-                                                && (self.badge.attention.is_some()
-                                                    || self.starting_install),
-                                            |b| {
-                                                b.child(div().size(px(6.)).rounded_full().bg(
-                                                    if self.badge.attention.is_some() {
-                                                        cx.theme().danger
-                                                    } else {
-                                                        cx.theme().primary
-                                                    },
+                                    caption_commands()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("extensions")
+                                                .ghost()
+                                                .accessibility_label("扩展与模块")
+                                                .tooltip("扩展与模块")
+                                                .icon(component::Icon::from(
+                                                    assets::IconName::Puzzle,
                                                 ))
-                                            },
+                                                .when(width >= 1100., |b| b.label("扩展与模块"))
+                                                .on_click(cx.listener(|s, _, w, cx| {
+                                                    crate::modules::Modules::show(&s.modules, w, cx)
+                                                })),
                                         )
-                                        .on_click(cx.listener(|s, _, w, cx| {
-                                            if s.page != Page::Transfers {
-                                                s.browse_focus = w.focused(cx)
-                                            }
-                                            s.open_transfers(None, cx)
-                                        })),
+                                        .child(
+                                            Button::new("quick-go")
+                                                .ghost()
+                                                .accessibility_label("快速前往")
+                                                .icon(component::Icon::from(
+                                                    assets::IconName::Search,
+                                                ))
+                                                .when(width >= 1100., |b| b.label("快速前往"))
+                                                .when(width >= 1180., |b| {
+                                                    b.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .child("Ctrl K"),
+                                                    )
+                                                })
+                                                .on_click(
+                                                    cx.listener(|s, _, w, cx| s.quick_go(w, cx)),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new("download-tasks")
+                                                .ghost()
+                                                .icon(component::Icon::from(
+                                                    assets::IconName::Download,
+                                                ))
+                                                .tooltip(
+                                                    self.badge.description(self.starting_install),
+                                                )
+                                                .accessibility_label("下载任务")
+                                                .when(width >= 1000., |b| b.label("下载任务"))
+                                                .when(self.badge.count > 0, |b| {
+                                                    b.child(
+                                                        div()
+                                                            .px(px(5.))
+                                                            .rounded(px(7.))
+                                                            .bg(cx.theme().accent)
+                                                            .text_color(cx.theme().primary)
+                                                            .text_sm()
+                                                            .child(self.badge.count.to_string()),
+                                                    )
+                                                })
+                                                .when(
+                                                    self.badge.count == 0
+                                                        && (self.badge.attention.is_some()
+                                                            || self.starting_install),
+                                                    |b| {
+                                                        b.child(
+                                                            div().size(px(6.)).rounded_full().bg(
+                                                                if self.badge.attention.is_some() {
+                                                                    cx.theme().danger
+                                                                } else {
+                                                                    cx.theme().primary
+                                                                },
+                                                            ),
+                                                        )
+                                                    },
+                                                )
+                                                .on_click(cx.listener(|s, _, w, cx| {
+                                                    if s.page != Page::Transfers {
+                                                        s.browse_focus = w.focused(cx)
+                                                    }
+                                                    s.open_transfers(None, cx)
+                                                })),
+                                        ),
                                 ),
                         ),
                     )
@@ -650,6 +684,59 @@ impl Render for Desktop {
                                 .child(self.transfers.as_ref().expect("tasks opened").clone())
                             }),
                     ),
+            )
+    }
+}
+
+impl Desktop {
+    fn title_slot(&self, width: f32, cx: &Context<Self>) -> Div {
+        let chrome = self.chrome.read(cx);
+        let label = match self.page {
+            Page::Player => "开始游戏",
+            Page::Library => "游戏实例",
+            Page::Java => "Java 环境",
+            Page::Settings => "设置",
+            Page::Diagnostics => "运行与诊断",
+            Page::Manage => "管理实例",
+            Page::Catalog | Page::Resources => "下载中心",
+            Page::Transfers => "下载任务",
+            _ => "下载游戏",
+        };
+        let has_title = !chrome.title().is_empty();
+        div()
+            .min_w_0()
+            .flex_1()
+            .h_full()
+            .flex()
+            .items_center()
+            .when(chrome.centered(), |d| d.justify_center())
+            .children(
+                (width >= 1000. || has_title || chrome.image().is_some()).then(|| {
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .children(chrome.image().map(|im| {
+                            img(im.clone())
+                                .size(px(20.))
+                                .object_fit(ObjectFit::Contain)
+                                .flex_shrink_0()
+                        }))
+                        .child(
+                            subdued(
+                                if has_title {
+                                    format!("{} · {label}", chrome.title())
+                                } else {
+                                    label.into()
+                                },
+                                cx,
+                            )
+                            .min_w_0()
+                            .truncate(),
+                        )
+                }),
             )
     }
 }

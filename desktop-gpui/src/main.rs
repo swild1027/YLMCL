@@ -19,6 +19,7 @@ mod navigation;
 mod notices;
 mod picker;
 mod player;
+mod player_chrome;
 mod portrait;
 mod preferences;
 use preferences::LaunchWindow;
@@ -73,6 +74,7 @@ struct Desktop {
     _identity_events: Subscription,
     _theme_events: Subscription,
     appearance_sub: Option<Subscription>,
+    focus_fallback: Option<Subscription>,
     page: Page,
     browse_return: Page,
     browse_focus: Option<FocusHandle>,
@@ -124,6 +126,10 @@ struct Desktop {
     launch_message: String,
     player_note: String,
     home_scene: Entity<home_scene::HomeScene>,
+    chrome: Entity<player_chrome::Panel>,
+    _chrome_updates: Subscription,
+    reveal_nav: bool,
+    player_focus: FocusHandle,
     home_layout: Entity<home_layout::Panel>,
     _home_layout_changes: Subscription,
     music: Entity<music::Music>,
@@ -375,6 +381,13 @@ impl Desktop {
         let archives = cx
             .new(|_| player::archive::Archives::new(service.clone(), files.clone(), data.clone()));
         let home_scene = cx.new(|_| home_scene::HomeScene::new(data.clone(), files.clone()));
+        let chrome = cx.new(|cx| player_chrome::Panel::new(data.clone(), files.clone(), home_scene.clone(), cx));
+        let chrome_updates = cx.subscribe(&chrome, |s: &mut Self, _, _: &player_chrome::Applied, cx| {
+            if s.page != Page::Operator {
+                if s.chrome.read(cx).hidden_count() == 0 { s.reveal_nav = false; }
+                cx.notify();
+            }
+        });
         let home_layout = cx.new(|_| {
             home_layout::Panel::new(data.clone(), files.clone(), service.clone(), runtime.clone())
         });
@@ -412,6 +425,7 @@ impl Desktop {
             _identity_events,
             _theme_events: theme_events,
             appearance_sub: None,
+            focus_fallback: None,
             portrait,
             sidebar_poster: None,
             portrait_trigger: cx.focus_handle(),
@@ -448,6 +462,10 @@ impl Desktop {
             manager: None,
             archives,
             home_scene,
+            chrome,
+            _chrome_updates: chrome_updates,
+            reveal_nav: false,
+            player_focus: cx.focus_handle(),
             home_layout,
             _home_layout_changes: home_layout_changes,
             music,
@@ -483,7 +501,7 @@ impl Desktop {
                 include_bytes!("../../frontend/src/assets/covers/Grass.png").to_vec(),
             )),
         };
-        this.bind_appearance(window, cx);
+        this.bind_window_observers(window, cx);
         this
     }
 
@@ -492,6 +510,8 @@ impl Desktop {
             self.open_operator(window, cx)
         } else {
             self.home_scene.update(cx, |s, cx| s.set_home_visible(true, cx));
+            self.chrome.update(cx, |s, cx| s.load_if_needed(cx));
+            self.player_focus.focus(window, cx);
             self.home_layout.update(cx, |s, cx| s.player_mode(true, cx));
             self.music.update(cx, |s, cx| s.player_mode(true, cx));
             self.notices.update(cx, |s, cx| s.player_mode(true, cx));
@@ -500,11 +520,24 @@ impl Desktop {
         }
     }
 
-    fn bind_appearance(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn bind_window_observers(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.appearance_sub = Some(cx.observe_window_appearance(w, |s, _, cx| {
             if cx.global::<preferences::Preferences>().color == preferences::ColorMode::System {
                 view::install_theme(s.page, cx)
             }
+        }));
+        self.focus_fallback = Some(cx.on_focus_lost(w, |s, w, cx| {
+            if s.page == Page::Operator || !s.player_focus.is_rendered(w)
+                || w.has_active_dialog(cx) || w.has_active_sheet(cx)
+            {
+                return;
+            }
+            // Page changes can unmount the last focused input. Preserve the
+            // nearest remaining owner, otherwise restore workspace actions.
+            w.focus_lost_restore_target(cx)
+                .filter(|target| s.player_focus.contains(target, w))
+                .unwrap_or_else(|| s.player_focus.clone())
+                .focus(w, cx);
         }));
     }
     fn refresh_player(&mut self, id: Option<String>) {
@@ -561,6 +594,9 @@ impl Desktop {
             self.home_layout.update(cx, |s, cx| s.player_mode(next != Page::Operator, cx));
             self.music.update(cx, |m, cx| m.player_mode(next != Page::Operator, cx));
             self.notices.update(cx, |s, cx| s.player_mode(next != Page::Operator, cx));
+            if next != Page::Operator {
+                self.chrome.update(cx, |s, cx| s.load_if_needed(cx));
+            }
         }
     }
     fn open_transfers(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -757,6 +793,7 @@ impl Desktop {
                     cx.defer(move |cx| {
                         let _ = win.update(cx, |_, w, cx| {
                             owner.update(cx, |s, cx| {
+                                s.player_focus.focus(w, cx);
                                 match s.page {
                                     Page::Java => s.open_java(w, cx),
                                     Page::Transfers => {

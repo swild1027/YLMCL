@@ -250,7 +250,7 @@ pub(super) fn import(path: &Path) -> Result<Photo, String> {
     )
 }
 
-pub(super) fn open(root: &Path, asset: &Asset) -> Result<Photo, String> {
+fn stored_raster(root: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
     if !valid_id(&asset.id) || !valid_id(asset.copy_id()) || !valid_name(&asset.name) {
         return Err("图片记录无效。".into());
     }
@@ -258,7 +258,20 @@ pub(super) fn open(root: &Path, asset: &Asset) -> Result<Photo, String> {
     if fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
         return Err("图片副本不是普通文件。".into());
     }
-    photo(asset.clone(), raster(&path)?, false)
+    raster(&path)
+}
+
+pub(super) fn open(root: &Path, asset: &Asset) -> Result<Photo, String> {
+    photo(asset.clone(), stored_raster(root, asset)?, false)
+}
+
+pub(super) fn title_thumbnail(root: &Path, asset: &Asset) -> Result<Arc<RenderImage>, String> {
+    let image = decode(&stored_raster(root, asset)?)?;
+    Ok(texture(
+        DynamicImage::ImageRgba8(image)
+            .thumbnail(112, 112)
+            .into_rgba8(),
+    ))
 }
 
 pub(super) fn select(

@@ -34,6 +34,7 @@ pub(crate) struct Workspace {
     prefs: Entity<preferences::Panel>,
     home_scene: Entity<crate::home_scene::HomeScene>,
     home_layout: Entity<crate::home_layout::Panel>,
+    chrome: Entity<crate::player_chrome::Panel>,
     music: Entity<crate::music::Music>,
     notices: Entity<crate::notices::Panel>,
     _prefs: Subscription,
@@ -117,6 +118,7 @@ impl Workspace {
         prefs: Entity<preferences::Panel>,
         home_scene: Entity<crate::home_scene::HomeScene>,
         home_layout: Entity<crate::home_layout::Panel>,
+        chrome: Entity<crate::player_chrome::Panel>,
         music: Entity<crate::music::Music>,
         notices: Entity<crate::notices::Panel>,
         svc: Arc<AppService>,
@@ -130,6 +132,7 @@ impl Workspace {
             prefs,
             home_scene,
             home_layout,
+            chrome,
             music,
             notices,
             _prefs: sub,
@@ -485,6 +488,7 @@ impl Render for Workspace {
                         .child(section(cx).child(self.home_scene.clone()))
                         .child(self.home_layout.clone())
                         .child(section(cx).child(self.music.clone()))
+                        .child(self.chrome.clone())
                         .child(self.appearance(w, cx))),
             ),
             Tab::Window => body.child(
