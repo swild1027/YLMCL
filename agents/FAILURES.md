@@ -634,3 +634,7 @@ GPUI Pre 0.3.15 / Kit 0.12.0 的 Windows 无头 ZIP 流程中，保存选择器�
 ## F133 · 从实体回调重入导航读取，或只绘制而未推进下一帧
 
 300 行原生实例库上，详情内点击返回会同步更新外壳，而历史恢复还要读取仍在更新的详情实体，触发 `cannot read ... Manage while it is already being updated`。用现有 `navigation::after_event` 先退出详情回调再导航。另一个独立问题：无头测试的 `render_frame` 只重绘，不执行平台下一帧回调；看到原行重现不能证明焦点已恢复。测试显式推进 `simulate_next_frame`，在真实返回路径上分开断言原行、行内位置和焦点，不睡眠绕过问题。[回归](../desktop-gpui/src/player/library/tests.rs)
+
+## F134 · Windows 启动脚本要实际经过 cmd 与 JVM 两道边界
+
+隔离目录和可执行文件名含中文、`%`、`!`、`&`、`^`。旧格式把 UTF-8 路径直接写在命令上，在 CP 437 下解析出不同文件名；“文件读回 UTF-8 正确”不能证明 `cmd` 会正确解释它。另一个独立的测试问题是把解释器路径拼成 `C:\Windows\System32/cmd.exe`，在本机连批处理的首行都未执行；用分段 `join` 得到系统路径后才验证到实际脚本。新导出器在解析非 ASCII 字面量时短暂切换代码页并恢复，实际从原生二进制等到夹具 JVM 退出码；证据不外推为真实游戏进入世界。[真实脚本回归](../desktop-gpui/tests/launch_script.rs)

@@ -3,7 +3,7 @@
 
 ## 主仓：GPUI 双端迁移
 
-`dev/main` / `main`。当前产品 `73e39683725ace99963b5787015d71891d300778`，实例库虚拟化 `9d41d01`，目录发现 `2daf311` / 测试签名修复 `9411556`，原生实例个性化 `876e758`，本地 Mod `c6bfbb4`，实例设置和 ZIP `8c8bfd5`，共享实例保存 `1d366213c8ddd2ea9bc89193734232cb5719cab5`，原生无头测试入口 `b52abefefb86eff1a64fabc3a78690294edbcd8c`；`24a6204` 修正人物与服主终端刷新，`2bffa56` 共用建服调度，`ec76915` 恢复服务器库、预览接入和建服，`138ad38` 共用校验、扩展下载收据和变更通知，`3efd525` 恢复服主资源下载中心与待执行链路，`57884e6` 接通两种远程面板。用户原有 34 份改动文件和 2 份未跟踪 VersionArtwork 保留；三个锁文件的既有 rayon 未混入提交。无关联候选树，测试只用仓外隔离资料，未推送或发布。旧壳仍是默认与回退。
+`dev/main` / `main`。当前产品 `4c77ef09c5f1ab8e8c983656e48722f774103308`、归档分支整理 `86dafaf`，实例维护 `73e3968`，实例库虚拟化 `9d41d01`，目录发现 `2daf311` / 测试签名修复 `9411556`，原生实例个性化 `876e758`，本地 Mod `c6bfbb4`，实例设置和 ZIP `8c8bfd5`，共享实例保存 `1d366213c8ddd2ea9bc89193734232cb5719cab5`，原生无头测试入口 `b52abefefb86eff1a64fabc3a78690294edbcd8c`；`24a6204` 修正人物与服主终端刷新，`2bffa56` 共用建服调度，`ec76915` 恢复服务器库、预览接入和建服，`138ad38` 共用校验、扩展下载收据和变更通知，`3efd525` 恢复服主资源下载中心与待执行链路，`57884e6` 接通两种远程面板。用户原有 34 份改动文件和 2 份未跟踪 VersionArtwork 保留；三个锁文件的既有 rayon 未混入提交。无关联候选树，测试只用仓外隔离资料，未推送或发布。旧壳仍是默认与回退。
 
 **已验。** 本机证据根 `lab/diagnostics/runs/gpui-native-pilot/download-center-240386b8/architecture-proof-21059168/`。当前工作树 Release 在 `final-intake-rerun2.log` 两个目录识别、取消及正式登记、按登记 ID 管理；原版快照、Paper、Modrinth Better MC 真发行版，精确版本从搜索带入且返回保留条件；提交默认禁用，未同意 EULA。任务历史只用回执夹具，读它不换服、显式管理才换。签名测试服的 `operator-proof-final.log` 用本机 Java 25 真正启动 26.3，终端指令、进入配置、返回后追上同一条日志，以及正常保存停服、交班、偏好与重开均过。早期实测脚本的错误、清理和恢复单列在同一目录；这次不为 F127/F128 的所有手工或无障碍环境签字。共享桌面宿主 4 项针对校验/控制/收据的测试通过，须外部凭据的 CurseForge 用例未跑；建服 IPC 代次测试通过，独立 Tauri 锁定检查通过。可复查 [服主协议和证据](../docs/GPUI-OPERATOR-INTAKE.md)。
 
@@ -29,7 +29,9 @@
 
 **长桥及社区精读。** 已确认作者公开 Technical VP 头衔、长桥维护 `gpui-pre` 发布链、Fast 独立演进；查看 Lite 固定源码、Kit 对话框 Issue/PR/diff 与实装 Root、Fast Allsum 回归、NSH 源码的局部刷新及非激活测试窗、社区 Irori 队列。详见[后续复用的读法及边界](../docs/GPUI-LONGBRIDGE-READING.md)。另对照历史 Fast 与 Pre 的 PE 导入表，Fast 独有的 `user32!IsWindow` 实机有导出；不是同源比较，也没有定位加载器失败。仍使用 Pre。
 
-**不满足用户的停止条件。** 下一步优先接通本机启动脚本：从 `frontend/src-tauri/src/versions.rs`、共享导出引擎到 `desktop-gpui/src/entry.rs`，核对 `--launch-instance` 的实际可用性、目标 ID 和原生实例会话。继续补诊断面向的高级处置、资料迁入与个人媒体。旧端仍为默认/回退。真实网络及权限组合、所有可达界面、窄窗、焦点/键盘、真实账号与用户进游戏世界没有全量验收。全局范围见[全量对照](../docs/GPUI-PARITY.md)。先补主体再精修；明确视觉问题主动验，细微手感和观感按人工反馈，不因等待反馈停掉可继续的工程。
+**Windows 实例启动脚本。** 产品 `4c77ef0` 在实例「导出」并列提供 ZIP 与启动脚本，独立保存回执、不覆盖已有文件。使用 `--launch-instance=<ID>` 和明确资料目录，原生入口不创建窗口、不扫描、不改首页，不会无效时回退启动其他实例。两个桌面壳共用等待 JVM 与转交实际退出码的逻辑。隔离复现旧 UTF-8 路径在 CP 437 下打不开，新脚本在解析中文和特殊字符后恢复控制台代码页。证据根 `player-launch-script/`：`clean-release-script-resume.log`、`clean-release-subsystem.log` 为干净 GUI 子系统发行版 cmd → GPUI → JDK 25 夹具的退出码 37，核对目标实例、会话、默认项保留以及无效/缺失路径的拒绝；`clean-launch-compatibility.log` 是 25 项启动计划/classpath/安装对照及十种分发格式（含有图、无图，共 20 次）JDK 17 真 JVM。仍不把夹具当真实 Minecraft 游戏窗口或进入世界。同一干净基线的入口解析 2 项通过；等价合并归档入口条件的 `86dafaf` 复验 `clean-headless-export-final.log` 的 ZIP 与脚本保存 2 项、`clean-clippy-final.log` 和 `clean-tauri-check.log` 均通过。GPUI 失败仅标准错误和退出码，尚未迁入旧壳桌面失败弹窗。 未抢前台或做视觉动效审查，见[协议及验收](../docs/GPUI-INSTANCE-DETAIL.md)与[反例](FAILURES.md#f134--windows-启动脚本要实际经过-cmd-与-jvm-两道边界)。
+
+**不满足用户的停止条件。** 下一步按 `frontend/src/components/NativeWorkspace.tsx` 和 `scripts/repair-journey-window.mjs` 的旧行为，补诊断 → 指定实例/全局设置 → 保存后回到原失败尝试和显式重试；再接资料迁入及个人媒体。 旧端仍为默认/回退。真实网络及权限组合、所有可达界面、窄窗、焦点/键盘、真实账号与用户进游戏世界没有全量验收。全局范围见[全量对照](../docs/GPUI-PARITY.md)。先补主体再精修；明确视觉问题主动验，细微手感和观感按人工反馈，不因等待反馈停掉可继续的工程。
 
 ## 上一份桌面体验制品
 
