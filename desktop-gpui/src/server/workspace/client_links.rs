@@ -83,21 +83,24 @@ impl Workspace {
         self.client_links.load += 1;
         let seq = self.client_links.load;
         let app = self.service.clone();
-        let work = self.runtime.spawn_blocking(move || {
-            app.list_instances().map_err(|e| e.message).map(|list| {
-                list.instances
-                    .into_iter()
-                    .filter(|i| i.installed)
-                    .map(|i| {
-                        let version = i.game_version().map(str::to_owned);
-                        InstalledClient {
-                            id: i.id,
-                            name: i.name,
-                            version,
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
+        let work = self.runtime.spawn(async move {
+            app.open_instances()
+                .await
+                .map_err(|e| e.message)
+                .map(|list| {
+                    list.instances
+                        .into_iter()
+                        .filter(|i| i.installed)
+                        .map(|i| {
+                            let version = i.game_version().map(str::to_owned);
+                            InstalledClient {
+                                id: i.id,
+                                name: i.name,
+                                version,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
         });
         cx.spawn(async move |view, cx| {
             let result = work.await.map_err(|e| e.to_string()).and_then(|v| v);
@@ -177,9 +180,12 @@ impl Workspace {
         let data = self.data.clone();
         let app = self.service.clone();
         let work = self.runtime.spawn_blocking(move || {
-            for added in linked.iter().filter(|i| !baseline.contains(i)) {
-                let client = app.instance(added).map_err(|e| e.message)?;
-                if !client.installed { return Err(format!("客户端「{}」已不再可用。", client.name)); }
+            let mut added = linked.iter().filter(|i| !baseline.contains(i)).peekable();
+            if added.peek().is_some() {
+                let visible = app.list_instances().map_err(|e| e.message)?;
+                if added.any(|id| !visible.instances.iter().any(|i| i.installed && &i.id == id)) {
+                    return Err("有客户端已移除、隐藏或尚未安装完，请刷新实例清单。".into());
+                }
             }
             let mut prefs: Value = rpc(&data, &id, "preferences")?;
             let current: Vec<String> = decode(prefs["clients"].clone(), "preferences.clients")?;

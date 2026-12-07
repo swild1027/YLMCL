@@ -29,10 +29,13 @@ impl JoinTarget {
     ) -> Result<u16, String> {
         let target = self.clone();
         tokio::task::spawn_blocking(move || {
-            let instance = app.instance(&client).map_err(|e| e.message)?;
-            if !instance.installed {
-                return Err("此客户端尚未安装完成。请回到实例库检查安装。".into());
-            }
+            let instance = app
+                .list_instances()
+                .map_err(|e| e.message)?
+                .instances
+                .into_iter()
+                .find(|i| i.id == client && i.installed)
+                .ok_or("此客户端已移除、隐藏或尚未安装完成。请回到实例库核对。")?;
             let endpoint = match request(
                 &target.data,
                 json!({
