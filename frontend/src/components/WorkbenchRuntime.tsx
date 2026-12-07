@@ -9,6 +9,7 @@ import { useAssetUrl } from "../lib/mediaLibrary";
 import { checkNotices, remoteJson } from "../lib/workbenchFeeds";
 import { useLaunchProgress } from "../lib/launchProgress";
 import { nativeInstances } from "../lib/nativeInstancesGateway";
+import { sessionActivity } from "../lib/sessionActivity";
 
 const resumeKey = "ylmcl:music-session";
 function rememberedSession(): { ids: string[]; track: string } | null {
@@ -81,13 +82,11 @@ export default function WorkbenchRuntime({
           ids.map((id) => nativeInstances.sessions(id)),
         );
         if (!live) return;
-        const running = reports.some((r) =>
-          r.sessions.some(
-            (s) => s.state === "started" || s.process_alive === true,
-          ),
-        );
-        setGame(running);
-        if (!running) {
+        const activity = reports.map((r) => sessionActivity(r.sessions));
+        if (activity.includes("running")) {
+          setGame(true);
+        } else if (activity.every((s) => s === "ended") && reports.every((r) => !r.issues?.length)) {
+          setGame(false);
           localStorage.removeItem(resumeKey);
           if (resume) forget(null);
           return;

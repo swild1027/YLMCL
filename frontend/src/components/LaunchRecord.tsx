@@ -10,6 +10,7 @@ import type {
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { getErrorMessage, isDiskSpaceError } from "../lib/gateway";
 import { downloadTaskHash } from "../lib/downloadCenter";
+import { processStatus } from "../lib/sessionActivity";
 import Dialog from "./Dialog";
 
 function time(at: number) {
@@ -24,9 +25,17 @@ function outcome(record: LaunchAttempt, sessions: SessionReport[]) {
     return run.exit_code === 0
       ? "游戏进程已正常退出。"
       : `游戏进程退出，退出码 ${run.exit_code}。`;
-  if (run?.state === "started") return "游戏进程已启动。";
-  if (run?.state === "lost") return "启动器已失去这次运行的监督连接。";
-  if (record.session_id) return "已创建游戏进程，暂无退出结果。";
+  if (run) {
+    const status = processStatus(run);
+    if (status === "ended") {
+      if (run.state === "terminated") return "游戏进程已终止。";
+      if (run.state === "lost") return "监督连接已中断，游戏进程已结束。";
+      return "游戏进程已结束，退出结果未记录。";
+    }
+    if (status === "running")
+      return run.state === "lost" ? "监督连接已中断，游戏进程仍在运行。" : "游戏进程正在运行。";
+  }
+  if (record.session_id) return "已创建游戏进程，当前状态未确认。";
   return "已收到启动请求，还没有记录到游戏进程。";
 }
 

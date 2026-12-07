@@ -101,7 +101,7 @@ pub fn restore(cx: &mut App) {
             }
             if let Some(d) = &v.diagnostics {
                 d.update(cx, |d, cx| {
-                    d.rebind(window);
+                    d.rebind(window, cx);
                     if v.page == super::Page::Diagnostics {
                         d.refresh(cx)
                     }

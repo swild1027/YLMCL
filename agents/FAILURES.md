@@ -638,3 +638,7 @@ GPUI Pre 0.3.15 / Kit 0.12.0 的 Windows 无头 ZIP 流程中，保存选择器�
 ## F134 · Windows 启动脚本要实际经过 cmd 与 JVM 两道边界
 
 隔离目录和可执行文件名含中文、`%`、`!`、`&`、`^`。旧格式把 UTF-8 路径直接写在命令上，在 CP 437 下解析出不同文件名；“文件读回 UTF-8 正确”不能证明 `cmd` 会正确解释它。另一个独立的测试问题是把解释器路径拼成 `C:\Windows\System32/cmd.exe`，在本机连批处理的首行都未执行；用分段 `join` 得到系统路径后才验证到实际脚本。新导出器在解析非 ASCII 字面量时短暂切换代码页并恢复，实际从原生二进制等到夹具 JVM 退出码；证据不外推为真实游戏进入世界。[真实脚本回归](../desktop-gpui/tests/launch_script.rs)
+
+## F135 · 启动回执不能证明进程仍在运行
+
+复现条件：留在「已启动」的会话记录，其进程已退出但监控尚未写回；旧 UI 读到 `started` 即显示运行中，即使 `process_alive=false`。另一个独立反例是一次会话查询失败让旧页永久停在上次结果，直到切换页面。后端将已观察到的退出与实际回执分开，两个前端改以存活事实为准，未知不等于运行中或成功；旧页断开后自动重查。Windows 隔离子进程真实退出码为 259 时，使用 [进程句柄的信号](https://learn.microsoft.com/en-us/windows/win32/procthread/terminating-a-process)区别于 `STILL_ACTIVE`。证据见 [共享引擎测试](../crates/ylmcl-app/src/runtime.rs) 与 [旧版浏览器回归](../frontend/tests/native-versions.browser.mjs)。这些是已复现的缺陷，不足以确定朋友设备当时走了哪条分支。

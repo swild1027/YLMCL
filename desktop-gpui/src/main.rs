@@ -49,6 +49,7 @@ enum Event {
     InstallStarted(Page, String, Result<String, String>),
     RefreshShelf,
     Launch(String),
+    SessionStarted(String),
     #[cfg(windows)]
     Visible(u32, LaunchWindow),
     GameDone(Result<String, String>),
@@ -232,12 +233,30 @@ impl Desktop {
                                 });
                             }
                             Event::Launch(message) => this.launch_message = message,
+                            Event::SessionStarted(instance) => {
+                                if this.page == Page::Diagnostics
+                                    && let Some(d) = &this.diagnostics
+                                {
+                                    d.update(cx, |d, cx| {
+                                        if d.has_target(&instance) {
+                                            d.refresh(cx);
+                                        }
+                                    });
+                                }
+                            }
                             Event::MissingJava(m) => this.accept_missing(*m, cx),
                             Event::GameDone(result) => {
                                 cx.defer(session_window::restore);
                                 this.launching = false;
-                                if let Some(d) = &this.diagnostics {
-                                    d.update(cx, |d, cx| d.refresh(cx));
+                                if this.page == Page::Diagnostics
+                                    && let Some(d) = &this.diagnostics
+                                    && let Some(instance) = &this.last_launch
+                                {
+                                    d.update(cx, |d, cx| {
+                                        if d.has_target(instance) {
+                                            d.refresh(cx);
+                                        }
+                                    });
                                 }
                                 this.launch_message = result.unwrap_or_else(|e| e);
                             }
@@ -732,14 +751,18 @@ impl Desktop {
         cx.notify()
     }
     fn launch(&mut self, id: String, policy: LaunchWindow, w: &Window) {
+        let _ = self.dispatch_launch(id, policy, w);
+    }
+
+    fn dispatch_launch(&mut self, id: String, policy: LaunchWindow, w: &Window) -> Option<String> {
         if self.launching || self.player_busy {
-            return;
+            return None;
         }
         let account = match self.shelf.as_ref().and_then(|s| s.accounts.as_ref().ok()) {
             Some(accounts) => accounts.selected_account_id.clone(),
             None => {
                 self.player_note = "无法确认启动身份，请刷新账号状态。".into();
-                return;
+                return None;
             }
         };
         let viewport = w.viewport_size();
@@ -748,16 +771,18 @@ impl Desktop {
             (f32::from(viewport.width) * scale).round() as u32,
             (f32::from(viewport.height) * scale).round() as u32,
         );
+        let attempt = uuid::Uuid::new_v4().to_string();
         self.start_intent(
             launch_java::Intent {
                 instance: id,
                 account,
-                attempt: uuid::Uuid::new_v4().to_string(),
+                attempt: attempt.clone(),
                 policy,
                 size,
             },
             launch_java::Mode::Check,
         );
+        Some(attempt)
     }
 }
 
@@ -828,41 +853,41 @@ async fn run_game(
         Err(e) => return Err(e.message),
     };
     if report.state != LaunchState::ProcessStarted {
-        return Ok(Finish::Ended(format!(
-            "游戏进程已退出：{:?}",
-            report.exit_code
-        )));
+        return Ok(Finish::Ended(match report.exit_code {
+            Some(code) => format!("游戏进程已退出，退出码 {code}。"),
+            None => "游戏进程已退出，退出码未记录。".into(),
+        }));
     }
+    let _ = send.send(Event::SessionStarted(intent.instance));
     let observed = |stage| {
-        if let (Some(id), Some(session)) = (&report.instance_id, &report.session_id) {
-            service
-                .record_window_observation(id, session, stage)
-                .map_err(|e| e.message)?;
+        if let (Some(id), Some(session)) = (&report.instance_id, &report.session_id)
+            && let Err(e) = service.record_window_observation(id, session, stage)
+        {
+            ylmcl_storage::diagnostic!("could not record window observation: {}", e.message);
         }
         observe(stage);
-        Ok::<_, String>(())
     };
     #[cfg(windows)]
     {
-        observed(LaunchStage::WaitingForWindow)?;
+        observed(LaunchStage::WaitingForWindow);
         let mut consecutive = 0;
         let started = std::time::Instant::now();
         let mut slow = false;
         loop {
             tokio::select! {biased;
-                ended=&mut finished=>{ended.map_err(|_|"游戏进程监督已中断")?;observed(LaunchStage::ExitedBeforeWindow)?;return Ok(Finish::Ended(stage_label(LaunchStage::ExitedBeforeWindow).into()))},
+                ended=&mut finished=>{ended.map_err(|_|"游戏进程监督已中断")?;observed(LaunchStage::ExitedBeforeWindow);return Ok(Finish::Ended(stage_label(LaunchStage::ExitedBeforeWindow).into()))},
                 _=tokio::time::sleep(Duration::from_millis(if slow{1000}else{250}))=>{
                     if ylmcl_desktop_host::game_window_visible(report.pid){consecutive+=1}else{consecutive=0}
                     if consecutive>=2{break}
-                    if !slow&&started.elapsed()>=Duration::from_secs(20){slow=true;observed(LaunchStage::WindowSlow)?;}
+                    if !slow&&started.elapsed()>=Duration::from_secs(20){slow=true;observed(LaunchStage::WindowSlow);}
                 }
             }
         }
-        observed(LaunchStage::WindowReady)?;
+        observed(LaunchStage::WindowReady);
         let _ = send.send(Event::Visible(report.pid, policy));
     }
     #[cfg(not(windows))]
-    observed(LaunchStage::WindowDetectionUnavailable)?;
+    observed(LaunchStage::WindowDetectionUnavailable);
     finished.await.map_err(|_| "游戏进程监督已中断")?;
     Ok(Finish::Ended("游戏会话已结束".into()))
 }

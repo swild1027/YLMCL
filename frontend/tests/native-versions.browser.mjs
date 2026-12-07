@@ -380,9 +380,15 @@ try {
               throw error;
             }
             return { state: "exited" };
-          case "list_instance_sessions":
-            return { sessions: [{ session_id: "previous-run", instance_id: args.instanceId, state: "exited",
-              pid: 1245, exit_code: 0, process_alive: false, started_unix_ms: 100 }] };
+          case "list_instance_sessions": {
+            const status = window.sessionStatus;
+            if (status === "unavailable") throw { code: "network", message: "受控状态查询中断" };
+            return { sessions: [{
+              session_id: "previous-run", instance_id: args.instanceId,
+              state: status ? "started" : "exited", pid: 1245, started_unix_ms: 100,
+              process_alive: status === "live", ...(status ? {} : { exit_code: 0 }),
+            }] };
+          }
           case "instance_log_tail":
             return "[fixture] Minecraft session finished\n";
           case "get_appearance":
@@ -1173,6 +1179,22 @@ try {
   const originalGame = await page.locator(".native-diagnostics-toolbar select").inputValue();
   const oldLogCalls = await page.evaluate(() => window.calls.filter((c) => c.command === "instance_log_tail").length);
   await page.getByRole("link", { name: "开始游戏", exact: true }).click();
+  const start = page.locator(".native-runtime-compact [data-action=launch]");
+  async function sessionStatus(status, label) {
+    await page.evaluate((value) => {
+      window.sessionStatus = value;
+      if (value === "live") window.dispatchEvent(new Event("focus"));
+    }, status);
+    await start.and(page.getByRole("button", { name: label, exact: true })).waitFor();
+  }
+  await sessionStatus("live", "游戏正在运行");
+  assert.equal(await start.isDisabled(), true);
+  await sessionStatus("unavailable", "进程状态未确认");
+  assert.equal(await start.isDisabled(), true);
+  // No navigation, focus event or manual refresh after the transient failure.
+  await sessionStatus("stale-receipt", "启动游戏");
+  assert.equal(await start.isEnabled(), true);
+  await page.evaluate(() => { delete window.sessionStatus; });
   await page.evaluate(() => { window.diskFull = true; });
   await page.locator(".native-runtime-compact [data-action=launch]").click();
   await page.getByRole("button", { name: "查看运行与诊断" }).click();

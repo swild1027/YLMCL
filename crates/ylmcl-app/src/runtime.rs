@@ -379,12 +379,13 @@ mod windows_process {
     #[link(name = "kernel32")]
     extern "system" {
         fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
-        fn GetExitCodeProcess(process: *mut c_void, exit_code: *mut u32) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, timeout_ms: u32) -> u32;
         fn CloseHandle(object: *mut c_void) -> i32;
     }
 
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    const STILL_ACTIVE: u32 = 259;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
+    const WAIT_TIMEOUT: u32 = 258;
     const ERROR_INVALID_PARAMETER: i32 = 87;
 
     pub(super) enum Observation {
@@ -397,7 +398,9 @@ mod windows_process {
         if pid == 0 {
             return Observation::Unknown;
         }
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        // Signaling tests liveness independently of the application's exit
+        // code, which can legitimately be STILL_ACTIVE (259).
+        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
         if handle.is_null() {
             let code = std::io::Error::last_os_error().raw_os_error();
             return if code == Some(ERROR_INVALID_PARAMETER) {
@@ -406,17 +409,14 @@ mod windows_process {
                 Observation::Unknown
             };
         }
-        let mut exit_code = 0_u32;
-        let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+        let signal = unsafe { WaitForSingleObject(handle, 0) };
         unsafe {
             CloseHandle(handle);
         }
-        if ok == 0 {
-            Observation::Unknown
-        } else if exit_code == STILL_ACTIVE {
-            Observation::Alive
-        } else {
-            Observation::Exited
+        match signal {
+            WAIT_OBJECT_0 => Observation::Exited,
+            WAIT_TIMEOUT => Observation::Alive,
+            _ => Observation::Unknown,
         }
     }
 }
@@ -615,14 +615,23 @@ fn derive_report(
     record: &SessionRecord,
     active: &std::collections::HashSet<String>,
 ) -> SessionReport {
+    session_report_with_probe(scope, record, active, observe_process)
+}
+
+fn session_report_with_probe(
+    scope: &SessionScope,
+    record: &SessionRecord,
+    active: &std::collections::HashSet<String>,
+    probe: impl Fn(u32) -> ProcessObservation,
+) -> SessionReport {
     let owned = active.contains(&record.session_id);
     let mut state = record.state;
     let mut reason = record.reason;
     let mut process_alive = match record.state {
-        SessionState::Started if owned => Some(true),
+        SessionState::Started if owned => process_alive_value(probe(record.pid)),
         SessionState::Started => None,
         SessionState::Exited | SessionState::Terminated => Some(false),
-        SessionState::Lost => observe_alive(record.pid),
+        SessionState::Lost => process_alive_value(probe(record.pid)),
     };
     if record.state == SessionState::Started && !owned {
         // A record left behind by a previous launcher is not a live handle.
@@ -631,18 +640,23 @@ fn derive_report(
         let owner = if record.owner_pid == std::process::id() {
             ProcessObservation::Exited
         } else {
-            observe_process(record.owner_pid)
+            probe(record.owner_pid)
         };
         match owner {
             ProcessObservation::Alive => {
-                process_alive = observe_alive(record.pid);
+                process_alive = process_alive_value(probe(record.pid));
             }
             ProcessObservation::Exited | ProcessObservation::Unknown => {
                 state = SessionState::Lost;
                 reason = Some(SessionEndReason::LauncherLost);
-                process_alive = observe_alive(record.pid);
+                process_alive = process_alive_value(probe(record.pid));
             }
         }
+    }
+    if state == SessionState::Started && process_alive == Some(false) {
+        // The monitor has not published its receipt yet. We can report that
+        // the process ended, but cannot invent its exit code, time or reason.
+        state = SessionState::Exited;
     }
     SessionReport {
         session_id: record.session_id.clone(),
@@ -664,7 +678,11 @@ fn derive_report(
 }
 
 fn observe_alive(pid: u32) -> Option<bool> {
-    match observe_process(pid) {
+    process_alive_value(observe_process(pid))
+}
+
+fn process_alive_value(observation: ProcessObservation) -> Option<bool> {
+    match observation {
         ProcessObservation::Alive => Some(true),
         ProcessObservation::Exited => Some(false),
         ProcessObservation::Unknown => None,
@@ -1624,6 +1642,64 @@ mod tests {
         let pid = child.id();
         child.wait().unwrap();
         pid
+    }
+
+    #[test]
+    fn process_exit_overrides_an_unfinished_session_receipt() {
+        let dir = temp_dir("pending-receipt");
+        let scope = SessionScope::for_game_dir(dir.path());
+        let owner_pid = if std::process::id() == 1 { 2 } else { 1 };
+        let record = SessionRecord {
+            schema_version: SESSION_SCHEMA_VERSION,
+            session_id: "s-pending".into(),
+            instance_id: None,
+            pid: 3,
+            owner_pid,
+            state: SessionState::Started,
+            started_unix_ms: 1,
+            ended_unix_ms: None,
+            exit_code: None,
+            reason: None,
+            log_path: PathBuf::from("logs/s-pending.log"),
+        };
+        for active in [Default::default(), [record.session_id.clone()].into()] {
+            for (probe, state, alive) in [
+                (ProcessObservation::Alive, SessionState::Started, Some(true)),
+                (ProcessObservation::Unknown, SessionState::Started, None),
+                (
+                    ProcessObservation::Exited,
+                    SessionState::Exited,
+                    Some(false),
+                ),
+            ] {
+                let report = session_report_with_probe(&scope, &record, &active, |pid| {
+                    if pid == owner_pid {
+                        ProcessObservation::Alive
+                    } else {
+                        probe
+                    }
+                });
+                assert_eq!(report.state, state);
+                assert_eq!(report.process_alive, alive);
+                assert_eq!(report.exit_code, None);
+                assert_eq!(report.ended_unix_ms, None);
+                assert_eq!(report.reason, None);
+            }
+        }
+        assert_eq!(record.state, SessionState::Started);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exit_code_259_does_not_mean_a_process_is_running() {
+        let mut child = Command::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()))
+            .args(["/d", "/c", "exit", "259"])
+            .spawn()
+            .unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(259));
+        // Keep the process handle open while probing: an already-disappeared
+        // PID would not exercise the STILL_ACTIVE ambiguity.
+        assert_eq!(observe_process(child.id()), ProcessObservation::Exited);
     }
 
     #[test]

@@ -1,9 +1,11 @@
 //! A diagnostic selection is local to this workspace; it never selects the
 //! next game to launch. Attempt id, session id and instance id stay distinct.
+mod repair;
 mod view;
 use crate::{
     Desktop, Page,
     disclosure::Disclosure,
+    file_work::FileWork,
     picker::{self, Choice, Confirm, Picker},
     player::Row,
 };
@@ -11,8 +13,7 @@ use gpui_kit::{
     component::{WindowExt, input::TextareaState},
     *,
 };
-use std::sync::Arc;
-use tokio::runtime::Handle;
+use std::{sync::Arc, time::Duration};
 use ylmcl_app::AppService;
 use ylmcl_contract::{LaunchAttempt, ListSessionsResponse, SessionReport, SessionState};
 struct Snapshot {
@@ -21,7 +22,7 @@ struct Snapshot {
 }
 pub(crate) struct Diagnostics {
     svc: Arc<AppService>,
-    rt: Handle,
+    files: FileWork,
     owner: WeakEntity<Desktop>,
     w: AnyWindowHandle,
     rows: Vec<Row>,
@@ -31,8 +32,11 @@ pub(crate) struct Diagnostics {
     compare: Option<String>,
     model: Option<Snapshot>,
     load_error: Option<String>,
+    session_error: Option<String>,
     busy: bool,
     read_id: u64,
+    session_watch: Option<Task<()>>,
+    activation: Option<Subscription>,
     scope: Picker,
     history: Picker,
     reference: Picker,
@@ -46,6 +50,8 @@ pub(crate) struct Diagnostics {
     log_busy: bool,
     log_id: u64,
     notice: Option<String>,
+    repaired: Option<repair::Plan>,
+    command_saved: Option<Subscription>,
 }
 pub(crate) fn time(at: u64) -> String {
     chrono::DateTime::from_timestamp_millis(at.min(i64::MAX as u64) as i64)
@@ -56,6 +62,25 @@ pub(crate) fn time(at: u64) -> String {
         })
         .unwrap_or_else(|| "时间未记录".into())
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Activity {
+    Ended,
+    Unknown,
+    Running,
+}
+
+fn session_activity(s: &SessionReport) -> Activity {
+    if matches!(s.state, SessionState::Exited | SessionState::Terminated)
+        || s.process_alive == Some(false)
+    {
+        Activity::Ended
+    } else if s.process_alive == Some(true) {
+        Activity::Running
+    } else {
+        Activity::Unknown
+    }
+}
+
 fn session_label(s: &SessionReport) -> String {
     if let Some(code) = s.exit_code {
         return if code == 0 {
@@ -65,7 +90,11 @@ fn session_label(s: &SessionReport) -> String {
         };
     }
     match s.state {
-        SessionState::Started => "游戏进程已启动。",
+        SessionState::Started => match session_activity(s) {
+            Activity::Running => "游戏进程正在运行。",
+            Activity::Ended => "游戏进程已结束，退出结果未记录。",
+            Activity::Unknown => "游戏进程状态未确认。",
+        },
         SessionState::Lost => match s.process_alive {
             Some(true) => "监督连接已中断，游戏进程仍在运行。",
             Some(false) => "监督连接已中断，游戏进程已结束。",
@@ -85,7 +114,7 @@ fn result_text(record: &LaunchAttempt, sessions: &[SessionReport]) -> String {
             .iter()
             .find(|r| &r.session_id == id)
             .map(session_label)
-            .unwrap_or_else(|| "已创建游戏进程，暂无退出结果。".into());
+            .unwrap_or_else(|| "已创建游戏进程，当前状态未确认。".into());
     }
     "已收到启动请求，还没有记录到游戏进程。".into()
 }
@@ -102,9 +131,10 @@ impl Desktop {
         self.leave_transfers(cx);
         let owner = cx.weak_entity();
         if self.diagnostics.is_none() {
-            self.diagnostics = Some(cx.new(|cx| {
-                Diagnostics::new(self.service.clone(), self.runtime.clone(), owner, w, cx)
-            }))
+            self.diagnostics =
+                Some(cx.new(|cx| {
+                    Diagnostics::new(self.service.clone(), self.files.clone(), owner, w, cx)
+                }))
         }
         let rows = self
             .shelf
@@ -124,7 +154,7 @@ impl Desktop {
         self.page = Page::Diagnostics;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.diagnostics.as_ref().unwrap().update(cx, |s, cx| {
-            s.w = w.window_handle();
+            s.rebind(w, cx);
             s.rows = rows;
             s.issues = issues;
             let target = id.or_else(|| s.target.clone()).or(default);
@@ -139,8 +169,21 @@ impl Desktop {
     }
 }
 impl Diagnostics {
-    pub(crate) fn rebind(&mut self, w: &Window) {
-        self.w = w.window_handle();
+    pub(crate) fn rebind(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.activation.is_none() || self.w != w.window_handle() {
+            self.w = w.window_handle();
+            self.activation = Some(cx.observe_window_activation(w, |s, w, cx| {
+                if w.is_window_active() && s.is_visible(cx) && !s.busy {
+                    if s.model.is_some() {
+                        s.watch_sessions(Duration::ZERO, cx);
+                    } else {
+                        s.refresh(cx);
+                    }
+                } else if !w.is_window_active() {
+                    s.session_watch = None;
+                }
+            }));
+        }
         if self.log_busy {
             self.reset_log()
         }
@@ -152,10 +195,10 @@ impl Diagnostics {
         &mut self,
         id: Option<String>,
         record: Option<String>,
-        w: &Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.rebind(w);
+        self.rebind(w, cx);
         if self.target != id || self.record != record {
             self.model = None;
             self.reset_log();
@@ -168,9 +211,19 @@ impl Diagnostics {
     pub(crate) fn has_target(&self, id: &str) -> bool {
         self.target.as_deref() == Some(id)
     }
+    fn follow_attempt(&mut self, id: &str, attempt: String, cx: &mut Context<Self>) {
+        if !self.has_target(id) {
+            return;
+        }
+        self.record = Some(attempt);
+        self.compare = None;
+        self.reset_log();
+        self.sync_soon(cx);
+        cx.notify();
+    }
     fn new(
         svc: Arc<AppService>,
-        rt: Handle,
+        files: FileWork,
         owner: WeakEntity<Desktop>,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -197,7 +250,7 @@ impl Diagnostics {
         ];
         Self {
             svc,
-            rt,
+            files,
             owner,
             w: w.window_handle(),
             rows: vec![],
@@ -207,8 +260,11 @@ impl Diagnostics {
             compare: None,
             model: None,
             load_error: None,
+            session_error: None,
             busy: false,
             read_id: 0,
+            session_watch: None,
+            activation: None,
             scope,
             history,
             reference,
@@ -222,6 +278,8 @@ impl Diagnostics {
             log_busy: false,
             log_id: 0,
             notice: None,
+            repaired: None,
+            command_saved: None,
         }
     }
     fn reset_log(&mut self) {
@@ -310,9 +368,11 @@ impl Diagnostics {
         })
     }
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.session_watch = None;
         self.read_id += 1;
         let epoch = self.read_id;
         self.load_error = None;
+        self.session_error = None;
         let Some(id) = self.target.clone() else {
             self.busy = false;
             cx.notify();
@@ -320,7 +380,7 @@ impl Diagnostics {
         };
         self.busy = true;
         let svc = self.svc.clone();
-        let t = self.rt.spawn_blocking(move || {
+        let t = self.files.run(move || {
             let mut attempts = svc.launch_attempts(&id)?;
             attempts.sort_by_key(|a| std::cmp::Reverse(a.started_unix_ms));
             let mut sessions = svc.list_instance_sessions(&id)?;
@@ -346,6 +406,7 @@ impl Diagnostics {
                         if s.selected().map(|a| &a.id) != prev.as_ref() {
                             s.reset_log()
                         }
+                        s.schedule_sessions(cx);
                     }
                     Err(e) => {
                         s.load_error = Some(e);
@@ -359,6 +420,86 @@ impl Diagnostics {
         })
         .detach();
         cx.notify()
+    }
+    fn is_visible(&self, cx: &App) -> bool {
+        self.owner
+            .upgrade()
+            .is_some_and(|owner| owner.read(cx).page == Page::Diagnostics)
+    }
+    fn schedule_sessions(&mut self, cx: &mut Context<Self>) {
+        let Some(model) = &self.model else { return };
+        let delay = if self.session_error.is_some() || !model.sessions.issues.is_empty() {
+            Duration::from_secs(3)
+        } else if model
+            .sessions
+            .sessions
+            .iter()
+            .any(|s| session_activity(s) != Activity::Ended)
+        {
+            Duration::from_millis(1500)
+        } else {
+            return;
+        };
+        self.watch_sessions(delay, cx);
+    }
+    fn watch_sessions(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let Some(id) = self.target.clone() else {
+            return;
+        };
+        let w = self.w;
+        let timer = cx.background_executor().timer(delay);
+        let epoch = self.read_id;
+        let svc = self.svc.clone();
+        let files = self.files.clone();
+        // One cancelable observer. No attempt/history reload or rendering on
+        // unchanged ticks, and no I/O once the window/page stops observing.
+        self.session_watch = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let visible = w
+                .update(cx, |_, w, cx| {
+                    w.is_window_active()
+                        && view.upgrade().is_some_and(|v| v.read(cx).is_visible(cx))
+                })
+                .unwrap_or(false);
+            if !visible {
+                return;
+            }
+            let result = files
+                .run(move || {
+                    let mut response = svc.list_instance_sessions(&id)?;
+                    response
+                        .sessions
+                        .sort_by_key(|s| std::cmp::Reverse(s.started_unix_ms));
+                    Ok::<_, ylmcl_contract::CommandError>(response)
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.message));
+            let _ = view.update(cx, |s, cx| {
+                if s.read_id != epoch {
+                    return;
+                }
+                let Some(model) = &mut s.model else { return };
+                let changed = match result {
+                    Ok(sessions) => {
+                        let changed =
+                            s.session_error.take().is_some() || model.sessions != sessions;
+                        model.sessions = sessions;
+                        changed
+                    }
+                    Err(error) => {
+                        let changed = s.session_error.as_ref() != Some(&error);
+                        s.session_error = Some(error);
+                        model.sessions.sessions.clear();
+                        changed
+                    }
+                };
+                s.schedule_sessions(cx);
+                if changed {
+                    cx.notify();
+                }
+            });
+        }));
     }
     fn read_log(&mut self, cx: &mut Context<Self>) {
         if self.log_busy {
@@ -387,8 +528,8 @@ impl Diagnostics {
         let w = self.w;
         let svc = self.svc.clone();
         let task = self
-            .rt
-            .spawn_blocking(move || svc.session_log_tail(&id, Some(&session)));
+            .files
+            .run(move || svc.session_log_tail(&id, Some(&session)));
         cx.spawn(async move |v, cx| {
             let result = task
                 .await

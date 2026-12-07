@@ -17,14 +17,15 @@ export const stageLabels: Record<LaunchStage, string> = {
   window_detection_unavailable: "游戏进程已启动",
 };
 
-export default function LaunchProgressPanel({ instanceId, running }: {
+export default function LaunchProgressPanel({ instanceId, running, settled }: {
   instanceId: string;
   running: boolean;
+  settled: boolean;
 }) {
   const progress = useLaunchProgress((state) => state[instanceId]);
   const stage = progress?.stage;
-  const pending = launchStagePending(stage);
-  const waiting = stage === "waiting_for_window" || stage === "window_slow";
+  const pending = !settled && launchStagePending(stage);
+  const waiting = !settled && (stage === "waiting_for_window" || stage === "window_slow");
   const exited = stage === "exited_before_window";
   const [now, setNow] = useState(Date.now);
   const [output, setOutput] = useState("");
@@ -58,7 +59,7 @@ export default function LaunchProgressPanel({ instanceId, running }: {
     void read();
     return () => { active = false; clearTimeout(timer); };
   }, [instanceId, waiting, exited, progress?.sessionId]);
-  if (!progress || (!pending && !exited && !running)) return null;
+  if (!progress || (!exited && (settled || (!pending && !running)))) return null;
   const seconds = Math.max(0, Math.floor((now - progress.since) / 1000));
   return (
     <div className="runtime-launch-progress" aria-label="游戏启动进度">

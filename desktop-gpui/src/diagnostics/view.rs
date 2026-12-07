@@ -42,16 +42,24 @@ impl Diagnostics {
     fn launch_button(&self, row: &Row, cx: &Context<Self>) -> Button {
         let id = row.instance.id.clone();
         let installed = row.instance.installed;
-        let working = self
-            .owner
-            .upgrade()
-            .is_none_or(|v| v.read(cx).launching || v.read(cx).player_busy);
+        let owner = self.owner.upgrade();
+        let desktop = owner.as_ref().map(|v| v.read(cx));
+        let working = desktop.is_none_or(|d| d.launching || d.player_busy);
+        let starting = desktop.is_some_and(|d| d.launching && d.last_launch.as_ref() == Some(&id));
         let running = self.model.as_ref().is_some_and(|m| {
-            m.sessions.sessions.iter().any(|s| {
-                s.state == SessionState::Started
-                    || (s.state == SessionState::Lost && s.process_alive == Some(true))
-            })
+            m.sessions
+                .sessions
+                .iter()
+                .any(|s| session_activity(s) == Activity::Running)
         });
+        let unconfirmed = self.session_error.is_some()
+            || self.model.as_ref().is_none_or(|m| {
+                !m.sessions.issues.is_empty()
+                    || m.sessions
+                        .sessions
+                        .iter()
+                        .any(|s| session_activity(s) == Activity::Unknown)
+            });
         let failed = self.selected().is_some_and(|r| {
             r.error.is_some()
                 || self.model.as_ref().is_some_and(|m| {
@@ -61,11 +69,17 @@ impl Diagnostics {
                     })
                 })
         });
+        let repaired = self.selected().is_some_and(|r| self.repair_is_saved(r));
         Button::new("diagnostics-launch")
             .outline()
+            .when(repaired, |b| b.primary())
             .icon(Icon::from(I::Play))
             .label(if running {
                 "游戏正在运行"
+            } else if starting {
+                "正在准备启动…"
+            } else if unconfirmed {
+                "进程状态未确认"
             } else if !installed {
                 "安装 / 校验实例"
             } else if failed {
@@ -73,20 +87,33 @@ impl Diagnostics {
             } else {
                 "启动游戏"
             })
-            .disabled(working || running || self.busy)
-            .on_click(cx.listener(move |s, _, w, cx| {
-                let _ = s.owner.update(cx, |d, cx| {
-                    if installed {
-                        d.launch(
-                            id.clone(),
-                            cx.global::<crate::preferences::Preferences>().launch_window,
-                            w,
-                        );
-                        cx.notify()
-                    } else {
-                        d.install_existing(id.clone(), cx)
-                    }
-                });
+            .disabled(working || running || unconfirmed || self.busy)
+            .on_click(cx.listener(move |s, _, _, cx| {
+                let id = id.clone();
+                crate::navigation::after_event(
+                    s.owner.clone(),
+                    s.w,
+                    Page::Diagnostics,
+                    cx,
+                    move |d, w, cx| {
+                        let Some(view) = d.diagnostics.clone() else {
+                            return;
+                        };
+                        if !view.read(cx).has_target(&id) {
+                            return;
+                        }
+                        if installed {
+                            let policy =
+                                cx.global::<crate::preferences::Preferences>().launch_window;
+                            if let Some(attempt) = d.dispatch_launch(id.clone(), policy, w) {
+                                view.update(cx, |s, cx| s.follow_attempt(&id, attempt, cx));
+                            }
+                            cx.notify();
+                        } else {
+                            d.install_existing(id, cx);
+                        }
+                    },
+                );
             }))
     }
     fn record_view(&self, r: &LaunchAttempt, m: &Snapshot, w: &Window, cx: &Context<Self>) -> Div {
@@ -187,6 +214,28 @@ impl Diagnostics {
         }
         if r.memory_only {
             d = d.child(small("记录未能写入磁盘，本次打开启动器期间仍可查看。", cx))
+        }
+        if let Some(plan) = repair::Plan::from(r) {
+            let saved = self.repair_is_saved(r);
+            d = d
+                .when(saved, |d| {
+                    d.child(
+                        div()
+                            .id("diagnostic-repair-saved")
+                            .test_support()
+                            .role(Role::Status)
+                            .child("设置已保存。重试会生成新记录，这次失败记录仍然保留。"),
+                    )
+                })
+                .child(
+                    div().child(
+                        action("diagnostic-command-repair", plan.label())
+                            .when(!saved, |b| b.primary())
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.open_command_repair(plan.clone(), w, cx)
+                            })),
+                    ),
+                );
         }
         let mut links = div().flex().flex_wrap().gap_2().child(
             action("help-draft", "准备求助摘要").on_click(cx.listener(|s, _, w, cx| s.help(w, cx))),
@@ -358,10 +407,18 @@ impl Render for Diagnostics {
         if let Some(r) = self.selected() {
             d = d.child(self.record_view(r, m, w, cx))
         } else if self.record.is_some() {
-            d = d.child("暂未找到指定的启动记录。")
+            let starting = self.owner.upgrade().is_some_and(|owner| {
+                let desk = owner.read(cx);
+                desk.launching && desk.last_launch == self.target
+            });
+            d = d.child(if starting {
+                "正在记录新的启动尝试…"
+            } else {
+                "暂未找到指定的启动记录。"
+            });
         } else {
             d = d.child(heading("最近运行"));
-            if m.sessions.sessions.is_empty() {
+            if m.sessions.sessions.is_empty() && self.session_error.is_none() {
                 d = d.child(small("还没有运行记录。", cx))
             } else {
                 for s in m.sessions.sessions.iter().take(4) {
@@ -384,6 +441,12 @@ impl Render for Diagnostics {
             }
         }
         d = d
+            .children(self.session_error.as_ref().map(|e| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(format!("暂时无法核对进程状态：{e}"))
+            }))
             .children(m.sessions.issues.iter().map(|i| {
                 div()
                     .text_sm()

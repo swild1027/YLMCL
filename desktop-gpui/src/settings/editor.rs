@@ -21,6 +21,7 @@ enum Control {
 }
 pub(crate) struct Editor {
     kind: Kind,
+    command_only: bool,
     svc: Arc<AppService>,
     files: FileWork,
     saved: Option<Record>,
@@ -55,8 +56,46 @@ impl Editor {
         files: FileWork,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_mode(kind, svc, files, false, cx)
+    }
+
+    pub(crate) fn for_command_repair(
+        instance: Option<String>,
+        svc: Arc<AppService>,
+        files: FileWork,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_mode(
+            instance.map_or(Kind::Game, Kind::Instance),
+            svc,
+            files,
+            true,
+            cx,
+        )
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.busy
+    }
+
+    fn command_key(&self) -> &'static str {
+        if matches!(self.kind, Kind::Instance(_)) {
+            INSTANCE_PRE
+        } else {
+            PRE
+        }
+    }
+
+    fn with_mode(
+        kind: Kind,
+        svc: Arc<AppService>,
+        files: FileWork,
+        command_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut s = Self {
             kind,
+            command_only,
             svc,
             files,
             saved: None,
@@ -89,6 +128,9 @@ impl Editor {
     }
 
     fn refresh_instance_preview(&mut self, cx: &mut Context<Self>) {
+        if self.command_only {
+            return;
+        }
         let Kind::Instance(id) = &self.kind else {
             return;
         };
@@ -126,10 +168,11 @@ impl Editor {
         self.error = None;
         let svc = self.svc.clone();
         let kind = self.kind.clone();
+        let command_only = self.command_only;
         let t = self.files.run(move || {
             let r = kind.read(&svc);
-            let cap =
-                (kind == Kind::Game).then(|| svc.host_memory_capacity().map_err(|e| e.message));
+            let cap = (!command_only && kind == Kind::Game)
+                .then(|| svc.host_memory_capacity().map_err(|e| e.message));
             (r, cap)
         });
         cx.spawn(async move |v, cx| {
@@ -173,6 +216,9 @@ impl Editor {
         self.subs.clear();
         self.controls.clear();
         for (&key, value) in &self.values {
+            if self.command_only && key != self.command_key() && key != WAIT {
+                continue;
+            }
             let options = options_for(key);
             let c = if !options.is_empty() {
                 let p = picker::new(w, cx);
@@ -462,7 +508,7 @@ impl Editor {
                         s.hydrate = true;
                         s.notice = Some("已保存。");
                         s.refresh_instance_preview(cx);
-                        if matches!(s.kind, Kind::Instance(_)) {
+                        if s.command_only || matches!(s.kind, Kind::Instance(_)) {
                             cx.emit(LaunchOptionsSaved);
                         }
                     }
@@ -538,9 +584,32 @@ impl Render for Editor {
                 "保存下载偏好",
             ),
         };
-        d = d.child(title(name)).child(muted(desc, cx));
+        let save = if self.command_only {
+            "保存并返回诊断"
+        } else {
+            save
+        };
         let loaded = self.saved.is_some();
-        if loaded {
+        if self.command_only {
+            d = d.child(muted(
+                if instance {
+                    "只修改此实例的启动前命令。留空不会禁用已有的全局命令。"
+                } else {
+                    "此处是全局启动前命令，更改也会影响使用该命令的其他实例。"
+                },
+                cx,
+            ));
+            if loaded {
+                let key = self.command_key();
+                d = d.child(self.row(key, w, cx));
+                if !self.values[key].trim().is_empty() {
+                    d = d.child(self.row(WAIT, w, cx));
+                }
+            }
+        } else {
+            d = d.child(title(name)).child(muted(desc, cx));
+        }
+        if loaded && !self.command_only {
             match self.kind {
                 Kind::Isolation => d = d.child(section(cx).child(self.row(ISO, w, cx))),
                 Kind::Downloads => {
@@ -653,7 +722,7 @@ impl Render for Editor {
         } else {
             "重新读取设置"
         };
-        let body = if instance {
+        let body = if instance || self.command_only {
             // Instance details already own the page scroll; do not nest a second one.
             div().w_full().flex().flex_col().gap_2().child(d)
         } else {

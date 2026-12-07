@@ -21,6 +21,7 @@ import LaunchRecord from "./LaunchRecord";
 import LaunchProgressPanel from "./LaunchProgressPanel";
 import { beginLaunchProgress, clearLaunchProgress, launchStagePending, updateLaunchProgress, useLaunchProgress } from "../lib/launchProgress";
 import { launchWindowOptions } from "../lib/launchWindowPreference";
+import { processStatus, sessionActivity } from "../lib/sessionActivity";
 
 export default function NativeRuntime({
   instance,
@@ -59,7 +60,15 @@ export default function NativeRuntime({
   }, [instance.id, instance.updated_unix_ms, instanceLogin]);
   const login = instanceLogin ?? readLogin;
   const active = useRef(true);
-  const [sessions, setSessions] = useState<SessionReport[]>([]);
+  const [snapshot, setSnapshot] = useState<{
+    instance: string;
+    sessions: SessionReport[];
+    confirmed: boolean;
+    notice: string;
+  }>();
+  const currentSnapshot = snapshot?.instance === instance.id ? snapshot : undefined;
+  const sessions = currentSnapshot?.sessions ?? [];
+  const sessionNotice = currentSnapshot?.notice ?? "";
   const [records, setRecords] = useState<LaunchAttempt[]>([]);
   const [recordError, setRecordError] = useState("");
   const [viewId, setViewId] = useState(initialAttempt);
@@ -75,12 +84,14 @@ export default function NativeRuntime({
   const record = viewId ? records.find((r) => r.id === viewId) : records[0];
   const [launching, setLaunching] = useState(false);
   const [preparingJava, setPreparingJava] = useState(false);
-  const stage = useLaunchProgress((state) => state[instance.id]?.stage);
-  const launchPending = launchStagePending(stage);
+  const progress = useLaunchProgress((state) => state[instance.id]);
+  const stage = progress?.stage;
+  const sessionEnded = (id?: string) => !!id && sessions.some((s) => s.session_id === id && processStatus(s) === "ended");
+  const launchSettled = sessionEnded(progress?.sessionId);
+  const launchPending = launchStagePending(stage) && !launchSettled;
   const exitedBeforeWindow = stage === "exited_before_window";
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
-  const [sessionNotice, setSessionNotice] = useState("");
   const [checkingSessions, setCheckingSessions] = useState(true);
   const [log, setLog] = useState<string | null>(null);
   const [readingLog, setReadingLog] = useState(false);
@@ -104,31 +115,47 @@ export default function NativeRuntime({
   }, []);
   useEffect(() => {
     let current = true;
+    let inflight = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const visible = () => document.visibilityState !== "hidden";
     setCheckingSessions(true);
     const observe = async () => {
+      if (!current || inflight || !visible()) return;
+      inflight = true;
+      let again = 0;
       try {
         const result = await nativeInstances.sessions(instance.id);
         if (!current) return;
-        setSessions(result.sessions);
-        setSessionNotice((result.issues ?? []).map((issue) => getErrorMessage(issue)).join(" "));
-        if (
-          result.sessions.some(
-            (session) =>
-              session.state === "started" || session.process_alive === true,
-          )
-        )
-          timer = setTimeout(() => void observe(), 1500);
+        setSnapshot({
+          instance: instance.id,
+          sessions: result.sessions,
+          confirmed: !result.issues?.length,
+          notice: (result.issues ?? []).map((issue) => getErrorMessage(issue)).join(" "),
+        });
+        if (result.issues?.length) again = 3000;
+        else if (sessionActivity(result.sessions) !== "ended") again = 1500;
       } catch (cause) {
-        if (current) setSessionNotice(getErrorMessage(cause));
+        if (current) {
+          setSnapshot({ instance: instance.id, sessions: [], confirmed: false, notice: getErrorMessage(cause) });
+          again = 3000;
+        }
       } finally {
-        if (current) setCheckingSessions(false);
+        inflight = false;
+        if (current) {
+          setCheckingSessions(false);
+          if (again && visible()) timer = setTimeout(observe, again);
+        }
       }
     };
-    void observe();
+    const wake = () => { clearTimeout(timer); void observe(); };
+    wake();
+    window.addEventListener("focus", wake);
+    document.addEventListener("visibilitychange", wake);
     return () => {
       current = false;
       clearTimeout(timer);
+      window.removeEventListener("focus", wake);
+      document.removeEventListener("visibilitychange", wake);
     };
   }, [instance.id, refresh, exitedBeforeWindow]);
   useEffect(() => {
@@ -139,18 +166,16 @@ export default function NativeRuntime({
     }, (cause) => { if (current) setRecordError(getErrorMessage(cause)); });
     return () => { current = false; };
   }, [compact, instance.id, refresh, exitedBeforeWindow]);
-  const visibleSessions = exitedBeforeWindow
-    ? sessions.filter((session) => session.state !== "started" && session.process_alive !== true)
-    : sessions;
-  const running = visibleSessions.some(
-    (session) => session.state === "started" || session.process_alive === true,
-  );
+  const activity = sessionActivity(sessions);
+  const running = activity === "running";
+  const unconfirmed = !running && (activity === "unknown" || !currentSnapshot?.confirmed);
   const accountUnavailable =
     accounts.loading || accounts.refreshing || Boolean(accounts.error);
   const launch = async (
     java?: { downloadJava: true } | { forceJava: string },
   ) => {
-    if (launchStagePending(useLaunchProgress.getState()[instance.id]?.stage)) return;
+    const current = useLaunchProgress.getState()[instance.id];
+    if (launchStagePending(current?.stage) && !sessionEnded(current?.sessionId)) return;
     const downloadingJava = Boolean(java && "downloadJava" in java);
     const continuation = java ? pendingJava?.attemptId : undefined;
     const attemptId = continuation ?? crypto.randomUUID();
@@ -236,11 +261,11 @@ export default function NativeRuntime({
     }
   };
   useEffect(() => {
-    if (autoStart && !autoStarted.current && !checkingSessions && !accountUnavailable && !sessionNotice && instance.installed && !running && !launchPending) {
+    if (autoStart && !autoStarted.current && !checkingSessions && !accountUnavailable && instance.installed && !running && !unconfirmed && !launchPending) {
       autoStarted.current = true;
       void launch();
     }
-  }, [autoStart, checkingSessions, accountUnavailable, sessionNotice, instance.installed, running, launchPending]);
+  }, [autoStart, checkingSessions, accountUnavailable, instance.installed, running, unconfirmed, launchPending]);
   const labels: Record<SessionReport["state"], string> = {
     started: "进程已启动",
     exited: "已退出",
@@ -300,7 +325,7 @@ export default function NativeRuntime({
           <button
             data-action="launch"
             className={"button" + (!compact && !settingsSaved ? "" : " button-primary")}
-            disabled={launching || launchPending || running || accountUnavailable}
+            disabled={launching || launchPending || running || unconfirmed || accountUnavailable}
             onClick={() => void launch()}
           >
             <Play size={16} />{" "}
@@ -308,6 +333,7 @@ export default function NativeRuntime({
               ? "正在准备启动…"
               : running
                 ? "游戏正在运行"
+                : unconfirmed ? (checkingSessions ? "正在核对运行状态…" : "进程状态未确认")
                 : failedRecord ? "重试此实例" : "启动游戏"}
           </button>
         ) : onInstall ? (
@@ -334,11 +360,11 @@ export default function NativeRuntime({
         <div className="runtime-sessions">
           <h3>最近运行</h3>
           {sessionNotice && <p className="inline-error" role="alert">{sessionNotice}</p>}
-          {!viewId && !record && (visibleSessions.length > 0 ? (
+          {!viewId && !record && (sessions.length > 0 ? (
             <ul aria-label="最近的游戏会话">
-              {visibleSessions.slice(0, 4).map((session) => (
+              {sessions.slice(0, 4).map((session) => (
                 <li key={session.session_id}>
-                  <strong>{session.state === "exited" && session.exit_code === 0 ? "游戏进程已退出，未报告错误" : labels[session.state]}</strong>
+                  <strong>{processStatus(session) === "ended" && session.state === "started" ? "游戏进程已结束，退出结果待记录" : processStatus(session) === "unknown" && session.state === "started" ? "进程状态未确认" : session.state === "exited" && session.exit_code === 0 ? "游戏进程已退出，未报告错误" : labels[session.state]}</strong>
                   <span>
                     {session.started_unix_ms > 0 && <time>{new Date(session.started_unix_ms).toLocaleString("zh-CN")} · </time>}
                     PID {session.pid}
@@ -385,7 +411,7 @@ export default function NativeRuntime({
       >
         {identity}
       </p>
-      {!pendingJava && <LaunchProgressPanel instanceId={instance.id} running={running} />}
+      {!pendingJava && <LaunchProgressPanel instanceId={instance.id} running={running} settled={launchSettled} />}
       {error && !pendingJava && (compact || !record?.error) && (
         <p className="inline-error" role="alert">
           {error}

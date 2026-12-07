@@ -91,6 +91,13 @@ impl Desktop {
         self.launch_message = m.message.clone();
         let id = m.intent.instance.clone();
         self.missing_java = Some(m);
+        if let Some(diagnostics) = &self.diagnostics {
+            diagnostics.update(cx, |d, cx| {
+                if d.has_target(&id) {
+                    d.refresh(cx);
+                }
+            });
+        }
         let v = cx.weak_entity();
         let w = self.window;
         cx.defer(move |cx| {
