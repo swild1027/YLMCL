@@ -56,6 +56,13 @@ impl Tools {
         self.key = None;
         self.read(cx)
     }
+    pub(super) fn refresh_locations(&mut self, cx: &mut Context<Self>) {
+        if self.screen == Some(false) {
+            self.seq += 1;
+            self.reading = false;
+            self.read(cx);
+        }
+    }
     fn read(&mut self, cx: &mut Context<Self>) {
         if self.reading {
             return;

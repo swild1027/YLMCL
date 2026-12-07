@@ -1,5 +1,6 @@
 //! Portable, shell-owned window behavior. Minecraft settings and instance
 //! documents remain owned by AppService. Never replace a malformed file.
+pub(crate) mod backup;
 use gpui_kit::{
     component::{ActiveTheme, radio::RadioGroup},
     *,
@@ -122,12 +123,16 @@ fn persist(dir: &Path, change: Change) -> Result<Preferences, String> {
         Change::Window(p) => next.launch_window = p,
         Change::Motion(v) => next.reduce_motion = v,
     }
+    write_preferences(dir, next)?;
+    Ok(next)
+}
+
+fn write_preferences(dir: &Path, next: Preferences) -> Result<(), String> {
     write_atomic_blocking(
         dir.join("native-desktop/workspace.json"),
         &serde_json::to_vec(&next).map_err(|e| e.to_string())?,
     )
-    .map_err(|e| e.to_string())?;
-    Ok(next)
+    .map_err(|e| e.to_string())
 }
 pub fn apply_motion(cx: &mut App) {
     #[cfg(windows)]
@@ -143,6 +148,14 @@ pub struct Panel {
     pub(crate) error: Option<String>,
 }
 impl Panel {
+    pub(crate) fn accept_backup(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.set_global(prefs);
+        apply_motion(cx);
+        cx.refresh_windows();
+        cx.notify();
+    }
+
     pub fn load(dir: PathBuf, runtime: Handle) -> (Self, Preferences) {
         let (prefs, error) = match read(&dir) {
             Ok(p) => (p, None),

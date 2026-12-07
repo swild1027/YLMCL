@@ -4,9 +4,10 @@ use crate::file_work::FileWork;
 use crate::picker::{self, Choice, Field};
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable,
-        button::{Button, ButtonVariants},
+        ActiveTheme, Disableable, Selectable,
+        button::{Button, ButtonGroup, ButtonVariants},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        slider::{Slider, SliderEvent, SliderState, SliderValue},
     },
     prelude::FluentBuilder as _,
     *,
@@ -16,9 +17,17 @@ use tokio::runtime::Handle;
 use ylmcl_app::AppService;
 enum Control {
     Choice(picker::Picker),
-    Text(Entity<InputState>),
+    MemoryMode,
+    Text {
+        input: Entity<InputState>,
+        slider: Option<Entity<SliderState>>,
+        presets: Option<picker::Picker>,
+    },
     Lines(Entity<TextareaState>),
 }
+const HEAP_PRESETS: [i32; 6] = [2, 4, 6, 8, 12, 16];
+const SPEED_PRESETS: [u64; 6] = [1, 5, 10, 20, 50, 100];
+const MIB: u64 = 1024 * 1024;
 pub(crate) struct Editor {
     kind: Kind,
     command_only: bool,
@@ -76,6 +85,16 @@ impl Editor {
 
     pub(crate) fn busy(&self) -> bool {
         self.busy
+    }
+
+    pub(super) fn refresh_unchanged(&mut self, cx: &mut Context<Self>) {
+        if self
+            .saved
+            .as_ref()
+            .is_none_or(|saved| saved.draft(&self.values).is_ok_and(|draft| &draft == saved))
+        {
+            self.load(cx);
+        }
     }
 
     fn command_key(&self) -> &'static str {
@@ -171,7 +190,7 @@ impl Editor {
         let command_only = self.command_only;
         let t = self.files.run(move || {
             let r = kind.read(&svc);
-            let cap = (!command_only && kind == Kind::Game)
+            let cap = (!command_only && matches!(kind, Kind::Game | Kind::Instance(_)))
                 .then(|| svc.host_memory_capacity().map_err(|e| e.message));
             (r, cap)
         });
@@ -208,6 +227,53 @@ impl Editor {
         self.notice = None;
         cx.notify()
     }
+    fn limits(&self, key: &'static str) -> Option<(i32, i32)> {
+        match key {
+            MB => {
+                let maximum = self.capacity.as_ref()?.as_ref().ok()?.max_fixed_mb;
+                (maximum > 256).then_some((256, maximum))
+            }
+            LEVEL => Some((
+                ylmcl_contract::CONCURRENCY_MIN as i32,
+                ylmcl_contract::CONCURRENCY_MAX as i32,
+            )),
+            _ => None,
+        }
+    }
+
+    fn set_number(
+        &mut self,
+        key: &'static str,
+        value: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || self.values[key] == value {
+            return;
+        }
+        let Control::Text { input, slider, .. } = &self.controls[key] else {
+            return;
+        };
+        input.update(cx, |input, cx| input.set_value(value.clone(), w, cx));
+        // Programmatic input replacement intentionally emits no Change.
+        Self::sync_number(slider.as_ref(), self.limits(key), &value, w, cx);
+        self.set(key, value, cx);
+    }
+    fn sync_number(
+        slider: Option<&Entity<SliderState>>,
+        limits: Option<(i32, i32)>,
+        value: &str,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        if let (Some(slider), Some((min, max)), Ok(n)) =
+            (slider, limits, value.trim().parse::<i32>())
+            && (min..=max).contains(&n)
+            && slider.read(cx).value() != SliderValue::Single(n as f32)
+        {
+            slider.update(cx, |slider, cx| slider.set_value(n as f32, w, cx));
+        }
+    }
     fn bind(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.hydrate {
             return;
@@ -220,7 +286,9 @@ impl Editor {
                 continue;
             }
             let options = options_for(key);
-            let c = if !options.is_empty() {
+            let c = if matches!(key, MEMORY | INSTANCE_MEMORY) {
+                Control::MemoryMode
+            } else if !options.is_empty() {
                 let p = picker::new(w, cx);
                 picker::sync(
                     &p,
@@ -267,13 +335,48 @@ impl Editor {
                         .placeholder(hint)
                         .default_value(value.clone())
                 });
+                let slider = self.limits(key).map(|(min, max)| {
+                    let n = value.trim().parse::<i32>().unwrap_or(min).clamp(min, max);
+                    let slider = cx.new(|_| {
+                        SliderState::new()
+                            .min(min as f32)
+                            .max(max as f32)
+                            .step(1.)
+                            .default_value(n as f32)
+                    });
+                    self.subs
+                        .push(cx.subscribe_in(&slider, w, move |s, _, event, w, cx| {
+                            if let SliderEvent::Change(SliderValue::Single(n)) = event {
+                                s.set_number(key, (*n as i32).clamp(min, max).to_string(), w, cx);
+                            }
+                        }));
+                    slider
+                });
+                let range = slider.clone();
                 self.subs
-                    .push(cx.subscribe(&e, move |s, e, ev: &InputEvent, cx| {
-                        if matches!(ev, InputEvent::Change) {
-                            s.set(key, e.read(cx).value().to_string(), cx)
+                    .push(cx.subscribe_in(&e, w, move |s, e, ev: &InputEvent, w, cx| {
+                        if !s.busy && matches!(ev, InputEvent::Change) {
+                            let value = e.read(cx).value().to_string();
+                            Self::sync_number(range.as_ref(), s.limits(key), &value, w, cx);
+                            s.set(key, value, cx);
                         }
                     }));
-                Control::Text(e)
+                let presets = (key == RATE).then(|| {
+                    let picker = picker::new(w, cx);
+                    self.subs.push(cx.subscribe_in(
+                        &picker,
+                        w,
+                        |s, _, ev: &picker::Confirm, w, cx| {
+                            s.set_number(RATE, ev.0.clone(), w, cx);
+                        },
+                    ));
+                    picker
+                });
+                Control::Text {
+                    input: e,
+                    slider,
+                    presets,
+                }
             };
             self.controls.insert(key, c);
         }
@@ -306,7 +409,7 @@ impl Editor {
                         if let Some(p) = paths.into_iter().next() {
                             let val = p.to_string_lossy().into_owned();
                             s.set(key, val.clone(), cx);
-                            if let Some(Control::Text(e)) = s.controls.get(key) {
+                            if let Some(Control::Text { input: e, .. }) = s.controls.get(key) {
                                 let e = e.clone();
                                 cx.defer(move |cx| {
                                     let _ = handle.update(cx, |_, w, cx| {
@@ -334,6 +437,52 @@ impl Editor {
             .gap_1()
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(key));
         match &self.controls[key] {
+            Control::MemoryMode => {
+                let options = options_for(key);
+                let maximum = self
+                    .capacity
+                    .as_ref()
+                    .and_then(|c| c.as_ref().ok())
+                    .map(|c| c.max_fixed_mb);
+                r = r
+                    .child(
+                        ButtonGroup::new("memory-policy")
+                            .outline()
+                            .children(options.iter().enumerate().map(|(i, (mode, name))| {
+                                Button::new(("memory-mode", i))
+                                    .label(*name)
+                                    .selected(self.values[key] == *mode)
+                                    .disabled(self.busy || (*mode == "fixed" && maximum.is_none()))
+                            }))
+                            .on_click(cx.listener(move |s, selected: &Vec<usize>, w, cx| {
+                                if let Some((mode, _)) =
+                                    selected.first().and_then(|i| options.get(*i))
+                                {
+                                    if *mode == "fixed"
+                                        && let Some(maximum) = maximum
+                                    {
+                                        let prior =
+                                            s.values[MB].trim().parse::<i32>().unwrap_or(4096);
+                                        s.set_number(
+                                            MB,
+                                            prior.clamp(256, maximum.max(256)).to_string(),
+                                            w,
+                                            cx,
+                                        );
+                                    }
+                                    s.set(key, (*mode).into(), cx);
+                                }
+                            })),
+                    )
+                    .child(muted(
+                        match self.values[key].as_str() {
+                            "inherit" => "沿用启动器默认值。以后修改默认内存，这个实例也会跟随。",
+                            "fixed" => "拖动快速选额度，或直接输入精确的 MiB。",
+                            _ => "启动时按可用内存和实例的 Mod 数量估算，同时为系统留出空间。",
+                        },
+                        cx,
+                    ));
+            }
             Control::Choice(p) => {
                 picker::sync(
                     p,
@@ -352,15 +501,53 @@ impl Editor {
                         .child(Field::new(p).accessibility_label(key).disabled(self.busy)),
                 )
             }
-            Control::Text(e) => {
+            Control::Text {
+                input: e,
+                slider,
+                presets,
+            } => {
                 let pick = matches!(key, TARGET | CACHE | EXE);
+                let rail = slider.as_ref().map(|slider| {
+                    div()
+                        .id(("number-slider", slider.entity_id()))
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            Slider::new(slider)
+                                .w_full()
+                                .accessibility_label(format!("调节{key}"))
+                                .disabled(self.busy),
+                        )
+                });
+                let common = presets.as_ref().map(|presets| {
+                    picker::sync(
+                        presets,
+                        SPEED_PRESETS
+                            .iter()
+                            .map(|n| Choice::new((n * MIB).to_string(), format!("{n} MiB/s"), ""))
+                            .collect(),
+                        Some(&self.values[key]),
+                        w,
+                        cx,
+                    );
+                    div().w(rems(9.)).flex_shrink_0().child(
+                        Field::new(presets)
+                            .accessibility_label("常用限速")
+                            .placeholder("自定义")
+                            .disabled(self.busy),
+                    )
+                });
                 r = r.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap_3()
+                        .children(rail)
+                        .children(common)
                         .child(
                             div()
+                                .when(slider.is_some(), |d| d.w_24().flex_shrink_0())
+                                .when(slider.is_none(), |d| d.min_w_0().flex_1())
                                 .max_w(px(
                                     if matches!(key, MB | MIN | MAX | LEVEL | RATE | W | H) {
                                         210.
@@ -368,8 +555,6 @@ impl Editor {
                                         520.
                                     },
                                 ))
-                                .min_w_0()
-                                .flex_1()
                                 .child(Input::new(e).id(key).aria_label(key).disabled(self.busy)),
                         )
                         .when(pick, |d| {
@@ -382,11 +567,71 @@ impl Editor {
                                     .on_click(cx.listener(move |s, _, w, cx| s.choose(key, w, cx))),
                             )
                         }),
-                )
+                );
+                if key == MB {
+                    r = r.children(self.memory_presets(cx));
+                }
             }
             Control::Lines(e) => r = r.child(Textarea::new(e).aria_label(key).disabled(self.busy)),
         }
         r
+    }
+    fn memory_presets(&self, cx: &Context<Self>) -> Option<Div> {
+        let capacity = self.capacity.as_ref()?.as_ref().ok()?;
+        let chosen = self.values[MB].trim().parse::<i32>().ok();
+        let mut options = HEAP_PRESETS
+            .into_iter()
+            .filter(|gib| gib * 1024 <= capacity.max_fixed_mb)
+            .peekable();
+        let presets = options.peek().is_some().then(|| {
+            div()
+                .id("memory-presets")
+                .role(Role::Group)
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .items_center()
+                .child(muted("常用额度", cx))
+                .children(options.map(|gib| {
+                    Button::new(("memory-preset", gib as usize))
+                        .outline()
+                        .label(format!("{gib} GiB"))
+                        .selected(chosen == Some(gib * 1024))
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.set_number(MB, (gib * 1024).to_string(), w, cx)
+                        }))
+                }))
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(presets)
+                .children(chosen.and_then(|n| {
+                    if n > capacity.max_fixed_mb {
+                        Some(
+                            div()
+                                .id("memory-limit-error")
+                                .role(Role::Alert)
+                                .text_sm()
+                                .text_color(cx.theme().danger)
+                                .child(format!(
+                                    "此额度超过本机上限 {} MiB。",
+                                    capacity.max_fixed_mb
+                                )),
+                        )
+                    } else if n > 0 && n as u64 > capacity.available_mb {
+                        Some(
+                            muted("超过读取时的可用内存。启动前可释放内存，或降低额度。", cx)
+                                .id("memory-pressure-note"),
+                        )
+                    } else {
+                        None
+                    }
+                })),
+        )
     }
     fn group(
         &mut self,
@@ -424,8 +669,29 @@ impl Editor {
                 ),
         );
         if open {
-            for &k in keys {
-                pane = pane.child(self.row(k, w, cx))
+            let mut fields = keys.iter().copied().peekable();
+            while let Some(k) = fields.next() {
+                let paired = match k {
+                    MIN => Some(MAX),
+                    W => Some(H),
+                    _ => None,
+                };
+                if let Some(next) = paired
+                    && fields.peek() == Some(&next)
+                {
+                    fields.next();
+                    pane = pane.child(
+                        div()
+                            .max_w(rems(32.))
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(div().w(rems(12.)).max_w_full().child(self.row(k, w, cx)))
+                            .child(div().w(rems(12.)).max_w_full().child(self.row(next, w, cx))),
+                    );
+                } else {
+                    pane = pane.child(self.row(k, w, cx));
+                }
             }
             if label == "高级启动选项"
                 && self.saved.as_ref().is_some_and(|r| match r {
@@ -472,9 +738,80 @@ impl Editor {
                     }
                 };
                 pane = pane.child(muted(note, cx));
+                if matches!(self.kind, Kind::Instance(_)) {
+                    pane = pane.children(self.memory_share(cx));
+                }
+            }
+            if keys.contains(&MIN) {
+                pane = pane.child(muted("只选择同时满足游戏要求和此范围的 Java。", cx));
+            }
+            if keys.contains(&WINDOW) && self.values[WINDOW] == "launcher"
+                || keys.contains(&INSTANCE_WINDOW) && self.values[INSTANCE_WINDOW] == "launcher"
+            {
+                pane = pane.child(muted(
+                    "采用启动时桌面窗口的实际像素尺寸；没有桌面窗口时采用游戏默认尺寸。",
+                    cx,
+                ));
             }
         }
         pane
+    }
+    fn memory_share(&self, cx: &App) -> Option<Div> {
+        let p = self.instance_preview.as_ref()?.as_ref().ok()?;
+        let total = p.capacity.total_mb;
+        if total == 0 {
+            return None;
+        }
+        let free = p.capacity.available_mb.min(total);
+        let used = total - free;
+        let chosen = if self.values[INSTANCE_MEMORY] == "fixed" {
+            self.values[MB].trim().parse::<u64>().ok()
+        } else {
+            Some(p.allocated_mb.max(0) as u64)
+        };
+        let ratio = |n| relative(n as f32 / total as f32);
+        Some(
+            div()
+                .max_w(rems(35.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .h_2()
+                        .rounded_full()
+                        .overflow_hidden()
+                        .flex()
+                        .bg(cx.theme().muted)
+                        .child(
+                            div()
+                                .w(ratio(used))
+                                .h_full()
+                                .bg(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .w(ratio(chosen.unwrap_or(0).min(free)))
+                                .h_full()
+                                .bg(cx.theme().primary),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap_2()
+                        .child(muted(format!("已使用 {used} / {total} MiB"), cx))
+                        .child(muted(
+                            chosen.map_or_else(
+                                || "游戏分配待输入".into(),
+                                |n| format!("游戏分配 {n} MiB"),
+                            ),
+                            cx,
+                        )),
+                ),
+        )
     }
     fn save(&mut self, cx: &mut Context<Self>) {
         if self.busy {
@@ -629,8 +966,22 @@ impl Render for Editor {
                         ("文件位置", vec![TARGET, CACHE]),
                     ] {
                         let mut g = section(cx).child(title(title_));
-                        for k in keys {
-                            g = g.child(self.row(k, w, cx))
+                        if title_ == "下载来源" {
+                            // These are independent policies; peers are easier to
+                            // compare side by side, not as two unrelated sections.
+                            g = g.child(div().flex().flex_wrap().gap_3().children(
+                                keys.into_iter().map(|key| {
+                                    div()
+                                        .flex_1()
+                                        .min_w(rems(16.))
+                                        .max_w_full()
+                                        .child(self.row(key, w, cx))
+                                }),
+                            ));
+                        } else {
+                            for k in keys {
+                                g = g.child(self.row(k, w, cx));
+                            }
                         }
                         d = d.child(g)
                     }
@@ -781,16 +1132,130 @@ impl Render for Editor {
 
 #[cfg(all(test, feature = "headless-ui"))]
 mod tests {
-    use super::{Editor, FileWork, Kind, TITLE};
+    use super::{Control, Editor, FileWork, Kind, MB, TITLE};
     use gpui_kit::{
         AppContext as _, TestAppContext,
-        component::Root,
-        px, size,
-        test::{TestAppContextExt, TestWindowExt},
+        component::{Root, slider::SliderValue},
+        point, px, size,
+        test::{TestAppContextExt, TestQueryExt, TestWindowExt},
     };
     use std::{sync::Arc, time::Duration};
     use ylmcl_app::{AppConfig, AppService};
-    use ylmcl_contract::{CreateInstanceRequest, GetVersionSettingsRequest};
+    use ylmcl_contract::{CreateInstanceRequest, GetVersionSettingsRequest, MemorySetting};
+
+    #[gpui_kit::test]
+    async fn fixed_memory_pairs_pointer_keyboard_exact_text_and_presets(cx: &mut TestAppContext) {
+        let fixture = tempfile::tempdir().unwrap();
+        let service = Arc::new(
+            AppService::new(AppConfig {
+                data_dir: Some(fixture.path().to_owned()),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let maximum = service.host_memory_capacity().unwrap().max_fixed_mb;
+        // Real host envelope; choose an intentionally non-preset value.
+        let exact = if maximum >= 4097 { 4097 } else { 513 };
+        let before = service.launch_defaults().unwrap();
+        let mut defaults = before.clone();
+        defaults.memory = Some(MemorySetting::Fixed { megabytes: 512 });
+        service.save_launch_defaults(defaults, before).unwrap();
+        cx.update(gpui_kit::init);
+        let mut view = None;
+        let window = cx.open_window(size(px(920.), px(960.)), |w, cx| {
+            let files = FileWork::Headless(cx.background_executor().clone());
+            let panel = cx.new(|cx| Editor::with_files(Kind::Game, service.clone(), files, cx));
+            view = Some(panel.clone());
+            Root::new(panel, w, cx)
+        });
+        let view = view.unwrap();
+        let limit = Duration::from_secs(4);
+        let label = format!("调节{MB}");
+        cx.wait_for(window.into(), limit, |w, _| {
+            w.try_find_by_label(&label).is_some()
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| {
+            let rail = w.find_by_label(&label);
+            let id = rail.path().last().unwrap().clone();
+            let center = rail.bounds().center();
+            let start = point(
+                rail.bounds().origin.x + rail.bounds().size.width * 0.25,
+                center.y,
+            );
+            let stop = point(
+                rail.bounds().origin.x + rail.bounds().size.width * 0.40,
+                center.y,
+            );
+            w.click_at(id, start - rail.bounds().origin, cx);
+            w.drag(start, stop, cx);
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert_ne!(w.find(MB).value(), Some("512"));
+            let rail = w.find_by_label(&label);
+            let id = rail.path().last().unwrap().clone();
+            w.click(id, cx);
+            w.press("right", cx);
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.click(MB, cx);
+            w.press("ctrl-a", cx);
+            w.input(&exact.to_string(), cx);
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let Control::Text {
+                slider: Some(slider),
+                ..
+            } = &view.read(cx).controls[MB]
+            else {
+                panic!("missing memory slider");
+            };
+            assert_eq!(slider.read(cx).value(), SliderValue::Single(exact as f32));
+            assert_eq!(w.find(MB).value(), Some(exact.to_string().as_str()));
+        })
+        .unwrap();
+        assert_eq!(
+            service.launch_defaults().unwrap().memory,
+            Some(MemorySetting::Fixed { megabytes: 512 })
+        );
+        if maximum >= 2048 {
+            cx.update_window(window.into(), |_, w, cx| {
+                w.click(("memory-preset", 2usize), cx)
+            })
+            .unwrap();
+            cx.update_window(window.into(), |_, w, cx| {
+                w.render_frame(cx);
+                assert_eq!(w.find(MB).value(), Some("2048"));
+                let Control::Text {
+                    slider: Some(slider),
+                    ..
+                } = &view.read(cx).controls[MB]
+                else {
+                    panic!("missing memory slider");
+                };
+                assert_eq!(slider.read(cx).value(), SliderValue::Single(2048.));
+            })
+            .unwrap();
+            cx.update_window(window.into(), |_, w, cx| {
+                w.click(MB, cx);
+                w.press("ctrl-a", cx);
+                w.input(&exact.to_string(), cx);
+            })
+            .unwrap();
+        }
+        cx.update_window(window.into(), |_, w, cx| w.click("保存游戏默认值", cx))
+            .unwrap();
+        cx.wait_for(window.into(), limit, |_, _| {
+            service.launch_defaults().unwrap().memory
+                == Some(MemorySetting::Fixed { megabytes: exact })
+        })
+        .await;
+    }
 
     #[gpui_kit::test]
     async fn instance_launch_form_saves_the_intended_instance(cx: &mut TestAppContext) {

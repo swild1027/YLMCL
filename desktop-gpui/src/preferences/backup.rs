@@ -1,0 +1,357 @@
+//! Projection of the shared settings backup format for the native shell.
+//! Only restore fields that actually have an owner in this shell.
+use super::*;
+use serde_json::{Map, Value};
+use std::io::{Read, Write};
+use ylmcl_app::AppService;
+use ylmcl_contract::{LaunchDefaults, MemorySetting, PortableSettings};
+
+const FORMAT: &str = "ylmcl-preferences/1";
+const MAX_BYTES: u64 = 256 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Appearance {
+    theme: ColorMode,
+    biome: Biome,
+    #[serde(rename = "reduceMotion")]
+    reduce_motion: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Backup {
+    format: String,
+    appearance: Appearance,
+    #[serde(rename = "windowPolicy")]
+    window_policy: LaunchWindow,
+    workspace: Map<String, Value>,
+    game: PortableSettings,
+}
+
+#[derive(Default, Deserialize)]
+struct Community {
+    catalog: Option<BackupSource>,
+    naming: Option<Naming>,
+    #[serde(rename = "modTitle")]
+    mod_title: Option<ModTitle>,
+}
+
+#[derive(Deserialize, Serialize)]
+enum BackupSource {
+    #[serde(rename = "all")]
+    All,
+    #[serde(rename = "modrinth-v2")]
+    Modrinth,
+    #[serde(rename = "curseforge-v1")]
+    CurseForge,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ModTitle {
+    Metadata,
+    File,
+}
+
+#[derive(Clone)]
+pub(crate) struct Plan {
+    pub(crate) source: PathBuf,
+    pub(crate) old_shell: Preferences,
+    pub(crate) shell: Preferences,
+    pub(crate) old_game: PortableSettings,
+    pub(crate) game: PortableSettings,
+    pub(crate) notes: Vec<&'static str>,
+}
+
+fn read_backup(path: &Path) -> Result<Backup, String> {
+    let file = fs::File::open(path).map_err(|e| format!("读取设置文件失败：{e}"))?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("请选择一个 JSON 设置文件。".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("读取设置文件失败：{e}"))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("设置文件超过 256 KiB。".into());
+    }
+    let b: Backup = serde_json::from_slice(&bytes).map_err(|e| format!("设置文件格式无效：{e}"))?;
+    if b.format != FORMAT {
+        return Err("不是受支持的 YLMCL 设置备份。".into());
+    }
+    Ok(b)
+}
+
+// Do not probe remote/device paths read out of an untrusted backup. Existing
+// local, absolute locations can still be previewed as in the old shell.
+fn local_absolute(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+pub(crate) fn preview(svc: &AppService, dir: &Path, source: PathBuf) -> Result<Plan, String> {
+    let mut backup = read_backup(&source)?;
+    let old_shell = read(dir)?;
+    let old_game = svc.portable_settings().map_err(|e| e.message)?;
+    let carry_workspace = backup.workspace.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "catalog" | "naming" | "modTitle" | "feed" | "homeUrl"
+        )
+    });
+    let community: Community = serde_json::from_value(Value::Object(backup.workspace))
+        .map_err(|e| format!("社区资源偏好无效：{e}"))?;
+    let shell = Preferences {
+        color: backup.appearance.theme,
+        biome: backup.appearance.biome,
+        reduce_motion: backup.appearance.reduce_motion,
+        launch_window: backup.window_policy,
+        catalog: community.catalog.map_or(old_shell.catalog, |v| match v {
+            BackupSource::All => CatalogSource::All,
+            BackupSource::Modrinth => CatalogSource::Modrinth,
+            BackupSource::CurseForge => CatalogSource::CurseForge,
+        }),
+        naming: community.naming.unwrap_or(old_shell.naming),
+        mod_file_first: community
+            .mod_title
+            .map_or(old_shell.mod_file_first, |v| v == ModTitle::File),
+    };
+    let game = &mut backup.game;
+    game.transfers.validate().map_err(|e| e.message)?;
+    let mut notes = Vec::new();
+    for (target, previous, note) in [
+        (
+            &mut game.transfers.download.target_dir,
+            &old_game.transfers.download.target_dir,
+            "备份中的安装目录在本机不可用，保留本机位置。",
+        ),
+        (
+            &mut game.transfers.download.cache_dir,
+            &old_game.transfers.download.cache_dir,
+            "备份中的缓存目录在本机不可用，保留本机位置。",
+        ),
+    ] {
+        if target != previous
+            && target
+                .as_ref()
+                .is_some_and(|p| !local_absolute(p) || !p.is_dir())
+        {
+            *target = previous.clone();
+            notes.push(note);
+        }
+    }
+    if let Some(MemorySetting::Fixed { megabytes }) = game.memory
+        && game.memory != old_game.memory
+        && megabytes
+            > svc
+                .host_memory_capacity()
+                .map_err(|e| e.message)?
+                .max_fixed_mb
+    {
+        game.memory = old_game.memory;
+        notes.push("备份内存超过本机上限，保留本机内存。");
+    }
+    LaunchDefaults {
+        memory: game.memory,
+        window: game.window,
+        window_title: game.window_title.clone(),
+        gc: game.gc,
+        ..Default::default()
+    }
+    .validate()
+    .map_err(|e| e.message)?;
+    if carry_workspace {
+        notes.push("旧版首页布局、图片、音乐与通知偏好不会在这一版原生界面中应用；原备份不变。");
+    }
+    Ok(Plan {
+        source,
+        old_shell,
+        shell,
+        old_game,
+        game: backup.game,
+        notes,
+    })
+}
+
+impl Plan {
+    pub(crate) fn changed(&self) -> bool {
+        self.shell != self.old_shell || self.game != self.old_game
+    }
+
+    pub(crate) fn apply(&self, svc: &AppService, dir: &Path) -> Result<Preferences, String> {
+        let _lease = FileLease::acquire_exclusive(&dir.join("native-desktop/workspace.lease"))
+            .map_err(|e| e.to_string())?;
+        if read(dir)? != self.old_shell
+            || svc.portable_settings().map_err(|e| e.message)? != self.old_game
+        {
+            return Err("本机设置已改变，请重新预览。".into());
+        }
+        let game_changed = self.game != self.old_game;
+        let rollback = |error: String| -> String {
+            // An engine error can arrive after durable settings were written
+            // (e.g. if applying the live budget fails). Undo only our snapshot.
+            match svc.portable_settings() {
+                Ok(actual) if actual == self.old_game => error,
+                Ok(actual) if actual == self.game => {
+                    match svc.restore_portable_settings(self.old_game.clone(), actual) {
+                        Ok(()) => format!("{error} 游戏与下载偏好已恢复。"),
+                        Err(e) => format!(
+                            "{error} 无法恢复游戏与下载偏好，请重新核对本机设置：{}",
+                            e.message
+                        ),
+                    }
+                }
+                _ => format!("{error} 无法确认游戏与下载偏好，请重新核对本机设置。"),
+            }
+        };
+        if game_changed {
+            svc.restore_portable_settings(self.game.clone(), self.old_game.clone())
+                .map_err(|e| {
+                    if e.code == ylmcl_contract::ErrorCode::InstallFailed {
+                        rollback(e.message)
+                    } else {
+                        e.message
+                    }
+                })?;
+        }
+        if self.shell != self.old_shell {
+            write_preferences(dir, self.shell).map_err(|e| {
+                let message = format!("无法保存外观和窗口偏好：{e}");
+                if game_changed {
+                    rollback(message)
+                } else {
+                    message
+                }
+            })?;
+        }
+        Ok(self.shell)
+    }
+}
+
+pub(crate) fn export(svc: &AppService, dir: &Path, target: &Path) -> Result<(), String> {
+    let p = read(dir)?;
+    let catalog = match p.catalog {
+        CatalogSource::All => BackupSource::All,
+        CatalogSource::Modrinth => BackupSource::Modrinth,
+        CatalogSource::CurseForge => BackupSource::CurseForge,
+    };
+    let title = if p.mod_file_first {
+        ModTitle::File
+    } else {
+        ModTitle::Metadata
+    };
+    let backup = Backup {
+        format: FORMAT.into(),
+        appearance: Appearance {
+            theme: p.color,
+            biome: p.biome,
+            reduce_motion: p.reduce_motion,
+        },
+        window_policy: p.launch_window,
+        workspace: Map::from_iter([
+            (
+                "catalog".into(),
+                serde_json::to_value(catalog).map_err(|e| e.to_string())?,
+            ),
+            (
+                "naming".into(),
+                serde_json::to_value(p.naming).map_err(|e| e.to_string())?,
+            ),
+            (
+                "modTitle".into(),
+                serde_json::to_value(title).map_err(|e| e.to_string())?,
+            ),
+        ]),
+        game: svc.portable_settings().map_err(|e| e.message)?,
+    };
+    let bytes = serde_json::to_vec_pretty(&backup).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("设置文件超过 256 KiB。".into());
+    }
+    let parent = target.parent().ok_or("请选择导出文件夹。")?;
+    let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    output
+        .write_all(&bytes)
+        .and_then(|()| output.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    output.persist_noclobber(target).map_err(|e| {
+        if e.error.kind() == io::ErrorKind::AlreadyExists {
+            "选定的文件已存在。请另取一个备份名称。".into()
+        } else {
+            format!("导出设置失败：{}", e.error)
+        }
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FORMAT, export, preview};
+    use crate::preferences::{Change, ColorMode, Preferences, persist, read};
+    use serde_json::json;
+    use std::fs;
+    use ylmcl_app::{AppConfig, AppService};
+
+    #[test]
+    fn portable_preview_applies_only_reviewed_fields_and_exports_a_new_file() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let svc = AppService::new(AppConfig {
+            data_dir: Some(dir.into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let old = svc.launch_defaults().unwrap();
+        let mut initial = old.clone();
+        initial.pre_launch_command = Some("untouched by settings backup".into());
+        svc.save_launch_defaults(initial.clone(), old).unwrap();
+        let game = svc.portable_settings().unwrap();
+        let path = dir.join("旧版备份.json");
+        fs::write(&path, serde_json::to_vec(&json!({
+            "format": FORMAT,
+            "appearance": {"theme": "light", "biome": "cherry", "reduceMotion": true},
+            "windowPolicy": "keep_open",
+            "workspace": {"naming": "suffix", "catalog": "modrinth-v2", "pictures": [{"id":"fake","name":"旧图"}]},
+            "game": {
+                "window": {"mode":"fullscreen"},
+                "isolation": game.isolation,
+                "transfers": game.transfers,
+            }
+        })).unwrap()).unwrap();
+        let plan = preview(&svc, dir, path.clone()).unwrap();
+        assert!(plan.notes.iter().any(|n| n.contains("旧版首页")));
+        assert_eq!(svc.launch_defaults().unwrap(), initial);
+        assert_eq!(read(dir).unwrap(), Preferences::default());
+
+        // Retain a simultaneous independent shell edit instead of silently
+        // restoring the values from a stale confirmation dialog.
+        persist(dir, Change::Theme(ColorMode::System)).unwrap();
+        assert!(plan.apply(&svc, dir).is_err());
+        assert_eq!(svc.launch_defaults().unwrap(), initial);
+
+        let applied = preview(&svc, dir, path).unwrap().apply(&svc, dir).unwrap();
+        assert_eq!(applied.color, ColorMode::Light);
+        assert_eq!(read(dir).unwrap(), applied);
+        let saved = svc.launch_defaults().unwrap();
+        assert_eq!(saved.window, ylmcl_contract::GameWindow::Fullscreen);
+        assert_eq!(saved.pre_launch_command, initial.pre_launch_command);
+
+        let output = dir.join("新备份.json");
+        export(&svc, dir, &output).unwrap();
+        let first = fs::read(&output).unwrap();
+        assert!(!String::from_utf8_lossy(&first).contains("untouched"));
+        assert!(export(&svc, dir, &output).is_err());
+        assert_eq!(fs::read(&output).unwrap(), first);
+        assert!(!preview(&svc, dir, output).unwrap().changed());
+    }
+}

@@ -3,6 +3,8 @@ mod editor;
 mod fields;
 mod landscape;
 mod maintenance;
+mod portable;
+use crate::file_work::FileWork;
 use crate::preferences::{self, BIOMES, Change, ColorMode, Preferences};
 use gpui_kit::{
     component::{
@@ -32,12 +34,14 @@ pub(crate) struct Workspace {
     _prefs: Subscription,
     svc: Arc<AppService>,
     rt: Handle,
+    files: FileWork,
     data: PathBuf,
     tab: Tab,
     isolation: bool,
     community: bool,
     editors: Vec<(Kind, Entity<Editor>)>,
     extra: Option<Entity<maintenance::Tools>>,
+    backup: Option<(Entity<portable::Panel>, Subscription)>,
 }
 fn title(label: &'static str) -> Div {
     div()
@@ -102,6 +106,7 @@ impl Workspace {
         prefs: Entity<preferences::Panel>,
         svc: Arc<AppService>,
         rt: Handle,
+        files: FileWork,
         data: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -111,12 +116,14 @@ impl Workspace {
             _prefs: sub,
             svc,
             rt,
+            files,
             data,
             tab: Tab::Look,
             isolation: false,
             community: false,
             editors: Vec::new(),
             extra: None,
+            backup: None,
         }
     }
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
@@ -376,6 +383,31 @@ impl Workspace {
             })
             .clone()
     }
+
+    fn backup(&mut self, cx: &mut Context<Self>) -> Entity<portable::Panel> {
+        self.backup
+            .get_or_insert_with(|| {
+                let panel = cx.new(|_| {
+                    portable::Panel::new(
+                        self.svc.clone(),
+                        self.files.clone(),
+                        self.prefs.clone(),
+                        self.data.clone(),
+                    )
+                });
+                let sub = cx.subscribe(&panel, |s: &mut Self, _, _: &portable::Applied, cx| {
+                    for (_, editor) in &s.editors {
+                        editor.update(cx, |editor, cx| editor.refresh_unchanged(cx));
+                    }
+                    if let Some(tools) = &s.extra {
+                        tools.update(cx, |tools, cx| tools.refresh_locations(cx));
+                    }
+                });
+                (panel, sub)
+            })
+            .0
+            .clone()
+    }
 }
 impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -439,13 +471,14 @@ impl Render for Workspace {
             Tab::Maintenance => {
                 let e = self.extra(cx);
                 e.update(cx, |s, cx| s.locations(cx));
+                let backup = self.backup(cx);
                 body.child(
                     div()
                         .id("maintenance-scroll")
                         .min_h_0()
                         .flex_1()
                         .overflow_y_scroll()
-                        .child(e),
+                        .child(div().flex().flex_col().gap_3().child(backup).child(e)),
                 )
             }
             Tab::Game | Tab::Download => {

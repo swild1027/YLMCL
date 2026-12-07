@@ -93,6 +93,10 @@ pub(crate) fn install(page: Page, cx: &mut App) {
         t.border = rgb(p.border).into();
         t.primary = rgb(p.accent).into();
         t.primary_foreground = rgb(p.ink).into();
+        // Range controls share the same biome ink as the active choices.
+        // A stock black thumb vanishes on the dark track before hover.
+        t.tokens.slider_bar = t.primary.into();
+        t.tokens.slider_thumb = t.primary.into();
         t.accent = rgb(if current.operator {
             p.hover
         } else {

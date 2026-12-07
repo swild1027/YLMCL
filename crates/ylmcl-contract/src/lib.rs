@@ -89,6 +89,7 @@ pub use mods::{
 };
 pub use settings::{
     DownloadSettings, LauncherSettings, PortableSettings, SetLauncherSettingsRequest,
+    CONCURRENCY_MIN, CONCURRENCY_MAX,
     SourcePreference, SourceSettings, SpeedLimit,
 };
 pub use versions::{

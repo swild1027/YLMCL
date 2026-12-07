@@ -79,7 +79,11 @@ export async function previewPrefs(f: File) {
     )
   )
     throw Error("不是支持的 YLMCL 设置备份");
-  const workspace = parseWorkspace(b.workspace);
+  if (!b.workspace || typeof b.workspace !== "object" || Array.isArray(b.workspace))
+    throw Error("不是启动器偏好");
+  // An older backup contains the whole workbench. Native backups project
+  // only the fields their shell owns; omitted fields must not reset ours.
+  const workspace = parseWorkspace({ ...getWorkspace(), ...b.workspace });
   workspace.feed = getWorkspace().feed;
   workspace.homeUrl = getWorkspace().homeUrl;
   if (workspace.homeMode === "remote") workspace.homeMode = "local";

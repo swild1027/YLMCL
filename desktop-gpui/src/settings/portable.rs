@@ -1,0 +1,519 @@
+//! Settings maintenance: file selection → read-only comparison → explicit apply.
+use super::{muted, section, title};
+use crate::{
+    file_work::FileWork,
+    preferences::{self, BIOMES, ColorMode, LaunchWindow, Preferences, backup},
+};
+use gpui_kit::{
+    component::{
+        ActiveTheme, Disableable, WindowExt,
+        button::{Button, ButtonVariants},
+        dialog::DialogEntrance,
+    },
+    *,
+};
+use std::{path::PathBuf, sync::Arc};
+use ylmcl_app::AppService;
+use ylmcl_contract::{GameWindow, MemorySetting, SourcePreference};
+
+pub(super) struct Applied;
+impl EventEmitter<Applied> for Panel {}
+
+pub(super) struct Panel {
+    svc: Arc<AppService>,
+    files: FileWork,
+    prefs: Entity<preferences::Panel>,
+    data: PathBuf,
+    plan: Option<backup::Plan>,
+    work: Option<&'static str>,
+    result: Option<Result<&'static str, String>>,
+}
+
+struct Preview {
+    owner: WeakEntity<Panel>,
+    _updates: Subscription,
+}
+
+impl Render for Preview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.owner
+            .upgrade()
+            .map_or_else(div, |owner| owner.read(cx).preview(self.owner.clone(), cx))
+    }
+}
+
+impl Panel {
+    pub(super) fn new(
+        svc: Arc<AppService>,
+        files: FileWork,
+        prefs: Entity<preferences::Panel>,
+        data: PathBuf,
+    ) -> Self {
+        Self {
+            svc,
+            files,
+            prefs,
+            data,
+            plan: None,
+            work: None,
+            result: None,
+        }
+    }
+
+    fn choose(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.work.is_some() {
+            return;
+        }
+        self.plan = None;
+        self.work = Some("正在选择设置文件");
+        self.result = None;
+        let window = w.window_handle();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择 YLMCL 设置备份".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let selection = picker
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()))
+                .map(|paths| paths.and_then(|p| p.into_iter().next()));
+            let _ = window.update(cx, |_, w, cx| {
+                view.update(cx, |s, cx| match selection {
+                    Ok(Some(path)) => s.read_preview(path, true, w, cx),
+                    Ok(None) => {
+                        s.work = None;
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        s.work = None;
+                        s.result = Some(Err(e));
+                        cx.notify();
+                    }
+                })
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn read_preview(&mut self, path: PathBuf, open: bool, w: &Window, cx: &mut Context<Self>) {
+        self.work = Some("正在读取设置预览");
+        self.result = None;
+        let svc = self.svc.clone();
+        let data = self.data.clone();
+        let window = w.window_handle();
+        let task = self.files.run(move || backup::preview(&svc, &data, path));
+        cx.spawn(async move |view, cx| {
+            let result = task.await.and_then(|r| r);
+            let ready = result.is_ok();
+            let _ = window.update(cx, |_, w, cx| {
+                if view
+                    .update(cx, |s, cx| {
+                        s.work = None;
+                        match result {
+                            Ok(plan) => s.plan = Some(plan),
+                            Err(e) => s.result = Some(Err(e)),
+                        }
+                        cx.notify();
+                    })
+                    .is_ok()
+                    && ready
+                    && open
+                    && !w.has_active_dialog(cx)
+                    && let Some(view) = view.upgrade()
+                {
+                    let preview = cx.new(|cx| Preview {
+                        owner: view.downgrade(),
+                        _updates: cx.observe(&view, |_, _, cx| cx.notify()),
+                    });
+                    w.open_dialog(cx, move |d, w, cx| {
+                        let s = view.read(cx);
+                        let idle = s.work.is_none();
+                        d.centered()
+                            .w((w.viewport_size().width - px(36.)).min(px(620.)))
+                            .max_h((w.viewport_size().height - px(36.)).min(px(660.)))
+                            .title("预览设置迁移")
+                            .entrance(DialogEntrance::FadeSlide)
+                            .keyboard(idle)
+                            .overlay_closable(idle)
+                            .close_button(idle)
+                            .child(preview.clone())
+                    });
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn export(&mut self, cx: &mut Context<Self>) {
+        if self.work.is_some() {
+            return;
+        }
+        self.work = Some("正在选择导出位置");
+        self.result = None;
+        let picker = cx.prompt_for_new_path(&self.data, Some("ylmcl-preferences.json"));
+        let data = self.data.clone();
+        let svc = self.svc.clone();
+        let files = self.files.clone();
+        cx.spawn(async move |view, cx| {
+            let result = match picker
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()))
+            {
+                Ok(Some(path)) => {
+                    let _ = view.update(cx, |s, cx| {
+                        s.work = Some("正在导出设置");
+                        cx.notify();
+                    });
+                    files
+                        .run(move || backup::export(&svc, &data, &path))
+                        .await
+                        .and_then(|r| r)
+                        .map(|()| Some("设置已导出。"))
+                }
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            };
+            let _ = view.update(cx, |s, cx| {
+                s.work = None;
+                s.result = result.transpose();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn apply(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.work.is_some() || self.prefs.read(cx).busy {
+            return;
+        }
+        let Some(plan) = self.plan.clone().filter(backup::Plan::changed) else {
+            return;
+        };
+        self.work = Some("正在应用偏好");
+        self.result = None;
+        cx.refresh_windows();
+        let svc = self.svc.clone();
+        let data = self.data.clone();
+        let window = w.window_handle();
+        let task = self.files.run(move || plan.apply(&svc, &data));
+        cx.spawn(async move |view, cx| {
+            let result = task.await.and_then(|r| r);
+            let applied = result.is_ok();
+            let _ = view.update(cx, |s, cx| {
+                s.work = None;
+                match result {
+                    Ok(prefs) => {
+                        s.prefs.update(cx, |p, cx| p.accept_backup(prefs, cx));
+                        s.plan = None;
+                        s.result = Some(Ok("偏好已应用。账号、实例与启动命令未更改。"));
+                        cx.emit(Applied);
+                    }
+                    Err(e) => s.result = Some(Err(e)),
+                }
+                cx.refresh_windows();
+                cx.notify();
+            });
+            if applied {
+                let _ = window.update(cx, |_, w, cx| w.close_dialog(cx));
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn feedback(&self, cx: &App) -> Option<Stateful<Div>> {
+        if let Some(work) = self.work {
+            return Some(muted(work, cx).id("backup-progress").role(Role::Status));
+        }
+        self.result.as_ref().map(|result| match result {
+            Ok(msg) => muted(*msg, cx).id("backup-result").role(Role::Status),
+            Err(e) => div()
+                .id("backup-error")
+                .role(Role::Alert)
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(e.clone()),
+        })
+    }
+
+    fn preview(&self, owner: WeakEntity<Self>, cx: &App) -> Div {
+        let Some(plan) = self.plan.as_ref() else {
+            return div();
+        };
+        let busy = self.work.is_some();
+        let retry = owner.clone();
+        let path = plan.source.clone();
+        let source = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let mut rows = div().flex().flex_col().gap_2();
+        for (label, before, after) in [
+            ("外观", appearance(plan.old_shell), appearance(plan.shell)),
+            (
+                "游戏打开后",
+                launcher(plan.old_shell.launch_window).into(),
+                launcher(plan.shell.launch_window).into(),
+            ),
+            (
+                "默认内存",
+                memory(plan.old_game.memory),
+                memory(plan.game.memory),
+            ),
+            (
+                "游戏窗口",
+                game_window(plan.old_game.window),
+                game_window(plan.game.window),
+            ),
+            (
+                "下载来源",
+                source_name(plan.old_game.transfers.sources.file_downloads).into(),
+                source_name(plan.game.transfers.sources.file_downloads).into(),
+            ),
+        ] {
+            let value = if before == after {
+                after
+            } else {
+                format!("{before} → {after}")
+            };
+            rows = rows.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_start()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_2()
+                    .child(muted(label, cx).w_24().flex_shrink_0())
+                    .child(div().min_w_0().flex_1().child(value)),
+            );
+        }
+        let additional = [
+            (
+                plan.old_shell.catalog != plan.shell.catalog
+                    || plan.old_shell.naming != plan.shell.naming
+                    || plan.old_shell.mod_file_first != plan.shell.mod_file_first,
+                "社区资源偏好",
+            ),
+            (
+                plan.old_game.transfers != plan.game.transfers,
+                "下载、版本列表与目录",
+            ),
+            (
+                plan.old_game.isolation != plan.game.isolation,
+                "默认隔离策略",
+            ),
+            (
+                plan.old_game.gc != plan.game.gc
+                    || plan.old_game.window_title != plan.game.window_title,
+                "默认窗口标题与 GC",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(changed, label)| changed.then_some(label))
+        .collect::<Vec<_>>();
+        div().flex().flex_col().min_h_0().gap_3()
+            .child(div().id("portable-preview-body").min_h_0().overflow_y_scroll()
+                .flex().flex_col().gap_3()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(source))
+                .child(rows)
+                .children((!additional.is_empty()).then(|| muted(format!("同时更新：{}。", additional.join("、")), cx)))
+                .children(plan.notes.iter().map(|note| muted(*note, cx)))
+                .child(muted(if plan.changed() {
+                    "仅应用启动器偏好，不移动实例，也不会载入账号、密钥、订阅地址或启动命令。"
+                } else {
+                    "可应用的偏好与本机相同。"
+                }, cx))
+                .children(self.feedback(cx)))
+            .child(div().flex_shrink_0().flex().flex_wrap().justify_end().gap_2()
+                .children(self.result.as_ref().is_some_and(Result::is_err).then(|| {
+                    Button::new("backup-review-again").ghost().label("重新预览").disabled(busy)
+                        .on_click(move |_, w, cx| {
+                            let _ = retry.update(cx, |s, cx| s.read_preview(path.clone(), false, w, cx));
+                        })
+                }))
+                .child(Button::new("backup-cancel").outline().label("取消").disabled(busy)
+                    .on_click(|_, w, cx| w.close_dialog(cx)))
+                .child(Button::new("backup-apply").primary().label("应用这份偏好")
+                    .disabled(busy || !plan.changed() || self.prefs.read(cx).busy)
+                    .on_click(move |_, w, cx| { let _ = owner.update(cx, |s, cx| s.apply(w, cx)); })))
+    }
+}
+
+impl Render for Panel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.work.is_some();
+        section(cx)
+            .child(title("迁移设置"))
+            .child(muted(
+                "用 JSON 备份转移外观、启动和下载偏好。导入前先预览；不搬动实例、账号或媒体文件。",
+                cx,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("backup-preview")
+                            .outline()
+                            .label("导入并预览…")
+                            .disabled(busy)
+                            .on_click(cx.listener(|s, _, w, cx| s.choose(w, cx))),
+                    )
+                    .child(
+                        Button::new("backup-export")
+                            .outline()
+                            .label("导出设置…")
+                            .disabled(busy)
+                            .on_click(cx.listener(|s, _, _, cx| s.export(cx))),
+                    ),
+            )
+            .children(self.feedback(cx))
+    }
+}
+
+fn appearance(p: Preferences) -> String {
+    let theme = match p.color {
+        ColorMode::Dark => "深色",
+        ColorMode::Light => "浅色",
+        ColorMode::System => "跟随系统",
+    };
+    let biome = BIOMES[p.biome as usize].1;
+    format!(
+        "{theme} · {biome}{}",
+        if p.reduce_motion {
+            " · 减少动效"
+        } else {
+            ""
+        }
+    )
+}
+
+fn launcher(value: LaunchWindow) -> &'static str {
+    match value {
+        LaunchWindow::CloseWhenReady => "关闭启动器窗口",
+        LaunchWindow::MinimizeWhenReady => "最小化启动器",
+        LaunchWindow::KeepOpen => "保留启动器窗口",
+    }
+}
+
+fn memory(value: Option<MemorySetting>) -> String {
+    match value {
+        Some(MemorySetting::Fixed { megabytes }) => format!("{megabytes} MiB"),
+        Some(MemorySetting::Auto) => "自动分配".into(),
+        _ => "默认分配".into(),
+    }
+}
+
+fn game_window(value: GameWindow) -> String {
+    match value {
+        GameWindow::Sized { width, height } => format!("{width} × {height}"),
+        GameWindow::LauncherSize => "跟随启动器尺寸".into(),
+        GameWindow::Fullscreen => "全屏".into(),
+        GameWindow::Maximized => "最大化".into(),
+        GameWindow::Default => "默认窗口".into(),
+    }
+}
+
+fn source_name(value: SourcePreference) -> &'static str {
+    match value {
+        SourcePreference::OfficialFirst => "官方优先",
+        SourcePreference::MirrorFirst => "镜像优先",
+        SourcePreference::OfficialOnly => "仅官方",
+    }
+}
+
+#[cfg(all(test, feature = "headless-ui"))]
+mod tests {
+    use super::Panel;
+    use crate::{file_work::FileWork, preferences};
+    use gpui_kit::{
+        AppContext as _, TestAppContext,
+        component::Root,
+        px, size,
+        test::{TestAppContextExt, TestWindowExt},
+    };
+    use serde_json::json;
+    use std::{fs, sync::Arc, time::Duration};
+    use ylmcl_app::{AppConfig, AppService};
+    use ylmcl_contract::GameWindow;
+
+    #[gpui_kit::test]
+    async fn backup_dialog_can_cancel_then_apply_to_the_current_profile(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("portable.json");
+        let data = dir.path().join("profile");
+        let svc = Arc::new(
+            AppService::new(AppConfig {
+                data_dir: Some(data.clone()),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let mut backup = svc.portable_settings().unwrap();
+        backup.window = GameWindow::Fullscreen;
+        fs::write(
+            &source,
+            serde_json::to_vec(&json!({
+                "format": "ylmcl-preferences/1",
+                "appearance": {"theme": "light", "biome": "cherry", "reduceMotion": true},
+                "windowPolicy": "keep_open",
+                "workspace": {},
+                "game": backup,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (prefs, snapshot) = preferences::Panel::load(data.clone(), rt.handle().clone());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(snapshot);
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.open_window(size(px(900.), px(750.)), |w, cx| {
+            let prefs = cx.new(|_| prefs);
+            let files = FileWork::Headless(cx.background_executor().clone());
+            let panel = cx.new(|_| Panel::new(svc.clone(), files, prefs, data.clone()));
+            Root::new(panel, w, cx)
+        });
+        let limit = Duration::from_secs(4);
+        for button in ["backup-cancel", "backup-apply"] {
+            cx.update_window(window.into(), |_, w, cx| w.click("backup-preview", cx))
+                .unwrap();
+            cx.simulate_path_prompt_response(|_| Some(vec![source.clone()]));
+            cx.wait_for(window.into(), limit, |w, _| w.try_find(button).is_some())
+                .await;
+            assert_eq!(svc.launch_defaults().unwrap().window, GameWindow::Default);
+            cx.update_window(window.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.click(button, cx);
+            })
+            .unwrap();
+            cx.wait_for(window.into(), limit, |w, _| w.try_find(button).is_none())
+                .await;
+        }
+        assert_eq!(
+            svc.launch_defaults().unwrap().window,
+            GameWindow::Fullscreen
+        );
+        cx.update(|cx| {
+            assert_eq!(
+                cx.global::<preferences::Preferences>().color,
+                preferences::ColorMode::Light
+            );
+        });
+    }
+}

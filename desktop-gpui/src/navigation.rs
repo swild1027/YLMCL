@@ -280,6 +280,7 @@ impl Desktop {
                     self.settings.clone(),
                     self.service.clone(),
                     self.runtime.clone(),
+                    self.files.clone(),
                     self.data.clone(),
                     cx,
                 )
