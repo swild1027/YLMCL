@@ -292,6 +292,6 @@ impl Workspace {
                 .gap_5()
                 .child(facts)
                 .child(recent),
-        )
+        ).child(self.linked_clients_overview(i, st, cx))
     }
 }

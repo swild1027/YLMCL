@@ -1,5 +1,5 @@
 //! A task receipt identifies an instance, not the current homepage selection.
-use crate::{Desktop, preferences::Preferences};
+use crate::{Desktop, preferences::Preferences, server::JoinTarget};
 use gpui_kit::{
     component::{
         ActiveTheme, WindowExt,
@@ -19,6 +19,7 @@ enum Start {
 struct LaunchPanel {
     desktop: WeakEntity<Desktop>,
     id: String,
+    target: Option<JoinTarget>,
     instance: Option<InstanceSummary>,
     state: Start,
     closed: bool,
@@ -26,20 +27,50 @@ struct LaunchPanel {
 }
 impl Desktop {
     pub(crate) fn launch_from_task(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_launch_panel(id, None, w, cx);
+    }
+
+    pub(crate) fn launch_from_server(
+        &mut self,
+        id: String,
+        target: JoinTarget,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_launch_panel(id, Some(target), w, cx);
+    }
+
+    fn open_launch_panel(
+        &mut self,
+        id: String,
+        target: Option<JoinTarget>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if w.has_active_dialog(cx) || w.has_active_sheet(cx) {
             return;
         }
         let desktop = cx.entity();
+        let join = target.is_some();
         let view = cx.new(|cx| LaunchPanel {
             desktop: desktop.downgrade(),
             id: id.clone(),
+            target: target.clone(),
             instance: None,
             state: Start::Checking,
             closed: false,
             _status: cx.observe(&desktop, |_, _, cx| cx.notify()),
         });
         let service = self.service.clone();
-        let job = self.runtime.spawn_blocking(move || service.instance(&id));
+        let job = self.runtime.spawn_blocking(move || {
+            let instance = service.instance(&id)?;
+            let account = if join {
+                service.accounts()?.selected_account_id
+            } else {
+                None
+            };
+            Ok::<_, ylmcl_contract::CommandError>((instance, account))
+        });
         let handle = w.window_handle();
         view.update(cx, |_, cx| {
             cx.spawn(async move |panel, cx| {
@@ -54,15 +85,21 @@ impl Desktop {
                         }
                         match result {
                             Err(e) => {
-                                s.state = Start::Refused(format!("无法读取任务关联的实例：{e}"))
+                                let what = if s.target.is_some() {
+                                    "关联的客户端或启动身份"
+                                } else {
+                                    "任务关联的实例"
+                                };
+                                s.state = Start::Refused(format!("无法读取{what}：{e}"))
                             }
-                            Ok(instance) => {
+                            Ok((instance, account)) => {
                                 s.state = if !instance.installed {
                                     Start::Refused(
                                         "这个实例的安装已不可用。可在管理实例中查看或校验。".into(),
                                     )
                                 } else if let Ok(status) = s.desktop.update(cx, |d, cx| {
-                                    if d.last_launch.as_deref() == Some(s.id.as_str())
+                                    if s.target.is_none()
+                                        && d.last_launch.as_deref() == Some(s.id.as_str())
                                         && d.launching
                                     {
                                         return Start::Watching;
@@ -73,7 +110,17 @@ impl Desktop {
                                         );
                                     }
                                     let policy = cx.global::<Preferences>().launch_window;
-                                    d.launch(s.id.clone(), policy, w);
+                                    if let Some(target) = s.target.clone() {
+                                        d.dispatch_prepared_launch(
+                                            s.id.clone(),
+                                            policy,
+                                            account.clone(),
+                                            Some(target),
+                                            w,
+                                        );
+                                    } else {
+                                        d.launch(s.id.clone(), policy, w);
+                                    }
                                     cx.notify();
                                     if d.launching {
                                         Start::Watching
@@ -99,7 +146,11 @@ impl Desktop {
             d.centered()
                 .entrance(DialogEntrance::FadeSlide)
                 .w(px(540.))
-                .title("从下载任务启动游戏")
+                .title(if join {
+                    "启动本机客户端"
+                } else {
+                    "从下载任务启动游戏"
+                })
                 .child(view.clone())
                 .on_close(move |_, _, cx| close.update(cx, |s, _| s.closed = true))
         });
@@ -110,6 +161,7 @@ impl Render for LaunchPanel {
         let desktop = self.desktop.upgrade().map(|d| d.read(cx));
         let launch = desktop.filter(|d| d.last_launch.as_deref() == Some(self.id.as_str()));
         let status = match &self.state {
+            Start::Checking if self.target.is_some() => "正在核对关联的实例与启动身份。",
             Start::Checking => "正在核对任务关联的实例。",
             Start::Watching => launch.map_or("此启动记录已不在当前窗口。", |d| {
                 d.launch_message.as_str()
@@ -130,6 +182,15 @@ impl Render for LaunchPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_lg()
                     .child(r.name.clone())
+            }))
+            .children(self.target.as_ref().map(|target| {
+                div()
+                    .text_sm()
+                    .text_color(t.muted_foreground)
+                    .child(format!(
+                        "连接「{}」 · 127.0.0.1:{} · 仅本次",
+                        target.caption, target.port
+                    ))
             }))
             .child(
                 div()

@@ -1,4 +1,5 @@
 mod library;
+mod clients;
 mod overview;
 mod settings;
 mod terminal;
@@ -146,6 +147,7 @@ impl Workspace {
             });
         }
         self.tab = tab;
+        self.maybe_load_clients(cx);
         if tab != Tab::Connect {
             self.connection = None;
         }
@@ -474,7 +476,7 @@ impl Workspace {
                             &i.details.kind
                         },
                         i.details.version.as_deref().unwrap_or(""),
-                        i.details.port,
+                        self.status.as_ref().and_then(|s| s.local_port).unwrap_or(i.details.port),
                         self.status.as_ref().map_or("读取中", Status::label)
                     ),
                     cx,

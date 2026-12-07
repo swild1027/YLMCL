@@ -58,7 +58,7 @@ impl Workspace {
             }
             result = result.child(row)
         }
-        result
+        result.child(self.client_links_settings(info, cx))
     }
     pub(super) fn setup(&self, cx: &Context<Self>) -> Div {
         let Some(info) = &self.details else {

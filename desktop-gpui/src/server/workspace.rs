@@ -7,6 +7,7 @@ use gpui_kit::{
 use std::time::Duration;
 use tokio::runtime::Handle;
 mod library;
+mod client_links;
 mod observation;
 mod panels;
 
@@ -48,6 +49,7 @@ type SaveSelection = (
 
 pub struct ToPlayer;
 impl EventEmitter<ToPlayer> for Workspace {}
+impl EventEmitter<super::clients::JoinClient> for Workspace {}
 pub struct Workspace {
     pub(super) data: PathBuf,
     pub(super) service: Arc<AppService>,
@@ -62,6 +64,7 @@ pub struct Workspace {
     pub(super) intake: Option<Entity<super::intake::Intake>>,
     pub(super) selector: Picker,
     pub(super) details: Option<ContextInfo>,
+    pub(super) client_links: client_links::ClientLinks,
     pub(super) status: Option<Status>,
     pub(super) journal: Journal,
     pub(super) tab: Tab,
@@ -110,6 +113,10 @@ impl Workspace {
         let jar_picker = picker::new(w, cx);
         let command = cx.new(|cx| InputState::new(w, cx).placeholder("输入服务器指令，例如 list"));
         let filter = cx.new(|cx| InputState::new(w, cx).placeholder("筛选日志内容"));
+        let client_search = cx.new(|cx| InputState::new(w, cx).placeholder("查找客户端名称或版本"));
+        let search_sub = cx.subscribe(&client_search, |_, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) { cx.notify(); }
+        });
         let a = cx.subscribe(&selector, |s, _, e: &Confirm, cx| {
             let Confirm(id) = e;
             if !s.writing {
@@ -196,6 +203,7 @@ impl Workspace {
             remote: None,
             selector,
             details: None,
+            client_links: client_links::ClientLinks::new(client_search),
             status: None,
             journal: Default::default(),
             tab: Tab::Overview,
@@ -224,7 +232,7 @@ impl Workspace {
             read_capacity: Arc::new(tokio::sync::Semaphore::new(2)),
             first: true,
             positions,
-            _subscriptions: vec![a, b, c, d, link_sub],
+            _subscriptions: vec![a, b, c, d, link_sub, search_sub],
         }
     }
     pub fn leave(&mut self, cx: &mut Context<Self>) {
@@ -252,6 +260,7 @@ impl Workspace {
     }
     pub fn enter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.active = true;
+        self.client_links.invalidate();
         self.window = w.window_handle();
         if let Some(intake) = &self.intake {
             intake.update(cx, |i, cx| i.bind_window(w, cx));

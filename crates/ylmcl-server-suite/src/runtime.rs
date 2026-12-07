@@ -30,6 +30,7 @@ pub struct Runtime {
     failed: bool,
     stopping: bool,
     recorded: bool,
+    local_port: Option<u16>,
 }
 type LogRecord = (String, &'static str);
 fn consume(
@@ -189,6 +190,7 @@ impl Runtime {
             }
         }
         if state == "running" {
+            result["localPort"] = json!(self.local_port);
             if let Ok(out) = self.output.lock() {
                 result["telemetry"] = out.performance.snapshot(Instant::now());
             }
@@ -263,6 +265,8 @@ impl Runtime {
         attempt["stage"] = json!("resolving_target");
         let args = crate::modpacks::arguments(root, jar)?;
         let config = crate::maintenance::optional_hash(&root.join("server.properties"))?;
+        // Observational metadata must not add a new startup failure path.
+        let port = crate::inspect::configured_port(root).ok();
         attempt["environment"]["服务器配置"] = json!(config);
         attempt["stage"] = json!("selecting_java");
         if !java.is_absolute()
@@ -329,13 +333,14 @@ impl Runtime {
             records,
         );
         self.child = Some(p);
+        self.local_port = port;
         attempt["stage"] = json!("process_started");
         self.failed = false;
         self.stopping = false;
         self.recorded = false;
         crate::service::store(
             &data.join("launch-evidence.json"),
-            &json!({"generation":generation.to_string(),"startedAt":crate::service::now(), "pid":self.child.as_ref().map(Child::id),"jar":jar,"java":java,"heap":crate::duty::heap(jvm_options),"propertiesSha256":config}),
+            &json!({"generation":generation.to_string(),"startedAt":crate::service::now(), "pid":self.child.as_ref().map(Child::id),"jar":jar,"java":java,"heap":crate::duty::heap(jvm_options),"propertiesSha256":config,"localPort":port}),
         )?;
         Ok(self.status())
     }

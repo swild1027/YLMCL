@@ -53,3 +53,5 @@ cargo test
 
 `tests/launch_plan.rs` resolves every scenario with fixed `LaunchOptions` and
 compares classpath, JVM args, and game args against the golden file.
+
+[GPUI local-client join](gpui-local-client/README.md) uses original synthetic Java sources, not Minecraft assets, to verify the signed manager and one-shot loopback launch path.

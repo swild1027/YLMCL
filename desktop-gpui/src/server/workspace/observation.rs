@@ -123,6 +123,7 @@ impl Workspace {
         let state_changed = self.status != status || self.read_error != error;
         self.status = status;
         self.read_error = error;
+        self.maybe_load_clients(cx);
 
         // A journal failure is independent of power state. Keep the last
         // good lines visible and request a fresh cursor on the next log read.

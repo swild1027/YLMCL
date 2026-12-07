@@ -12,6 +12,9 @@ public class LaunchWitness {
         }
         Files.writeString(game.resolve("identity-witness.txt"), String.join("\n",
             value(argv, "--username"), value(argv, "--uuid"), value(argv, "--userType")));
+        String endpoint = argv.contains("--quickPlayMultiplayer") ? value(argv, "--quickPlayMultiplayer") :
+            argv.contains("--server") ? value(argv, "--server") + ":" + value(argv, "--port") : "none";
+        Files.writeString(game.resolve("connect-witness.txt"), endpoint);
         Files.writeString(game.resolve("compat-witness.txt"), "ok", StandardOpenOption.CREATE_NEW);
     }
     private static String value(List<String> args, String key) {

@@ -29,3 +29,5 @@
 [IPC 契约](../crates/ylmcl-suite-ipc/src/lib.rs) · [管理请求所有者](../crates/ylmcl-server-suite/src/service.rs) · [套件签名打包](../scripts/pack-server-suite.mjs) · [权限查询插件](DEVELOPMENT.md#构建服主套件的权限查询插件)。
 
 [服主 JVM 字符范围及额度](../crates/ylmcl-contract/src/server_jvm.rs) · [签名套件保存、旧版回退与实际验收](GPUI-SERVER-JVM.md)。
+
+[本机客户端关联与单次直连](GPUI-OPERATOR-INTAKE.md#关联本机客户端并直连)：`savePreferences.expectedClients` 只在比对成功后修改关联清单，`clientJoinTarget` 核对登记、就绪状态、启动代次及本次端口。玩家引擎仍统一接收单次 `LaunchRequest.local_server_port`。

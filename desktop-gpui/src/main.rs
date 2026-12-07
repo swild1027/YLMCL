@@ -119,6 +119,7 @@ struct Desktop {
     starting_install: bool,
     operator: Option<Entity<server::workspace::Workspace>>,
     operator_sub: Option<Subscription>,
+    operator_join_sub: Option<Subscription>,
     player_busy: bool,
     launching: bool,
     missing_java: Option<launch_java::Missing>,
@@ -490,6 +491,7 @@ impl Desktop {
             starting_install: false,
             operator: None,
             operator_sub: None,
+            operator_join_sub: None,
             player_busy: false,
             launching: false,
             missing_java: None,
@@ -832,6 +834,26 @@ impl Desktop {
                     cx.notify();
                 },
             ));
+            self.operator_join_sub = Some(cx.subscribe(
+                &view,
+                |s, view, event: &server::JoinClient, cx| {
+                    let target = event.target.clone();
+                    let instance = event.instance.clone();
+                    let workspace = view.downgrade();
+                    let window = s.window;
+                    let owner = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, w, cx| {
+                            if !workspace.upgrade().is_some_and(|v| v.read(cx).accepts_client_join(&target)) {
+                                return;
+                            }
+                            let _ = owner.update(cx, |s, cx| {
+                                if s.page == Page::Operator { s.launch_from_server(instance, target, w, cx); }
+                            });
+                        });
+                    });
+                },
+            ));
             self.operator = Some(view);
         }
         if self.page != Page::Operator {
@@ -862,6 +884,12 @@ impl Desktop {
                 return None;
             }
         };
+        self.dispatch_prepared_launch(id, policy, account, None, w)
+    }
+
+    fn dispatch_prepared_launch(&mut self, id: String, policy: LaunchWindow, account: Option<String>,
+        join: Option<server::JoinTarget>, w: &Window) -> Option<String> {
+        if self.launching || self.player_busy { return None; }
         let viewport = w.viewport_size();
         let scale = w.scale_factor();
         let size = (
@@ -876,6 +904,7 @@ impl Desktop {
                 attempt: attempt.clone(),
                 policy,
                 size,
+                join,
             },
             launch_java::Mode::Check,
         );
@@ -917,6 +946,10 @@ async fn run_game(
     request.attempt_id = Some(intent.attempt.clone());
     request.launcher_size = Some(intent.size);
     request.resume_missing_java = !matches!(mode, Mode::Check);
+    if let Some(target) = &intent.join {
+        let _ = send.send(Event::Launch("正在核对本机服务器与客户端…".into()));
+        request.local_server_port = Some(target.resolve(service.clone(), intent.instance.clone()).await?);
+    }
     let download = matches!(mode, Mode::Download);
     let force = if let Mode::Force(p) = &mode {
         Some(p.clone())

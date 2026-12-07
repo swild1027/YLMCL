@@ -55,6 +55,15 @@ pub fn properties(root: &Path) -> Result<String, String> {
         }
     }
 }
+fn port_value(value: Option<&str>) -> u16 {
+    value.and_then(|p| p.parse().ok()).unwrap_or(25565)
+}
+
+pub(crate) fn configured_port(root: &Path) -> Result<u16, String> {
+    let settings = crate::properties::select(&properties(root)?, &["server-port"])?;
+    Ok(port_value(settings.get("server-port").map(String::as_str)))
+}
+
 pub fn inspect(root: &Path) -> Result<Value, String> {
     if !plain(root)?.is_dir() {
         return Err("请选择服务端目录".into());
@@ -118,7 +127,7 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
         [(file, p)] if p.kind != "Fabric" || p.loader.is_some() => Some(*file),
         _ => None,
     };
-    let mut facts = json!({"name":root.file_name().unwrap_or_default().to_string_lossy(),"root":root,"kind":kind,"version":version,"jars":jars,"launchJar":launch_jar,"hasProperties":root.join("server.properties").is_file(),"scripts":scripts,"worlds":worlds,"levelName":level,"port":prop("server-port").and_then(|p|p.parse::<u16>().ok()).unwrap_or(25565)});
+    let mut facts = json!({"name":root.file_name().unwrap_or_default().to_string_lossy(),"root":root,"kind":kind,"version":version,"jars":jars,"launchJar":launch_jar,"hasProperties":root.join("server.properties").is_file(),"scripts":scripts,"worlds":worlds,"levelName":level,"port":port_value(prop("server-port"))});
     if let [(_, core)] = identified.as_slice() {
         if let Some(loader) = &core.loader {
             facts["fabricLoader"] = json!(loader);

@@ -21,6 +21,7 @@ pub(super) struct Intent {
     pub attempt: String,
     pub policy: LaunchWindow,
     pub size: (u32, u32),
+    pub join: Option<crate::server::JoinTarget>,
 }
 #[derive(Clone)]
 pub(super) enum Mode {
@@ -41,12 +42,15 @@ pub(super) enum Finish {
 }
 impl Desktop {
     pub(super) fn show_java_problem(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if w.has_active_dialog(cx) || self.page == Page::Operator {
+        if w.has_active_dialog(cx) {
             return;
         }
         let Some(m) = self.missing_java.clone() else {
             return;
         };
+        if self.page == Page::Operator && m.intent.join.is_none() {
+            return;
+        }
         let owner = cx.weak_entity();
         let panel = cx.new(|cx| {
             let picker = picker::new(w, cx);

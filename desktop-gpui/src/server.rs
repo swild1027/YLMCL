@@ -10,6 +10,7 @@ use std::{
 use ylmcl_app::AppService;
 use ylmcl_desktop_host::suite::request;
 mod duty;
+mod clients;
 mod intake;
 mod players;
 mod remote;
@@ -18,6 +19,7 @@ mod ui;
 mod workshop;
 use terminal::{Ink, Line};
 pub mod workspace;
+pub(crate) use clients::{JoinClient, JoinTarget};
 
 fn rpc<T: DeserializeOwned>(data: &Path, id: &str, op: &str) -> Result<T, String> {
     decode(request(data, json!({"op":op,"id":id}))?, op)
@@ -64,6 +66,8 @@ struct Prefs {
     show_backups: bool,
     show_maintenance: bool,
     order: Vec<String>,
+    #[serde(default)]
+    clients: Vec<String>,
 }
 pub struct ContextInfo {
     pub order: Vec<String>,
@@ -74,6 +78,7 @@ pub struct ContextInfo {
     pub backup: Result<Option<i64>, String>,
     pub pending: Result<u64, String>,
     pub lineage: Option<Value>,
+    clients: Vec<String>,
 }
 pub fn context(data: &Path, id: &str) -> Result<ContextInfo, String> {
     let details: Details = rpc(data, id, "details")?;
@@ -122,6 +127,7 @@ pub fn context(data: &Path, id: &str) -> Result<ContextInfo, String> {
         backup,
         pending,
         lineage: rpc(data, id, "lineage")?,
+        clients: prefs.clients,
     })
 }
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -136,6 +142,8 @@ pub struct Status {
     pub generation: Option<String>,
     pub state: String,
     pub telemetry: Option<Telemetry>,
+    #[serde(rename = "localPort")]
+    local_port: Option<u16>,
     #[serde(skip)]
     trial_evidence: Option<Result<Option<TrialRun>, String>>,
 }

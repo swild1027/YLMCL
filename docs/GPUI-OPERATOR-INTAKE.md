@@ -39,3 +39,11 @@
 **实操边界。** 旧 WebView 真窗使用合成就绪记录填写并提交备注；同一资料由 GPUI Release 前台打开，原生概况读回旧壳保存的同一段备注、就绪时间和记录时间三项，原正式服的备份页实际显示该副本「服主已在游戏中核对」。另用 GPUI Kit 无头操作真实表单，先取消确认不写入，再填写、提交并从签名管理器读回本轮代次和备注。可用现有签名夹具，给副本添加 `jar` 标为 `fixture-no-jvm.jar` 的合成启动记录及对应就绪回执，随后在仅测试资料上设置 `YLMCL_OPERATOR_QA_PROFILE`，执行 `cargo test --locked --manifest-path desktop-gpui/Cargo.toml --features headless-ui --bin ylmcl-gpui trial_world_check_uses -- --ignored`。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/trial-world-check-parity/`。没有运行真实客户端、服务端或进世界；单独区分用户的实际判断。
 
 定向回归：`cargo test --locked -p ylmcl-server-suite reviewed_trial_promotion`。测试走登记、整服备份、试恢复和草稿，覆盖配置、JAR、同编号重试、过期修订、已有待办、运行中副本租约和整服设置拒绝；无需 EULA，也不运行 JVM。真窗夹具可用 `cargo test --locked --manifest-path desktop-gpui/Cargo.toml prepare_trial_promotion_fixture -- --ignored --nocapture` 重建，需独立的 `YLMCL_OPERATOR_QA_ROOT`、QA 签名套件 `YLMCL_OPERATOR_QA_SUITE` 和对应 `YLMCL_SUITE_PUBLIC_KEY`，只用本地合成资料。
+
+## 关联本机客户端并直连
+
+在本机服的「运行 → 工作台设置」选择已安装实例，单独保存或放弃关联草稿，不动玩家设置或其他服主偏好。超过 15 个可选客户端才显示搜索，长列表按可见范围渲染。运行概况会区分未就绪、未安装和 MC 版本不匹配，并提供返回关联的入口。服务端正式就绪后，只有匹配客户端可启动并连接；启动进度、Java 缺件续接和诊断沿用普通游戏启动流程，不要求先切回玩家页。
+
+原生向签名管理器核对这台服的关联、运行代次和进程启动时记录的端口，再通过共享 `LaunchRequest.local_server_port` 连接 `127.0.0.1`；准备 Java 后继续时也会重新检查。旧套件不认识新查询时仍使用原有状态、详情和偏好接口。新版写入关联时带草稿基线，签名管理器只改 `clients`，拒绝过期保存。旧壳也改用规范的 `game` 组件 ID 判断版本，兼容既有 `minecraft` 别名，有运行端口时优先用该端口。
+
+**证据。** 实际前台看过旧 WebView 的关联设置和 GPUI 的空态、设置、勾选与放弃；放弃后磁盘仍为零关联。用真实 GPUI 工作区及签名套件运行[两份合成 Java 夹具](../fixtures/gpui-local-client/README.md)，实际保存两项、停服时拒绝启动、就绪后拦截错版、从概况启动匹配项并建立真实回环连接；连接见证写入了本次服务器端口，玩家的普通自动连接设置及服务端配置没变。另通过签名管理器定向回归验证过期关联、运行代次、启动后改盘不改变当前端口。启动兼容矩阵中的真实 JVM 也验证了单次回环覆盖和下一次普通启动恢复原地址。不是 Minecraft 登录或进世界验收。证据在 `lab/diagnostics/runs/gpui-native-pilot/local-client-join-parity/`。

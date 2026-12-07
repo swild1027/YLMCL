@@ -217,6 +217,25 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 }
                 app.clear_account_selection().unwrap();
                 println!("two named offline identities verified by the same instance JVM");
+                let read_settings = || app.version_settings(&ylmcl_contract::GetVersionSettingsRequest {
+                    instance_id: id.clone(),
+                }).unwrap().settings;
+                let baseline = read_settings();
+                let mut draft = baseline.clone();
+                draft.auto_join_server = Some("normal-play.invalid:25565".into());
+                let saved = app.save_instance_launch_options(&id, &baseline, &draft).unwrap().settings;
+                for (port, endpoint) in [(Some(25566), "127.0.0.1:25566"), (None, "normal-play.invalid:25565")] {
+                    let mut request = LaunchRequest::for_instance(id.clone());
+                    request.local_server_port = port;
+                    request.wait = true;
+                    request.timeout_ms = Some(30_000);
+                    fs::remove_file(report.game_dir.join("compat-witness.txt")).unwrap();
+                    let result = app.launch(request).await.unwrap();
+                    assert_eq!(result.exit_code, Some(0));
+                    assert_eq!(fs::read_to_string(result.game_dir.join("connect-witness.txt")).unwrap(), endpoint);
+                    assert_eq!(read_settings(), saved, "a server test connection must not persist");
+                }
+                println!("loopback launch override and the unchanged ordinary endpoint verified by a real JVM");
             }
             println!("{format} (icon={with_icon}): cover, import, install, JVM arguments, asset index, working directory and natural exit verified");
         }

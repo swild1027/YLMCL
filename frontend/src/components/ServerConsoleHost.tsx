@@ -16,6 +16,9 @@ function readPosition() {
 let consoleSession: unknown;
 let pendingCreation: Promise<unknown> | undefined;
 const endpoint = "http://suiteasset.localhost/index.html";
+function gameVersion(components: ReadonlyArray<{ id: string; version: string }>) {
+  return (components.find((c) => c.id === "game") ?? components.find((c) => c.id === "minecraft"))?.version;
+}
 function appearance() {
   const { theme, biome, reduceMotion } = document.documentElement.dataset;
   return { theme: theme || "dark", biome: biome || "forest", reduceMotion: reduceMotion || "false" };
@@ -26,7 +29,7 @@ async function joinLocal(request: Record<string, unknown>) {
   const call = <T,>(op: string) =>
     invoke<T>("suite_request", { request: { id, op } });
   const [status, facts, prefs] = await Promise.all([
-    call<{ state: string }>("status"),
+    call<{ state: string; localPort?: number | null }>("status"),
     call<{ port: number; version: string | null }>("details"),
     call<{ clients: string[] }>("preferences"),
   ]);
@@ -41,14 +44,12 @@ async function joinLocal(request: Record<string, unknown>) {
     (i) => i.id === client && i.installed,
   );
   if (!instance) throw Error("此客户端已移除或尚未安装完成");
-  const version = instance.components.find(
-    (c) => c.id === "minecraft",
-  )?.version;
-  if (version && facts.version && facts.version !== version)
+  const version = gameVersion(instance.components);
+  if (facts.version && facts.version !== version)
     throw Error("服务端为 " + facts.version + "，请选择同版本的客户端");
   return invoke("launch_instance", {
     instanceId: client,
-    localServerPort: facts.port,
+    localServerPort: status.localPort ?? facts.port,
     ...launchWindowOptions(),
   });
 }
@@ -148,8 +149,7 @@ export default function ServerConsoleHost() {
                       id: i.id,
                       name: i.name,
                       version:
-                        i.components.find((c) => c.id === "minecraft")
-                          ?.version || i.source.id,
+                        gameVersion(i.components) || i.source.id,
                     }))
                 : request.op === "join"
                   ? await joinLocal(request)

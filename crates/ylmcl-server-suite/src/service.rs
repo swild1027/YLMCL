@@ -19,6 +19,9 @@ mod promotion_tests;
 #[cfg(test)]
 #[path = "world_check_tests.rs"]
 mod world_check_tests;
+#[cfg(test)]
+#[path = "client_join_tests.rs"]
+mod client_join_tests;
 use ylmcl_suite_ipc::creation::{Journal, Phase};
 
 pub struct Service {
@@ -614,6 +617,7 @@ impl Service {
                 | "previewMaintenance"
                 | "permissions"
                 | "confirmWorldCheck"
+                | "clientJoinTarget"
         ) {
             Some(registry::guard(&self.data, id, &root)?)
         } else {
@@ -683,6 +687,22 @@ impl Service {
                 return Ok(probe.finish(id));
             }
             "runEvidence" => return crate::duty::run_evidence(&dir),
+            "clientJoinTarget" => {
+                let generation = field(&req, "generation")?;
+                let client = field(&req, "client")?;
+                if status["state"] != "running" || status["generation"] != generation {
+                    return Err("这次服务端运行已结束或已变化，请重新选择连接。".into());
+                }
+                if !Preferences::load(&dir)?.clients.iter().any(|id| id == client) {
+                    return Err("此客户端已不再关联这台服务器。".into());
+                }
+                let facts = inspect::inspect(&root)?;
+                let port = status["localPort"].as_u64().ok_or("无法确认本次启动的本机端口。")?;
+                if port == 0 || port > u64::from(u16::MAX) || req["port"].as_u64() != Some(port) {
+                    return Err(format!("实际启动端口为 {port}，与刚才看到的端口不同；请先核对服务器设置。"));
+                }
+                return Ok(json!({"port":port,"version":facts["version"]}));
+            }
             "trialCopies" => return crate::duty::copies(&self.data, id, field(&req, "backupId")?),
             "linkedTarget" => return crate::notebook::target(&dir, &root, &req["target"]),
             "scheduleInfo" => return read_optional(&dir.join("schedule.json")),
@@ -891,6 +911,19 @@ impl Service {
                 return serde_json::to_value(prefs).map_err(|e| e.to_string());
             }
             "savePreferences" => {
+                if let Some(expected) = req.get("expectedClients") {
+                    let expected: Vec<String> = serde_json::from_value(expected.clone())
+                        .map_err(|_| "关联客户端基线无效")?;
+                    let next: Vec<String> = serde_json::from_value(req["preferences"]["clients"].clone())
+                        .map_err(|_| "关联客户端清单无效")?;
+                    let mut p = Preferences::load(&dir)?;
+                    if p.clients != expected {
+                        return Err("关联的客户端已在别处更改。请核对已保存内容后重新编辑。".into());
+                    }
+                    p.clients = next;
+                    p.save(&dir)?;
+                    return Ok(Value::Null);
+                }
                 if let Some(expected) = req.get("expectedJvmArgs") {
                     let expected = expected.as_str().ok_or("JVM 基线格式无效")?;
                     let next = req["preferences"]["jvmArgs"].as_str().ok_or("缺少 JVM 参数")?;
