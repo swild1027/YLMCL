@@ -35,3 +35,5 @@
 [工作台显示与终端快捷命令](GPUI-OPERATOR-INTAKE.md#工作台显示与终端快捷命令)：`savePreferences.resetOverviewDisplay` 只恢复显示项和顺序，`savePreferences.expectedCommands` 比对并更新快捷命令。终端填入、历史浏览不发 RPC；显式发送才使用已有的 `command`。
 
 [本机服解除管理与重新接入](GPUI-OPERATOR-INTAKE.md#解除本机服管理与重新接入)：`status` 和 `scheduleInfo` 提供确认前提示，`detach` 在管理器中再次核对状态并仅移除登记；同一原目录仍用 `inspect` / `register` 重新接入。
+
+[扩展环境与入服声明](GPUI-OPERATOR-INTAKE.md#扩展环境对照副本排查与入服声明)：`extensionEnvironment` 给出只读的磁盘快照、公开摘要和依赖分组，`compare_extension_snapshots` 只比较用户提交的文件摘要，不从输入路径读写。`serverRequirements` / `saveServerRequirements` 单独读写服主声明；玩家 `AppService::check_server_declaration` 校验其格式后按当前实例核对。

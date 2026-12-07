@@ -200,12 +200,39 @@ pub struct ResourceCost {
     pub conflicts: Vec<String>,
     pub unknown: Vec<String>,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerRule {
     pub mod_id: String,
     pub version: Option<String>,
     pub sha1: Option<String>,
+}
+
+/// The portable part of a saved declaration, not an inventory or a server address.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServerRequirementDeclaration {
+    pub format: u16,
+    pub source: String,
+    pub requirements: Vec<ServerRule>,
+}
+impl ServerRequirementDeclaration {
+    pub fn parse(text: &str) -> Result<Self, crate::CommandError> {
+        if text.len() > 2 * 1024 * 1024 {
+            return Err(crate::CommandError::invalid_argument("入服声明超过 2 MiB。"));
+        }
+        let record: Self = serde_json::from_str(text).map_err(|_| {
+            crate::CommandError::invalid_argument("未读到完整的入服声明，请让服主重新复制。")
+        })?;
+        record.validate()?;
+        Ok(record)
+    }
+
+    pub fn validate(&self) -> Result<(), crate::CommandError> {
+        if self.format != 1 || self.source != "operator_declaration" {
+            return Err(crate::CommandError::invalid_argument("这不是可核对的服主入服声明。"));
+        }
+        ServerRule::validate_all(&self.requirements)
+    }
 }
 impl ServerRule {
     pub fn validate_all(rules: &[Self]) -> Result<(), crate::CommandError> {

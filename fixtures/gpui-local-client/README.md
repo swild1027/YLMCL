@@ -25,3 +25,14 @@ cargo test --locked --manifest-path desktop-gpui/Cargo.toml --bin ylmcl-gpui pre
 # 将 YLMCL_OPERATOR_QA_PROFILE 设为上方打印的 QA_DATA（仅使用新建资料）。
 cargo test --locked --manifest-path desktop-gpui/Cargo.toml --features headless-ui --bin ylmcl-gpui local_client_join_goes -- --ignored --nocapture
 ```
+
+## 扩展环境与入服声明测试
+
+使用上述准备命令新建隔离资料，保持服务器离线。用 JDK 17 的 `jar --create` 将以下两个 `plugin.yml` 各自打包（不是可执行插件），只放到该夹具服务端目录的 `plugins/`：
+
+| 文件名 | `name` | `version` | `main` | `depend` |
+| --- | --- | --- | --- | --- |
+| `private-base.jar` | `QAFoundation` | `'1'` | `qa.Foundation` | 无此字段 |
+| `private-addon.jar` | `QAAddon` | `'1'` | `qa.Addon` | `[QAFoundation]` |
+
+设置 `YLMCL_OPERATOR_QA_PROFILE` 为新建资料的 `QA_DATA`，将无头测试过滤词换成 `native_environment_tools_keep`。这个测试不启动服务器或客户端，检查的是真实签名请求、分享文本和两个工作区的控件行为。

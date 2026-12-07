@@ -26,6 +26,7 @@ use ylmcl_contract::{
 #[cfg(all(test, feature = "headless-ui"))]
 mod tests;
 mod view;
+mod declaration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Filter {

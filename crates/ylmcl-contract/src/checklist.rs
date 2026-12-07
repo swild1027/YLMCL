@@ -63,7 +63,7 @@ pub fn compare_extension_snapshots(
         if raw.len() > 2 * 1024 * 1024 {
             return Err(crate::CommandError::invalid_argument("扩展清单超过 2 MiB"));
         }
-        let env: EnvironmentSnapshot = serde_json::from_slice(&raw)
+        let mut env: EnvironmentSnapshot = serde_json::from_slice(&raw)
             .map_err(|e| crate::CommandError::invalid_argument(e.to_string()))?;
         if env.files.len() > 10000
             || env.files.iter().any(|(p, h)| {
@@ -78,6 +78,9 @@ pub fn compare_extension_snapshots(
         {
             return Err(crate::CommandError::invalid_argument("清单含无效文件记录"));
         }
+        for hash in env.files.values_mut().flatten() {
+            hash.make_ascii_lowercase();
+        }
         Ok(env)
     }
     Ok(EnvironmentSnapshot::differences(
@@ -85,4 +88,17 @@ pub fn compare_extension_snapshots(
         &parse(local)?,
         &parse(candidate)?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compare_extension_snapshots;
+    use serde_json::json;
+
+    #[test]
+    fn extension_snapshot_comparison_treats_hex_case_as_the_same_digest() {
+        let local = json!({"components":[],"files":{"mods/mod.jar":"ab".repeat(20)}});
+        let pasted = json!({"components":[],"files":{"mods/mod.jar":"AB".repeat(20)}});
+        assert!(compare_extension_snapshots(&pasted, &local, &pasted).unwrap().is_empty());
+    }
 }

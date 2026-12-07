@@ -597,6 +597,13 @@ impl Render for ModDesk {
                     .children(count.map(|v| muted(v, cx)))
                     .child(div().flex_1())
                     .child(
+                        Button::new("open-player-server-declaration")
+                            .outline()
+                            .label("核对入服声明…")
+                            .disabled(self.pending.as_ref().is_some_and(|task| active(task.state)))
+                            .on_click(cx.listener(|s, _, w, cx| s.open_declaration_check(w, cx))),
+                    )
+                    .child(
                         Button::new("browse-instance-mods")
                             .outline()
                             .label("查找适配 Mod")

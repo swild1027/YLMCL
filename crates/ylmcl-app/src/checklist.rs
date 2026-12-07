@@ -300,6 +300,17 @@ impl AppService {
         parse(text).map(|_| ())
     }
 
+    pub fn check_server_declaration(
+        &self,
+        instance_id: &str,
+        text: &str,
+    ) -> Result<ylmcl_contract::player::MultiplayerReport, CommandError> {
+        let declaration = ylmcl_contract::player::ServerRequirementDeclaration::parse(text)?;
+        let local = serde_json::to_string(&self.play_checklist(instance_id)?)
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+        compare_declarations(&local, None, &declaration.requirements)
+    }
+
     pub fn play_checklist(&self, instance_id: &str) -> Result<PlayChecklist, CommandError> {
         let instance = self.instance(instance_id)?;
         if !instance.installed {

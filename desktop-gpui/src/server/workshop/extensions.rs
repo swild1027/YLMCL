@@ -1,6 +1,7 @@
 use super::*;
 use crate::picker::{self, Choice, Confirm, Field, Picker};
 use gpui_kit::component::WindowExt;
+mod environment;
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Item {
@@ -85,6 +86,8 @@ pub(in crate::server) struct Extensions {
     writing: bool,
     seq: u64,
     notice: Option<Result<String, String>>,
+    environment: Option<Entity<environment::Tools>>,
+    show_environment: bool,
     _subs: Vec<Subscription>,
 }
 impl Extensions {
@@ -127,10 +130,13 @@ impl Extensions {
             writing: false,
             seq: 0,
             notice: None,
+            environment: None,
+            show_environment: false,
             _subs: subs,
         }
     }
     pub(in crate::server) fn target(&mut self, file: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_environment = false;
         self.q
             .update(cx, |i, cx| i.set_value(file.to_owned(), w, cx));
         self.kind = "全部".into();
@@ -313,6 +319,24 @@ impl Extensions {
 }
 impl Render for Extensions {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.show_environment {
+            return group(cx)
+                .child(
+                    row()
+                        .justify_between()
+                        .child(title("环境对照与副本排查"))
+                        .child(
+                            Button::new("leave-server-environment")
+                                .ghost()
+                                .label("返回扩展库存")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.show_environment = false;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .children(self.environment.clone());
+        }
         let locked = self.writing || self.busy;
         let mut d = group(cx)
             .child(
@@ -321,6 +345,20 @@ impl Render for Extensions {
                     .child(title("已安装的模组与插件"))
                     .child(
                         row()
+                            .child(
+                                Button::new("open-server-environment")
+                                    .outline()
+                                    .label("环境对照与排查…")
+                                    .disabled(self.writing)
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        let b = s.b.clone();
+                                        s.environment.get_or_insert_with(|| {
+                                            cx.new(|cx| environment::Tools::new(b, w, cx))
+                                        });
+                                        s.show_environment = true;
+                                        cx.notify();
+                                    })),
+                            )
                             .child(
                                 Button::new("refresh-extensions")
                                     .ghost()
