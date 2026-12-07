@@ -181,6 +181,55 @@ mod signed_qa {
     use std::fs;
 
     #[test]
+    #[ignore = "requires a locally QA-signed suite, JDK 17 and Mojang network access"]
+    fn admit_official_download_qa_without_recording_eula_acceptance() {
+        let scratch = PathBuf::from(std::env::var_os("YLMCL_CREATION_QA_ROOT").unwrap());
+        let package = PathBuf::from(std::env::var_os("YLMCL_CREATION_QA_SUITE").unwrap());
+        let java =
+            PathBuf::from(std::env::var_os("YLMCL_COMPAT_JDK").unwrap()).join("bin/java.exe");
+        assert!(java.is_file());
+        let fixture = tempfile::tempdir_in(&scratch).unwrap();
+        let profile = fixture.path().join("profile");
+        suite_install::install(&profile, &package).unwrap();
+        let id = format!(
+            "{:x}",
+            Sha256::digest(fixture.path().to_string_lossy().as_bytes())
+        );
+        let id = &id[..32];
+        let journal = Journal::new(&profile.join("server-suite"));
+        let (run, lease, _) = journal.start(id, Some(json!({
+            "kind":"Vanilla","version":"1.20.1","title":"隔离建服下载核对","acceptEula":false
+        })), None).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(run.enter(Phase::Handoff)).unwrap();
+        let prepared =
+            crate::suite::request(&profile, json!({"op":"creationProtocol","describe":true}))
+                .unwrap();
+        assert_eq!(prepared["detachedAdmission"], true);
+        let ack = crate::suite::request(
+            &profile,
+            json!({
+                "op":"createManaged","kind":"Vanilla","version":"1.20.1","java":java,
+                "acceptEula":false,"requestId":id,"creationAttempt":1,"ackAfterAdmission":true
+            }),
+        )
+        .unwrap();
+        assert_eq!(ack["admitted"], true);
+        drop(lease);
+        let m = json!({"profile":profile,"job":id,"acceptEula":false});
+        fs::write(
+            scratch.join("download-fixture.json"),
+            serde_json::to_vec_pretty(&m).unwrap(),
+        )
+        .unwrap();
+        println!("QA_DOWNLOAD_FIXTURE={m}");
+        let _ = fixture.keep();
+    }
+
+    #[test]
     #[ignore = "requires a Windows QA package matching the build's test trust key"]
     fn prepare_creation_recovery_qa() {
         let scratch = std::env::var_os("YLMCL_CREATION_QA_ROOT").unwrap();

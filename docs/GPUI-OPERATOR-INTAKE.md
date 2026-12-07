@@ -8,6 +8,10 @@
 
 ## 建服任务交接与重开
 
+**官方核心下载与登记实测（原版 1.20.1）。** 原生向导未勾选协议时禁用提交，桌面共享入口也拒绝未确认的请求。另由隔离测试夹具在签名管理器的接管边界登记一次 `acceptEula=false` 的真实下载，不点击协议同意。管理器从 Mojang 下载并校验 47,791,053 字节的核心，发布新目录、登记恰好一台停服实例，保留 `eula=false`。测试观察器中途换过进程，任务仍是同一 ID 和第 1 次尝试；GPUI 从真实任务页点击「管理这台服务器」，打开刚登记的 ID。没有启动服务器或改变实际协议选择。
+
+证据在 `lab/diagnostics/runs/gpui-native-pilot/build-registration-parity/`。可按顺序运行桌面宿主的 `admit_official_download_qa_without_recording_eula_acceptance` 和 GPUI Kit 无头 `fresh_vanilla_download_is_registered_and_opened_from_native_tasks_without_eula`；后者接收前者输出的 `download-fixture.json`，不重新提交或重启同一下载。验收覆盖下载、发布、登记和导航，不代表已实点用户同意协议、已测 Paper／社区包，也不代表真实传输中已试遍暂停／续传。
+
 - 桌面先写本机任务记录，准备来源和 Java；签名管理器认领任务后，只返回“已接管”，后台继续执行。旧的协议查询仍返回 `1`；新版可通过描述查询协商短回执，连接旧签名套件时继续使用旧的同步交接。同步等待不能用超时硬切来冒充安全退出：[Tokio 的 Runtime 关闭语义](https://docs.rs/tokio/latest/tokio/runtime/struct.Runtime.html#shutdown)明确区分了可取消异步任务和已经运行的阻塞工作。
 - 管理器接管后持有任务租约，独立维护原任务进度和结果；桌面离页、关闭或重开不改变任务代次。进行中的任务阻止管理器空闲退出或套件被切换。只有所有者确实消失才标成中断；若已发布目录属于原任务，显式继续时复用它，只补登记。
 - 原生窗口重建时，服主接入页重新绑定读回调所在窗口，保留已有草稿与任务记录，不向旧窗口投递新的任务读取。

@@ -2,6 +2,9 @@ use super::*;
 use std::collections::HashSet;
 use ylmcl_desktop_host::suite_creation::{Phase, Status};
 
+#[cfg(all(test, windows, feature = "headless-ui"))]
+mod tests;
+
 #[derive(Default)]
 pub(super) struct Tasks {
     rows: Option<Vec<Job>>,
