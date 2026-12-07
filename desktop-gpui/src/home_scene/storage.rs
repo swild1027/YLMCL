@@ -180,6 +180,15 @@ fn raster(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
+    decode_raster(bytes, Some(MAX_SIDE), MAX_PIXELS, TEXTURE_SIDE)
+}
+
+fn decode_raster(
+    bytes: &[u8],
+    max_side: Option<u32>,
+    max_pixels: u64,
+    texture_side: u32,
+) -> Result<RgbaImage, String> {
     let format =
         image::guess_format(bytes).map_err(|_| "无法识别图片，请选择 PNG、JPEG 或 WebP。")?;
     if !matches!(
@@ -190,14 +199,14 @@ fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
     }
     let mut r = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_PIXELS * 8);
+    limits.max_image_width = max_side;
+    limits.max_image_height = max_side;
+    limits.max_alloc = Some(max_pixels * 8);
     r.limits(limits);
     let mut decoder = r.into_decoder().map_err(|e| format!("无法解码图片：{e}"))?;
     let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err("图片尺寸超出 2400 万像素。请选择较小的图片。".into());
+    if u64::from(width) * u64::from(height) > max_pixels {
+        return Err(format!("图片尺寸超出 {} 万像素。", max_pixels / 10_000));
     }
     let orientation = decoder
         .orientation()
@@ -205,8 +214,8 @@ fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
     let mut image =
         DynamicImage::from_decoder(decoder).map_err(|e| format!("无法解码图片：{e}"))?;
     image.apply_orientation(orientation);
-    if width.max(height) > TEXTURE_SIDE {
-        image = image.resize(TEXTURE_SIDE, TEXTURE_SIDE, FilterType::Triangle);
+    if width.max(height) > texture_side {
+        image = image.resize(texture_side, texture_side, FilterType::Triangle);
     }
     Ok(image.into_rgba8())
 }
@@ -236,8 +245,15 @@ pub(super) fn import(path: &Path) -> Result<Photo, String> {
         .ok_or("请选择图片文件。")?
         .to_string_lossy()
         .into_owned();
+    import_bytes(name, raster(path)?)
+}
+
+pub(super) fn import_bytes(name: String, bytes: Vec<u8>) -> Result<Photo, String> {
     if !valid_name(&name) {
         return Err("图片文件名无效。".into());
+    }
+    if bytes.len() as u64 > BYTES {
+        return Err("请选择不超过 24 MiB 的图片文件。".into());
     }
     photo(
         Asset {
@@ -245,9 +261,15 @@ pub(super) fn import(path: &Path) -> Result<Photo, String> {
             name,
             copy: None,
         },
-        raster(path)?,
+        bytes,
         true,
     )
+}
+
+/// Album display accepts the engine's saved screenshot pixel limit without
+/// retaining an album full of textures or using full-resolution GPU images.
+pub(crate) fn moment_preview(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
+    decode_raster(bytes, None, 32_000_000, 1600).map(texture)
 }
 
 fn stored_raster(root: &Path, asset: &Asset) -> Result<Vec<u8>, String> {

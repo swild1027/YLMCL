@@ -10,6 +10,7 @@ assets::icon_assets!(
         Gamepad2,
         Coffee,
         Users,
+        Camera,
         Archive,
         ArrowLeft,
         ArrowRight,

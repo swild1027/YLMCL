@@ -21,6 +21,15 @@ use gpui_kit::{
 use std::{path::PathBuf, sync::Arc};
 use storage::{Config, Photo};
 
+/// Prepared pixels and original bytes; not a library asset until Apply succeeds.
+pub(crate) struct MomentFraming(Applied);
+
+impl MomentFraming {
+    pub(crate) fn prepare(name: String, bytes: Vec<u8>) -> Result<Self, String> {
+        storage::import_bytes(name, bytes).map(|photo| Self(photo.framed(Framing::default())))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Fit {
@@ -610,27 +619,7 @@ impl HomeScene {
                     Ok((expected, (applied, framing))) => {
                         s.working = false;
                         if !s.at_home && !w.has_active_dialog(cx) {
-                            let owner = cx.weak_entity();
-                            let data = s.data.clone();
-                            let tasks = s.files.clone();
-                            let sample = s.sample.clone();
-                            let draft = cx.new(|cx| {
-                                editor::Draft::new(
-                                    data, tasks, owner, expected, applied, framing, sample, w, cx,
-                                )
-                            });
-                            w.open_dialog(cx, move |d, w, cx| {
-                                let idle = !draft.read(cx).saving();
-                                d.centered()
-                                    .w((w.viewport_size().width - px(36.)).min(px(740.)))
-                                    .max_h(w.viewport_size().height - px(32.))
-                                    .title("首页取景")
-                                    .entrance(DialogEntrance::FadeSlide)
-                                    .keyboard(idle)
-                                    .overlay_closable(idle)
-                                    .close_button(idle)
-                                    .child(draft.clone())
-                            });
+                            s.show_draft(expected, applied, framing, w, cx);
                         }
                         s.settle(cx);
                     }
@@ -644,6 +633,56 @@ impl HomeScene {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(crate) fn frame_moment(
+        &mut self,
+        photo: MomentFraming,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(expected) = self.config.clone().filter(|_| !self.working) else {
+            self.ensure_loaded(cx);
+            return Err("首页图片库暂不可用。请稍后重试，或在设置中查看首页画面。".into());
+        };
+        self.show_draft(expected, photo.0, Framing::default(), w, cx);
+        Ok(())
+    }
+
+    fn show_draft(
+        &self,
+        expected: Config,
+        applied: Applied,
+        framing: Framing,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = cx.weak_entity();
+        let draft = cx.new(|cx| {
+            editor::Draft::new(
+                self.data.clone(),
+                self.files.clone(),
+                owner,
+                expected,
+                applied,
+                framing,
+                self.sample.clone(),
+                w,
+                cx,
+            )
+        });
+        w.open_dialog(cx, move |d, w, cx| {
+            let idle = !draft.read(cx).saving();
+            d.centered()
+                .w((w.viewport_size().width - px(36.)).min(px(740.)))
+                .max_h(w.viewport_size().height - px(32.))
+                .title("首页取景")
+                .entrance(DialogEntrance::FadeSlide)
+                .keyboard(idle)
+                .overlay_closable(idle)
+                .close_button(idle)
+                .child(draft.clone())
+        });
     }
 
     fn fallback(&mut self, cx: &mut Context<Self>) {

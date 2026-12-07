@@ -5,6 +5,7 @@ pub mod import;
 pub(crate) mod library;
 pub mod manage;
 mod mods;
+mod moments;
 pub mod resources;
 use gpui_kit::{Image, ImageFormat};
 use std::sync::{Arc, LazyLock};

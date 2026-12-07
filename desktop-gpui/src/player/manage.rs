@@ -5,7 +5,7 @@ use super::super::{Desktop, Event, Page};
 use crate::player::{Row, subtitle};
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable, WindowExt,
+        ActiveTheme, Disableable, Icon, WindowExt,
         button::{Button, ButtonVariants},
         input::{Textarea, TextareaState},
     },
@@ -576,6 +576,72 @@ impl Render for Manage {
             body = body
                 .child(
                     div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            workbench_action(
+                                "instance-mod-shortcut",
+                                assets::IconName::Puzzle,
+                                "管理模组",
+                                "启停、添加与兼容更新",
+                                cx,
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| s.show_mods(w, cx))),
+                        )
+                        .when(row.instance.installed, |actions| {
+                            actions.child(
+                                workbench_action(
+                                    "open-play-checklist",
+                                    assets::IconName::Users,
+                                    "开黑前对个单",
+                                    "和朋友核对游戏与模组",
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |s, _, w, cx| {
+                                        super::checklist::open(
+                                            super::checklist::Target {
+                                                id: s.row.instance.id.clone(),
+                                                name: Some(s.row.instance.name.clone()),
+                                                directory: s.data.clone(),
+                                                service: s.service.clone(),
+                                                files: s.files.clone(),
+                                            },
+                                            super::checklist::Purpose::Friends,
+                                            w,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            )
+                        })
+                        .child(
+                            workbench_action(
+                                "open-instance-moments",
+                                assets::IconName::Camera,
+                                "游戏时刻",
+                                "记下这份游戏里的故事",
+                                cx,
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if let Some(desktop) = s.owner.upgrade() {
+                                    let home = desktop.read(cx).home_scene.clone();
+                                    super::moments::open(
+                                        s.row.instance.id.clone(),
+                                        s.row.instance.name.clone(),
+                                        s.service.clone(),
+                                        s.files.clone(),
+                                        home,
+                                        w,
+                                        cx,
+                                    );
+                                }
+                            })),
+                        ),
+                )
+                .child(
+                    div()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("游戏文件夹"),
@@ -623,14 +689,6 @@ impl Render for Manage {
                         ),
                 )
                 .child(self.presentation.clone())
-                .child(div().flex().child(Button::new("open-play-checklist").outline()
-                    .label("开黑前对个单…").disabled(!row.instance.installed)
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        super::checklist::open(super::checklist::Target {
-                            id: s.row.instance.id.clone(), name: Some(s.row.instance.name.clone()),
-                            directory: s.data.clone(), service: s.service.clone(), files: s.files.clone(),
-                        }, super::checklist::Purpose::Friends, w, cx);
-                    }))))
                 .child(self.maintenance_actions(cx));
         } else {
             body = body.children(self.mods.clone());
@@ -793,4 +851,38 @@ impl Render for Manage {
                     .map(|e| div().text_color(t.danger).child(e)),
             )
     }
+}
+
+fn workbench_action(
+    id: &'static str,
+    icon: assets::IconName,
+    title: &'static str,
+    detail: &'static str,
+    cx: &App,
+) -> Button {
+    let t = cx.theme();
+    Button::new(id)
+        .outline()
+        .accessibility_label(title)
+        .h(px(60.))
+        .min_w(px(186.))
+        .max_w_full()
+        .flex_1()
+        .justify_start()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(Icon::from(icon).size(px(18.)).text_color(t.primary))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(2.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().text_sm().text_color(t.muted_foreground).child(detail)),
+                ),
+        )
 }
