@@ -1,6 +1,18 @@
 #[path = "build/biome_art.rs"]
 mod biome_art;
 fn main() {
+    // Unoptimized GPUI startup needs more room than MSVC's default main-thread
+    // stack reserve. Replay already runs on a 16 MiB thread, so its success does
+    // not exercise this requirement of the normal Windows entry point.
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("windows")
+    ) && matches!(std::env::var("CARGO_CFG_TARGET_ENV").as_deref(), Ok("msvc"))
+        && matches!(std::env::var("OPT_LEVEL").as_deref(), Ok("0"))
+    {
+        println!("cargo:rustc-link-arg-bin=ylmcl-gpui=/STACK:16777216");
+    }
+
     // Inventory illustrations retain the WebView's multicolour artwork.
     const PATH: &str = "../frontend/src/assets/resource-items.svg";
     println!("cargo:rerun-if-changed={PATH}");

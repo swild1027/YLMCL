@@ -20,6 +20,7 @@
 | 缺少的证据 | 备用方式 |
 | --- | --- |
 | 回放尚不能断言的组件状态、签名管理器回执、实际读写结果 | 用现有定向自动化、GPUI Kit 无头用例或直接读回事务结果。Windows 无头通过不能当成像素或宿主集成通过。 |
+| 交给用户直接运行的构建或快捷方式 | 用交付的文件和参数在隔离资料下走一次正常入口，至少确认原生主窗实际出现。回放使用独立线程与测试启动路径，不能替代这项检查。 |
 | 系统文件选择器、系统 IME、窗口焦点、跨程序拖放或原生辅助功能 | 在隔离真窗用能证明该系统行为的专用脚本或工具。没有同等专用方式才用 Computer Use，而且只操作缺失的片段。 |
 | 只能在 Windows 窗口合成后看到的画面 | 用 [Windows Graphics Capture](https://learn.microsoft.com/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) 按已知 PID/HWND 仅抓归属已核对的测试窗；不激活，不移动指针，不截用户桌面。无合格帧就记待验，保留系统捕获提示。 |
 | 确实需要真实窗口的连续录像或原生手势 | 在支持的隔离环境中用 [Windows Sandbox + WinApp CLI](https://learn.microsoft.com/en-us/windows/apps/dev-tools/winapp-cli/sandbox-execution)。只投递测试构建和合成数据，操作和采集都明确指定 `--on sandbox`；沙盒录像不代表玩家主机的帧时间或手感。 |
