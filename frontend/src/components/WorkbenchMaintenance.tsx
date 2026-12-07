@@ -34,6 +34,7 @@ import {
   type Locations,
 } from "../lib/preferenceTransfer";
 import { checkNotices, type NewsItem } from "../lib/workbenchFeeds";
+import { exportMedia } from "../lib/mediaTransfer";
 import { getErrorMessage } from "../lib/gateway";
 import WorkbenchGroup from "./WorkbenchGroup";
 import Dialog from "./Dialog";
@@ -558,6 +559,24 @@ export function Maintenance({
               });
           }}
         />
+      </WorkbenchGroup>
+      <WorkbenchGroup icon={PackageOpen} title="迁入新版的媒体">
+        <p>
+          把首页图片、取景和背景音乐存成一个迁移包。在新版的「设置 →
+          通知与维护」里打开它；旧版素材不受影响。
+        </p>
+        <button
+          className="button"
+          disabled={work.busy}
+          onClick={() =>
+            void work.run(async () => {
+              await exportMedia(getWorkspace());
+              return "已发起下载。下载完成后，用新版打开媒体迁移包。";
+            })
+          }
+        >
+          导出媒体迁移包
+        </button>
       </WorkbenchGroup>
       <WorkbenchGroup
         icon={RotateCcw}

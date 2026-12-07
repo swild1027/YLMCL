@@ -50,7 +50,6 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
-        let f = &self.framing;
         let ids = self
             .assets
             .iter()
@@ -69,10 +68,7 @@ impl Config {
                 .iter()
                 .any(|a| !valid_id(&a.id) || !valid_id(a.copy_id()) || !valid_name(&a.name))
             || self.active.as_ref().is_some_and(|id| !ids.contains(id))
-            || f.x > 100
-            || f.y > 100
-            || f.dim > 85
-            || f.blur > 16
+            || !self.framing.valid()
         {
             return Err("首页取景记录无效，未覆盖原文件。".into());
         }
@@ -360,6 +356,71 @@ pub(super) fn collect(root: &Path, expected: Config, paths: &[PathBuf]) -> Resul
             .map_err(|e| e.to_string())?;
         staged.push((asset, temp));
     }
+    commit_batch(root, expected, staged, None)
+}
+
+pub(super) fn migrate(
+    root: &Path,
+    file: &mut File,
+    bundle: &crate::legacy_media::Bundle,
+    use_scene: bool,
+) -> Result<(Config, usize, bool), String> {
+    let expected = read(root)?;
+    let entries: Vec<_> = bundle
+        .pictures
+        .iter()
+        .filter(|p| p.available() && !expected.assets.iter().any(|a| a.id == p.id))
+        .collect();
+    if expected.assets.len() + entries.len() > MAX_IMAGES {
+        return Err("图片库将超过 100 张；请先在新版腾出空间。".into());
+    }
+    let dir = directory(root).join("images");
+    let mut staged = Vec::new();
+    if !entries.is_empty() {
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    for entry in entries {
+        let mut temp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        entry.copy(file, &mut bytes)?;
+        decode(&bytes).map_err(|e| format!("「{}」：{e}", entry.name))?;
+        temp.write_all(&bytes)
+            .and_then(|_| temp.as_file().sync_all())
+            .map_err(|e| e.to_string())?;
+        staged.push((
+            Asset {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                copy: Some(uuid::Uuid::new_v4().simple().to_string()),
+            },
+            temp,
+        ));
+    }
+    let count = staged.len();
+    let scene = &bundle.scene;
+    let use_scene = use_scene
+        && !scene.unavailable_preset
+        && scene.active.as_ref().is_none_or(|id| {
+            staged.iter().any(|(a, _)| a.id == *id)
+                || expected
+                    .assets
+                    .iter()
+                    .any(|a| a.id == *id && is_present(root, a))
+        });
+    commit_batch(root, expected, staged, use_scene.then_some(scene))
+        .map(|config| (config, count, use_scene))
+}
+
+fn commit_batch(
+    root: &Path,
+    expected: Config,
+    staged: Vec<(Asset, tempfile::NamedTempFile)>,
+    scene: Option<&crate::legacy_media::Scene>,
+) -> Result<Config, String> {
+    if staged.is_empty() && scene.is_none() {
+        return Ok(expected);
+    }
+    let dir = directory(root);
     let _lease =
         FileLease::acquire_exclusive(&dir.join("scene.lease")).map_err(|e| e.to_string())?;
     let mut next = read(root)?;
@@ -369,10 +430,15 @@ pub(super) fn collect(root: &Path, expected: Config, paths: &[PathBuf]) -> Resul
     let mut published = Vec::new();
     let result: Result<(), String> = (|| {
         for (asset, temp) in staged {
-            let path = photo_path(root, &asset.id);
+            let path = photo_path(root, asset.copy_id());
             temp.persist_noclobber(&path).map_err(|e| e.to_string())?;
             published.push(path);
             next.assets.push(asset);
+        }
+        if let Some(scene) = scene {
+            next.active.clone_from(&scene.active);
+            next.framing = scene.framing;
+            next.rotate = scene.rotate;
         }
         save(&dir, &next)
     })();

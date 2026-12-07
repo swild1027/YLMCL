@@ -66,6 +66,17 @@ pub(crate) struct Music {
     controls: Option<view::Controls>,
 }
 
+pub(crate) struct Imported(storage::Update);
+
+impl Imported {
+    pub(crate) fn count(&self) -> usize {
+        match self.0.changed {
+            Changed::Imported(n) => n,
+            _ => unreachable!("media migration only adds tracks"),
+        }
+    }
+}
+
 impl Music {
     pub(crate) fn new(data: PathBuf, service: Arc<AppService>, files: FileWork) -> Self {
         #[cfg(all(test, feature = "headless-ui"))]
@@ -112,6 +123,37 @@ impl Music {
             self.rescan = true;
         }
         self.reconcile(cx);
+    }
+
+    pub(crate) fn can_migrate(&self) -> bool {
+        !self.working
+    }
+
+    pub(crate) fn begin_migration(&mut self, cx: &mut Context<Self>) {
+        self.working = true;
+        cx.notify();
+    }
+
+    pub(crate) fn migrate(
+        data: &std::path::Path,
+        file: &mut std::fs::File,
+        bundle: &crate::legacy_media::Bundle,
+        use_options: bool,
+    ) -> Result<Imported, String> {
+        storage::migrate(data, file, bundle, use_options).map(Imported)
+    }
+
+    pub(crate) fn finish_migration(&mut self, result: Option<Imported>, cx: &mut Context<Self>) {
+        self.working = false;
+        if let Some(Imported(update)) = result {
+            // Import the autoplay preference for the next launcher start,
+            // not the previous shell's transient play/pause intent.
+            self.install_config(update.config);
+            self.notice = None;
+            self.send(audio::Command::Volume(self.volume));
+            self.reconcile(cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn session_started(&mut self, instance: &str, cx: &mut Context<Self>) {
@@ -459,11 +501,6 @@ impl Music {
                 s.working = false;
                 match result {
                     Ok(updated) => {
-                        if !s.options().pause_in_game && updated.config.options.pause_in_game {
-                            s.gate = Gate::Checking;
-                            s.rescan = true;
-                            s.cancel_probe();
-                        }
                         s.notice = match updated.warning {
                             Some(e) => Some(Err(e)),
                             None => match updated.changed {
@@ -475,9 +512,7 @@ impl Music {
                                 Changed::Options => None,
                             },
                         };
-                        s.volume = updated.config.options.volume;
-                        s.config = Some(updated.config);
-                        s.default_selection();
+                        s.install_config(updated.config);
                     }
                     Err(e) => {
                         s.notice = Some(Err(e));
@@ -490,5 +525,16 @@ impl Music {
         })
         .detach();
         cx.notify();
+    }
+
+    fn install_config(&mut self, config: Config) {
+        if !self.options().pause_in_game && config.options.pause_in_game {
+            self.gate = Gate::Checking;
+            self.rescan = true;
+            self.cancel_probe();
+        }
+        self.volume = config.options.volume;
+        self.config = Some(config);
+        self.default_selection();
     }
 }

@@ -164,6 +164,11 @@ fn stage(dir: &Path, source: &Path) -> Result<(Track, tempfile::NamedTempFile, u
     if bytes > MAX_BYTES {
         return Err("单首音乐不得超过 96 MiB。".into());
     }
+    verify(&track, &mut temp)?;
+    Ok((track, temp, bytes))
+}
+
+fn verify(track: &Track, temp: &mut tempfile::NamedTempFile) -> Result<(), String> {
     temp.flush()
         .and_then(|()| temp.as_file().sync_all())
         .map_err(|e| e.to_string())?;
@@ -172,7 +177,7 @@ fn stage(dir: &Path, source: &Path) -> Result<(Track, tempfile::NamedTempFile, u
     if decoded.next().is_none() {
         return Err(format!("「{}」没有可播放的声音。", track.name));
     }
-    Ok((track, temp, bytes))
+    Ok(())
 }
 
 fn remove_copy(root: &Path, track: &Track) -> Option<String> {
@@ -222,6 +227,87 @@ pub(super) fn change(root: &Path, expected: Config, change: Change) -> Result<Up
             Changed::Options
         }
     };
+    commit(
+        root,
+        expected,
+        Batch {
+            staged,
+            replacement,
+            removed,
+            options: updated_options,
+            changed,
+        },
+    )
+}
+
+pub(super) fn migrate(
+    root: &Path,
+    file: &mut File,
+    bundle: &crate::legacy_media::Bundle,
+    use_options: bool,
+) -> Result<Update, String> {
+    let expected = read(root)?;
+    let entries: Vec<_> = bundle
+        .tracks
+        .iter()
+        .filter(|e| e.available() && !expected.tracks.iter().any(|t| t.id == e.id))
+        .collect();
+    if expected.tracks.len() + entries.len() > MAX_TRACKS {
+        return Err("音乐库将超过 100 首；请先在新版腾出空间。".into());
+    }
+    let tracks = directory(root).join("tracks");
+    if !entries.is_empty() {
+        fs::create_dir_all(&tracks).map_err(|e| e.to_string())?;
+    }
+    let mut staged = Vec::new();
+    for entry in entries {
+        let track = Track {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            copy: id(),
+        };
+        let mut temp = tempfile::NamedTempFile::new_in(&tracks).map_err(|e| e.to_string())?;
+        entry.copy(file, &mut temp)?;
+        verify(&track, &mut temp)?;
+        staged.push((track, temp));
+    }
+    let changed = Changed::Imported(staged.len());
+    let options = use_options.then_some(Options {
+        volume: bundle.music.volume,
+        shuffle: bundle.music.shuffle,
+        autoplay: bundle.music.autoplay,
+        pause_in_game: bundle.music.pause_in_game,
+    });
+    if staged.is_empty() && options.is_none() {
+        return Ok(Update {
+            config: expected,
+            changed,
+            warning: None,
+        });
+    }
+    commit(
+        root,
+        expected,
+        Batch {
+            staged,
+            replacement: None,
+            removed: None,
+            options,
+            changed,
+        },
+    )
+}
+
+struct Batch {
+    staged: Vec<(Track, tempfile::NamedTempFile)>,
+    replacement: Option<String>,
+    removed: Option<String>,
+    options: Option<Options>,
+    changed: Changed,
+}
+
+fn commit(root: &Path, expected: Config, batch: Batch) -> Result<Update, String> {
+    let dir = directory(root);
     let _lease =
         FileLease::acquire_exclusive(&dir.join("library.lease")).map_err(|e| e.to_string())?;
     let mut config = read(root)?;
@@ -231,7 +317,7 @@ pub(super) fn change(root: &Path, expected: Config, change: Change) -> Result<Up
     let mut published = Vec::new();
     let mut previous = None;
     let result: Result<(), String> = (|| {
-        if let Some(id) = removed {
+        if let Some(id) = batch.removed {
             let pos = config
                 .tracks
                 .iter()
@@ -239,14 +325,14 @@ pub(super) fn change(root: &Path, expected: Config, change: Change) -> Result<Up
                 .ok_or("未找到此音乐。")?;
             previous = Some(config.tracks.remove(pos));
         }
-        if let Some(options) = updated_options {
+        if let Some(options) = batch.options {
             config.options = options;
         }
-        for (track, temp) in staged {
+        for (track, temp) in batch.staged {
             let target = path(root, &track);
             temp.persist_noclobber(&target).map_err(|e| e.to_string())?;
             published.push(target);
-            if let Some(id) = &replacement {
+            if let Some(id) = &batch.replacement {
                 let prior = config
                     .tracks
                     .iter_mut()
@@ -275,7 +361,7 @@ pub(super) fn change(root: &Path, expected: Config, change: Change) -> Result<Up
     let warning = previous.and_then(|t| remove_copy(root, &t));
     Ok(Update {
         config,
-        changed,
+        changed: batch.changed,
         warning,
     })
 }

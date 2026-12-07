@@ -10,4 +10,4 @@
 
 ## 本机数据
 
-当前资料的 `native-desktop/music` 存放音乐清单和副本。接收 MP3、Ogg Vorbis、WAV、M4A（AAC/ALAC）容器中可解码的音轨，限制 100 首、单首 96 MiB、单批 256 MiB。用 [Rodio 0.22.2](https://docs.rs/crate/rodio/0.22.2/features) 的播放与所需解码特性，不启用录音或其他媒体格式。移除只处理原生保存的副本；重新关联先发布新副本，再更新同一曲目记录。源文件、旧版 IndexedDB 和旧壳配置均不会被修改。旧媒体迁入仍独立待办。
+当前资料的 `native-desktop/music` 存放音乐清单和副本。接收 MP3、Ogg Vorbis、WAV、M4A（AAC/ALAC）容器中可解码的音轨，限制 100 首、单首 96 MiB、普通入库单批 256 MiB。用 [Rodio 0.22.2](https://docs.rs/crate/rodio/0.22.2/features) 的播放与所需解码特性，不启用录音或其他媒体格式。移除只处理原生保存的副本；重新关联先发布新副本，再更新同一曲目记录。源文件、旧版 IndexedDB 和旧壳配置均不会被修改。旧媒体从独立的[迁移包](GPUI-LEGACY-MEDIA.md)入库。

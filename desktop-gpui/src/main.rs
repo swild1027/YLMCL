@@ -9,6 +9,7 @@ mod download_center;
 mod entry;
 mod file_work;
 mod home_scene;
+mod legacy_media;
 mod music;
 mod java;
 mod launch_java;

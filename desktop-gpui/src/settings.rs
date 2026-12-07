@@ -3,6 +3,7 @@ mod editor;
 mod fields;
 mod landscape;
 mod maintenance;
+mod media;
 mod portable;
 use crate::file_work::FileWork;
 use crate::preferences::{self, BIOMES, Change, ColorMode, Preferences};
@@ -44,6 +45,7 @@ pub(crate) struct Workspace {
     editors: Vec<(Kind, Entity<Editor>)>,
     extra: Option<Entity<maintenance::Tools>>,
     backup: Option<(Entity<portable::Panel>, Subscription)>,
+    media_import: Option<Entity<media::Panel>>,
 }
 fn title(label: &'static str) -> Div {
     div()
@@ -135,6 +137,7 @@ impl Workspace {
             editors: Vec::new(),
             extra: None,
             backup: None,
+            media_import: None,
         }
     }
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
@@ -486,13 +489,34 @@ impl Render for Workspace {
                 let e = self.extra(cx);
                 e.update(cx, |s, cx| s.locations(cx));
                 let backup = self.backup(cx);
+                let media = self
+                    .media_import
+                    .get_or_insert_with(|| {
+                        cx.new(|_| {
+                            media::Panel::new(
+                                self.data.clone(),
+                                self.files.clone(),
+                                self.home_scene.clone(),
+                                self.music.clone(),
+                            )
+                        })
+                    })
+                    .clone();
                 body.child(
                     div()
                         .id("maintenance-scroll")
                         .min_h_0()
                         .flex_1()
                         .overflow_y_scroll()
-                        .child(div().flex().flex_col().gap_3().child(backup).child(e)),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .child(backup)
+                                .child(media)
+                                .child(e),
+                        ),
                 )
             }
             Tab::Game | Tab::Download => {

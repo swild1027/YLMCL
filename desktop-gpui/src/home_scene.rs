@@ -50,6 +50,12 @@ impl Default for Framing {
     }
 }
 
+impl Framing {
+    pub(crate) fn valid(self) -> bool {
+        self.x <= 100 && self.y <= 100 && self.dim <= 85 && self.blur <= 16
+    }
+}
+
 #[derive(Clone)]
 struct Applied {
     photo: Photo,
@@ -183,6 +189,23 @@ pub(crate) struct HomeScene {
     sample: Sample,
 }
 
+pub(crate) struct Imported {
+    config: Config,
+    image: Result<Option<Applied>, String>,
+    count: usize,
+    scene: bool,
+}
+
+impl Imported {
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
+    pub(crate) fn applied_scene(&self) -> bool {
+        self.scene
+    }
+}
+
 impl HomeScene {
     pub(crate) fn new(data: PathBuf, files: FileWork) -> Self {
         Self {
@@ -208,6 +231,56 @@ impl HomeScene {
         if self.config.is_none() && self.notice.is_none() {
             self.load(cx);
         }
+    }
+
+    pub(crate) fn can_migrate(&self) -> bool {
+        !self.working
+    }
+
+    pub(crate) fn begin_migration(&mut self, cx: &mut Context<Self>) {
+        self.working = true;
+        cx.notify();
+    }
+
+    pub(crate) fn migrate(
+        data: &std::path::Path,
+        file: &mut std::fs::File,
+        bundle: &crate::legacy_media::Bundle,
+        use_scene: bool,
+    ) -> Result<Imported, String> {
+        let (config, count, scene) = storage::migrate(data, file, bundle, use_scene)?;
+        let image = pinned(data, &config);
+        Ok(Imported {
+            config,
+            image,
+            count,
+            scene,
+        })
+    }
+
+    pub(crate) fn finish_migration(&mut self, imported: Option<Imported>, cx: &mut Context<Self>) {
+        if let Some(Imported {
+            config,
+            image,
+            scene,
+            ..
+        }) = imported
+        {
+            match image {
+                Ok(image) => {
+                    // A library-only import must not restart a rotation or
+                    // replace the picture already displayed at the homepage.
+                    let applied = if scene {
+                        image
+                    } else {
+                        self.active.clone().or(image)
+                    };
+                    self.install(config, applied, None, cx);
+                }
+                Err(e) => self.install(config, None, Some(Err(e)), cx),
+            }
+        }
+        self.settle(cx);
     }
 
     pub(crate) fn set_home_visible(&mut self, visible: bool, cx: &mut Context<Self>) {

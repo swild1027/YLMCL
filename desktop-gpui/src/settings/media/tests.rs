@@ -1,0 +1,153 @@
+use super::Panel;
+use crate::{file_work::FileWork, home_scene::HomeScene, legacy_media, music::Music};
+use gpui_kit::{
+    AppContext as _, TestAppContext,
+    component::Root,
+    px, size,
+    test::{TestAppContextExt, TestWindowExt},
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use ylmcl_app::{AppConfig, AppService};
+
+const IMAGE: &[u8] = include_bytes!("../../../../frontend/src/assets/covers/Grass.png");
+const PICTURE: &str = "a0000000000040008000000000000001";
+const TRACK: &str = "a0000000000040008000000000000002";
+
+fn wave() -> Vec<u8> {
+    let mut wave = b"RIFF\x34\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00+\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x10\x00\x00\x00"
+        .to_vec();
+    wave.extend([0; 16]);
+    wave
+}
+
+fn write_package(path: &Path) {
+    let audio = wave();
+    let manifest = serde_json::to_vec(&json!({
+        "pictures": [
+            {"id": PICTURE, "name": "旧首页.png", "bytes": IMAGE.len()},
+            {"id": "a0000000000040008000000000000003", "name": "旧丢失.png", "bytes": 0},
+        ],
+        "tracks": [{"id": TRACK, "name": "静音.wav", "bytes": audio.len()}],
+        "scene": {
+            "active": PICTURE, "unavailablePreset": false, "rotate": true,
+            "framing": {"fit": "contain", "x": 31, "y": 62, "dim": 20, "blur": 3}
+        },
+        "music": {"volume": 0, "shuffle": true, "autoplay": true, "pauseInGame": true}
+    }))
+    .unwrap();
+    let mut bundle = b"YLMCLMEDIA1\n".to_vec();
+    bundle.extend((manifest.len() as u32).to_le_bytes());
+    bundle.extend(manifest);
+    bundle.extend(IMAGE);
+    bundle.extend(audio);
+    fs::write(path, bundle).unwrap();
+}
+
+#[gpui_kit::test]
+async fn media_migration_previews_before_writing_and_merges_without_duplicates(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("native");
+    let generated = temp.path().join("legacy.ylmcl-media");
+    write_package(&generated);
+    // An actual export from the WebView journey can additionally exercise
+    // this same native product path with its original bytes.
+    let path = std::env::var_os("YLMCL_QA_MEDIA_PACKAGE").map_or(generated, PathBuf::from);
+    let source_before = fs::read(&path).unwrap();
+    let (_, manifest) = legacy_media::open(&path).unwrap();
+    let image_id = manifest.scene.active.as_ref().unwrap().clone();
+    let track_id = manifest.tracks[0].id.clone();
+    let svc = Arc::new(
+        AppService::new(AppConfig {
+            data_dir: Some(data.clone()),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+
+    let scene_path = data.join("native-desktop/home-scene/scene.json");
+    let music_path = data.join("native-desktop/music/library.json");
+    cx.update(|cx| gpui_kit::init(cx));
+    let window = cx.open_window(size(px(900.), px(630.)), |w, cx| {
+        let files = FileWork::Headless(cx.background_executor().clone());
+        let home = cx.new(|_| HomeScene::new(data.clone(), files.clone()));
+        let music = cx.new(|_| Music::new(data.clone(), svc, files.clone()));
+        let panel = cx.new(|_| Panel::new(data.clone(), files, home, music));
+        Root::new(panel, w, cx)
+    });
+    let limit = Duration::from_secs(5);
+    for (index, action) in [
+        "media-migration-cancel",
+        "media-migration-apply",
+        "media-migration-apply",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cx.update_window(window.into(), |_, w, cx| {
+            w.simulate_next_frame(cx);
+            w.click("media-migration-choose", cx);
+        })
+        .unwrap();
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.wait_for(window.into(), limit, |w, _| w.try_find(action).is_some())
+            .await;
+        if index <= 1 {
+            assert!(
+                !scene_path.exists() && !music_path.exists(),
+                "preview may not create media stores"
+            );
+        }
+        cx.update_window(window.into(), |_, w, cx| {
+            w.simulate_next_frame(cx);
+            if index == 1 {
+                w.click("media-migration-scene", cx);
+                w.click("media-migration-options", cx);
+            }
+            w.click(action, cx);
+        })
+        .unwrap();
+        cx.wait_for(window.into(), limit, |w, _| w.try_find(action).is_none())
+            .await;
+        if index == 0 {
+            assert!(
+                !scene_path.exists() && !music_path.exists(),
+                "cancel may not create media stores"
+            );
+        }
+    }
+    let read = |p| serde_json::from_slice::<Value>(&fs::read(p).unwrap()).unwrap();
+    let scene = read(&scene_path);
+    let music = read(&music_path);
+    assert_eq!(scene["assets"].as_array().unwrap().len(), 1);
+    assert_eq!(scene["active"], image_id);
+    assert_eq!(scene["framing"]["x"], 31);
+    assert_eq!(scene["framing"]["fit"], "contain");
+    assert_eq!(scene["rotate"], true);
+    assert_eq!(music["tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(music["tracks"][0]["id"], track_id);
+    assert_eq!(music["options"]["volume"], 0);
+    assert_eq!(music["options"]["autoplay"], true);
+    assert_eq!(fs::read(&path).unwrap(), source_before);
+}
+
+#[test]
+fn truncated_or_overlong_package_is_not_a_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("legacy.ylmcl-media");
+    write_package(&file);
+    let mut contents = fs::read(&file).unwrap();
+    contents.push(0);
+    fs::write(&file, &contents).unwrap();
+    assert!(legacy_media::open(&file).is_err());
+    contents.truncate(contents.len() - 2);
+    fs::write(&file, &contents).unwrap();
+    assert!(legacy_media::open(&file).is_err());
+}
