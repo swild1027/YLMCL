@@ -32,7 +32,9 @@
 
 试恢复副本回正式服产品 `c89aa743eb64baf355d91be232c420ddb749ba84`，`<workspace>/dev/main` / `main`：原生可把单项插件或配置加入正式服草稿，确认明示原服目录与目标，不写正式服文件或启停服务器。原生和旧 WebView 都用同款合成配置在签名真窗实操；新壳取消无草稿，确认后原服恰好一项，两边草稿字节一致、正式服原文件哈希不变。最终候选实点空稿到扩展库存、下载中心（保留副本目标），并看到来源备份与原正式服。锁定 Release、管理器定向回归通过（另覆盖 JAR、重试、冲突、过期修订、运行中拒绝、拒绝整服配置）。未启动 JVM；细微手感不由自动化签字。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/trial-promotion-parity/`，所有专用进程已退出。见[试恢复副本与正式服草稿](../docs/GPUI-OPERATOR-INTAKE.md#试恢复副本与正式服草稿)。
 
-**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认的功能缺口：旧 `server-suite-ui/dashboard.js` 在有就绪记录后以 `confirmWorldCheck` 写入该次运行的人工核对，GPUI `workshop/startup.rs` 已读 `runEvidence` 但没有对应写入。先接通按运行代次绑定的显式记录，分开服务端就绪和人已进游戏的确认。继续核查备份恢复、权限与维护子路径，区分未接、已接未验（预约和模板已经有入口）和仅视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
+试恢复进游戏核对产品 `e5f985fcb1adb0f5c5d8a346f046e7ff1d3c89ed`，`<workspace>/dev/main` / `main`：按副本与运行代次绑定 `confirmWorldCheck`，区分就绪与人工结果，备份列表正确解释带备注的记录。旧 WebView 真窗写入合成试运行的备注，GPUI 前台从同一资料读回并在原备份的副本列表看到「服主已在游戏中核对」。GPUI Kit 无头签名集成取消不写、提交读回通过，管理器和格式错乱降级回归、锁定 Release 通过。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/trial-world-check-parity/`，未实际运行 JVM 或进世界，所有专用窗口和进程均已退出。详见[运行核对](../docs/GPUI-OPERATOR-INTAKE.md#记录进游戏核对)。
+
+**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认缺口：旧 `server-suite-ui/console.js` 的工作台可勾选关联的已安装客户端；`dashboard.js` 从概况启动已关联客户端测试本机服。旧 `frontend/src/components/ServerConsoleHost.tsx::joinLocal` 先查运行状态、关联、实例安装和 MC 版本，再传 `localServerPort`；共享 `crates/ylmcl-app/src/runtime.rs` 已只对本次启动覆盖 `127.0.0.1:端口`，无需重做引擎。GPUI 还没接工作台关联及此启动入口。继续核查备份恢复、权限与维护子路径，区分未接、已接未验（预约和模板已有入口）和仅视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
 
 ## 仓库智能体上下文
 
