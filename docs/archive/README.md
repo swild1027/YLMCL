@@ -77,3 +77,11 @@ git show 8ebb5033898a57a1b3991d2789e420207c2532e6:docs/ARCHITECTURE-REPORT.md
 git ls-tree -r --name-only 9835e29bc6e070c0bbfb235360745b0e1ba30b9a fixtures/download-engine/
 git archive --format=zip -o ../ylmcl-download-engine-history.zip 9835e29bc6e070c0bbfb235360745b0e1ba30b9a fixtures/download-engine/
 ~~~
+
+## 历史界面样稿和截图
+
+早期客户端、服主台的独立 HTML 提案和诊断前截图不是启动器运行时资源。保留产品封面、皮肤、图标与背景原件；以下旧样稿、脚本、样图及其目录结构可以从整理前提交导出。样稿需要引用的源素材也从同一提交导出，避免和现版错配。
+
+~~~sh
+git archive --format=zip -o ../ylmcl-historical-ui.zip 9835e29bc6e070c0bbfb235360745b0e1ba30b9a docs/design docs/research/client-diagnostics-before.png frontend/src/assets
+~~~

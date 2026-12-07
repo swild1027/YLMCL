@@ -19,16 +19,13 @@
 pwsh -NoProfile -File scripts/export-github-source.ps1 -Revision HEAD -Destination ../../publish/github-main
 ~~~
 
-以输出的提交和目录为准审阅。不要复制整个开发工作区，也不要把源仓的 `.git` 拷进去。该快照保留依赖锁、上游来源清单、归属说明与合成测试样本，按 [.gitattributes](../.gitattributes) 排除 Mojang 原图／字体、PCL/HMCL 等上游封面、Temurin 图片、下载的真实整合包和编译好的适配器 JAR。它不包含未提交文件或本机下载目录。项目自身的许可证由维护者决定，不能用本流程替代公开许可核对。
+以输出的提交和目录为准审阅。不要复制整个开发工作区，也不要把源仓的 `.git` 拷进去。快照保留实际产品使用的封面、皮肤、图标、背景、主题及 UI 测试器，不为缩减文件而改变界面。旧版的设计样稿和只用于报告的截图回到 [Git 历史](archive/README.md#历史界面样稿和截图)，不注入产品构建。
+
+快照也保留依赖锁、归属说明与合成测试样本，按 [.gitattributes](../.gitattributes) 排除可重新下载的真实测试整合包和已退役的 Forge 探针 JAR；不包含未提交文件、本机工具或缓存。运行套件直接内嵌的 YLMCL JVM 适配器保留构建用 JAR 和[原始构建配方](../server-adapters/jvm/README.md)。本次没有核准随产品分发的第三方素材；公开前请核对[封面来源](../frontend/src/assets/covers/SOURCES.md)、[Minecraft 素材来源](../frontend/public/minecraft/SOURCES.md)、其他三方图片与项目许可证。
 
 源码目录与**含历史推送**不同：在本地旧仓直接推送 `main` 会携带祖先提交，`export-ignore` 不会清理 Git 历史。已有远端历史时，应在单独的发布 checkout 核对变更和祖先，不要默认覆盖远端。如果需要无本地历史的首次发布，可以从审过的快照单独初始化；这不等于授权推送。
 
-快照不复制第三方原件来换取开箱即构建。需要构建时，从已校验的本机素材区在独立构建副本中还原所需输入（原有路径已忽略，不要重新提交）：
-
-- Minecraft 皮肤／字体：按[来源和验证配方](../frontend/public/minecraft/SOURCES.md)校验对应 26.2 JAR，再运行项目提取器。
-- 封面和 Temurin 图：检查[封面来源](../frontend/src/assets/covers/SOURCES.md)，从维护者核准的素材区还原同版字节；Temurin 的独立再分发授权未在这里确认。
-- 整合包样本：按 [M4 来源清单](../fixtures/m4/sources.json)的原始 URL 和 SHA-256 还原测试用包；不要复制安装后的游戏或模组文件。
-- 适配器：保留 [JVM 适配器](../server-adapters/jvm/README.md)与[旧 Forge 探针](../server-adapters/forge-1.20.1/README.md)的构建配方；其 JAR 不是源码。
+普通构建不用下载该测试整合包。仓库的 Rust 测试入口按 [M4 来源清单](../fixtures/m4/sources.json)按需下载并校验它；直接运行 M4 测试前可先执行 `node scripts/prepare-test-fixtures.mjs`。已经有同版样本则只核对摘要，不联网。为旧 Forge 回归构建探针时，使用[它自己的配方](../server-adapters/forge-1.20.1/README.md)。
 
 ## 定期清理
 

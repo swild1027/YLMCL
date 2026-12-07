@@ -38,11 +38,6 @@ Thumbs.db
 !/.serena/project.yml
 /.screenshots/
 
-# Optional build inputs of a source snapshot. The private development history may
-# already track these; don't re-add hydrated copies to a new public repository.
-/frontend/public/minecraft/**/*.png
-/frontend/public/minecraft/26.2/ascii-provider.json
-/frontend/src/assets/covers/*.png
-/frontend/src/assets/temurin-official.png
+# Restored from source or upstream in exported source snapshots.
 /fixtures/m4/fabulously-optimized-5.4.1.mrpack
-/server-adapters/**/*.jar
+/server-adapters/forge-1.20.1/YLMCL-Forge-1.20.1.jar

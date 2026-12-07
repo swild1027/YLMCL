@@ -8,7 +8,7 @@
 
 本轮的产品边界是管理服务器、进程、世界、插件、配置和维护工作。玩家客户端已选定“开黑前对个单”。服主自行选择联机方式。以下以本机管理器已经能管到的服务器为起点。研究基线为 `main@b86ddf12` 及接手时已有的工作区内容。
 
-[查看现有控制台与局部交互样稿](design/server-workbench/index.html) · [试一次维护](design/server-workbench/index.html#maintenance) · [先看看旧世界](design/server-workbench/index.html#restore) · [查看原始走查数据](research/server-experience-2026-11-29.json)
+[历史界面与交互样稿](archive/README.md#历史界面样稿和截图) · [查看原始走查数据](research/server-experience-2026-11-29.json)
 
 ## 先把现有的好东西放准位置
 
@@ -33,7 +33,7 @@
 
 ## 一次周六维护该是什么体验
 
-![局部设计样稿。河谷生存正式服的两项草稿、上次查询人数和即将执行的四个步骤](design/server-workbench/maintenance-preview.png)
+> 历史样稿：局部设计样稿。河谷生存正式服的两项草稿、上次查询人数和即将执行的四个步骤。
 
 **19:30，大家还在玩。** 服主选“河谷生存 · 正式服”，把领地插件 2.1 换成 2.2，再改一句服务器说明。保存后两项都写“已加入下次维护”。面板可以只有一句“草稿里有 2 项改动”，点开才看细节。Java 内存设定如果由“启动参数”独立保存，则另列“下次启动将用 4 GiB”。它的原设置仍由原处保存，维护单只引用相关变化。
 

@@ -14,7 +14,7 @@ export function checksFor(scope, packageName) {
   const repository = [
     task('node', ['scripts/git-doctor.mjs', '--check']),
     task('node', ['scripts/check-context.mjs']),
-    task('node', ['--test', 'scripts/git-doctor.test.mjs', 'scripts/check.test.mjs', 'scripts/workspace-hygiene.test.mjs', 'scripts/check-context.test.mjs', 'scripts/brief.test.mjs']),
+    task('node', ['--test', 'scripts/git-doctor.test.mjs', 'scripts/check.test.mjs', 'scripts/workspace-hygiene.test.mjs', 'scripts/check-context.test.mjs', 'scripts/brief.test.mjs', 'scripts/prepare-test-fixtures.test.mjs']),
     ...(process.platform === 'win32'
       ? [task(windowsShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/stage-native.test.ps1'])] : []),
   ];
@@ -26,6 +26,7 @@ export function checksFor(scope, packageName) {
   const nativeManifest = ['--manifest-path', 'frontend/src-tauri/Cargo.toml'];
   const rust = [
     task('cargo', ['fmt', ...(packageName ? packages : ['--all']), '--check']),
+    ...(!packageName || packageName === 'ylmcl-core' ? [task('node', ['scripts/prepare-test-fixtures.mjs'])] : []),
     ...rustTests(packages),
     task('cargo', ['clippy', ...packages, '--all-targets', '--locked', '--', '-D', 'warnings']),
   ];

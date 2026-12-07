@@ -28,7 +28,10 @@ test('all checks cover both Rust workspaces, frontend and repository guards', ()
 test('scopes are explicit and cannot accept arbitrary commands', () => {
   assert.throws(() => checksFor('all; echo injected'), /Unknown scope/);
   assert.throws(() => checksFor('__proto__'), /Unknown scope/);
-  assert.ok(checksFor('rust').every(t => t.command === 'cargo'));
+  const restore = t => t.command === 'node' && t.args[0] === 'scripts/prepare-test-fixtures.mjs';
+  assert.equal(checksFor('rust').filter(restore).length, 1);
+  assert.ok(checksFor('rust').every(t => t.command === 'cargo' || restore(t)));
+  assert.ok(!checksFor('rust', 'ylmcl-storage').some(restore));
   assert.ok(checksFor('browser').some(t => t.args.includes('tests/browser.mjs')));
 });
 
@@ -49,6 +52,7 @@ test('a package check narrows every Rust command and preserves the workspace che
   assert.equal(plan.status, 0, plan.stderr);
   assert.deepEqual(plan.stdout.trim().split(/\r?\n/), [
     '[.] cargo fmt -p ylmcl-core --check',
+    '[.] node scripts/prepare-test-fixtures.mjs',
     '[.] cargo nextest run --config-file .config/nextest.toml -p ylmcl-core --locked',
     '[.] cargo test -p ylmcl-core --locked --doc -- --test-threads=1',
     '[.] cargo clippy -p ylmcl-core --all-targets --locked -- -D warnings',

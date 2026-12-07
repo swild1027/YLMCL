@@ -120,7 +120,8 @@ export function parseArgs(args) {
 
 export function cleanWorktreeArtifacts(worktree, options = {}) {
   if (worktree.prunable || worktree.locked) return [];
-  const cutoff = (options.now ?? Date.now()) - (options.olderThanDays ?? 1) * 86_400_000;
+  const age = options.olderThanDays ?? 1;
+  const cutoff = age === 0 ? Infinity : (options.now ?? Date.now()) - age * 86_400_000;
   const root = fs.realpathSync.native(worktree.path);
   const candidates = new Map([...artifacts, ...(options.testOutput ? testOutputs : [])]);
   const customErrors = [];

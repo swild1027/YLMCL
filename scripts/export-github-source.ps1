@@ -15,6 +15,9 @@ if ((Test-Path -LiteralPath $out) -or $relative -eq '.' -or
 }
 $commit = & git -C $repo rev-parse --verify --end-of-options "${Revision}^{commit}"
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve a source commit.' }
+$uiImages = @(& git -C $repo -c core.quotePath=false ls-tree -r --name-only $commit -- frontend/src/assets frontend/public frontend/src-tauri/icons |
+    Where-Object { $_ -match '\.(png|webp|jpe?g|gif|ico|svg|avif)$' })
+if ($LASTEXITCODE -ne 0 -or !$uiImages.Count) { throw 'Could not enumerate committed UI images.' }
 
 # Use attributes from the commit, not the working tree. The ZIP is disposable;
 # the new directory is the reviewable payload and is never overwritten.
@@ -29,18 +32,23 @@ try {
         foreach ($entry in $archive.Entries) {
             if (!$entry.Name) { continue }
             $name = $entry.FullName
-            if (!$files.Add($name) -or $name -match '(?i)(^|/)(\.git|target|dist|node_modules)(/|$)|^frontend/public/minecraft/.*\.png$|^frontend/public/minecraft/26\.2/ascii-provider\.json$|^frontend/src/assets/covers/.*\.png$|^frontend/src/assets/temurin-official\.png$|^fixtures/m4/fabulously-optimized-5\.4\.1\.mrpack$|\.(jar|exe|dll|pfx|pem|key)$') {
+            $embeddedAdapter = $name -ceq 'server-adapters/jvm/YLMCL-Capture.jar'
+            if (!$files.Add($name) -or $name -match '(?i)(^|/)(\.git|target|dist|node_modules)(/|$)|^fixtures/m4/fabulously-optimized-5\.4\.1\.mrpack$|\.(exe|dll|pfx|pem|key)$' -or
+                (!$embeddedAdapter -and $name -match '\.jar$')) {
                 throw "Unexpected or duplicate archive entry: $name"
             }
         }
         foreach ($required in @('Cargo.toml','Cargo.lock','frontend/pnpm-lock.yaml',
                 'desktop-gpui/examples/ui-replay.rs','desktop-gpui/src/replay/agent.rs',
-                'scripts/gpui/agent-client.mjs','docs/GPUI-UI-REPLAY.md','docs/WORKSPACE.md')) {
+                'scripts/gpui/agent-client.mjs','docs/GPUI-UI-REPLAY.md','docs/WORKSPACE.md',
+                'frontend/src/assets/covers/Grass.png','frontend/src/assets/covers/command_block.png',
+                'frontend/src/assets/taiga-valley.webp','frontend/public/minecraft/steve.png',
+                'server-adapters/jvm/YLMCL-Capture.jar') + $uiImages) {
             if (!$files.Contains($required)) { throw "Required path missing from source archive: $required" }
         }
     } finally { $archive.Dispose() }
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
-    [pscustomobject]@{ commit=$commit; files=$files.Count; destination=$out } | ConvertTo-Json -Compress
+    [pscustomobject]@{ commit=$commit; files=$files.Count; uiImages=$uiImages.Count; destination=$out } | ConvertTo-Json -Compress
 } finally {
     if (Test-Path -LiteralPath $zip -PathType Leaf) { Remove-Item -LiteralPath $zip -Force }
 }
