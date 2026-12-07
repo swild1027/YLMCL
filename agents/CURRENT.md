@@ -34,7 +34,9 @@
 
 试恢复进游戏核对产品 `e5f985fcb1adb0f5c5d8a346f046e7ff1d3c89ed`，`<workspace>/dev/main` / `main`：按副本与运行代次绑定 `confirmWorldCheck`，区分就绪与人工结果，备份列表正确解释带备注的记录。旧 WebView 真窗写入合成试运行的备注，GPUI 前台从同一资料读回并在原备份的副本列表看到「服主已在游戏中核对」。GPUI Kit 无头签名集成取消不写、提交读回通过，管理器和格式错乱降级回归、锁定 Release 通过。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/trial-world-check-parity/`，未实际运行 JVM 或进世界，所有专用窗口和进程均已退出。详见[运行核对](../docs/GPUI-OPERATOR-INTAKE.md#记录进游戏核对)。
 
-**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认缺口：旧 `server-suite-ui/console.js` 的工作台可勾选关联的已安装客户端；`dashboard.js` 从概况启动已关联客户端测试本机服。旧 `frontend/src/components/ServerConsoleHost.tsx::joinLocal` 先查运行状态、关联、实例安装和 MC 版本，再传 `localServerPort`；共享 `crates/ylmcl-app/src/runtime.rs` 已只对本次启动覆盖 `127.0.0.1:端口`，无需重做引擎。GPUI 还没接工作台关联及此启动入口。继续核查备份恢复、权限与维护子路径，区分未接、已接未验（预约和模板已有入口）和仅视觉问题。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
+本机客户端关联及直连产品 `73b2f962e5f11100e0a9c971924042dbd1c7baa5`，末端可见实例和恢复规则 `c7f8787663648be02a2ef9d18faf7a1623457e96`，`<workspace>/dev/main` / `main`。运行概况和工作台从同一签名关联读写，在实际运行代次和端口上复用共享启动，旧壳修正规范 `game` 版本 ID。旧 WebView 前台看过关联控件，GPUI 前台验证空态、实际勾选及放弃无落盘；签名无头真实 UI 保存两项、停服/错版不启动、匹配项由两个真实合成 JVM 建立 TCP 回环，实例的常用地址和服主配置不变（最终 `verification.json`）。JDK 17 启动兼容（启动计划及格式 JVM 矩阵）、过期关联和当前端口回归、旧壳 TS 类型检查、锁定 GPUI Release 均通过。未测试真实 Minecraft 握手/进世界。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/local-client-join-parity/`，所有专用进程已退出。见[关联本机客户端](../docs/GPUI-OPERATOR-INTAKE.md#关联本机客户端并直连)。
+
+**停止点（用户澄清）：主体能力接通，只剩局部 Bug 和视觉精修即可停。目前未到。** 下一处已确认：旧 `server-suite-ui/console.js` 的工作台有「恢复默认显示」和快捷命令编辑；旧 `terminal.js` 的快捷按钮**只把命令填入输入框，不立即发送**。GPUI 有显示项开关及排序、普通终端输入发送，但尚无上述分支。恢复默认只改显示项及顺序，不修改客户端关联、命令或 Java。继续核查备份、权限和维护的条件分支，区分已有代码缺实操（预约和模板已有入口）和真正缺失。见[停止点与产品范围](../docs/GPUI-PARITY.md)。旧壳仍默认，36 项既有未提交保留，未推送或发布。
 
 ## 仓库智能体上下文
 
