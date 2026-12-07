@@ -2,6 +2,7 @@ use super::*;
 use crate::disclosure::Disclosure;
 use chrono::{Local, NaiveDateTime, TimeZone};
 use gpui_kit::component::checkbox::Checkbox;
+mod promotion;
 #[derive(Clone, Deserialize)]
 struct Change {
     kind: String,
@@ -99,6 +100,7 @@ pub(in crate::server) struct Plan {
     templates: Disclosure,
     expanded: Option<String>,
     raw: bool,
+    promotion: promotion::Promotion,
     _subs: Vec<Subscription>,
 }
 pub(super) fn change_kind(s: &str) -> &str {
@@ -170,6 +172,7 @@ impl Plan {
         let jar = field("服务端 JAR 或受管核心", cx);
         let at = field("YYYY-MM-DD HH:MM", cx);
         let template = field("模板名称", cx);
+        let promotion = promotion::Promotion::new(field("例如 plugins/Essentials/config.yml", cx));
         let mut subs = vec![];
         for i in [&java, &jar, &at] {
             subs.push(cx.subscribe(i, |s, _, e: &InputEvent, cx| {
@@ -203,6 +206,7 @@ impl Plan {
             templates: Default::default(),
             expanded: None,
             raw: false,
+            promotion,
             _subs: subs,
         }
     }
@@ -511,10 +515,14 @@ impl Render for Plan {
         let plan = &snap.plan;
         let revision = plan.revision.clone();
         out = out.child(if plan.changes.is_empty() {
-            quiet(
-                "没有待执行的改动。保存配置草稿或规划扩展启停后，会列在这里。",
-                cx,
-            )
+            plan_card(cx)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("没有待执行的改动"))
+                .child(quiet("保存配置草稿、规划已安装扩展的启停，或从下载中心加入扩展。只下载到本机的文件不会出现在这里。", cx))
+                .child(row()
+                    .child(Button::new("empty-plan-extensions").outline().label("管理已安装扩展")
+                        .on_click(cx.listener(|s, _, _, cx| route(&s.owner, Tab::Extensions, cx))))
+                    .child(Button::new("empty-plan-downloads").outline().label("去下载中心")
+                        .on_click(cx.listener(|s, _, _, cx| route(&s.owner, Tab::Downloads, cx)))))
         } else {
             quiet(
                 format!(
@@ -814,6 +822,7 @@ impl Render for Plan {
         if let Err(e) = &snap.templates {
             out = out.child(quiet(format!("模板未能读取：{e}"), cx))
         }
+        out = out.children(self.promotion_view(cx));
         match &snap.record {
             Ok(Some(r)) => {
                 let key = r.id.clone();
@@ -854,4 +863,18 @@ impl Render for Plan {
         }
         out
     }
+}
+
+fn plan_card(cx: &App) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .p_4()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .flex()
+        .flex_col()
+        .gap_3()
 }

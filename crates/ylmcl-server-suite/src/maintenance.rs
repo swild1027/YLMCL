@@ -62,6 +62,41 @@ pub(crate) fn stage_plugin(
     jar: &Path,
     choice: Option<&ylmcl_contract::ServerExtensionChoice>,
 ) -> Result<Value, String> {
+    stage_plugin_checked(root, store, jar, choice, |_, _, _| Ok(()))
+}
+
+pub(crate) fn stage_trial_plugin(
+    root: &Path,
+    store: &Path,
+    jar: &Path,
+    snapshot: &Path,
+    protect_pending: bool,
+) -> Result<Value, String> {
+    stage_plugin_checked(root, store, jar, None, |name, target, baseline| {
+        if optional_hash(&snapshot.join("plugins").join(target))?.as_deref() != baseline {
+            return Err("正式服插件在创建副本后已改变".into());
+        }
+        if protect_pending && pending(store)?.as_array().into_iter().flatten().any(|row| {
+            matches!(row["kind"].as_str(), Some("install" | "disable" | "enable"))
+                && (same_field(row, "name", name) || same_field(row, "target", target))
+        }) {
+            return Err("正式服草稿已有该插件的改动。请先核对草稿，不会覆盖。".into());
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn same_field(row: &Value, key: &str, value: &str) -> bool {
+    row[key].as_str().is_some_and(|v| v.eq_ignore_ascii_case(value))
+}
+
+fn stage_plugin_checked(
+    root: &Path,
+    store: &Path,
+    jar: &Path,
+    choice: Option<&ylmcl_contract::ServerExtensionChoice>,
+    check: impl FnOnce(&str, &str, Option<&str>) -> Result<(), String>,
+) -> Result<Value, String> {
     fs::create_dir_all(store).map_err(|e| e.to_string())?;
     plain(jar)?;
     let mut tmp = tempfile::NamedTempFile::new_in(store).map_err(|e| e.to_string())?;
@@ -121,6 +156,8 @@ pub(crate) fn stage_plugin(
     if existing.is_empty() && baseline.is_some() {
         return Err("目标文件属于另一个插件".into());
     }
+    // Check the same copied plugin whose descriptor and digest are staged.
+    check(name, target, baseline.as_deref())?;
     let digest = hash(tmp.path())?;
     let payload = store.join(&digest);
     if !payload.exists() {

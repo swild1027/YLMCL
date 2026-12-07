@@ -12,6 +12,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 use ylmcl_storage::lease::FileLease;
+
+#[cfg(test)]
+#[path = "promotion_tests.rs"]
+mod promotion_tests;
 use ylmcl_suite_ipc::creation::{Journal, Phase};
 
 pub struct Service {
@@ -894,6 +898,11 @@ impl Service {
                 )
             }
             "pending" => return maintenance::pending_plan(&draft),
+            "promotionDraft" => {
+                // A distinct read lets a new client fail closed with older suites
+                // that accept promote but do not enforce draftRevision.
+                return Ok(json!({"revision": maintenance::pending_plan(&draft)?["revision"]}));
+            }
             "config" => return maintenance::config(&root, field(&req, "target")?),
             "stageConfig" => {
                 return maintenance::stage_config(
@@ -1024,6 +1033,9 @@ impl Service {
                 "restoreScoped" => Err("请保存并停止服务器后再恢复".into()),
                 "promote" => {
                     let clone = field(&req, "cloneId")?;
+                    if clone == id {
+                        return Err("请选择不同的测试副本和正式服。".into());
+                    }
                     let src = registry::resolve(&self.data, clone)?;
                     let _source_guard = registry::guard(&self.data, clone, &src)?;
                     let origin =
@@ -1031,39 +1043,56 @@ impl Service {
                     if origin["source"] != id {
                         return Err("请选择这台正式服创建的测试副本".into());
                     }
+                    let reviewed = req.get("draftRevision").is_some();
+                    if reviewed
+                        && req["draftRevision"] != maintenance::pending_plan(&draft)?["revision"]
+                    {
+                        return Err("正式服维护草稿已变化，请重新核对后再加入。".into());
+                    }
+                    let _clone_idle = if reviewed {
+                        Some(
+                            FileLease::try_acquire(&src.join(".ylmcl-server.lease"), false)
+                                .map_err(|e| e.to_string())?
+                                .ok_or("请先保存并停止测试副本，再提交它的改动。")?,
+                        )
+                    } else {
+                        None
+                    };
                     let target = field(&req, "target")?;
                     let backup_id = field(&origin, "backupId")?;
-                    let snapshot = vault.join(backup_id).join("files");
-                    if let Some(name) = target
+                    if !inspect::filename(backup_id) || !backup_id.starts_with("backup-") {
+                        return Err("试恢复副本的原备份编号无效。".into());
+                    }
+                    let base = vault.join(backup_id);
+                    inspect::plain(&base)?;
+                    let snapshot = base.join("files");
+                    inspect::plain(&snapshot)?;
+                    if target
                         .strip_prefix("plugins/")
-                        .filter(|n| inspect::filename(n) && n.to_lowercase().ends_with(".jar"))
+                        .is_some_and(|n| inspect::filename(n) && n.to_lowercase().ends_with(".jar"))
                     {
                         inspect::plain(&src.join("plugins"))?;
                         let jar = src.join(target);
-                        let proposed = plugins::describe(&jar)?;
-                        let items = plugins::list(&root)?;
-                        let actual = items
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .find(|p| {
-                                p["name"].as_str().is_some_and(|n| {
-                                    n.eq_ignore_ascii_case(proposed["name"].as_str().unwrap_or(""))
-                                })
-                            })
-                            .and_then(|p| p["file"].as_str())
-                            .unwrap_or(name);
-                        if maintenance::optional_hash(&snapshot.join("plugins").join(actual))?
-                            != maintenance::optional_hash(&root.join("plugins").join(actual))?
-                        {
-                            return Err("正式服插件在创建副本后已改变".into());
+                        let snapshot_plugins = snapshot.join("plugins");
+                        if snapshot_plugins.try_exists().map_err(|e| e.to_string())? {
+                            inspect::plain(&snapshot_plugins)?;
                         }
-                        maintenance::stage(&root, &draft, &jar)
+                        maintenance::stage_trial_plugin(&root, &draft, &jar, &snapshot, reviewed)
                     } else {
                         if target == "server.properties" {
                             return Err(
                                 "副本端口和绑定地址只用于本机，请在正式服编辑服务端配置".into()
                             );
+                        }
+                        if reviewed
+                            && maintenance::pending(&draft)?.as_array().is_some_and(|rows| {
+                                rows.iter().any(|row| {
+                                    row["kind"] == "config"
+                                        && maintenance::same_field(row, "target", target)
+                                })
+                            })
+                        {
+                            return Err("正式服草稿已有该配置的改动。请先核对草稿，不会覆盖。".into());
                         }
                         let baseline = maintenance::config(&snapshot, target)?;
                         let updated = maintenance::config(&src, target)?;

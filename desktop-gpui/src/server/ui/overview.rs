@@ -218,6 +218,27 @@ impl Workspace {
         if let Some(r) = self.selected_row() {
             facts = facts.child(pair("目录", r.root.trim_start_matches(r"\\?\").into(), cx))
         }
+        if let Some(lineage) = &i.lineage {
+            let backup = lineage["backupId"].as_str().unwrap_or("未能读取来源备份");
+            let source = lineage["source"].as_str().and_then(|id| {
+                self.rows
+                    .iter()
+                    .find(|row| row.id == id && row.provider.is_none())
+            });
+            facts = facts.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .pt_4()
+                    .child(section("这份副本从哪里来", cx).pb_2())
+                    .child(pair(
+                        "原正式服",
+                        source.map_or("不在当前清单中", |row| &row.name).to_owned(),
+                        cx,
+                    ))
+                    .child(pair("来源备份", backup.to_owned(), cx)),
+            );
+        }
         let mut recent = div()
             .flex_1()
             .min_w_0()

@@ -19,3 +19,15 @@
 ## 资源下载与待执行改动
 
 [下载实测脚本](../scripts/gpui/verify-operator-downloads.ps1)在隔离资料下载并校验真实 Modrinth FerriteCore（Fabric 1.20.1），加入待执行改动，确认未直接安装到服务器目录。移除下载库副本不删除计划材料。未据此签字实际维护、数据包安装、CurseForge 权限或完整依赖链。[共享协议与入口](INTERFACES.md#可选服主控制台) · [完整实操原件](archive/README.md#2026-12-07-智能体上下文基线)。
+
+## 试恢复副本与正式服草稿
+
+在本机测试副本的「配置与扩展 → 待执行改动」，可把一个 `plugins/` 下的插件 JAR 或插件目录内的文本配置带回原正式服。继承旧版 `maintenance-page.js` 的分工：试恢复只提供独立副本；把验证过的内容加入草稿不是发布，也不迁入世界、独立端口或整服配置。确认窗列出源副本、正式服名称和目录以及目标文件，确认后留在副本，正式服可显式打开。
+
+原生通过 `promotionDraft` 读取目标草稿修订，以同一签名管理器的 `promote` 加入一项。正式服身份来自副本的来源登记，不由输入框指定。管理器复核原备份、源副本的停服租约、目标草稿修订和待办冲突；JAR 与正式服作基线比对时使用将进入草稿的同一份复制件。旧壳的 `promote` 请求仍兼容；新壳连到不支持修订核对的旧套件时提示更新，不降级成盲写。
+
+**真窗实操。** 用相同的合成配置分别走旧 WebView 和新版 GPUI 前台：旧版从「提交到正式服维护」入草稿；新版先核对并取消，输入保留且没有草稿文件，再确认并打开原正式服，实际看到一项待执行改动。两边草稿的配置字节一致，正式服原文件哈希均不变，未执行维护、启动 JVM 或打开游戏。最终候选另外核对来源备份编号、空清单的「管理已安装扩展」及「去下载中心」，进入下载中心仍指向原副本。真窗只验了提交配置，JAR 由管理器回归覆盖。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/trial-promotion-parity/`：`legacy-after-submit.json`、`after-cancel.json`、`after-submit.json`、`delivery-navigation.json`。新旧测试窗口和专用进程均已退出。
+
+副本的运行概况已补原正式服与来源备份；旧版在有本次就绪证据时还可通过 `confirmWorldCheck` 记录人工进游戏核对，GPUI 尚未接入该条件写入分支。不以副本创建或管理器报告就绪代替人工进游戏核对。
+
+定向回归：`cargo test --locked -p ylmcl-server-suite reviewed_trial_promotion`。测试走登记、整服备份、试恢复和草稿，覆盖配置、JAR、同编号重试、过期修订、已有待办、运行中副本租约和整服设置拒绝；无需 EULA，也不运行 JVM。真窗夹具可用 `cargo test --locked --manifest-path desktop-gpui/Cargo.toml prepare_trial_promotion_fixture -- --ignored --nocapture` 重建，需独立的 `YLMCL_OPERATOR_QA_ROOT`、QA 签名套件 `YLMCL_OPERATOR_QA_SUITE` 和对应 `YLMCL_SUITE_PUBLIC_KEY`，只用本地合成资料。
