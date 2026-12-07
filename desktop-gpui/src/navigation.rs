@@ -286,6 +286,7 @@ impl Desktop {
                 crate::settings::Workspace::new(
                     self.settings.clone(),
                     self.home_scene.clone(),
+                    self.music.clone(),
                     self.service.clone(),
                     self.runtime.clone(),
                     self.files.clone(),

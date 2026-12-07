@@ -9,6 +9,7 @@ mod download_center;
 mod entry;
 mod file_work;
 mod home_scene;
+mod music;
 mod java;
 mod launch_java;
 mod modules;
@@ -120,6 +121,7 @@ struct Desktop {
     launch_message: String,
     player_note: String,
     home_scene: Entity<home_scene::HomeScene>,
+    music: Entity<music::Music>,
     _home_scene_updates: Subscription,
     grass: Arc<Image>,
     portrait: Entity<portrait::Portrait>,
@@ -236,6 +238,7 @@ impl Desktop {
                             }
                             Event::Launch(message) => this.launch_message = message,
                             Event::SessionStarted(instance) => {
+                                this.music.update(cx, |m, cx| m.session_started(&instance, cx));
                                 if this.page == Page::Diagnostics
                                     && let Some(d) = &this.diagnostics
                                 {
@@ -250,6 +253,7 @@ impl Desktop {
                             Event::GameDone(result) => {
                                 cx.defer(session_window::restore);
                                 this.launching = false;
+                                this.music.update(cx, |m, cx| m.session_finished(cx));
                                 if this.page == Page::Diagnostics
                                     && let Some(d) = &this.diagnostics
                                     && let Some(instance) = &this.last_launch
@@ -364,6 +368,7 @@ impl Desktop {
         let archives = cx
             .new(|_| player::archive::Archives::new(service.clone(), files.clone(), data.clone()));
         let home_scene = cx.new(|_| home_scene::HomeScene::new(data.clone(), files.clone()));
+        let music = cx.new(|_| music::Music::new(data.clone(), service.clone(), files.clone()));
         let home_scene_updates = cx.observe(&home_scene, |_, _, cx| cx.notify());
         let mut this = Self {
             settings,
@@ -409,6 +414,7 @@ impl Desktop {
             manager: None,
             archives,
             home_scene,
+            music,
             _home_scene_updates: home_scene_updates,
             manage_from: Page::Player,
             return_focus: None,
@@ -448,6 +454,7 @@ impl Desktop {
             self.open_operator(window, cx)
         } else {
             self.home_scene.update(cx, |s, cx| s.set_home_visible(true, cx));
+            self.music.update(cx, |s, cx| s.player_mode(true, cx));
             self.discovery.update(cx, |d, cx| d.bootstrap(cx));
             self.refresh_player(None)
         }
@@ -511,6 +518,7 @@ impl Desktop {
         if self.page != next {
             self.page = next;
             self.home_scene.update(cx, |s, cx| s.set_home_visible(next == Page::Player, cx));
+            self.music.update(cx, |m, cx| m.player_mode(next != Page::Operator, cx));
         }
     }
     fn open_transfers(&mut self, id: Option<String>, cx: &mut Context<Self>) {

@@ -32,6 +32,7 @@ pub(crate) use editor::{Editor, LaunchOptionsSaved};
 pub(crate) struct Workspace {
     prefs: Entity<preferences::Panel>,
     home_scene: Entity<crate::home_scene::HomeScene>,
+    music: Entity<crate::music::Music>,
     _prefs: Subscription,
     svc: Arc<AppService>,
     rt: Handle,
@@ -111,6 +112,7 @@ impl Workspace {
     pub(crate) fn new(
         prefs: Entity<preferences::Panel>,
         home_scene: Entity<crate::home_scene::HomeScene>,
+        music: Entity<crate::music::Music>,
         svc: Arc<AppService>,
         rt: Handle,
         files: FileWork,
@@ -121,6 +123,7 @@ impl Workspace {
         Self {
             prefs,
             home_scene,
+            music,
             _prefs: sub,
             svc,
             rt,
@@ -468,6 +471,7 @@ impl Render for Workspace {
                     .overflow_y_scroll()
                     .child(div().w_full().flex().flex_col().gap_4()
                         .child(section(cx).child(self.home_scene.clone()))
+                        .child(section(cx).child(self.music.clone()))
                         .child(self.appearance(w, cx))),
             ),
             Tab::Window => body.child(
