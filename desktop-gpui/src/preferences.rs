@@ -7,6 +7,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -91,11 +92,18 @@ pub struct Preferences {
     pub catalog: CatalogSource,
     pub naming: Naming,
     pub mod_file_first: bool,
+    pub(crate) sources: crate::catalog_selection::Selections,
 }
 impl Global for Preferences {}
+pub(crate) struct PreferenceOwner(pub(crate) Entity<Panel>);
+impl Global for PreferenceOwner {}
 #[derive(Clone, Copy)]
 pub(crate) enum Change {
     Catalog(CatalogSource),
+    CatalogProviders(
+        crate::catalog_selection::Scope,
+        crate::catalog_selection::Choice,
+    ),
     Naming(Naming),
     ModFileFirst(bool),
     Theme(ColorMode),
@@ -116,6 +124,7 @@ fn persist(dir: &Path, change: Change) -> Result<Preferences, String> {
     let mut next = read(dir)?;
     match change {
         Change::Catalog(v) => next.catalog = v,
+        Change::CatalogProviders(scope, choice) => next.sources.set(scope, choice),
         Change::Naming(v) => next.naming = v,
         Change::ModFileFirst(v) => next.mod_file_first = v,
         Change::Theme(m) => next.color = m,
@@ -146,8 +155,29 @@ pub struct Panel {
     runtime: Handle,
     pub(crate) busy: bool,
     pub(crate) error: Option<String>,
+    pending: VecDeque<Change>,
+    writing_sources: Option<(
+        crate::catalog_selection::Scope,
+        crate::catalog_selection::Choice,
+    )>,
 }
 impl Panel {
+    pub(crate) fn pending_sources(
+        &self,
+        scope: crate::catalog_selection::Scope,
+    ) -> Option<crate::catalog_selection::Choice> {
+        self.pending
+            .iter()
+            .rev()
+            .find_map(|change| match *change {
+                Change::CatalogProviders(key, value) if key == scope => Some(value),
+                _ => None,
+            })
+            .or(self
+                .writing_sources
+                .filter(|(key, _)| *key == scope)
+                .map(|(_, value)| value))
+    }
     pub(crate) fn accept_backup(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
         self.error = None;
         cx.set_global(prefs);
@@ -174,15 +204,29 @@ impl Panel {
                 runtime,
                 busy: false,
                 error,
+                pending: VecDeque::new(),
+                writing_sources: None,
             },
             prefs,
         )
     }
     pub(crate) fn save(&mut self, change: Change, cx: &mut Context<Self>) {
         if self.busy {
+            if let Change::CatalogProviders(scope, _) = change
+                && let Some(previous) = self.pending.iter_mut().rev().find(|previous| {
+                    matches!(previous, Change::CatalogProviders(key, _) if *key == scope)
+                }) {
+                *previous = change;
+                return;
+            }
+            self.pending.push_back(change);
             return;
         }
         self.busy = true;
+        self.writing_sources = match change {
+            Change::CatalogProviders(scope, choice) => Some((scope, choice)),
+            _ => None,
+        };
         cx.notify();
         let dir = self.dir.clone();
         let job = self.runtime.spawn_blocking(move || persist(&dir, change));
@@ -190,6 +234,7 @@ impl Panel {
             let result = job.await.map_err(|e| e.to_string()).and_then(|v| v);
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
+                s.writing_sources = None;
                 match result {
                     Ok(p) => {
                         cx.set_global(p);
@@ -199,6 +244,9 @@ impl Panel {
                     }
                     Err(e) => s.error = Some(e),
                 };
+                if let Some(next) = s.pending.pop_front() {
+                    s.save(next, cx);
+                }
                 cx.notify()
             });
         })
@@ -246,6 +294,50 @@ impl Render for Panel {
 #[cfg(test)]
 mod tests {
     use super::{Change, LaunchWindow, Preferences, fs, persist, read};
+    use crate::catalog_selection::{Choice, ProviderSet, Scope};
+    use ylmcl_app::catalog_provider::CatalogProvider as Provider;
+    use ylmcl_contract::AcquisitionCategory as Category;
+
+    #[test]
+    fn provider_subsets_survive_profile_reload_and_keep_independent_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let packs = Scope::Player(Category::Modpack);
+        let mods = Scope::Player(Category::Mod);
+        let selected = Choice::Only(ProviderSet::of([Provider::Gtnh, Provider::Ftb]));
+        persist(root, Change::Catalog(super::CatalogSource::Modrinth)).unwrap();
+        persist(root, Change::CatalogProviders(packs, selected)).unwrap();
+        persist(
+            root,
+            Change::CatalogProviders(Scope::ServerPlugin, Choice::Only(ProviderSet::default())),
+        )
+        .unwrap();
+        let (panel, reloaded) = super::Panel::load(
+            root.to_path_buf(),
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .handle()
+                .clone(),
+        );
+        assert!(panel.error.is_none());
+        assert_eq!(
+            reloaded.sources.choice(packs, reloaded.catalog.id()),
+            selected
+        );
+        assert_eq!(
+            reloaded.sources.choice(mods, reloaded.catalog.id()),
+            Choice::Only(ProviderSet::of([Provider::Modrinth]))
+        );
+        assert_eq!(
+            reloaded.sources.choice(Scope::ServerPlugin, "all"),
+            Choice::Only(ProviderSet::default())
+        );
+        assert_eq!(
+            reloaded.sources.choice(Scope::ServerData, "all"),
+            Choice::Default
+        );
+    }
     #[test]
     fn independent_edits_survive_restart_and_corrupt_data_is_not_replaced() {
         let dir = tempfile::tempdir().unwrap();

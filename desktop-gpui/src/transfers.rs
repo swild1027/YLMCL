@@ -5,7 +5,8 @@ mod link;
 mod log;
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable,
+        ActiveTheme, Disableable, WindowExt,
+        notification::Notification,
         button::{Button, ButtonVariants},
     },
     *,
@@ -50,13 +51,25 @@ pub(crate) fn observe_badge(
     cx: &mut Context<crate::Desktop>,
 ) -> Task<()> {
     let mut changes = svc.subscribe_download_changes();
+    let mut success_cursor = svc.download_success_cursor();
     cx.spawn(async move |v, cx| {
         loop {
             let svc = svc.clone();
-            let Ok(next) = files
+            let Ok((next, sequence, completed)) = files
                 .run(move || {
                     let live = svc.active_downloads();
-                    Badge {
+                    let (sequence, mut completed) = svc.download_successes_since(success_cursor);
+                    for item in &mut completed {
+                        if item.kind == "url"
+                            && let Some(file_name) = svc.download_status(&item.task_id).ok()
+                                .and_then(|status| status.result)
+                                .and_then(|result| result["path"].as_str().and_then(|path|
+                                    std::path::Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned())))
+                        {
+                            item.title = file_name;
+                        }
+                    }
+                    let next = Badge {
                         count: live.tasks.len(),
                         phase: live
                             .tasks
@@ -68,13 +81,18 @@ pub(crate) fn observe_badge(
                             .as_ref()
                             .filter(|t| matches!(t.state, State::Failed | State::RequiresResume))
                             .map(|t| state(t.state)),
-                    }
+                    };
+                    (next, sequence, completed)
                 })
                 .await
             else {
                 break;
             };
+            success_cursor = sequence;
             if v.update(cx, |d, cx| {
+                if !completed.is_empty() {
+                    show_download_completions(d, completed, cx);
+                }
                 if next != d.badge {
                     d.badge = next;
                     cx.notify()
@@ -91,6 +109,46 @@ pub(crate) fn observe_badge(
         }
     })
 }
+fn completion_title(kind: &str) -> &'static str {
+    match kind {
+        "install" | "pack" | "resource" | "mod_update" => "安装完成",
+        "pack_import" => "导入完成",
+        "java" => "Java 已准备好",
+        _ => "下载完成",
+    }
+}
+
+fn show_download_completions(
+    desktop: &crate::Desktop,
+    completed: Vec<Summary>,
+    cx: &mut Context<crate::Desktop>,
+) {
+    let window = desktop.window;
+    let owner = cx.weak_entity();
+    cx.defer(move |cx| {
+        let _ = window.update(cx, |_, w, cx| {
+            let newest = completed.last().expect("nonempty completion batch");
+            let title = if completed.len() == 1 { completion_title(&newest.kind) } else { "下载中心 · 任务完成" };
+            let text = if completed.len() == 1 {
+                newest.title.clone()
+            } else {
+                format!("{} 项任务完成 · {}：{}", completed.len(), completion_title(&newest.kind), newest.title)
+            };
+            let task_id = (completed.len() == 1).then(|| newest.task_id.clone());
+            w.push_notification(Notification::success(text).title(title).on_click(move |_, w, cx| {
+                let handle = w.window_handle();
+                let owner = owner.clone();
+                let task_id = task_id.clone();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, _, cx| owner.update(cx, |d, cx| {
+                        d.open_transfers(task_id, cx);
+                    }));
+                })
+            }), cx);
+        });
+    });
+}
+
 struct SnapshotPage {
     active: Vec<Summary>,
     history: Vec<Summary>,

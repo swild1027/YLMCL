@@ -28,6 +28,8 @@ const call = async (op) => {
 const wait = (target) => call({ op: "wait_for", target, timeout_ms: 5000 });
 const click = (target) => call({ op: "click", target });
 const settleDialog = () => delay(300); // GPUI entrance/exit is up to 250 ms.
+const lifecycle = async () =>
+  (await call({ op: "inspect", query: "catalogue-lifecycle", limit: 1 })).catalog.lifecycle;
 
 try {
   await call({ op: "resize", width: 1280, height: 820 });
@@ -36,10 +38,22 @@ try {
   await wait(entry);
   await click(entry);
   await wait(search);
+  const initial = await lifecycle();
+  assert.equal(initial.browse_controls, true);
+  assert.equal(initial.browse_edited, false);
+  assert.equal(initial.project_controls, false);
+  assert.equal(initial.install_controls, false);
   await click(id("player"));
   await wait(id("home-hero-art"));
+  const unmounted = await lifecycle();
+  assert.equal(unmounted.browse_controls, false, "parked unedited controls must be released");
+  assert.equal(unmounted.generation, initial.generation, "parking must not reset the visit");
   await click(id("nav-back"));
   await wait(search);
+  const remounted = await lifecycle();
+  assert.equal(remounted.browse_controls, true);
+  assert.equal(remounted.generation, initial.generation);
+  assert.equal(remounted.pages_started, initial.pages_started, "return must not repeat the admitted search");
   await click(name("搜索模组", "TextInput"));
   await call({ op: "type", text: "memoryprobe" });
   await click(search);
@@ -49,13 +63,17 @@ try {
   const cancel = id("cancel-file");
   const confirm = id("confirm-file");
   const shots = [];
+  const edited = await lifecycle();
   for (let visit = 0; visit < 2; ++visit) {
     await wait(project);
     await click(project);
     await wait(file);
+    assert.equal((await lifecycle()).project_controls, true);
+    if (visit === 0) assert.equal((await lifecycle()).install_controls, false);
     await click(file);
     await call({ op: "wait_for", target: confirm, state: "disabled", timeout_ms: 5000 });
     await settleDialog();
+    assert.equal((await lifecycle()).install_controls, true);
     shots.push(await call({ op: "screenshot" }));
     await click(cancel);
     // The buttons disappear before the modal's GPUI exit transition finishes.
@@ -68,10 +86,17 @@ try {
   await wait(project);
   await click(id("player"));
   await wait(id("home-hero-art"));
+  const parked = await lifecycle();
+  assert.equal(parked.browse_controls, true, "a previously edited input must keep its undo state");
+  assert.equal(parked.browse_edited, true);
+  assert.equal(parked.generation, edited.generation);
   await click(id("nav-back"));
   await wait(project);
+  assert.equal((await lifecycle()).pages_started, edited.pages_started, "return to edited query must not refetch");
   shots.push(await call({ op: "screenshot" }));
-  await writeFile(resolve(root, "resource-lifecycle.json"), JSON.stringify({ passed: true, shots }, null, 2));
+  await writeFile(resolve(root, "resource-lifecycle.json"), JSON.stringify({
+    passed: true, initial, unmounted, remounted, parked, shots,
+  }, null, 2));
 } finally {
   await session.close();
 }

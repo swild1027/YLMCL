@@ -92,6 +92,57 @@ impl DownloadManager {
         Ok(copy.commit().await?)
     }
 
+    /// Publish an already transferred immutable artifact by its local content hash.
+    /// This is an address, not evidence that the upstream issued that hash.
+    pub async fn admit_local_fingerprint(
+        &self,
+        cache: &Path,
+        source: &Path,
+        digest: &str,
+        size: u64,
+        cancel: &CancelToken,
+        lock_timeout: Duration,
+    ) -> Result<(), DownloadError> {
+        let normalized = FileHash::sha1(digest).normalized()?;
+        let digest = normalized.value.as_str();
+        let _lease = hold_cache_use(cache, cancel).await?;
+        let claim = BlobLock::acquire_async(cache, digest, lock_timeout);
+        let _lock = tokio::select! {
+            biased;
+            _ = cancel.wait() => return Err(DownloadError::Cancelled { url: "local fingerprint".into() }),
+            result = claim => result,
+        }.map_err(|source| StorageError::Io {
+            op: "acquire_cache_lock", path: lock_path(cache, digest), source,
+        })?;
+        let blob = cache.join(format!("{digest}.blob"));
+        if verified_hashes(&blob, &normalized, Some(size), Some(size))
+            .await
+            .is_some()
+        {
+            return Ok(());
+        }
+        let mut input = tokio::fs::File::open(source)
+            .await
+            .map_err(|error| StorageError::Io {
+                op: "read_fingerprinted_artifact",
+                path: source.to_path_buf(),
+                source: error,
+            })?;
+        let mut writer = AtomicFile::create(&blob, Integrity::sha1(digest, Some(size))?).await?;
+        tokio::select! {
+            biased;
+            _ = cancel.wait() => return Err(DownloadError::Cancelled { url: "local fingerprint".into() }),
+            result = writer.copy_from(&mut input) => result?,
+        };
+        if !cancel.ready().await {
+            return Err(DownloadError::Cancelled {
+                url: "local fingerprint".into(),
+            });
+        }
+        writer.commit().await?;
+        Ok(())
+    }
+
     /// Verify the declared hash and read or fill the canonical blob cache. The caller keeps the
     /// shared cache-use lease until it has finished reading the returned path.
     pub async fn cache_artifact(

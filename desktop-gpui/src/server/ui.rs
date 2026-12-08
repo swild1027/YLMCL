@@ -540,6 +540,7 @@ impl Render for Workspace {
             )
         }
         if self.installed && self.tab.is_global() {
+            let owns_scroll = matches!(self.tab, Tab::Downloads | Tab::Create);
             if matches!(self.tab, Tab::Downloads | Tab::Tasks) {
                 content = content.child(self.tabs(cx));
             }
@@ -552,17 +553,15 @@ impl Render for Workspace {
                     }))
                     .flex_1()
                     .min_h_0()
-                    .when(self.tab == Tab::Downloads, |d| d.flex().flex_col())
-                    .when(self.tab != Tab::Downloads, |d| d.overflow_y_scroll())
+                    .when(owns_scroll, |d| d.flex().flex_col())
+                    .when(!owns_scroll, |d| d.overflow_y_scroll())
                     .child(if self.tab == Tab::Library {
                         self.library(cx)
                     } else if self.tab == Tab::Connect {
                         div().children(self.connection.clone())
                     } else {
                         div()
-                            .when(self.tab == Tab::Downloads, |d| {
-                                d.flex_1().min_h_0().flex().flex_col()
-                            })
+                            .when(owns_scroll, |d| d.flex_1().min_h_0().flex().flex_col())
                             .children(self.intake.clone())
                     }),
             );

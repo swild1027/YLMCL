@@ -361,6 +361,7 @@ impl Workspace {
                 .map(|(s, l)| (l, pref.catalog == s, Change::Catalog(s)))
                 .to_vec(),
             ))
+            .child(muted("下载中心已选过的类别会记住自己的来源组合。", cx))
             .child(row(
                 "新下载文件命名",
                 [

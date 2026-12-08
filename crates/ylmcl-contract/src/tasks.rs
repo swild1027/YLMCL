@@ -12,6 +12,7 @@ pub enum DownloadRecipe {
     Install(StartInstallRequest),
     ImportPack(LocalPackDownloadRequest),
     OnlinePack(OnlinePackDownloadRequest),
+    CatalogPack(CatalogPackDownloadRequest),
     PreparePack(ImportModpackRequest),
     PrepareOnlinePack(ModpackInstallRequest),
     Resource(ResourceInstallRequest),
@@ -31,6 +32,23 @@ pub struct OnlinePackDownloadRequest {
     pub pack: ModpackInstallRequest,
     pub installer_java: Option<std::path::PathBuf>,
 }
+/// Source-bound release key. No provider responses, arbitrary URLs, or credentials are durable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub enum CatalogPackRelease {
+    Gtnh { version: String, java: String },
+    Ftb { project: u64, release: u64 },
+    Technic { slug: String, build: String },
+    AtLauncher { slug: String, version: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogPackDownloadRequest {
+    pub release: CatalogPackRelease,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UrlDownloadRequest {
     /// None only in a restored record whose address must be supplied again.

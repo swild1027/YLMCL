@@ -139,6 +139,7 @@ pub(crate) fn preview(svc: &AppService, dir: &Path, source: PathBuf) -> Result<P
             BackupSource::CurseForge => CatalogSource::CurseForge,
         }),
         naming: community.naming.unwrap_or(old_shell.naming),
+        sources: old_shell.sources,
         mod_file_first: community
             .mod_title
             .map_or(old_shell.mod_file_first, |v| v == ModTitle::File),

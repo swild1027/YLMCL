@@ -554,6 +554,12 @@ impl Plan {
         if self.writing || self.busy {
             return;
         }
+        let installs = if op == "maintain" {
+            self.snap.as_ref().filter(|snap| args["revision"].as_str() == Some(snap.plan.revision.as_str()))
+                .map(|snap| snap.plan.changes.iter()
+                    .filter(|change| matches!(change.kind.as_str(), "install" | "modInstall"))
+                    .count()).unwrap_or(0)
+        } else { 0 };
         self.writing = true;
         self.schedule_observer = None;
         self.generation += 1;
@@ -563,12 +569,17 @@ impl Plan {
         let win = w.window_handle();
         cx.spawn(async move |v, cx| {
             let r = b.get::<Value>(op, args).await;
+            let notify_install = r.is_ok() && installs > 0;
             let _ = v.update(cx, |s, cx| {
                 s.writing = false;
                 s.notice = Some(r.map(|_| success.to_owned()));
                 cx.notify()
             });
             let _ = win.update(cx, |_, w, cx| {
+                if notify_install {
+                    use gpui_kit::component::{WindowExt, notification::Notification};
+                    w.push_notification(Notification::success(format!("服务端已应用 {installs} 项扩展改动。")).title("服务器扩展安装完成"), cx);
+                }
                 v.update(cx, |s, cx| s.load_record(record, w, cx))
             });
         })

@@ -7,9 +7,9 @@ use ylmcl_contract::{
     UrlDownloadResult, UrlVerification,
 };
 use ylmcl_download::{DownloadError, DownloadOptions, DownloadSpec};
-use ylmcl_storage::FileHash;
+use ylmcl_storage::{hash_file, FileHash, HashAlgorithm};
 
-use crate::{job::Job, resource_source, AppService};
+use crate::{catalog_provider, job::Job, resource_source, AppService};
 
 fn action(message: impl Into<String>) -> CommandError {
     CommandError::new(ErrorCode::LinkRequiresAction, message)
@@ -72,6 +72,9 @@ pub(crate) fn retry_has_source(recipe: &DownloadRecipe) -> bool {
 pub(crate) fn public_source(recipe: &DownloadRecipe) -> Option<String> {
     match recipe {
         DownloadRecipe::Url(request) => request.url.clone(),
+        DownloadRecipe::CatalogPack(request) => {
+            crate::catalog_install::source_page(&request.release)
+        }
         _ => None,
     }
 }
@@ -79,7 +82,14 @@ pub(crate) fn public_source(recipe: &DownloadRecipe) -> Option<String> {
 fn is_platform_page(url: &Url) -> bool {
     matches!(
         url.host_str(),
-        Some("modrinth.com" | "www.modrinth.com" | "curseforge.com" | "www.curseforge.com")
+        Some(
+            "modrinth.com"
+                | "www.modrinth.com"
+                | "curseforge.com"
+                | "www.curseforge.com"
+                | "hangar.papermc.io"
+                | "api.feed-the-beast.com"
+        )
     )
 }
 
@@ -209,7 +219,26 @@ impl AppService {
         let url = Url::parse(request.url.as_deref().unwrap_or(""))
             .map_err(|_| action("请重新粘贴下载地址。"))?;
         job.set_phase("resolving_source");
-        let file = match page(&url)? {
+        let hangar = if url.host_str() == Some("hangar.papermc.io") {
+            Some(
+                catalog_provider::resolve_hangar(&url)
+                    .await
+                    .map_err(resolve_error)?,
+            )
+        } else {
+            None
+        };
+        let ftb = tokio::select! {
+            biased;
+            _ = job.cancel.wait() => return Err(crate::source::cancellation_error("while reading FTB version manifest")),
+            result = catalog_provider::ftb_manifest(&url) => result.map_err(resolve_error)?,
+        };
+        let gtnh = catalog_provider::is_gtnh_archive(&url);
+        let file = match if hangar.is_some() || ftb.is_some() {
+            None
+        } else {
+            page(&url)?
+        } {
             Some(Platform::Modrinth { slug, version }) => Some(
                 resource_source::resolve_link_version(&self.client, &self.config, slug, version)
                     .await
@@ -249,7 +278,84 @@ impl AppService {
             ..Default::default()
         };
         let transfer = async {
-            if let Some(file) = file {
+            if let Some((bytes, name)) = ftb {
+                let sha1 = ylmcl_storage::sha1_hex(&bytes);
+                if request
+                    .sha1
+                    .as_ref()
+                    .is_some_and(|expected| *expected != sha1)
+                {
+                    return Err(CommandError::invalid_argument(
+                        "手工提供的 SHA-1 与 FTB 版本清单不一致。",
+                    ));
+                }
+                let size = bytes.len() as u64;
+                tokio::fs::write(&staging, bytes)
+                    .await
+                    .map_err(|e| file_error(&staging, e))?;
+                if let Some(cache) = self.configured_file_cache(Some(job))? {
+                    manager
+                        .admit_local_fingerprint(
+                            &cache,
+                            &staging,
+                            &sha1,
+                            size,
+                            &job.cancel,
+                            self.config.cache_lock_timeout,
+                        )
+                        .await
+                        .map_err(transfer_error)?;
+                }
+                let verified = if request.sha1.is_some() {
+                    UrlVerification::ProvidedChecksum
+                } else {
+                    UrlVerification::LocalFingerprint
+                };
+                Ok((sha1, Some(name), verified))
+            } else if let Some(file) = hangar {
+                let spec = DownloadSpec::with_checksum(
+                    [file.url.to_string()],
+                    FileHash {
+                        algorithm: HashAlgorithm::Sha256,
+                        value: file.sha256,
+                    },
+                    Some(file.size),
+                );
+                if let Some(cache) = self.configured_file_cache(Some(job))? {
+                    manager
+                        .copy_cached(
+                            &cache,
+                            &spec,
+                            &staging,
+                            options,
+                            self.config.cache_lock_timeout,
+                            self.config.keep_resumable_parts,
+                        )
+                        .await
+                        .map_err(transfer_error)?;
+                } else {
+                    manager
+                        .download(&spec, &staging, options)
+                        .await
+                        .map_err(transfer_error)?;
+                }
+                let sha1 = hash_file(&staging, HashAlgorithm::Sha1)
+                    .await
+                    .map_err(|error| {
+                        CommandError::new(ErrorCode::InstallFailed, error.to_string())
+                    })?
+                    .sha1;
+                if request
+                    .sha1
+                    .as_ref()
+                    .is_some_and(|expected| *expected != sha1)
+                {
+                    return Err(CommandError::invalid_argument(
+                        "手工提供的 SHA-1 与 Hangar 已校验文件不一致。",
+                    ));
+                }
+                Ok((sha1, Some(file.name), UrlVerification::SourceChecksum))
+            } else if let Some(file) = file {
                 if request.sha1.as_ref().is_some_and(|sha1| *sha1 != file.sha1) {
                     return Err(CommandError::invalid_argument(
                         "指定的 SHA-1 与平台清单不一致。",
@@ -294,6 +400,27 @@ impl AppService {
                     .download_link(url.as_str(), checksum, None, &staging, options)
                     .await
                     .map_err(transfer_error)?;
+                if let Some(cache) = if gtnh {
+                    self.configured_file_cache(Some(job))?
+                } else {
+                    None
+                } {
+                    let size = tokio::fs::metadata(&staging)
+                        .await
+                        .map_err(|e| file_error(&staging, e))?
+                        .len();
+                    manager
+                        .admit_local_fingerprint(
+                            &cache,
+                            &staging,
+                            &report.sha1,
+                            size,
+                            &job.cancel,
+                            self.config.cache_lock_timeout,
+                        )
+                        .await
+                        .map_err(transfer_error)?;
+                }
                 Ok((report.sha1, report.suggested_file_name, verification))
             }
         };

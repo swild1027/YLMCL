@@ -561,4 +561,33 @@ mod tests {
             assert!(descriptor(&path, "fabric").unwrap().is_none());
         }
     }
+    #[test]
+    fn hangar_stage_checks_publisher_digest_and_target_without_installing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("server");
+        let store = tmp.path().join("draft");
+        let file = tmp.path().join("download").join("sample.jar");
+        jar(&root.join("server.jar"), &[
+            ("META-INF/MANIFEST.MF", "Main-Class: io.papermc.paperclip.Main\n"),
+            ("version.json", r#"{"id":"1.21.1"}"#),
+        ]);
+        jar(&file, &[("plugin.yml", "name: Sample\nversion: 1.0\nmain: org.example.Sample\n")]);
+        let digest = crate::maintenance::optional_hash(&file).unwrap().unwrap();
+        let mut saved = ylmcl_contract::HangarSavedExtension {
+            hangar: ylmcl_contract::HangarPluginSelection {
+                project_id:"sample".into(),version:"1.0".into(),game_version:Some("1.21.1".into()),
+            },
+            file_name:"sample.jar".into(),
+            sha1: ylmcl_storage::sha1_file_blocking(&file).unwrap(),
+            sha256:"0".repeat(64),
+        };
+        assert!(crate::maintenance::stage_hangar_file(&root, &store, &file, &saved).is_err());
+        saved.sha256 = digest;
+        let row = crate::maintenance::stage_hangar_file(&root, &store, &file, &saved).unwrap();
+        assert_eq!(row[0]["choice"]["hangar"]["project_id"], "sample");
+        assert!(!root.join("plugins/sample.jar").exists());
+        saved.hangar.game_version = Some("1.20.1".into());
+        assert!(crate::maintenance::stage_hangar_file(&root, &store, &file, &saved).is_err());
+    }
+
 }

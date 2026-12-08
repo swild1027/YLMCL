@@ -418,6 +418,113 @@ struct InstallerSourceRequest<'a> {
     version_source: SourcePreference,
 }
 
+/// Older Forge installers carry versionInfo and an embedded universal JAR instead
+/// of a processor profile. The verified installer still supplies both the
+/// version metadata and the authoritative checksum.
+pub(crate) fn legacy_forge_document(
+    installer: &[u8],
+    installer_url: &str,
+    game_version: &str,
+) -> Result<Option<(String, Value, Vec<u8>, String)>, CommandError> {
+    const INSTALL: &str = ylmcl_orchestrator::installer_package::INSTALL_PROFILE_ENTRY;
+    let fail = |detail: &str| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("Forge 旧版安装器元数据无效：{detail}"),
+        )
+    };
+    let profile = ylmcl_orchestrator::zip::read_zip_entry(installer, INSTALL, 16 * 1024 * 1024)
+        .map_err(|e| fail(&e))?;
+    let profile: Value = serde_json::from_slice(&profile).map_err(|e| fail(&e.to_string()))?;
+    let Some(mut version) = profile.get("versionInfo").cloned() else {
+        return Ok(None);
+    };
+    if profile.get("spec").is_some()
+        || profile
+            .pointer("/install/minecraft")
+            .and_then(Value::as_str)
+            != Some(game_version)
+        || crate::metadata::inherited_parent(&version).as_deref() != Some(game_version)
+    {
+        return Err(fail("Minecraft 版本或安装器格式不匹配"));
+    }
+    let installer_name = installer_url
+        .rsplit('/')
+        .next()
+        .ok_or_else(|| fail("无效安装器路径"))?;
+    let coordinate_version = installer_name
+        .strip_prefix("forge-")
+        .and_then(|s| s.strip_suffix("-installer.jar"))
+        .ok_or_else(|| fail("安装器文件名不匹配"))?;
+    validate_segment(coordinate_version, "legacy Forge artifact version")?;
+    let coordinate = format!("net.minecraftforge:forge:{coordinate_version}");
+    let universal_entry = format!("forge-{coordinate_version}-universal.jar");
+    if profile.pointer("/install/path").and_then(Value::as_str) != Some(&coordinate)
+        || profile.pointer("/install/filePath").and_then(Value::as_str) != Some(&universal_entry)
+    {
+        return Err(fail("内嵌 Forge JAR 与所选坐标不匹配"));
+    }
+    let jar =
+        ylmcl_orchestrator::zip::read_zip_entry(installer, &universal_entry, 64 * 1024 * 1024)
+            .map_err(|e| fail(&e))?;
+    let sha1 = ylmcl_storage::sha1_hex(&jar);
+    let root_id = version
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| fail("版本文档没有 id"))?;
+    validate_segment(&root_id, "legacy Forge version id")?;
+    let path = ylmcl_core::maven_path(&coordinate).ok_or_else(|| fail("无效的 Forge 库坐标"))?;
+    let url = format!(
+        "{}{universal_entry}",
+        installer_url
+            .strip_suffix(installer_name)
+            .ok_or_else(|| fail("无法确定官方发布路径"))?
+    );
+    let libraries = version
+        .get_mut("libraries")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| fail("版本文档没有库列表"))?;
+    let mut matching = libraries
+        .iter_mut()
+        .filter(|lib| lib.get("name").and_then(Value::as_str) == Some(&coordinate));
+    let forge = matching
+        .next()
+        .ok_or_else(|| fail("版本文档没有内嵌 Forge 库的坐标"))?;
+    if matching.next().is_some() {
+        return Err(fail("版本文档重复声明 Forge 库"));
+    }
+    forge["downloads"] =
+        serde_json::json!({"artifact":{"path":path,"url":url,"sha1":sha1,"size":jar.len()}});
+    // In the old format checksums[0] covers the downloadable JAR, while later
+    // entries can describe alternative encodings. Some of these JARs remain
+    // published without a separate .sha1 response (e.g. scala-xml 1.0.2).
+    // Use the verified profile's checksum and the original Maven coordinate.
+    for library in libraries {
+        if library.get("downloads").is_some()
+            || library.get("url").and_then(Value::as_str)
+                != Some("https://maven.minecraftforge.net/")
+        {
+            continue;
+        }
+        let Some(path) = library
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(ylmcl_core::maven_path)
+        else {
+            continue;
+        };
+        let Some(sha1) = library.pointer("/checksums/0").and_then(Value::as_str) else {
+            continue;
+        };
+        let sha1 = validate_sha1(sha1)?;
+        library["downloads"] = serde_json::json!({
+            "artifact": {"url": format!("https://maven.minecraftforge.net/{path}"), "path": path, "sha1": sha1}
+        });
+    }
+    Ok(Some((root_id, version, jar, sha1)))
+}
+
 async fn resolve_installer(
     config: &AppConfig,
     request: InstallerSourceRequest<'_>,
@@ -461,6 +568,48 @@ async fn resolve_installer(
     let bytes =
         fetch_installer_artifact(download, &destination, &url, &sha1, cancel, cache, config)
             .await?;
+    if loader == LoaderKind::Forge {
+        if let Some((root_id, version, universal, sha1)) =
+            legacy_forge_document(&bytes, &url, game_version)?
+        {
+            let fail = |e: String| CommandError::new(ErrorCode::InstallFailed, e);
+            let scratch = tempfile::tempdir_in(installer_dir).map_err(|e| fail(e.to_string()))?;
+            let jar = scratch.path().join("forge-universal.jar");
+            tokio::fs::write(&jar, &universal)
+                .await
+                .map_err(|e| fail(e.to_string()))?;
+            download
+                .admit_local_fingerprint(
+                    cache,
+                    &jar,
+                    &sha1,
+                    universal.len() as u64,
+                    cancel,
+                    config.cache_lock_timeout,
+                )
+                .await
+                .map_err(|e| fail(e.to_string()))?;
+            let manifest =
+                fetch_json_preferred(download, &config.manifest_url, version_source, cancel)
+                    .await?;
+            let documents = fetch_document_chain(
+                download,
+                &manifest,
+                &root_id,
+                version,
+                version_source,
+                cancel,
+            )
+            .await?;
+            return Ok(ResolvedSource {
+                root_id,
+                documents,
+                checksum_policy: ChecksumPolicy::AllowMavenSidecar,
+                loader: LoaderSelection::Explicit(loader),
+                installer: None,
+            });
+        }
+    }
     let package =
         ylmcl_orchestrator::installer_package::read_installer_package(&bytes).map_err(|error| {
             CommandError::new(

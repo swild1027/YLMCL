@@ -164,7 +164,7 @@ impl Render for Overlay {
                 d = d.child("还没有收藏的资源。在目录里把感兴趣的项目加入“想试试”。")
             } else {
                 for p in &s.bookmarks {
-                    d = d.child(s.result_row(p, cx))
+                    d = d.child(s.result_row(&Arc::new(p.clone()), cx))
                 }
             }
             d

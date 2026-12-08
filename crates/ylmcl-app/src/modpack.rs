@@ -489,7 +489,7 @@ async fn import_plan(
                 components: overrides.archives.len(),
                 update_from: request.update_from.clone(),
             });
-        let stats = populate(service, job, &game_dir, archive, overrides, &plan).await?;
+        let stats = populate(service, job, &game_dir, archive, overrides, &plan, &source).await?;
         if let Some(materials) = materials {
             reserve::retain(&instance, materials, job).await?;
         }
@@ -610,10 +610,25 @@ async fn populate(
     archive: Option<PackArchive>,
     overrides: OverridesDir,
     plan: &ModpackPlan,
+    source: &PackFormat,
 ) -> Result<PopulateStats, CommandError> {
     let token = job.cancel.child();
     job.checkpoint().await?;
-    let download = service.file_downloader(Some(job))?;
+    let download = if matches!(source, PackFormat::Atlauncher) {
+        // The ATLauncher CDN serves many small files on one host. Bursting at the
+        // general ceiling caused healthy artifacts to stall and trip host cooldown.
+        let mut policy = crate::install::file_download_config(&service.config)?;
+        policy.concurrency = policy.concurrency.min(6);
+        policy.origin_concurrency = policy.origin_concurrency.min(3);
+        policy.adaptive = None;
+        policy.idle_timeout = policy.idle_timeout.max(std::time::Duration::from_secs(65));
+        policy.first_byte_timeout = policy.first_byte_timeout.max(std::time::Duration::from_secs(20));
+        let manager = service.download_runtime.manager(policy).map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+        job.track_download(&manager);
+        manager
+    } else {
+        service.file_downloader(Some(job))?
+    };
     let cache = service.configured_file_cache(Some(job))?.map(Arc::new);
     let cache_lock_timeout = service.config.cache_lock_timeout;
     let keep_resumable_parts = service.config.keep_resumable_parts;

@@ -48,3 +48,59 @@ pub struct ServerExtensionChoice {
     pub sha1: String,
     pub file_name: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HangarPluginSelection {
+    pub project_id: String,
+    pub version: String,
+    pub game_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HangarPluginRelease {
+    pub selection: HangarPluginSelection,
+    pub file_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HangarSavedExtension {
+    pub hangar: HangarPluginSelection,
+    pub file_name: String,
+    pub sha1: String,
+    pub sha256: String,
+}
+
+/// The receipt shape of legacy shelf downloads stays readable.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ServerShelfChoice {
+    Hangar(HangarSavedExtension),
+    Legacy(ServerExtensionChoice),
+}
+
+impl ServerShelfChoice {
+    pub fn file_name(&self) -> &str {
+        match self {
+            Self::Hangar(c) => &c.file_name,
+            Self::Legacy(c) => &c.file_name,
+        }
+    }
+    pub fn sha1(&self) -> &str {
+        match self {
+            Self::Hangar(c) => &c.sha1,
+            Self::Legacy(c) => &c.sha1,
+        }
+    }
+    pub fn loader(&self) -> &str {
+        match self {
+            Self::Hangar(_) => "paper",
+            Self::Legacy(c) => &c.loader,
+        }
+    }
+    pub fn game_version(&self) -> Option<&str> {
+        match self {
+            Self::Hangar(c) => c.hangar.game_version.as_deref(),
+            Self::Legacy(c) => Some(&c.game_version),
+        }
+    }
+}

@@ -16,22 +16,16 @@ impl Resources {
                         s.project = None;
                         s.stop_fetching_files();
                         s.files_error = None;
-                        // The listing was not rebuilt: its logical scroll anchor
-                        // still names the same row. Restore focus only if a newer
-                        // user action did not already move it elsewhere.
-                        let focus = s.return_row.as_ref().map(|r| r.1.clone());
-                        let before = w.focused(cx);
-                        w.on_next_frame(move |w, cx| {
-                            if let Some(focus) = focus
-                                && (w.focused(cx).is_none() || w.focused(cx) == before)
-                            {
-                                focus.focus(w, cx);
-                            }
-                        });
+                        crate::catalog_feed::restore_focus(
+                            s.return_row.as_ref().map(|r| r.1.clone()),
+                            w,
+                            cx,
+                        );
                         cx.notify()
                     })),
             ),
         );
+        d = d.children(self.editions_view(p, cx));
         let mut links = div().flex().gap_2();
         let official = artwork::site(
             p.project_url.as_deref(),
@@ -51,7 +45,7 @@ impl Resources {
                 "source-page",
                 format!(
                     "查看 {}",
-                    if p.source_id == SOURCES[0].id() {
+                    if p.source_id == ResourceSource::Modrinth.id() {
                         "Modrinth"
                     } else {
                         "CurseForge"

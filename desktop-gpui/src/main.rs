@@ -3,6 +3,9 @@ mod accounts;
 mod art;
 mod catalog;
 mod catalog_art;
+mod catalog_feed;
+mod catalog_session;
+mod catalog_selection;
 mod diagnostics;
 mod disclosure;
 mod download_center;
@@ -99,7 +102,6 @@ struct Desktop {
     resources: Option<Entity<player::resources::Resources>>,
     resource_art: [Arc<Image>; 5],
     center_scope: Option<player::Row>,
-    center_source: String,
     source_pref: preferences::CatalogSource,
     return_focus: Option<FocusHandle>,
     manage_scroll: Point<Pixels>,
@@ -350,9 +352,8 @@ impl Desktop {
             let pref = cx.global::<preferences::Preferences>().catalog;
             if pref != s.source_pref {
                 s.source_pref = pref;
-                s.center_source = pref.id().into();
                 if let Some(res) = &s.resources {
-                    res.update(cx, |r, cx| r.use_source(pref.id(), cx));
+                    res.update(cx, |r, cx| r.reload_source_preference(cx));
                 }
             }
         });
@@ -461,7 +462,6 @@ impl Desktop {
             resources: None,
             resource_art: player::resources::items(),
             center_scope: None,
-            center_source: cx.global::<preferences::Preferences>().catalog.id().into(),
             source_pref: cx.global::<preferences::Preferences>().catalog,
             manager: None,
             archives,
@@ -586,7 +586,7 @@ impl Desktop {
                 }
                 Page::Resources => {
                     if let Some(resources) = &self.resources {
-                        resources.update(cx, |r, _| r.park_catalogue());
+                        resources.update(cx, |r, cx| r.park_catalogue(cx));
                     }
                 }
                 Page::Java => {
@@ -904,8 +904,10 @@ impl Desktop {
         self.dispatch_prepared_launch(id, policy, account, None, w)
     }
 
-    fn dispatch_prepared_launch(&mut self, id: String, policy: LaunchWindow, account: Option<String>,
-        join: Option<server::JoinTarget>, w: &Window) -> Option<String> {
+    fn dispatch_prepared_launch(
+        &mut self, id: String, policy: LaunchWindow, account: Option<String>,
+        join: Option<server::JoinTarget>, w: &Window,
+    ) -> Option<String> {
         if self.launching || self.player_busy { return None; }
         let viewport = w.viewport_size();
         let scale = w.scale_factor();
@@ -1088,6 +1090,7 @@ impl Workbench {
         cx.set_global(prefs);
         preferences::apply_motion(cx);
         let settings = cx.new(|_| settings);
+        cx.set_global(preferences::PreferenceOwner(settings.clone()));
         session_window::init(cx);
         view::install_theme(Page::Player, cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);

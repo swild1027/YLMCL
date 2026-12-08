@@ -73,6 +73,10 @@ node scripts/gpui/agent-client.mjs --reply $out 4
 把低层事件与等待分开的设计参考 [W3C WebDriver Actions](https://www.w3.org/TR/webdriver2/#actions) 和 [Playwright Mouse](https://playwright.dev/docs/api/class-mouse)，但此工具直接驱动 YLMCL 的 GPUI 窗口，不依赖浏览器。
 
 
+### 下载中心连续分页回放
+
+`node scripts/gpui/catalog-scroll-replay.mjs <开发版 exe> <新输出目录> [compact]` 使用回环项目目录与固定续页延迟，连续输入期间不截图。检查提前取页、未完成页尾、详情返回位置/焦点、Page Up/Down，最后保留画面和轨迹。脚本对子进程禁用真实 CurseForge 凭据。它验证玩家路径，不证明签名服主套件、公开源延迟或 Windows 呈现帧率。
+
 ## 整窗回放
 
 整窗工具不是另一个前端。它和正常入口共用 `Workbench::open`，挂载真实 GPUI 工作区；只在 Windows 开发构建显式启用 `ui-replay` 时接收测试命令。它不替换旧 Tauri 的 Playwright 用例。

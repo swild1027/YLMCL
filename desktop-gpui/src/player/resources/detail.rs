@@ -13,7 +13,7 @@ pub(super) struct Delivery {
     pub(super) receipt: Option<ylmcl_contract::ResourceReceipt>,
 }
 fn source(p: &ResourceProject) -> Option<ResourceSource> {
-    SOURCES.into_iter().find(|s| s.id() == p.source_id)
+    CatalogProvider::find(&p.source_id).and_then(CatalogProvider::legacy)
 }
 fn compatible(item: &InstanceSummary, cat: Cat, game: &str, f: &ResourceFile) -> bool {
     item.installed
@@ -46,6 +46,9 @@ impl Resources {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.provider_detail = None;
+        self.stop_fetching_files();
+        self.park_result_delivery(cx);
         self.mount_project_fields(w, cx);
         self.return_row = Some((
             format!("{}:{}", p.source_id, p.project_id),
@@ -58,8 +61,7 @@ impl Resources {
             .loader(self.category)
             .unwrap_or_default()
             .to_owned();
-        let back = self.back.clone();
-        w.on_next_frame(move |w, cx| back.focus(w, cx));
+        self.back.focus(w, cx);
         self.file_epoch += 1;
         self.file_busy = false;
         self.chosen = None;

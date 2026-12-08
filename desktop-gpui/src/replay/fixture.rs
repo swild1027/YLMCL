@@ -1,5 +1,6 @@
 //! Only loopback metadata and fresh local test records; never use a user profile.
 use gpui_kit::Result;
+use serde_json::json;
 use std::{io, path::Path, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -117,7 +118,55 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
         .and_then(|line| line.strip_prefix("GET "))
         .and_then(|line| line.split_ascii_whitespace().next())
         .unwrap_or_default();
+    let fixture_page;
     let (status, body) = match route.split('?').next().unwrap_or_default() {
+        "/search" => {
+            let url = reqwest::Url::parse(&format!("http://127.0.0.1{route}"))
+                .map_err(io::Error::other)?;
+            let number = |key, default| {
+                url.query_pairs()
+                    .find(|(k, _)| *k == key)
+                    .and_then(|(_, value)| value.parse::<usize>().ok())
+                    .unwrap_or(default)
+            };
+            let offset = number("offset", 0);
+            let limit = number("limit", 20).min(50);
+            let total = 97usize;
+            let prefix = url
+                .query_pairs()
+                .find(|(k, _)| k == "query")
+                .map_or_else(|| "feed".to_owned(), |(_, v)| v.into_owned());
+            if prefix == "catalog-cancel-fixture" {
+                tokio::time::sleep(Duration::from_millis(900)).await;
+            } else if offset != 0 {
+                tokio::time::sleep(Duration::from_millis(265)).await;
+            }
+            let hits = if prefix == "memoryprobe" {
+                vec![json!({
+                    "project_id":"memoryprobe","slug":"memoryprobe","title":"Replay Memory Probe",
+                    "description":"Local metadata only","versions":["1.21.1"],"categories":["fabric"],
+                })]
+            } else {
+                (offset..offset.saturating_add(limit).min(total))
+                    .map(|i| {
+                        let id = format!("{prefix}-{i:03}");
+                        json!({
+                            "project_id": id, "slug": id, "title": format!("回放项目 {id}"),
+                            "description": "用于验证跨页、详情返回和键盘定位的本地样本",
+                            "versions": ["1.21.1"], "display_categories": ["fabric"],
+                            "client_side": "optional", "server_side": "optional",
+                            "downloads": i,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let total_hits = if prefix == "memoryprobe" { 1 } else { total };
+            fixture_page = json!({
+                "hits": hits, "offset": offset, "limit": limit, "total_hits": total_hits
+            })
+            .to_string();
+            ("200 OK", fixture_page.as_str())
+        }
         "/manifest" => (
             "200 OK",
             r#"{"latest":{"release":"1.21.1","snapshot":"25w01a"},"versions":[{"id":"1.21.1","type":"release","releaseTime":"2024-08-08T12:00:00Z"},{"id":"1.20.1","type":"release","releaseTime":"2023-06-12T12:00:00Z"},{"id":"25w01a","type":"snapshot","releaseTime":"2025-01-01T12:00:00Z"}]}"#,
@@ -125,10 +174,6 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
         "/v3/info/available_releases" | "/info/available_releases" => (
             "200 OK",
             r#"{"available_lts_releases":[8,17,21],"available_releases":[8,17,21],"most_recent_feature_release":21,"most_recent_feature_version":21,"most_recent_lts":21,"tip_version":22}"#,
-        ),
-        "/search" if route.contains("query=memoryprobe") => (
-            "200 OK",
-            r#"{"hits":[{"project_id":"memoryprobe","slug":"memoryprobe","title":"Replay Memory Probe","description":"Local metadata only","versions":["1.21.1"],"categories":["fabric"]}],"total_hits":1}"#,
         ),
         "/project/memoryprobe/version" => (
             "200 OK",

@@ -23,12 +23,12 @@ mod server_creation;
 mod settings;
 pub mod server_jvm;
 pub use server_creation::{
-    ServerExtensionChoice, ServerPackChoice, ServerPackCompanion, ServerPackDownload,
+    HangarPluginRelease, HangarPluginSelection, HangarSavedExtension, ServerExtensionChoice, ServerPackChoice, ServerPackCompanion, ServerPackDownload, ServerShelfChoice,
 };
 mod tasks;
 mod versions;
 pub use tasks::{
-    ActiveDownloads, DownloadAttempt, DownloadExecutionDetails, DownloadOriginActivity,
+    ActiveDownloads, CatalogPackDownloadRequest, CatalogPackRelease, DownloadAttempt, DownloadExecutionDetails, DownloadOriginActivity,
     DownloadRecipe, DownloadStage, DownloadStageState, DownloadTaskList, DownloadTaskPage,
     DownloadTaskSnapshot, DownloadTaskState, DownloadTaskSummary, LocalPackDownloadRequest,
     OnlinePackDownloadRequest, PackDownloadResult, UrlDownloadRequest, UrlDownloadResult,
