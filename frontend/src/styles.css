@@ -92,7 +92,8 @@
 }
 
 .dialog[open] {
-  animation: dialog-enter var(--ui-enter) cubic-bezier(0.2, 0.75, 0.25, 1);
+  animation: var(--dialog-entry, dialog-enter) var(--ui-enter)
+    cubic-bezier(0.2, 0.75, 0.25, 1);
 }
 
 @keyframes fade-in {
@@ -111,6 +112,21 @@
 
 .dialog[data-closing="true"]::backdrop {
   animation: fade-in 120ms ease-in reverse both;
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .dialog[open],
+  .dialog[open]::backdrop,
+  .dialog[data-closing="true"]::backdrop {
+    animation: none;
+  }
+  .dialog {
+    border-color: var(--faint);
+    box-shadow: none;
+  }
+  .dialog::backdrop {
+    background-color: var(--bg);
+  }
 }
 
 .path-field,
@@ -313,8 +329,7 @@
   .sidebar {
     display: flex;
     flex-direction: column;
-    background: color-mix(in srgb, var(--surface) 92%, transparent);
-    backdrop-filter: blur(10px);
+    background: color-mix(in srgb, var(--surface) 92%, var(--bg));
     border-right: 1px solid var(--border);
     padding: 19px 13px 12px;
     min-height: 0;
@@ -494,6 +509,7 @@
     padding-left: 18px;
     gap: 8px;
     border-bottom: 1px solid var(--border);
+    background: var(--bg);
     user-select: none;
   }
   .history-controls {
@@ -972,7 +988,7 @@
     box-shadow: 0 22px 90px #0006;
   }
   .dialog::backdrop {
-    background: #070a07b8;
+    background-color: var(--dialog-scrim, #070a07b8);
   }
   .dialog-wide {
     width: min(690px, calc(100vw - 32px));

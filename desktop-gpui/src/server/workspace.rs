@@ -6,17 +6,19 @@ use gpui_kit::{
 };
 use std::time::Duration;
 use tokio::runtime::Handle;
-mod library;
 mod client_links;
-mod observation;
 mod command_input;
 pub(super) mod detach;
 #[cfg(all(test, windows))]
 mod detach_fixture;
+mod library;
+mod observation;
+mod panels;
 pub(super) mod workbench;
 #[cfg(all(test, windows, feature = "headless-ui"))]
 mod workbench_fixture;
-mod panels;
+#[cfg(all(test, windows, feature = "headless-ui"))]
+mod parked_config_fixture;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -90,7 +92,6 @@ pub struct Workspace {
     pub(super) evidence: Option<(Vec<Line>, usize)>,
     pub(super) reviewed: bool,
     pub(super) follow: bool,
-    pub(super) channel: Option<&'static str>,
     pub(super) scroll: UniformListScrollHandle,
     pub(super) emblem: Arc<Image>,
     pub(super) modules: Entity<crate::modules::Modules>,
@@ -126,7 +127,9 @@ impl Workspace {
         let filter = cx.new(|cx| InputState::new(w, cx).placeholder("筛选日志内容"));
         let client_search = cx.new(|cx| InputState::new(w, cx).placeholder("查找客户端名称或版本"));
         let search_sub = cx.subscribe(&client_search, |_, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) { cx.notify(); }
+            if matches!(e, InputEvent::Change) {
+                cx.notify();
+            }
         });
         let a = cx.subscribe(&selector, |s, _, e: &Confirm, cx| {
             let Confirm(id) = e;
@@ -141,8 +144,10 @@ impl Workspace {
                 })
             }
         });
-        let b = cx.subscribe(&filter, |_, _, e: &InputEvent, cx| {
+        let b = cx.subscribe(&filter, |s, input, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
+                s.journal
+                    .set_filter(input.read(cx).value().as_ref(), s.journal.channel);
                 cx.notify()
             }
         });
@@ -228,7 +233,6 @@ impl Workspace {
             evidence: None,
             reviewed: false,
             follow: true,
-            channel: None,
             scroll: UniformListScrollHandle::new(),
             modules,
             emblem: Arc::new(Image::from_bytes(
@@ -277,6 +281,9 @@ impl Workspace {
         self.active = true;
         self.client_links.invalidate();
         self.window = w.window_handle();
+        if let Some(workshop) = &mut self.workshop {
+            workshop.resume_view(self.tab, w, cx);
+        }
         if let Some(intake) = &self.intake {
             intake.update(cx, |i, cx| i.bind_window(w, cx));
         }
@@ -288,11 +295,12 @@ impl Workspace {
         if self.tab.is_global() && self.installed {
             self.show_intake(self.tab, cx);
         }
-        if self.tab == Tab::Setup || self.workshop.is_some()
-            && matches!(
-                self.tab,
-                Tab::Config | Tab::Changes | Tab::Extensions | Tab::Points | Tab::Backups
-            )
+        if self.tab == Tab::Setup
+            || self.workshop.is_some()
+                && matches!(
+                    self.tab,
+                    Tab::Config | Tab::Changes | Tab::Extensions | Tab::Points | Tab::Backups
+                )
         {
             self.goto(self.tab, cx)
         }
@@ -412,7 +420,7 @@ impl Workspace {
                         s.selected = None;
                         s.details = None;
                         s.status = None;
-                        s.journal = Default::default();
+                        s.journal.clear();
                         s.installed = false;
                         s.loading = false;
                         s.read_error = Some(e);
@@ -471,7 +479,7 @@ impl Workspace {
             self.evidence = None;
             self.details = None;
             self.status = None;
-            self.journal = Default::default();
+            self.journal.clear();
             self.reviewed = false;
             self.notice = None;
             self.read_error = None;
@@ -728,21 +736,8 @@ impl Workspace {
         })
         .detach()
     }
-    pub(super) fn visible_lines(&self, cx: &App) -> Vec<(usize, Line)> {
-        let q = self.filter.read(cx).value().to_lowercase();
-        self.journal
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| {
-                self.channel.is_none_or(|c| l.channel.as_ref() == c)
-                    && (q.is_empty() || l.text.to_lowercase().contains(&q))
-            })
-            .map(|(ix, l)| (ix, l.clone()))
-            .collect()
-    }
-    pub(super) fn scroll_to_tail(&self, cx: &App) {
-        let len = self.visible_lines(cx).len();
+    pub(super) fn scroll_to_tail(&self) {
+        let len = self.journal.visible_len();
         if len > 0 {
             self.scroll.scroll_to_item(len - 1, ScrollStrategy::Bottom)
         }
@@ -752,4 +747,104 @@ impl Workspace {
 pub(super) enum Pick {
     Package,
     Java,
+}
+
+#[cfg(all(test, feature = "headless-ui"))]
+mod projection_tests {
+    use super::{Cursor, Tab, Tail, Workspace};
+    use crate::file_work::FileWork;
+    use gpui_kit::{
+        AppContext as _, TestAppContext, px, size,
+        test::{TestQueryExt, TestWindowExt},
+    };
+    use std::sync::Arc;
+    use ylmcl_app::AppService;
+
+    #[gpui_kit::test]
+    fn terminal_renders_projected_rows_and_workshop_opens_only_the_selected_panel(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let service = Arc::new(
+            AppService::new(ylmcl_app::AppConfig {
+                data_dir: Some(data.clone()),
+                cache: Some(data.join("cache")),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        cx.update(gpui_kit::init);
+        let mut owner = None;
+        let window = cx.open_window(size(px(1120.), px(760.)), |w, cx| {
+            let files = FileWork::Headless(cx.background_executor().clone());
+            let modules = cx.new(|cx| crate::modules::Modules::new(data.clone(), files, cx));
+            let view = cx.new(|cx| {
+                let mut workspace = Workspace::new(
+                    data.clone(),
+                    service.clone(),
+                    runtime.handle().clone(),
+                    modules,
+                    w,
+                    cx,
+                );
+                workspace.selected = Some("fixture".into());
+                workspace.tab = Tab::Terminal;
+                workspace
+                    .journal
+                    .apply(Tail {
+                        cursor: Cursor {
+                            generation: "test".into(),
+                            offset: 2,
+                        },
+                        reset: true,
+                        lines: vec!["玩家进入".into(), "唯一警告".into()],
+                        channels: vec!["chat".into(), "warning".into()],
+                        capture_error: None,
+                        raw_logs: None,
+                    })
+                    .unwrap();
+                workspace
+            });
+            owner = Some(view.clone());
+            gpui_kit::component::Root::new(view, w, cx)
+        });
+        let view = owner.unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find_by_label("玩家进入").visible());
+            assert!(w.find_by_label("唯一警告").visible());
+            w.click("警告与报错", cx);
+            w.render_frame(cx);
+            assert!(w.try_find_by_label("玩家进入").is_none());
+            assert!(w.find_by_label("唯一警告").visible());
+
+            let mut workshop = super::super::workshop::Workshop::new(view.downgrade(), w);
+            assert!(workshop.view(Tab::Config).is_none());
+            workshop.open(
+                Tab::Config,
+                super::super::workshop::Binding::new(
+                    data.clone(),
+                    "fixture".into(),
+                    "Fixture".into(),
+                    runtime.handle().clone(),
+                ),
+                None,
+                service.clone(),
+                w,
+                cx,
+            );
+            assert!(workshop.view(Tab::Config).is_some());
+            assert!(workshop.view(Tab::Points).is_none());
+            assert!(workshop.view(Tab::Backups).is_none());
+            assert!(workshop.view(Tab::Extensions).is_none());
+            assert!(workshop.view(Tab::Changes).is_none());
+        })
+        .unwrap();
+    }
 }

@@ -33,27 +33,59 @@ impl Asset {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Mode {
+    Default,
+    Custom,
+    Off,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
     pub assets: Vec<Asset>,
     pub active: Option<String>,
     pub framing: Framing,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) display: Option<Mode>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rotate: bool,
 }
 
 impl Config {
+    pub(crate) fn mode(&self) -> Mode {
+        // Before display was explicit, the pin or rotation chose the mode.
+        self.display
+            .unwrap_or(if self.active.is_some() || self.rotate {
+                Mode::Custom
+            } else {
+                Mode::Default
+            })
+    }
+
+    pub(super) fn rotates_on_visit(&self) -> bool {
+        self.mode() == Mode::Custom && self.rotate
+    }
+
     pub fn selected(&self) -> Option<&Asset> {
         let id = self.active.as_ref()?;
         self.assets.iter().find(|a| &a.id == id)
     }
 
     pub(crate) fn scene_name(&self) -> &str {
+        match self.mode() {
+            Mode::Off => "关闭",
+            Mode::Default => "默认山谷",
+            Mode::Custom => self.saved_picture_name().unwrap_or("默认山谷"),
+        }
+    }
+
+    pub(crate) fn saved_picture_name(&self) -> Option<&str> {
         if let Some(preset) = self.active.as_deref().and_then(Preset::from_id) {
-            preset.name()
+            Some(preset.name())
         } else {
-            self.selected().map_or("默认山谷", |a| &a.name)
+            self.selected().map(|a| a.name.as_str())
         }
     }
 
@@ -119,8 +151,8 @@ impl Picture {
 #[derive(Clone)]
 pub(super) struct Photo {
     pub picture: Picture,
-    pixels: Arc<RgbaImage>,
-    plain: Arc<RenderImage>,
+    // The render frame also owns the unmodified pixels used by the editor.
+    original: Arc<RenderImage>,
     // Only a not-yet-imported photo retains the source bytes in memory.
     source: Option<Arc<[u8]>>,
 }
@@ -128,15 +160,21 @@ pub(super) struct Photo {
 impl Photo {
     pub fn render(&self, blur: u8) -> Arc<RenderImage> {
         if blur == 0 {
-            return self.plain.clone();
+            return self.original.clone();
         }
-        // GPUI paints an immutable texture. Debounced preparation happens on
-        // FileWork, so dragging never decodes or blurs in the paint callback.
-        let scale = self.pixels.width().max(self.pixels.height()) as f32 / 1600.;
-        texture(image::imageops::fast_blur(
-            &*self.pixels,
-            f32::from(blur) * scale.max(0.5),
-        ))
+        let dimensions = self.original.size(0);
+        let (width, height) = (dimensions.width.0 as u32, dimensions.height.0 as u32);
+        let scale = width.max(height) as f32 / 1600.;
+        let blurred = {
+            // The pinned image API needs a Vec. Keep that input in this job,
+            // not in Photo. Blur treats channels independently, so BGRA stays
+            // BGRA and doesn't need a second colour conversion.
+            let source = self.original.as_bytes(0).expect("prepared photo frame");
+            let input = RgbaImage::from_raw(width, height, source.to_vec())
+                .expect("render frame matches its dimensions");
+            image::imageops::fast_blur(&input, f32::from(blur) * scale.max(0.5))
+        };
+        texture_from_bgra(blurred)
     }
 
     pub fn saved(mut self) -> Self {
@@ -145,11 +183,15 @@ impl Photo {
     }
 }
 
-fn texture(mut image: RgbaImage) -> Arc<RenderImage> {
+fn texture_from_rgba(mut image: RgbaImage) -> Arc<RenderImage> {
     let bytes: &mut [u8] = image.as_mut();
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
+    texture_from_bgra(image)
+}
+
+fn texture_from_bgra(image: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
 }
 
@@ -256,11 +298,9 @@ fn decode_raster(
 }
 
 fn prepared(asset: Asset, pixels: RgbaImage, source: Option<Arc<[u8]>>) -> Photo {
-    let plain = texture(pixels.clone());
     Photo {
         picture: Picture::Gallery(asset),
-        pixels: Arc::new(pixels),
-        plain,
+        original: texture_from_rgba(pixels),
         source,
     }
 }
@@ -273,24 +313,18 @@ pub(super) fn open_preset(preset: Preset) -> Result<Photo, String> {
     // renderer on FileWork, with a bounded texture reused by home and editor.
     let renderer = SvgRenderer::new(Arc::new(()));
     let parsed = renderer.parse_svg(svg).map_err(|e| e.to_string())?;
-    let plain = renderer
+    let original = renderer
         .render_parsed(
             &parsed,
             SvgSize::ExactSize(size(DevicePixels(2880), DevicePixels(960))),
         )
         .map_err(|e| format!("内置场景无法绘制：{e}"))?;
-    let mut bytes = plain.as_bytes(0).ok_or("内置场景无图像数据。")?.to_vec();
-    // GPUI's raster is BGRA; the blur pipeline works on an RGBA image.
-    for pixel in bytes.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
+    if original.frame_count() == 0 {
+        return Err("内置场景无图像数据。".into());
     }
-    let dimensions = plain.size(0);
-    let pixels = RgbaImage::from_raw(dimensions.width.0 as u32, dimensions.height.0 as u32, bytes)
-        .ok_or("内置场景像素尺寸不符。")?;
     Ok(Photo {
         picture: Picture::Builtin(preset),
-        pixels: Arc::new(pixels),
-        plain,
+        original,
         source: None,
     })
 }
@@ -334,7 +368,7 @@ pub(super) fn import_bytes(name: String, bytes: Vec<u8>) -> Result<Photo, String
 /// Album display accepts the engine's saved screenshot pixel limit without
 /// retaining an album full of textures or using full-resolution GPU images.
 pub(crate) fn moment_preview(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
-    decode_raster(bytes, None, 32_000_000, 1600).map(texture)
+    decode_raster(bytes, None, 32_000_000, 1600).map(texture_from_rgba)
 }
 
 fn stored_raster(root: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
@@ -354,7 +388,7 @@ pub(super) fn open(root: &Path, asset: &Asset) -> Result<Photo, String> {
 
 pub(super) fn title_thumbnail(root: &Path, asset: &Asset) -> Result<Arc<RenderImage>, String> {
     let image = decode(&stored_raster(root, asset)?)?;
-    Ok(texture(
+    Ok(texture_from_rgba(
         DynamicImage::ImageRgba8(image)
             .thumbnail(112, 112)
             .into_rgba8(),
@@ -397,6 +431,7 @@ pub(super) fn select(
     next.active = picture.map(|photo| photo.picture.id().to_owned());
     next.framing = framing;
     next.rotate = false;
+    next.display = None;
     let result = save(&dir, &next);
     if let Err(e) = result {
         if let Some(path) = added
@@ -408,6 +443,19 @@ pub(super) fn select(
         }
         return Err(format!("首页未保存：{e}"));
     }
+    Ok(next)
+}
+
+pub(super) fn set_mode(root: &Path, expected: Config, mode: Mode) -> Result<Config, String> {
+    let dir = directory(root);
+    let _lease =
+        FileLease::acquire_exclusive(&dir.join("scene.lease")).map_err(|e| e.to_string())?;
+    let mut next = read(root)?;
+    if next != expected {
+        return Err("首页画面已在其他窗口改变。请重新读取后再切换。".into());
+    }
+    next.display = Some(mode);
+    save(&dir, &next)?;
     Ok(next)
 }
 
@@ -561,6 +609,7 @@ fn commit_batch(
             next.active.clone_from(&scene.active);
             next.framing = scene.framing;
             next.rotate = scene.rotate;
+            next.display = None;
         }
         save(&dir, &next)
     })();

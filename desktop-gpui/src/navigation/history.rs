@@ -2,17 +2,42 @@
 //! command that got there (in particular, never installs or launches again).
 use crate::{
     Desktop, Page,
-    player::{library::Anchor, manage::Manage, resources::Resources},
+    player::{
+        library::Anchor,
+        manage::{Manage, ManageBookmark},
+        resources::Resources,
+    },
 };
 use gpui_kit::*;
 use std::collections::VecDeque;
 const LIMIT: usize = 12;
+enum EditorVisit {
+    Bookmark(Box<ManageBookmark>),
+    Session(Entity<Manage>),
+}
+
+impl EditorVisit {
+    fn capture(view: &Entity<Manage>, cx: &App) -> Self {
+        match view.read(cx).bookmark(cx) {
+            Some(bookmark) => Self::Bookmark(Box::new(bookmark)),
+            None => Self::Session(view.clone()),
+        }
+    }
+
+    fn instance_id<'a>(&'a self, cx: &'a App) -> &'a str {
+        match self {
+            Self::Bookmark(bookmark) => bookmark.instance_id(),
+            Self::Session(view) => view.read(cx).instance_id(),
+        }
+    }
+}
+
 enum Surface {
     Simple,
     Home(String),
     Library(String, bool, String, Anchor),
     Editor {
-        view: Entity<Manage>,
+        editor: EditorVisit,
         from: Page,
         origin: Point<Pixels>,
         trigger: Option<FocusHandle>,
@@ -38,7 +63,7 @@ pub(crate) struct Trail {
 impl Trail {
     pub(crate) fn forget_instance(&mut self, id: &str, cx: &App) {
         let retain = |visit: &Visit| match &visit.surface {
-            Surface::Editor { view, .. } => view.read(cx).instance_id() != id,
+            Surface::Editor { editor, .. } => editor.instance_id(cx) != id,
             _ => true,
         };
         self.back.retain(retain);
@@ -62,7 +87,7 @@ impl Desktop {
                 self.library_rows.anchor(),
             ),
             Page::Manage => Surface::Editor {
-                view: self.manager.as_ref().expect("editor").clone(),
+                editor: EditorVisit::capture(self.manager.as_ref().expect("editor"), cx),
                 from: self.manage_from,
                 origin: self.manage_scroll,
                 trigger: self.return_focus.clone(),
@@ -96,12 +121,6 @@ impl Desktop {
         }
     }
     pub(crate) fn before_page(&mut self, next: Page, cx: &mut Context<Self>) {
-        if self.page == Page::Settings
-            && next != self.page
-            && let Some(s) = &self.settings_page
-        {
-            s.update(cx, |s, cx| s.leave(cx));
-        }
         if self.page == next || self.page == Page::Operator || next == Page::Operator {
             return;
         }
@@ -134,19 +153,11 @@ impl Desktop {
             None
         };
         let current = self.visit(cx);
-        if self.page == Page::Settings
-            && let Some(s) = &self.settings_page
-        {
-            s.update(cx, |s, cx| s.leave(cx));
-        }
         if back {
             self.trail.forward.push_back(current)
         } else {
             self.trail.back.push_back(current)
         }
-        self.leave_java(cx);
-        self.leave_transfers(cx);
-        self.leave_catalog(cx);
         self.set_page(v.page, cx);
         match v.surface {
             Surface::Home(text) => {
@@ -165,11 +176,15 @@ impl Desktop {
                 }
             }
             Surface::Editor {
-                view,
+                editor,
                 from,
                 origin,
                 trigger,
             } => {
+                let view = match editor {
+                    EditorVisit::Bookmark(bookmark) => self.restore_manager(*bookmark, w, cx),
+                    EditorVisit::Session(view) => view,
+                };
                 view.update(cx, |m, cx| {
                     m.rebind(w, cx);
                     m.focus_back(w, cx);

@@ -97,6 +97,66 @@ pub async fn get_version_cover(
     with_service(app, move |service| service.version_cover(&instance_id)).await
 }
 
+/// Hand the checked image directly to the browser decoder. The per-instance
+/// cover rules, canonical path and size limit are enforced by AppService.
+pub(crate) fn serve_cover(
+    context: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    use tauri::http::{header, Method, Response, StatusCode};
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|h| h.to_str().ok());
+    let trusted = matches!(
+        origin,
+        Some("http://tauri.localhost" | "https://tauri.localhost" | "tauri://localhost")
+    ) || (cfg!(debug_assertions) && origin == Some("http://127.0.0.1:1420"));
+    if !trusted || context.webview_label() != "main" || request.method() != Method::GET {
+        responder.respond(
+            Response::builder()
+                .status(StatusCode::FORBIDDEN)
+                .body(Vec::new())
+                .unwrap(),
+        );
+        return;
+    }
+    let app = context.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let image = (|| {
+            let url = tauri::Url::parse(&request.uri().to_string()).ok()?;
+            let id = percent_encoding::percent_decode_str(url.path().strip_prefix('/')?)
+                .decode_utf8()
+                .ok()?;
+            let (_, path) = url.query_pairs().find(|(key, _)| key == "path")?;
+            let service = app.state::<std::sync::Arc<ylmcl_app::AppService>>();
+            let bytes = service
+                .read_version_cover(&id, std::path::Path::new(path.as_ref()))
+                .ok()?;
+            Some((ylmcl_app::cover_media_type(&bytes)?, bytes))
+        })();
+        let response = Response::builder()
+            .header(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                request.headers()[header::ORIGIN].clone(),
+            )
+            .header(header::CACHE_CONTROL, "no-store")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+        responder.respond(match image {
+            Some((mime, bytes)) => response
+                .header(header::CONTENT_TYPE, mime)
+                .body(bytes)
+                .unwrap(),
+            None => response
+                .status(StatusCode::NOT_FOUND)
+                .body(Vec::new())
+                .unwrap(),
+        });
+    });
+}
+
 #[tauri::command]
 pub async fn choose_version_cover(
     window: tauri::WebviewWindow,
@@ -314,21 +374,6 @@ pub async fn open_version_directory(
                 format!("无法打开版本目录：{error}"),
             )
         })
-}
-
-/// Read only the image selected by the version library within an instance's
-/// cover directory. Keep the WebView's general file scope closed.
-#[tauri::command]
-pub async fn read_version_cover(
-    app: AppHandle,
-    instance_id: String,
-    image_path: std::path::PathBuf,
-) -> Result<tauri::ipc::Response, CommandError> {
-    with_service(app, move |service| {
-        service.read_version_cover(&instance_id, &image_path)
-    })
-    .await
-    .map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]

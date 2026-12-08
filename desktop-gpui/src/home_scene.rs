@@ -15,11 +15,12 @@ use gpui_kit::{
         button::{Button, ButtonVariant, ButtonVariants},
         checkbox::Checkbox,
         dialog::DialogEntrance,
+        radio::{Radio, RadioGroup},
     },
     *,
 };
 use std::{path::PathBuf, sync::Arc};
-use storage::{Config, Photo};
+use storage::{Config, Mode, Photo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Preset {
@@ -115,6 +116,9 @@ impl Applied {
 }
 
 fn pinned(data: &std::path::Path, config: &Config) -> Result<Option<Applied>, String> {
+    if config.mode() != Mode::Custom {
+        return Ok(None);
+    }
     if let Some(preset) = config.active.as_deref().and_then(Preset::from_id) {
         return storage::open_preset(preset).map(|photo| Some(photo.framed(config.framing)));
     }
@@ -236,7 +240,7 @@ pub(crate) struct HomeScene {
     library_target: Option<String>,
     at_home: bool,
     pending_visit: bool,
-    valley: Arc<Image>,
+    valley: Option<Arc<Image>>,
     sample: Sample,
 }
 
@@ -307,10 +311,7 @@ impl HomeScene {
             library_target: None,
             at_home: false,
             pending_visit: false,
-            valley: Arc::new(Image::from_bytes(
-                ImageFormat::Webp,
-                include_bytes!("../../frontend/src/assets/taiga-valley.webp").to_vec(),
-            )),
+            valley: None,
             sample: Sample::default(),
         }
     }
@@ -403,7 +404,7 @@ impl HomeScene {
             return;
         };
         self.pending_visit = false;
-        if !config.rotate {
+        if !config.rotates_on_visit() {
             return;
         }
         self.working = true;
@@ -440,7 +441,7 @@ impl HomeScene {
         let data = self.data.clone();
         let job = self.files.run(move || {
             let config = storage::read(&data)?;
-            let applied = if should_rotate && config.rotate {
+            let applied = if should_rotate && config.rotates_on_visit() {
                 next_picture(&data, &config, actual.as_deref(), None)
             } else {
                 pinned(&data, &config)
@@ -459,7 +460,12 @@ impl HomeScene {
                         };
                         s.install(config, image, notice, cx);
                     }
-                    Err(e) => s.notice = Some(Err(e)),
+                    Err(e) => {
+                        if s.config.is_none() {
+                            s.prepare_valley();
+                        }
+                        s.notice = Some(Err(e));
+                    }
                 }
                 s.settle(cx);
             });
@@ -475,6 +481,8 @@ impl HomeScene {
         notice: Option<Result<&'static str, String>>,
         cx: &mut Context<Self>,
     ) {
+        let mode = config.mode();
+        let image = if mode == Mode::Custom { image } else { None };
         if let Some(old) = self.active.take() {
             let original = old.photo.render(0);
             let distinct = !Arc::ptr_eq(&original, &old.image);
@@ -490,9 +498,44 @@ impl HomeScene {
             });
         }
         self.active = image;
+        if mode == Mode::Off {
+            self.retire_valley(cx);
+        } else if self.active.is_none() {
+            self.prepare_valley();
+        }
         self.config = Some(config);
         self.notice = notice;
         cx.notify();
+    }
+
+    fn prepare_valley(&mut self) {
+        self.valley.get_or_insert_with(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Webp,
+                include_bytes!("../../frontend/src/assets/taiga-valley.webp").to_vec(),
+            ))
+        });
+    }
+
+    fn retire_valley(&mut self, cx: &mut Context<Self>) {
+        let Some(valley) = self.valley.take() else {
+            return;
+        };
+        cx.defer(move |cx| {
+            // The image asset cache and the renderer's texture are separate owners.
+            let rendered = cx.windows().into_iter().find_map(|handle| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        valley.clone().get_render_image(window, cx)
+                    })
+                    .ok()
+                    .flatten()
+            });
+            valley.remove_asset(cx);
+            if let Some(rendered) = rendered {
+                cx.drop_image(rendered, None);
+            }
+        });
     }
 
     pub(crate) fn set_sample(&mut self, launch: Option<(String, String)>, cx: &mut Context<Self>) {
@@ -502,31 +545,36 @@ impl HomeScene {
         cx.notify();
     }
 
-    pub(crate) fn backdrop(&self, height: Pixels) -> AnyElement {
+    pub(crate) fn backdrop(&self, height: Pixels) -> Option<AnyElement> {
         let framing = self.config.as_ref().map(|c| c.framing).unwrap_or_default();
-        self.active.as_ref().map_or_else(
-            || {
-                div()
-                    .relative()
-                    .w_full()
-                    .h(height)
-                    .overflow_hidden()
-                    .child(
-                        img(self.valley.clone())
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                    .child(div().absolute().inset_0().bg(black().opacity(0.24)))
-                    .into_any_element()
-            },
-            |a| picture(a.image.clone(), framing, height).into_any_element(),
-        )
+        if let Some(active) = &self.active {
+            return Some(picture(active.image.clone(), framing, height).into_any_element());
+        }
+        self.valley.as_ref().map(|valley| {
+            div()
+                .relative()
+                .w_full()
+                .h(height)
+                .overflow_hidden()
+                .child(
+                    img(valley.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .child(div().absolute().inset_0().bg(black().opacity(0.24)))
+                .into_any_element()
+        })
     }
 
-    pub(crate) fn instance_ribbon(&self, surface: Hsla) -> impl IntoElement + use<> {
-        let mut framing = self.config.as_ref().map(|c| c.framing).unwrap_or_default();
+    pub(crate) fn instance_ribbon(&self, surface: Hsla) -> Option<Div> {
+        let mut framing = self
+            .config
+            .as_ref()
+            .filter(|c| c.mode() == Mode::Custom)
+            .map(|c| c.framing)
+            .unwrap_or_default();
         let opacity = f32::from(framing.dim) / 120.;
         framing.fit = Fit::Cover;
         framing.dim = 0;
@@ -535,38 +583,46 @@ impl HomeScene {
                 .size_full()
                 .into_any_element()
         } else {
-            img(self.valley.clone())
+            img(self.valley.as_ref()?.clone())
                 .size_full()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element()
         };
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right_0()
-            .w(relative(0.52))
-            .overflow_hidden()
-            .child(art)
-            .child(div().absolute().inset_0().bg(linear_gradient(
-                90.,
-                linear_color_stop(surface, 0.),
-                linear_color_stop(surface.opacity(opacity), 1.),
-            )))
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(relative(0.52))
+                .overflow_hidden()
+                .child(art)
+                .child(div().absolute().inset_0().bg(linear_gradient(
+                    90.,
+                    linear_color_stop(surface, 0.),
+                    linear_color_stop(surface.opacity(opacity), 1.),
+                ))),
+        )
     }
 
     pub(crate) fn missing_active_picture(&self) -> bool {
         self.active.is_none()
             && self.config.as_ref().is_some_and(|s| {
-                s.active.is_some() || s.rotate && self.notice.as_ref().is_some_and(Result::is_err)
+                s.mode() == Mode::Custom
+                    && (s.active.is_some()
+                        || s.rotate && self.notice.as_ref().is_some_and(Result::is_err))
             })
     }
 
     fn displayed_id(&self) -> Option<&str> {
+        let config = self.config.as_ref()?;
+        if config.mode() != Mode::Custom {
+            return None;
+        }
         self.active
             .as_ref()
             .map(|a| a.photo.picture.id())
-            .or_else(|| self.config.as_ref()?.active.as_deref())
+            .or(config.active.as_deref())
     }
 
     fn choose(&mut self, purpose: Choose, w: &Window, cx: &mut Context<Self>) {
@@ -759,15 +815,47 @@ impl HomeScene {
         });
     }
 
-    fn apply_preset(&mut self, preset: Option<Preset>, cx: &mut Context<Self>) {
+    fn change_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        let Some(expected) = self
+            .config
+            .clone()
+            .filter(|c| !self.working && c.mode() != mode)
+        else {
+            return;
+        };
+        self.working = true;
+        self.notice = None;
+        let data = self.data.clone();
+        let job = self.files.run(move || {
+            let config = storage::set_mode(&data, expected, mode)?;
+            let applied = pinned(&data, &config);
+            Ok::<_, String>((config, applied))
+        });
+        cx.spawn(async move |view, cx| {
+            let result = job.await.and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                match result {
+                    Ok((config, Ok(applied))) => s.install(config, applied, None, cx),
+                    Ok((config, Err(e))) => s.install(
+                        config,
+                        None,
+                        Some(Err(format!("自定义图片不可用，已显示默认山谷。{e}"))),
+                        cx,
+                    ),
+                    Err(e) => s.notice = Some(Err(e)),
+                }
+                s.settle(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn apply_preset(&mut self, preset: Preset, cx: &mut Context<Self>) {
         if self.working {
             return;
         }
-        let Some(old) = self
-            .config
-            .clone()
-            .filter(|c| preset.is_some() || c.active.is_some() || c.rotate)
-        else {
+        let Some(old) = self.config.clone() else {
             return;
         };
         self.working = true;
@@ -775,33 +863,20 @@ impl HomeScene {
         let cached = self
             .active
             .as_ref()
-            .filter(|a| preset.is_some_and(|p| a.photo.picture.id() == p.id()))
+            .filter(|a| a.photo.picture.id() == preset.id())
             .map(|a| a.photo.clone());
         let job = self.files.run(move || {
-            let photo = match (preset, cached) {
-                (_, Some(photo)) => Some(photo),
-                (Some(preset), None) => Some(storage::open_preset(preset)?),
-                (None, None) => None,
-            };
-            let frame = preset.map(Preset::framing).unwrap_or_default();
-            let config = storage::select(&data, old, photo.as_ref(), frame)?;
-            Ok::<_, String>((config, photo.map(|photo| photo.framed(frame))))
+            let photo = cached.map_or_else(|| storage::open_preset(preset), Ok)?;
+            let frame = preset.framing();
+            let config = storage::select(&data, old, Some(&photo), frame)?;
+            Ok::<_, String>((config, photo.framed(frame)))
         });
         cx.spawn(async move |view, cx| {
             let result = job.await.and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
                 s.working = false;
                 match result {
-                    Ok((config, image)) => s.install(
-                        config,
-                        image,
-                        Some(Ok(if preset.is_some() {
-                            "首页已切换到蓝夜营地。"
-                        } else {
-                            "首页已恢复山谷；图片仍可重新选择。"
-                        })),
-                        cx,
-                    ),
+                    Ok((config, image)) => s.install(config, Some(image), None, cx),
                     Err(e) => s.notice = Some(Err(e)),
                 }
                 s.settle(cx);
@@ -997,7 +1072,7 @@ impl HomeScene {
                             )
                     })),
             );
-        if config.rotate || config.assets.len() >= 2 {
+        if config.mode() == Mode::Custom && (config.rotate || config.assets.len() >= 2) {
             library = library.child(
                 Checkbox::new("scene-rotate")
                     .label("每次进入首页换一张")
@@ -1029,8 +1104,21 @@ impl Render for HomeScene {
         let adjust = preset
             .map(storage::Selection::Preset)
             .or_else(|| selected_asset.cloned().map(storage::Selection::Known));
-        let rotating = self.config.as_ref().is_some_and(|c| c.rotate);
+        let mode = self.config.as_ref().map(Config::mode);
+        let rotating = self.config.as_ref().is_some_and(Config::rotates_on_visit);
         let busy = self.working;
+        let choices = [
+            (Mode::Default, "默认"),
+            (Mode::Custom, "自定义"),
+            (Mode::Off, "关闭"),
+        ];
+        let display = RadioGroup::horizontal("scene-display")
+            .selected_index(choices.iter().position(|(m, _)| Some(*m) == mode))
+            .disabled(busy || mode.is_none())
+            .children(choices.map(|(_, label)| Radio::from(label)))
+            .on_change(cx.listener(move |s, index: &usize, _, cx| {
+                s.change_mode(choices[*index].0, cx);
+            }));
         let panel = div()
             .flex()
             .flex_col()
@@ -1042,23 +1130,21 @@ impl Render for HomeScene {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("首页画面"),
             )
-            .child(sample_card(self.backdrop(px(124.)), &self.sample, cx))
-            .child(crate::settings::muted(
-                if let Some(name) = name {
-                    format!(
-                        "{}：{}",
-                        if rotating {
-                            "当前轮换图片"
-                        } else {
-                            "当前图片"
-                        },
-                        name
-                    )
-                } else {
-                    "默认山谷 · 可以选择本机图片；预览满意后再应用到首页。".into()
-                },
-                cx,
-            ))
+            .child(display)
+            .children(
+                self.backdrop(px(124.))
+                    .map(|art| sample_card(art, &self.sample, cx)),
+            )
+            .children(mode.map(|mode| {
+                let text = match (mode, name) {
+                    (Mode::Off, _) => "首页不显示大图；图片库和取景设置会保留。".into(),
+                    (Mode::Default, _) => "显示默认山谷。".into(),
+                    (Mode::Custom, Some(name)) if rotating => format!("当前轮换图片：{name}"),
+                    (Mode::Custom, Some(name)) => format!("已选图片：{name}"),
+                    (Mode::Custom, None) => "选一张图片开始取景。选定前仍显示默认山谷。".into(),
+                };
+                crate::settings::muted(text, cx)
+            }))
             .child(
                 div()
                     .flex()
@@ -1099,17 +1185,10 @@ impl Render for HomeScene {
                             .ghost()
                             .label("使用蓝夜营地")
                             .disabled(busy || self.config.is_none())
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.apply_preset(Some(Preset::BlueCamp), cx)
-                            })),
+                            .on_click(
+                                cx.listener(|s, _, _, cx| s.apply_preset(Preset::BlueCamp, cx)),
+                            ),
                     )
-                    .children((current.is_some() || rotating).then(|| {
-                        Button::new("scene-default")
-                            .ghost()
-                            .label("使用默认山谷")
-                            .disabled(busy)
-                            .on_click(cx.listener(|s, _, _, cx| s.apply_preset(None, cx)))
-                    }))
                     .children(
                         (self.config.is_none() || self.notice.as_ref().is_some_and(Result::is_err))
                             .then(|| {

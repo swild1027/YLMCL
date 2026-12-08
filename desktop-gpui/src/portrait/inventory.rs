@@ -9,6 +9,9 @@ use super::{
 };
 use gpui_kit::RenderImage;
 use std::sync::Arc;
+
+#[cfg(all(test, windows))]
+mod wardrobe_probe;
 #[derive(Default)]
 pub struct Surface {
     skin: Option<Arc<Skin>>,

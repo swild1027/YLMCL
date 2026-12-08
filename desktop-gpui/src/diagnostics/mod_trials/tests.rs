@@ -153,7 +153,7 @@ public class TrialProbe {
         .build()
         .unwrap();
     let shelf = runtime
-        .block_on(crate::player::shelf(app.clone(), None))
+        .block_on(crate::player::shelf(app.clone(), None, None))
         .unwrap();
     let handle = runtime.handle().clone();
     let (settings, mut prefs) = preferences::Panel::load(data.clone(), handle.clone());

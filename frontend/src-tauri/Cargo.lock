@@ -5961,6 +5961,7 @@ dependencies = [
  "hex",
  "percent-encoding",
  "png 0.17.16",
+ "rayon",
  "reqwest 0.12.28",
  "roxmltree",
  "same-file",

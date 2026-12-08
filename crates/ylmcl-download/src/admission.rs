@@ -43,7 +43,8 @@ struct Origin {
     controller: Option<AdaptiveController>,
     metrics: WindowMetrics,
     started: Instant,
-    received_bytes: u64,
+    received_bytes: Arc<AtomicU64>,
+    sampled_bytes: u64,
     rate_waits: u64,
 }
 
@@ -56,7 +57,8 @@ impl Active {
             }),
             metrics: WindowMetrics::default(),
             started: Instant::now(),
-            received_bytes: 0,
+            received_bytes: Arc::default(),
+            sampled_bytes: 0,
             rate_waits: 0,
         })
     }
@@ -175,7 +177,14 @@ impl Admission {
             active.global_limit = global_limit;
             active.origin_limit = origin_limit;
             active.adaptive = adaptive;
-            active.origins.clear();
+            // Live permits keep their counter across a policy change. Reset
+            // its observation window together with the adaptive controller.
+            for (key, origin) in std::mem::take(&mut active.origins) {
+                if active.by_origin.contains_key(&key) {
+                    origin.received_bytes.store(0, Ordering::Relaxed);
+                    active.origin(&key).received_bytes = origin.received_bytes;
+                }
+            }
             active.decisions.clear();
             self.start_sampling(&active);
             active.room_for_waiter()
@@ -185,12 +194,6 @@ impl Admission {
         }
     }
 
-    pub(crate) fn received(&self, url: &Url, bytes: u64) {
-        let mut active = self.active.lock().unwrap();
-        let origin = active.origin(&url.origin().ascii_serialization());
-        origin.metrics.bytes += bytes;
-        origin.received_bytes += bytes;
-    }
     pub(crate) fn tail_candidates(&self, routes: &[(usize, String)]) -> Vec<(usize, String)> {
         let active = self.active.lock().unwrap();
         if active.total > 2 || !active.waiting.is_empty() {
@@ -240,7 +243,7 @@ impl Admission {
                 request_limit: active.origin_limit(key),
                 active_requests: active.by_origin.get(key).copied().unwrap_or(0),
                 queued_requests: queued.get(key.as_str()).copied().unwrap_or(0),
-                network_bytes: origin.received_bytes,
+                network_bytes: origin.received_bytes.load(Ordering::Relaxed),
                 retry_after_ms: health
                     .remaining(&Url::parse(key).expect("normalized origin"), now)
                     .map(|delay| delay.as_millis().min(u64::MAX as u128) as u64),
@@ -307,6 +310,9 @@ impl Admission {
             if elapsed < controller.window() {
                 continue;
             }
+            let received = origin.received_bytes.load(Ordering::Relaxed);
+            origin.metrics.bytes = received.wrapping_sub(origin.sampled_bytes);
+            origin.sampled_bytes = received;
             origin.metrics.elapsed_nanos = elapsed.as_nanos().min(u64::MAX as u128) as u64;
             origin.metrics.queued_requests = demanded.get(key).copied().unwrap_or(0);
             origin.metrics.rate_limited = rate_waits != origin.rate_waits;
@@ -399,6 +405,7 @@ impl Admission {
                         origin_state.started = now;
                     }
                     origin_state.metrics.attempts += 1;
+                    let received_bytes = Arc::clone(&origin_state.received_bytes);
                     active.last_origin.clone_from(&origin);
                     active.last_task = Some(task);
                     active.metadata_streak = match class {
@@ -413,6 +420,7 @@ impl Admission {
                     return Ok(RequestPermit {
                         admission: Arc::clone(self),
                         origin,
+                        received_bytes,
                     });
                 }
             }
@@ -441,6 +449,13 @@ impl Drop for Queued<'_> {
 pub(crate) struct RequestPermit {
     admission: Arc<Admission>,
     origin: String,
+    received_bytes: Arc<AtomicU64>,
+}
+
+impl RequestPermit {
+    pub(crate) fn received(&self, bytes: u64) {
+        self.received_bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
 }
 
 impl Drop for RequestPermit {
@@ -542,6 +557,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_inflight_response_counts_against_the_new_sampling_window() {
+        let admission = Arc::new(Admission::new(4, 2));
+        let health = SourceHealth::new(Default::default());
+        let url = Url::parse("https://fixture.test/asset").unwrap();
+        let first = admission
+            .acquire(&url, &health, 1, RequestClass::Artifact)
+            .await
+            .unwrap();
+        first.received(100);
+        assert_eq!(admission.snapshots(&health)[0].network_bytes, 100);
+        admission.configure(3, 2, None);
+        let second = admission
+            .acquire(&url, &health, 2, RequestClass::Metadata)
+            .await
+            .unwrap();
+        first.received(7);
+        second.received(11);
+        drop((first, second));
+        let activity = &admission.snapshots(&health)[0];
+        assert_eq!((activity.active_requests, activity.network_bytes), (0, 18));
+    }
+
+    #[tokio::test]
     async fn a_shared_rate_wait_is_seen_by_every_origin() {
         let admission = Arc::new(Admission::new(8, 4));
         admission.configure(
@@ -571,8 +609,8 @@ mod tests {
         assert!(futures_util::poll!(&mut wait_a).is_pending());
         assert!(futures_util::poll!(&mut wait_b).is_pending());
         let now = Instant::now();
-        for url in [&a, &b] {
-            admission.received(url, 100_000);
+        for permit in [&held_a, &held_b] {
+            permit.received(100_000);
         }
         admission.sample(now + Duration::from_millis(300));
         assert!(admission
@@ -580,8 +618,8 @@ mod tests {
             .iter()
             .all(|s| s.request_limit == 2));
         admission.rate_limited();
-        for url in [&a, &b] {
-            admission.received(url, 100_000);
+        for permit in [&held_a, &held_b] {
+            permit.received(100_000);
         }
         admission.sample(now + Duration::from_millis(600));
         assert!(admission
@@ -609,7 +647,7 @@ mod tests {
         let mut queued = Box::pin(admission.acquire(&url, &health, 0, RequestClass::Artifact));
         assert!(futures_util::poll!(&mut queued).is_pending());
         let now = Instant::now();
-        admission.received(&url, 100_000);
+        first.received(100_000);
         admission.sample(now + Duration::from_secs(2));
         assert!(
             admission.decisions().is_empty(),

@@ -15,7 +15,7 @@ import {
   LaunchScene,
   ResourceLinks,
 } from "../components/LaunchWorkspace";
-import { VersionCover, versionSubtitle } from "./NativeVersionLibrary";
+import { VersionCover, versionSubtitle } from "../components/VersionArtwork";
 import PlayerNote from "../components/PlayerNote";
 import { getErrorMessage } from "../lib/gateway";
 import { scheduleStartupProbe } from "../lib/startupProbe";

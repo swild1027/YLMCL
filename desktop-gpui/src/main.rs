@@ -557,37 +557,18 @@ impl Desktop {
         let epoch = self.accounts_epoch;
         let registry_epoch = self.registry_epoch;
         let service = self.service.clone();
+        let previous = self.shelf.as_ref().map(|shelf| shelf.rows.clone());
         let send = self.send.clone();
         self.runtime.spawn(async move {
             let _ = send.send(Event::Shelf(
                 epoch,
                 registry_epoch,
-                player::shelf(service, id).await,
+                player::shelf(service, id, previous).await,
             ));
         });
     }
-    fn leave_java(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::Java
-            && let Some(j) = &self.java
-        {
-            j.update(cx, |s, cx| s.leave(cx))
-        }
-    }
-    fn leave_transfers(&mut self, cx: &mut Context<Self>) {
-        if let Some(t) = &self.transfers {
-            t.update(cx, |v, _| v.leave());
-        }
-    }
-    fn leave_catalog(&mut self, cx: &mut Context<Self>) {
-        if let Some(c) = &self.catalog {
-            c.update(cx, |c, cx| c.leave(cx));
-        }
-    }
     fn home(&mut self, cx: &mut Context<Self>) {
         self.before_page(Page::Player, cx);
-        self.leave_java(cx);
-        self.leave_catalog(cx);
-        self.leave_transfers(cx);
         self.set_page(Page::Player, cx);
         self.refresh_player(None);
         cx.notify()
@@ -595,6 +576,46 @@ impl Desktop {
 
     pub(crate) fn set_page(&mut self, next: Page, cx: &mut Context<Self>) {
         if self.page != next {
+            // An exit belongs to the old route, regardless of whether the
+            // transition came from a toolbar, a history visit or an engine receipt.
+            match self.page {
+                Page::Manage if next != Page::Operator => {
+                    if self.manager.as_ref().is_some_and(|m| m.read(cx).can_bookmark(cx)) {
+                        self.manager = None;
+                    }
+                }
+                Page::Resources => {
+                    if let Some(resources) = &self.resources {
+                        resources.update(cx, |r, _| r.park_catalogue());
+                    }
+                }
+                Page::Java => {
+                    if let Some(j) = &self.java {
+                        j.update(cx, |s, cx| s.leave(cx));
+                    }
+                }
+                Page::Transfers => {
+                    if let Some(t) = &self.transfers {
+                        t.update(cx, |s, _| s.leave());
+                    }
+                }
+                Page::Catalog => {
+                    if let Some(c) = &self.catalog {
+                        c.update(cx, |s, cx| s.leave(cx));
+                    }
+                }
+                Page::Settings => {
+                    if let Some(s) = &self.settings_page {
+                        s.update(cx, |s, cx| s.leave(cx));
+                    }
+                }
+                Page::Operator => {
+                    if let Some(op) = &self.operator {
+                        op.update(cx, |s, cx| s.leave(cx));
+                    }
+                }
+                _ => {}
+            }
             self.page = next;
             self.pack_drop_hint = None;
             self.home_scene.update(cx, |s, cx| s.set_home_visible(next == Page::Player, cx));
@@ -608,8 +629,6 @@ impl Desktop {
     }
     fn open_transfers(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.before_page(Page::Transfers, cx);
-        self.leave_java(cx);
-        self.leave_catalog(cx);
         if self.transfers.is_none() {
             let t =
                 cx.new(|_| transfers::Transfers::new(self.service.clone(), self.runtime.clone()));
@@ -660,7 +679,6 @@ impl Desktop {
             return;
         }
         self.browse_focus = focus;
-        self.leave_transfers(cx);
         self.set_page(self.browse_return, cx);
         if self.page == Page::Java {
             self.open_java(w, cx);
@@ -717,8 +735,6 @@ impl Desktop {
             self.center_scope = None;
         }
         self.before_page(Page::Catalog, cx);
-        self.leave_java(cx);
-        self.leave_transfers(cx);
         if self.catalog.is_none() {
             let catalog = cx.new(|cx| {
                 catalog::Catalog::new(
@@ -776,9 +792,6 @@ impl Desktop {
     }
     fn open_operator(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.before_page(Page::Operator, cx);
-        self.leave_java(cx);
-        self.leave_catalog(cx);
-        self.leave_transfers(cx);
         if self.operator.is_none() {
             let view = cx.new(|cx| {
                 server::workspace::Workspace::new(
@@ -792,8 +805,7 @@ impl Desktop {
             });
             self.operator_sub = Some(cx.subscribe(
                 &view,
-                |s, view, _: &server::workspace::ToPlayer, cx| {
-                    view.update(cx, |v, cx| v.leave(cx));
+                |s, _, _: &server::workspace::ToPlayer, cx| {
                     s.set_page(s.before_operator, cx);
                     let win = s.window;
                     let owner = cx.weak_entity();

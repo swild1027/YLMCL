@@ -293,6 +293,6 @@ impl Workspace {
                             )),
                     ),
             )
-            .children(self.workshop.as_ref().and_then(|w| w.startup_view()))
+            .children(self.workshop.as_ref().and_then(|w| w.view(Tab::Setup)))
     }
 }

@@ -266,6 +266,10 @@ impl Renderer {
             .as_ref()
             .is_none_or(|t| t.size.width != width || t.size.height != height)
         {
+            // Each successful frame waits for the readback and unmaps before
+            // returning. Don't keep the previous colour, depth and staging
+            // allocation alive while asking the backend for the next size.
+            drop(self.target.take());
             self.target = Some(Target::new(&self.device, width, height));
         }
         let t = self.target.as_ref().unwrap();

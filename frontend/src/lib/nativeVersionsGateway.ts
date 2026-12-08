@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
 // Consumer shapes from ylmcl-contract/src/versions.rs.
 export type VersionCategory = "mod_capable" | "vanilla" | "broken";
@@ -155,8 +155,12 @@ export const nativeVersions = {
     instanceId: string,
     directory: "version" | "saves" | "mods",
   ) => invoke<void>("open_version_directory", { instanceId, directory }),
-  readCover: (instanceId: string, imagePath: string) =>
-    invoke<ArrayBuffer>("read_version_cover", { instanceId, imagePath }),
+  coverUrl(instanceId: string, imagePath: string, revision?: number) {
+    const url = new URL(convertFileSrc(instanceId, "versioncover"));
+    url.searchParams.set("path", imagePath);
+    if (revision !== undefined) url.searchParams.set("revision", String(revision));
+    return url.href;
+  },
   chooseLaunchScript: () =>
     invoke<string | null>("choose_version_launch_script"),
   exportLaunchScript: (instance_id: string, target_path: string) =>
@@ -168,12 +172,12 @@ export const nativeVersions = {
   chooseRoot: () => invoke<string | null>("choose_version_root"),
   add: (path: string) =>
     invoke<VersionPoolSnapshot>("add_version_root", { request: { path } }),
+  setDiscoveryExclusions: (roots: string[]) =>
+    invoke<void>("set_version_discovery_exclusions", { roots }),
   getSettings: (instanceId: string) =>
     invoke<VersionSettingsResponse>("get_version_settings", {
       request: { instance_id: instanceId },
     }),
-  setDiscoveryExclusions: (roots: string[]) =>
-    invoke<void>("set_version_discovery_exclusions", { roots }),
   setSettings: (instanceId: string, settings: VersionOverrides) =>
     invoke<VersionSettingsResponse>("set_version_settings", {
       request: { instance_id: instanceId, settings },

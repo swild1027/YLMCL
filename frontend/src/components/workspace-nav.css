@@ -21,10 +21,6 @@
   from { opacity: 0; transform: translateX(-5px); }
   to { opacity: 1; transform: translateX(0); }
 }
-.titlebar:has(.workspace-nav) {
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
-  backdrop-filter: blur(10px);
-}
 @media (max-width: 740px) {
   .workspace-nav button { padding-inline: 6px; }
   .workspace-nav button svg { display: none; }

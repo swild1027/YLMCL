@@ -46,10 +46,25 @@ pub(super) struct Presentation {
     cover: Option<VersionCoverKind>,
     cover_issue: Option<String>,
     opened: bool,
+    visited_form: bool,
     busy: bool,
     notice: Option<&'static str>,
     error: Option<String>,
 }
+
+/// A collapsed form that has never been edited needs its readback, not its
+/// three text widgets and their focus/undo state. Opened forms remain live.
+pub(super) struct Bookmark {
+    instance: InstanceSummary,
+    baseline: Option<VersionSettingsOverrides>,
+    favorite: Option<bool>,
+    category: Option<VersionCategory>,
+    cover: Option<VersionCoverKind>,
+    cover_issue: Option<String>,
+    notice: Option<&'static str>,
+    error: Option<String>,
+}
+
 impl Presentation {
     pub(super) fn new(
         service: Arc<AppService>,
@@ -58,7 +73,19 @@ impl Presentation {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut s = Self {
+        let mut s = Self::mount(service, files, instance, w, cx);
+        s.read(w, cx);
+        s
+    }
+
+    fn mount(
+        service: Arc<AppService>,
+        files: FileWork,
+        instance: InstanceSummary,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
             service,
             files,
             instance,
@@ -75,11 +102,49 @@ impl Presentation {
             cover: None,
             cover_issue: None,
             opened: false,
+            visited_form: false,
             busy: false,
             notice: None,
             error: None,
-        };
-        s.read(w, cx);
+        }
+    }
+
+    pub(super) fn can_bookmark(&self) -> bool {
+        !self.visited_form && !self.busy
+    }
+
+    pub(super) fn bookmark(&self) -> Bookmark {
+        debug_assert!(self.can_bookmark());
+        Bookmark {
+            instance: self.instance.clone(),
+            baseline: self.baseline.clone(),
+            favorite: self.favorite,
+            category: self.category,
+            cover: self.cover,
+            cover_issue: self.cover_issue.clone(),
+            notice: self.notice,
+            error: self.error.clone(),
+        }
+    }
+
+    pub(super) fn restore(
+        bookmark: Bookmark,
+        service: Arc<AppService>,
+        files: FileWork,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut s = Self::mount(service, files, bookmark.instance, w, cx);
+        if let Some(settings) = &bookmark.baseline {
+            s.restore_fields(settings, w, cx);
+        }
+        s.baseline = bookmark.baseline;
+        s.favorite = bookmark.favorite;
+        s.category = bookmark.category;
+        s.cover = bookmark.cover;
+        s.cover_issue = bookmark.cover_issue;
+        s.notice = bookmark.notice;
+        s.error = bookmark.error;
         s
     }
 
@@ -133,15 +198,7 @@ impl Presentation {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.name.update(cx, |i, cx| {
-            i.set_value(settings.display_name.clone().unwrap_or_default(), w, cx)
-        });
-        self.description.update(cx, |i, cx| {
-            i.set_value(settings.description.clone().unwrap_or_default(), w, cx)
-        });
-        self.caption.update(cx, |i, cx| {
-            i.set_value(settings.custom_info.clone().unwrap_or_default(), w, cx)
-        });
+        self.restore_fields(&settings, w, cx);
         self.favorite = settings.favorite;
         self.category = settings.category;
         cx.emit(Published::Text {
@@ -151,6 +208,18 @@ impl Presentation {
             favorite: settings.favorite.unwrap_or(false),
         });
         self.baseline = Some(settings);
+    }
+
+    fn restore_fields(&self, settings: &VersionSettingsOverrides, w: &mut Window, cx: &mut App) {
+        self.name.update(cx, |i, cx| {
+            i.set_value(settings.display_name.clone().unwrap_or_default(), w, cx)
+        });
+        self.description.update(cx, |i, cx| {
+            i.set_value(settings.description.clone().unwrap_or_default(), w, cx)
+        });
+        self.caption.update(cx, |i, cx| {
+            i.set_value(settings.custom_info.clone().unwrap_or_default(), w, cx)
+        });
     }
 
     fn begin(&mut self, cx: &mut Context<Self>) -> bool {
@@ -475,6 +544,7 @@ impl Render for Presentation {
                             .label(if self.opened { "收起" } else { "编辑…" })
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.opened = !s.opened;
+                                s.visited_form = true;
                                 cx.notify();
                             })),
                     ),

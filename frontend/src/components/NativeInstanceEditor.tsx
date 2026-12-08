@@ -30,7 +30,7 @@ import {
   VersionCover,
   VersionArtwork,
   versionSubtitle,
-} from "../pages/NativeVersionLibrary";
+} from "./VersionArtwork";
 import { describeInstanceSource } from "../lib/instanceDisplay";
 import { nativeInstanceStore } from "../lib/nativeInstanceStore";
 import {
@@ -43,6 +43,7 @@ import {
   type VersionOverrides,
 } from "../lib/nativeVersionsGateway";
 import { getErrorMessage } from "../lib/gateway";
+import "../pages/local-versions.css";
 
 const tabs = [
   { id: "overview", label: "概览", icon: Box },
@@ -201,7 +202,7 @@ export default function NativeInstanceEditor({
           <InstanceRibbon/>
           {cover ? (
             <VersionArtwork
-              key={coverRevision}
+              revision={coverRevision}
               packName={instance.name}
               game={instance.components.find(p => p.id === "game" || p.id === "minecraft")?.version}
               cover={cover}

@@ -113,6 +113,7 @@ pub fn run() -> tauri::Result<()> {
     #[cfg(windows)]
     let builder = builder.manage(window_memory::GameWindows::new(profile_dir.clone()));
     let app = builder
+        .register_asynchronous_uri_scheme_protocol("versioncover", versions::serve_cover)
         .register_asynchronous_uri_scheme_protocol("raster", |ctx, request, responder| {
             let digest = request.uri().path().trim_start_matches('/').to_owned();
             let origin = request.headers().get("origin").and_then(|v| v.to_str().ok())
@@ -268,8 +269,8 @@ pub fn run() -> tauri::Result<()> {
             versions::version_scan_status,
             versions::cancel_version_scan,
             versions::add_version_root,
-            versions::choose_version_root,
             versions::set_version_discovery_exclusions,
+            versions::choose_version_root,
             versions::choose_local_modpack,
             versions::choose_java_executable,
             versions::get_version_settings,
@@ -289,7 +290,6 @@ pub fn run() -> tauri::Result<()> {
             local_mods::choose_local_mod,
             local_mods::choose_version_zip,
             versions::open_version_directory,
-            versions::read_version_cover,
             versions::choose_version_launch_script,
             versions::export_version_launch_script,
             appearance::update_appearance

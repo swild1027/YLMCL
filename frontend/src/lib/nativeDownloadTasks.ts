@@ -1,6 +1,7 @@
 // Consumer mirror of ylmcl-contract/src/tasks.rs. Rust owns lifecycle and stages.
 import type { JobStatusSnapshot, CommandError } from "./tauriGateway";
 import { getErrorMessage } from "./gateway";
+import { createStore } from "zustand/vanilla";
 export interface UrlDownloadRequest {
   url: string;
   directory: string;
@@ -89,33 +90,61 @@ export function isActiveTask(task: DownloadTaskSummary) {
   return task.state === "running" || task.state === "paused" || task.state === "cancelling";
 }
 
-type TaskRead<T> = Omit<Partial<ActiveDownloads>, "tasks"> & {
-  tasks: T[];
+type TaskRead = Omit<Partial<ActiveDownloads>, "tasks"> & {
+  tasks: DownloadTaskSummary[];
   issues?: CommandError[];
 };
 
-export function createTaskObserver<T extends DownloadTaskSummary>(
-  read: () => Promise<TaskRead<T>>,
+export interface DownloadTaskObservation extends ActiveDownloads {
+  loading: boolean;
+  error: string;
+  /** Local invalidation for the instance list. Phase and title are display-only. */
+  instanceRevision: number;
+}
+
+function sameInstanceChanges(previous: DownloadTaskSummary[], next: DownloadTaskSummary[]) {
+  if (next === previous) return true;
+  if (next.length !== previous.length) return false;
+  // The backend normally supplies the same order. Avoid sorting or formatting
+  // signatures on the hot path; match IDs only when positions actually change.
+  let byId: Map<string, DownloadTaskSummary> | undefined;
+  return next.every((task, index) => {
+    let before: DownloadTaskSummary | undefined = previous[index];
+    if (before.task_id !== task.task_id) {
+      byId ??= new Map(previous.map(row => [row.task_id, row]));
+      before = byId.get(task.task_id);
+    }
+    return before !== undefined && before.execution_id === task.execution_id &&
+      before.instance_id === task.instance_id && before.state === task.state;
+  });
+}
+
+function sameSummary(a: DownloadTaskSummary | null, b: DownloadTaskSummary | null) {
+  return a === b || (a !== null && b !== null &&
+    a.task_id === b.task_id && a.execution_id === b.execution_id &&
+    a.state === b.state && a.phase === b.phase &&
+    a.kind === b.kind && a.title === b.title &&
+    a.instance_id === b.instance_id && a.created_unix_ms === b.created_unix_ms);
+}
+
+export function createTaskObserver(
+  read: () => Promise<TaskRead>,
   delay = 400,
 ) {
-  let snapshot = {
-    tasks: [] as T[],
-    latest_finished: null as DownloadTaskSummary | null,
+  const store = createStore<DownloadTaskObservation>(() => ({
+    tasks: [],
+    latest_finished: null,
     java_revision: 0,
     revision: 0,
+    instanceRevision: 0,
     error: "",
     loading: true,
-  };
-  const listeners = new Set<() => void>();
+  }));
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;
   let inFlight = false;
   let pending = false;
-  const publish = (next: typeof snapshot) => {
-    snapshot = next;
-    listeners.forEach((listener) => listener());
-  };
   const refresh = () => {
     if (!running) return;
     clearTimeout(timer);
@@ -132,30 +161,42 @@ export function createTaskObserver<T extends DownloadTaskSummary>(
     try {
       const result = await read();
       if (!running || epoch !== generation || pending) return;
-      publish({
-        tasks: result.tasks,
-        latest_finished: result.latest_finished ?? null,
-        java_revision: result.java_revision ?? 0,
-        revision: result.revision ?? 0,
-        error: [...new Set((result.issues ?? []).map((issue) => getErrorMessage(issue)))].join("\n"),
-        loading: false,
-      });
+      const prev = store.getState();
+      // Active jobs may change phase without changing the durable history revision.
+      const tasks = result.tasks.length === prev.tasks.length &&
+        result.tasks.every((row, i) => sameSummary(row, prev.tasks[i]))
+        ? prev.tasks : result.tasks;
+      const finished = result.latest_finished ?? null;
+      const latest_finished = sameSummary(finished, prev.latest_finished) ? prev.latest_finished : finished;
+      const java_revision = result.java_revision ?? 0;
+      const revision = result.revision ?? 0;
+      const error = [...new Set((result.issues ?? []).map(issue => getErrorMessage(issue)))].join("\n");
+      if (prev.loading || tasks !== prev.tasks || latest_finished !== prev.latest_finished ||
+          java_revision !== prev.java_revision || revision !== prev.revision || error !== prev.error) {
+        const instanceChanged = latest_finished?.execution_id !== prev.latest_finished?.execution_id ||
+          !sameInstanceChanges(prev.tasks, tasks);
+        store.setState({
+          tasks, latest_finished, java_revision, revision, error, loading: false,
+          instanceRevision: prev.instanceRevision + Number(instanceChanged),
+        });
+      }
     } catch (cause) {
-      if (running && epoch === generation && !pending)
-        publish({ ...snapshot, error: getErrorMessage(cause), loading: false });
+      if (running && epoch === generation && !pending) {
+        const error = getErrorMessage(cause);
+        const prev = store.getState();
+        if (prev.loading || error !== prev.error) store.setState({ error, loading: false });
+      }
     } finally {
       inFlight = false;
       if (running && pending) refresh();
-      else if (running && snapshot.tasks.some(isActiveTask))
+      else if (running && store.getState().tasks.some(isActiveTask))
         timer = setTimeout(refresh, delay);
     }
   };
   return {
-    getSnapshot: () => snapshot,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
+    getState: store.getState,
+    getInitialState: store.getInitialState,
+    subscribe: store.subscribe,
     start() {
       if (running) return () => {};
       running = true;

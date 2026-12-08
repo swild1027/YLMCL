@@ -67,12 +67,12 @@ const list = (task = snapshot()): DownloadTaskList => ({
 test("initial observation stays unknown until Rust returns its durable list", async () => {
   const pending = deferred<DownloadTaskList>();
   const store = createTaskObserver(() => pending.promise, 10_000);
-  assert.equal(store.getSnapshot().loading, true);
+  assert.equal(store.getState().loading, true);
   const stop = store.start();
   pending.resolve(list());
   await tick();
-  assert.equal(store.getSnapshot().loading, false);
-  assert.equal(store.getSnapshot().tasks[0].task_id, "stable-task");
+  assert.equal(store.getState().loading, false);
+  assert.equal(store.getState().tasks[0].task_id, "stable-task");
   stop();
 });
 
@@ -91,7 +91,7 @@ test("a disposed observer and an old read cannot overwrite a restarted execution
   await tick();
   old.resolve(list(snapshot(1)));
   await tick();
-  assert.equal(store.getSnapshot().tasks[0].attempt, 2);
+  assert.equal(store.getState().tasks[0].execution_id, "execution-2");
   stopNew();
 });
 
@@ -118,9 +118,9 @@ test("refresh invalidates a pending old snapshot without inventing control resul
     }),
   );
   await tick();
-  assert.equal(store.getSnapshot().tasks[0].state, "running");
-  assert.equal(store.getSnapshot().tasks[0].error, null);
-  assert.equal(store.getSnapshot().tasks.length, 1);
+  assert.equal(store.getState().tasks[0].state, "running");
+  assert.equal(store.getState().error, "");
+  assert.equal(store.getState().tasks.length, 1);
   assert.equal(calls, 2);
   stop();
 });
@@ -135,6 +135,50 @@ test("an idle observer makes no periodic history calls", async () => {
     store.refresh();
     await tick();
     assert.equal(calls, 2);
+  } finally { stop(); }
+});
+
+test("equal IPC payloads stay silent; field-specific revisions survive phase changes, retries and reordering", async () => {
+  const task = snapshot();
+  const second = { ...task, task_id: "second", execution_id: "second-1" };
+  let response = { ...list(task), tasks: [task, second], java_revision: 1, revision: 1 };
+  const store = createTaskObserver(async () => structuredClone(response), 10_000);
+  let published = 0;
+  let javaChanges = 0;
+  let instanceChanges = 0;
+  store.subscribe((state, prev) => {
+    published++;
+    if (state.java_revision !== prev.java_revision) javaChanges++;
+    if (state.instanceRevision !== prev.instanceRevision) instanceChanges++;
+  });
+  const read = async () => { store.refresh(); await tick(); };
+  const stop = store.start();
+  try {
+    await tick();
+    for (let i = 0; i < 100; i++) await read();
+    assert.deepEqual([published, javaChanges, instanceChanges], [1, 1, 1]);
+
+    task.phase = "processing_files";
+    task.title = "renamed pack";
+    await read();
+    assert.equal(store.getState().tasks[0].phase, "processing_files");
+    assert.equal(store.getState().tasks[0].title, "renamed pack");
+    response.tasks.reverse();
+    await read();
+    assert.equal(store.getState().tasks[0].task_id, "second", "queue order remains observable");
+    assert.deepEqual([published, javaChanges, instanceChanges], [3, 1, 1]);
+
+    task.instance_id = "prepared-instance";
+    await read();
+    task.execution_id = "retry";
+    await read();
+    task.state = "paused";
+    await read();
+    assert.deepEqual([published, javaChanges, instanceChanges], [6, 1, 4]);
+
+    response = { ...response, revision: 7, java_revision: 2 };
+    await read();
+    assert.deepEqual([published, javaChanges, instanceChanges], [7, 2, 4]);
   } finally { stop(); }
 });
 
@@ -174,9 +218,9 @@ test("history read issues remain visible while valid tasks stay observable", asy
   const stop = store.start();
   try {
     await tick();
-    assert.equal(store.getSnapshot().tasks[0], task);
+    assert.equal(store.getState().tasks[0], task);
     assert.equal(
-      store.getSnapshot().error,
+      store.getState().error,
       "记录无法读取。请重试，若问题持续，可在「运行与诊断」查看详情。",
     );
   } finally {

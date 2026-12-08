@@ -84,7 +84,7 @@ impl Desktop {
         let next = self.library_rows.neighbor(id);
         self.registry_epoch += 1; // discard a read that began before deletion
         if let Some(shelf) = &mut self.shelf {
-            shelf.rows.retain(|r| r.instance.id != id);
+            std::sync::Arc::make_mut(&mut shelf.rows).retain(|r| r.instance.id != id);
             if shelf.selected.as_deref() == Some(id) {
                 shelf.selected = None;
                 shelf.login = Ok(None);

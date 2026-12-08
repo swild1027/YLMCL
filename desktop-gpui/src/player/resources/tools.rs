@@ -62,7 +62,7 @@ impl Resources {
         let shelf = owner.read(cx).shelf.as_ref();
         let options = shelf
             .into_iter()
-            .flat_map(|s| &s.rows)
+            .flat_map(|s| s.rows.iter())
             .filter(|r| r.instance.installed)
             .map(|r| {
                 Choice::new(

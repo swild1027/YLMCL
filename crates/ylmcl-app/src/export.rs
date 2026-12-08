@@ -3,10 +3,10 @@
 //! One archive: a manifest with the version's game/loader facts, the enabled
 //! Mods, and the `config/` tree. Worlds, saves, logs, caches and launcher state
 //! are never included. The archive is written uncompressed (stored) with a
-//! minimal ZIP writer, then published by one rename in the chosen directory.
+//! shared ZIP writer, then published by one rename in the chosen directory.
 
 use std::fs::{self, File};
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -94,200 +94,94 @@ fn launch_script_text(
     Ok(script)
 }
 
-use crc32fast::hash as crc32;
-
-struct ZipEntry {
-    name: String,
-    crc: u32,
-    size: u32,
-    offset: u32,
-}
-
-/// Stored-ZIP writer. Entry sizes are bounded by the export limits below, so a
-/// 32-bit size field is sufficient; no zip64 branch is reachable.
-struct ZipWriter {
-    file: File,
-    entries: Vec<ZipEntry>,
+// Stored data stays streaming. The shared ZIP crate owns headers and CRC;
+// this owner enforces the product's byte budget and publication boundary.
+struct StoredArchive {
+    zip: zip::ZipWriter<File>,
     bytes: u64,
+    buffer: Box<[u8]>,
 }
 
-impl ZipWriter {
+impl StoredArchive {
     fn new(file: File) -> Self {
         Self {
-            file,
-            entries: Vec::new(),
+            zip: zip::ZipWriter::new(file),
             bytes: 0,
+            buffer: vec![0; 64 * 1024].into_boxed_slice(),
         }
     }
 
+    fn start(&mut self, name: &str) -> Result<(), CommandError> {
+        self.zip
+            .start_file(
+                name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored)
+                    .last_modified_time(zip::DateTime::default()),
+            )
+            .map_err(|error| storage_error(Path::new(name), "write archive entry", error))
+    }
+
     fn add_bytes(&mut self, name: &str, data: &[u8]) -> Result<(), CommandError> {
-        let crc = crc32(data);
-        self.add_entry_header(name, data.len() as u32, crc)?;
-        self.file
+        self.start(name)?;
+        self.zip
             .write_all(data)
             .map_err(|error| storage_error(Path::new(name), "write", error))?;
         self.bytes += data.len() as u64;
         Ok(())
     }
 
-    /// Stream one file into the archive while computing its CRC in 64 KiB
-    /// chunks, so a large Mod is not loaded into memory twice.
     fn add_file(&mut self, name: &str, path: &Path) -> Result<(), CommandError> {
         let mut source = File::open(path).map_err(|error| storage_error(path, "read", error))?;
         let size = source
             .metadata()
-            .map_err(|error| storage_error(path, "read", error))?
+            .map_err(|error| storage_error(path, "stat export file", error))?
             .len();
-        if size > u32::MAX as u64 {
+        if self.bytes.saturating_add(size) > EXPORT_TOTAL_LIMIT_BYTES {
             return Err(invalid_argument(format!(
-                "{} is larger than 4 GiB; it cannot be stored in this basic archive",
+                "the export exceeds the {EXPORT_TOTAL_LIMIT_BYTES} byte limit at {}",
                 path.display()
             )));
         }
-        let offset = self
-            .file
-            .stream_position()
-            .map_err(|error| storage_error(path, "write", error))? as u32;
-        // Reserve the local header, write data, then patch the CRC and sizes.
-        let header = local_header(name, size as u32, 0);
-        self.file
-            .write_all(&header)
-            .map_err(|error| storage_error(path, "write", error))?;
-        let mut crc = crc32fast::Hasher::new();
-        let mut buffer = vec![0u8; 64 * 1024];
-        let mut written = 0u64;
+        self.start(name)?;
+        let mut remaining = size;
         loop {
             let read = source
-                .read(&mut buffer)
+                .read(&mut self.buffer)
                 .map_err(|error| storage_error(path, "read", error))?;
             if read == 0 {
-                break;
+                if remaining == 0 {
+                    break;
+                }
+                return Err(invalid_argument(format!(
+                    "{} changed while exporting ({} bytes read, {size} expected)",
+                    path.display(),
+                    size - remaining
+                )));
             }
-            let chunk = &buffer[..read];
-            crc.update(chunk);
-            self.file
-                .write_all(chunk)
-                .map_err(|error| storage_error(path, "write", error))?;
-            written += read as u64;
-        }
-        if written != size {
-            return Err(invalid_argument(format!(
-                "{} changed while exporting ({written} bytes read, {size} expected)",
-                path.display()
-            )));
-        }
-        let crc = crc.finalize();
-        self.file
-            .seek(std::io::SeekFrom::Start(offset as u64))
-            .and_then(|_| self.file.write_all(&local_header(name, size as u32, crc)))
-            .and_then(|_| {
-                self.file.seek(std::io::SeekFrom::Start(
-                    offset as u64 + 30 + name.len() as u64 + size,
+            // A file growing after metadata was read cannot exceed the budget,
+            // even in the temporary unpublished file.
+            remaining = remaining.checked_sub(read as u64).ok_or_else(|| {
+                invalid_argument(format!(
+                    "{} changed while exporting (grew past {size} bytes)",
+                    path.display()
                 ))
-            })
-            .map_err(|error| storage_error(path, "write", error))?;
-        self.entries.push(ZipEntry {
-            name: name.to_string(),
-            crc,
-            size: size as u32,
-            offset,
-        });
-        self.bytes += written;
-        Ok(())
-    }
-
-    fn add_entry_header(&mut self, name: &str, size: u32, crc: u32) -> Result<(), CommandError> {
-        let offset = self
-            .file
-            .stream_position()
-            .map_err(|error| storage_error(Path::new(name), "write", error))?
-            as u32;
-        self.file
-            .write_all(&local_header(name, size, crc))
-            .map_err(|error| storage_error(Path::new(name), "write", error))?;
-        self.entries.push(ZipEntry {
-            name: name.to_string(),
-            crc,
-            size,
-            offset,
-        });
-        Ok(())
-    }
-
-    fn finish(mut self) -> Result<u64, CommandError> {
-        let directory_offset = self
-            .file
-            .stream_position()
-            .map_err(|error| storage_error(Path::new("<zip>"), "write", error))?
-            as u32;
-        for entry in &self.entries {
-            self.file
-                .write_all(&central_header(entry))
-                .map_err(|error| storage_error(Path::new("<zip>"), "write", error))?;
+            })?;
+            self.zip
+                .write_all(&self.buffer[..read])
+                .map_err(|error| storage_error(path, "write", error))?;
         }
-        let directory_size = self
-            .file
-            .stream_position()
-            .map_err(|error| storage_error(Path::new("<zip>"), "write", error))?
-            as u32
-            - directory_offset;
-        let mut end = Vec::new();
-        end.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
-        end.extend_from_slice(&0u16.to_le_bytes());
-        end.extend_from_slice(&0u16.to_le_bytes());
-        end.extend_from_slice(&(self.entries.len() as u16).to_le_bytes());
-        end.extend_from_slice(&(self.entries.len() as u16).to_le_bytes());
-        end.extend_from_slice(&directory_size.to_le_bytes());
-        end.extend_from_slice(&directory_offset.to_le_bytes());
-        end.extend_from_slice(&0u16.to_le_bytes());
-        self.file
-            .write_all(&end)
-            .map_err(|error| storage_error(Path::new("<zip>"), "write", error))?;
-        self.file
-            .flush()
-            .map_err(|error| storage_error(Path::new("<zip>"), "flush", error))?;
-        Ok(self.bytes)
+        self.bytes += size;
+        Ok(())
     }
-}
 
-fn local_header(name: &str, size: u32, crc: u32) -> Vec<u8> {
-    let mut header = Vec::new();
-    header.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-    header.extend_from_slice(&20u16.to_le_bytes());
-    header.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 names
-    header.extend_from_slice(&0u16.to_le_bytes()); // stored
-    header.extend_from_slice(&0u16.to_le_bytes()); // time
-    header.extend_from_slice(&0x0021u16.to_le_bytes()); // 1980-01-01
-    header.extend_from_slice(&crc.to_le_bytes());
-    header.extend_from_slice(&size.to_le_bytes());
-    header.extend_from_slice(&size.to_le_bytes());
-    header.extend_from_slice(&(name.len() as u16).to_le_bytes());
-    header.extend_from_slice(&0u16.to_le_bytes());
-    header.extend_from_slice(name.as_bytes());
-    header
-}
-
-fn central_header(entry: &ZipEntry) -> Vec<u8> {
-    let mut header = Vec::new();
-    header.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-    header.extend_from_slice(&20u16.to_le_bytes()); // version made by
-    header.extend_from_slice(&20u16.to_le_bytes()); // version needed
-    header.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 names
-    header.extend_from_slice(&0u16.to_le_bytes()); // stored
-    header.extend_from_slice(&0u16.to_le_bytes()); // time
-    header.extend_from_slice(&0x0021u16.to_le_bytes()); // date
-    header.extend_from_slice(&entry.crc.to_le_bytes());
-    header.extend_from_slice(&entry.size.to_le_bytes());
-    header.extend_from_slice(&entry.size.to_le_bytes());
-    header.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
-    header.extend_from_slice(&0u16.to_le_bytes()); // extra
-    header.extend_from_slice(&0u16.to_le_bytes()); // comment
-    header.extend_from_slice(&0u16.to_le_bytes()); // disk
-    header.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-    header.extend_from_slice(&0u32.to_le_bytes()); // external attrs
-    header.extend_from_slice(&entry.offset.to_le_bytes());
-    header.extend_from_slice(entry.name.as_bytes());
-    header
+    fn finish(self) -> Result<(), CommandError> {
+        self.zip
+            .finish()
+            .map_err(|error| storage_error(Path::new("<zip>"), "finish archive", error))?
+            .flush()
+            .map_err(|error| storage_error(Path::new("<zip>"), "flush", error))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -476,21 +370,12 @@ impl AppService {
 
         let temp = tempfile::NamedTempFile::new_in(parent)
             .map_err(|e| storage_error(parent, "create temporary export", e))?;
-        let mut writer = ZipWriter::new(
+        let mut writer = StoredArchive::new(
             temp.reopen()
                 .map_err(|e| storage_error(parent, "open temporary export", e))?,
         );
         writer.add_bytes(EXPORT_MANIFEST_ENTRY, &manifest)?;
         for (name, path) in &files {
-            let size = fs::metadata(path)
-                .map_err(|e| storage_error(path, "stat export file", e))?
-                .len();
-            if writer.bytes.saturating_add(size) > EXPORT_TOTAL_LIMIT_BYTES {
-                return Err(invalid_argument(format!(
-                    "the export exceeds the {EXPORT_TOTAL_LIMIT_BYTES} byte limit at {}",
-                    path.display()
-                )));
-            }
             writer.add_file(name, path)?;
         }
         writer.finish()?;
@@ -580,7 +465,7 @@ mod tests {
     fn the_archive_round_trips_through_the_shared_zip_reader() {
         let temp = TempDir::new().unwrap();
         let target = temp.path().join("export.zip");
-        let mut writer = ZipWriter::new(File::create(&target).unwrap());
+        let mut writer = StoredArchive::new(File::create(&target).unwrap());
         writer.add_bytes("hello.txt", b"hello world").unwrap();
         let mods = temp.path().join("sample.jar");
         fs::write(&mods, b"jar bytes").unwrap();
@@ -609,8 +494,8 @@ mod tests {
 
     #[test]
     fn crc32_matches_the_standard_check_value() {
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(crc32(b""), 0);
+        assert_eq!(crc32fast::hash(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32fast::hash(b""), 0);
     }
 
     #[test]

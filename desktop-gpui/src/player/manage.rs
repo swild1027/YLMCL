@@ -49,6 +49,20 @@ pub(crate) struct Manage {
     landscape: Entity<HomeScene>,
     _landscape_changed: Subscription,
 }
+
+pub(crate) struct ManageBookmark {
+    row: Row,
+    description: Option<String>,
+    error: Option<String>,
+    presentation: presentation::Bookmark,
+}
+
+impl ManageBookmark {
+    pub(crate) fn instance_id(&self) -> &str {
+        &self.row.instance.id
+    }
+}
+
 impl Desktop {
     pub(crate) fn manage(&mut self, id: &str, mods: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self
@@ -59,6 +73,43 @@ impl Desktop {
         else {
             return;
         };
+        self.before_page(Page::Manage, cx);
+        self.return_focus = w.focused(cx);
+        self.manage_scroll = self.scroll.offset();
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.manage_from = self.page;
+        self.manager = Some(self.mount_manager(row, mods, None, w, cx));
+        self.set_page(Page::Manage, cx);
+        if let Some(editor) = &self.manager {
+            let back = editor.read(cx).back_focus.clone();
+            back.focus(w, cx);
+        }
+        cx.notify()
+    }
+
+    pub(crate) fn restore_manager(
+        &self,
+        bookmark: ManageBookmark,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Manage> {
+        let ManageBookmark {
+            row,
+            description,
+            error,
+            presentation,
+        } = bookmark;
+        self.mount_manager(row, false, Some((description, error, presentation)), w, cx)
+    }
+
+    fn mount_manager(
+        &self,
+        row: Row,
+        open_mods: bool,
+        bookmark: Option<(Option<String>, Option<String>, presentation::Bookmark)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Manage> {
         let archives = self.archives.clone();
         let owner = cx.weak_entity();
         let landscape = self.home_scene.clone();
@@ -67,22 +118,35 @@ impl Desktop {
         let data = self.data.clone();
         let runtime = self.runtime.clone();
         let files = self.files.clone();
-        self.before_page(Page::Manage, cx);
-        self.return_focus = w.focused(cx);
-        self.manage_scroll = self.scroll.offset();
-        self.scroll.set_offset(point(px(0.), px(0.)));
-        self.manage_from = self.page;
-        self.leave_java(cx);
-        self.manager = Some(cx.new(|cx| {
-            let presentation = cx.new(|cx| {
-                presentation::Presentation::new(
-                    service.clone(),
-                    files.clone(),
-                    row.instance.clone(),
-                    w,
-                    cx,
-                )
-            });
+        cx.new(|cx| {
+            let (description, error, presentation) = match bookmark {
+                Some((description, error, state)) => (
+                    description,
+                    error,
+                    cx.new(|cx| {
+                        presentation::Presentation::restore(
+                            state,
+                            service.clone(),
+                            files.clone(),
+                            w,
+                            cx,
+                        )
+                    }),
+                ),
+                None => (
+                    None,
+                    None,
+                    cx.new(|cx| {
+                        presentation::Presentation::new(
+                            service.clone(),
+                            files.clone(),
+                            row.instance.clone(),
+                            w,
+                            cx,
+                        )
+                    }),
+                ),
+            };
             let presentation_saved = cx.subscribe(&presentation, |m: &mut Manage, _, event, cx| {
                 m.presentation_changed(event, cx)
             });
@@ -93,7 +157,7 @@ impl Desktop {
                 service,
                 runtime,
                 files,
-                tab: if mods {
+                tab: if open_mods {
                     Section::Mods
                 } else {
                     Section::Overview
@@ -108,24 +172,18 @@ impl Desktop {
                 mod_nav: None,
                 presentation,
                 _presentation_saved: presentation_saved,
-                description: None,
+                description,
                 data,
-                error: None,
+                error,
                 owner,
                 landscape,
                 _landscape_changed: landscape_changed,
             };
-            if mods {
+            if open_mods {
                 m.show_mods(w, cx)
             }
             m
-        }));
-        self.set_page(Page::Manage, cx);
-        if let Some(editor) = &self.manager {
-            let back = editor.read(cx).back_focus.clone();
-            back.focus(w, cx);
-        }
-        cx.notify()
+        })
     }
     fn return_from_instance(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
         let focus = self.return_focus.take();
@@ -278,11 +336,11 @@ impl Note {
                                     }
                                 })
                             }
-                            if let Some(row) = s
-                                .shelf
-                                .as_mut()
-                                .and_then(|s| s.rows.iter_mut().find(|r| r.instance.id == id))
-                            {
+                            if let Some(row) = s.shelf.as_mut().and_then(|s| {
+                                Arc::make_mut(&mut s.rows)
+                                    .iter_mut()
+                                    .find(|r| r.instance.id == id)
+                            }) {
                                 row.instance.play_note = note
                             }
                             cx.notify()
@@ -330,6 +388,25 @@ impl Render for Note {
     }
 }
 impl Manage {
+    pub(crate) fn can_bookmark(&self, cx: &App) -> bool {
+        self.tab == Section::Overview
+            && self.archive.is_none()
+            && self.launch.is_none()
+            && self.policy.is_none()
+            && self.login.is_none()
+            && self.mods.is_none()
+            && self.presentation.read(cx).can_bookmark()
+    }
+
+    pub(crate) fn bookmark(&self, cx: &App) -> Option<ManageBookmark> {
+        self.can_bookmark(cx).then(|| ManageBookmark {
+            row: self.row.clone(),
+            description: self.description.clone(),
+            error: self.error.clone(),
+            presentation: self.presentation.read(cx).bookmark(),
+        })
+    }
+
     pub(crate) fn focus_back(&self, w: &mut Window, cx: &mut App) {
         self.back_focus.focus(w, cx);
     }
@@ -360,11 +437,11 @@ impl Manage {
             presentation::Published::Art(art) => self.row.art = art.clone(),
         }
         let _ = self.owner.update(cx, |desktop, cx| {
-            if let Some(row) = desktop
-                .shelf
-                .as_mut()
-                .and_then(|shelf| shelf.rows.iter_mut().find(|row| &row.instance.id == id))
-            {
+            if let Some(row) = desktop.shelf.as_mut().and_then(|shelf| {
+                Arc::make_mut(&mut shelf.rows)
+                    .iter_mut()
+                    .find(|row| &row.instance.id == id)
+            }) {
                 match event {
                     presentation::Published::Text {
                         name,
@@ -759,7 +836,7 @@ impl Render for Manage {
                     .overflow_hidden()
                     .border_1()
                     .border_color(rule)
-                    .child(self.landscape.read(cx).instance_ribbon(t.background))
+                    .children(self.landscape.read(cx).instance_ribbon(t.background))
                     .child(
                         div()
                             .relative()

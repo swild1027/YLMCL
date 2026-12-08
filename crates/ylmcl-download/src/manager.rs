@@ -672,7 +672,7 @@ impl DownloadManager {
                     }
                 }
             }
-            let Some((mut response, _permit, _, _)) = self
+            let Some((mut response, permit, ..)) = self
                 .send_file_request(
                     url.clone(),
                     range.map_or(0, |r| r.0),
@@ -729,9 +729,7 @@ impl DownloadManager {
                     *received_bytes += chunk.len() as u64;
                     self.network_bytes
                         .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                    self.runtime
-                        .admission
-                        .received(response.url(), chunk.len() as u64);
+                    permit.received(chunk.len() as u64);
                     if bytes.len().saturating_add(chunk.len()) > max_bytes {
                         return Err(DownloadError::ResponseTooLarge {
                             url: responding_source.clone(),
@@ -1540,7 +1538,6 @@ impl DownloadManager {
 
         let mut downloaded = resumed_from;
         state.emit_progress(downloaded, total);
-        let responding_url = response.url().clone();
         let mut stream = response.bytes_stream();
         let mut body_times = None;
         let mut first_chunk_bytes = 0;
@@ -1589,7 +1586,7 @@ impl DownloadManager {
                     *last = now;
                 }
                 state.network_bytes += chunk.len() as u64;
-                self.runtime.admission.received(&responding_url, chunk.len() as u64);
+                permit.received(chunk.len() as u64);
                 self.network_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 if state.link && resumed_from == 0 && prefix.len() < 512 {
                     prefix.extend_from_slice(&chunk[..chunk.len().min(512 - prefix.len())]);

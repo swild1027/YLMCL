@@ -9,8 +9,8 @@ use std::{
 };
 use ylmcl_app::AppService;
 use ylmcl_desktop_host::suite::request;
-mod duty;
 mod clients;
+mod duty;
 mod intake;
 mod players;
 mod remote;
@@ -172,9 +172,12 @@ fn observe_status(data: &Path, id: &str, include_trial: bool) -> Result<Status, 
     if !include_trial {
         return rpc(data, id, "status");
     }
-    let mut status = decode_trial_status(request(data, json!({
-        "op":"status", "id":id, "includeTrialEvidence":true
-    }))?)?;
+    let mut status = decode_trial_status(request(
+        data,
+        json!({
+            "op":"status", "id":id, "includeTrialEvidence":true
+        }),
+    )?)?;
     if status.trial_evidence.is_none() {
         // Installed older suites still expose the standalone evidence read.
         status.trial_evidence = Some(rpc(data, id, "runEvidence"));
@@ -186,9 +189,8 @@ fn decode_trial_status(mut reply: Value) -> Result<Status, String> {
     let evidence = reply.get_mut("trialEvidence").map(Value::take);
     let mut status: Status = decode(reply, "status")?;
     // A malformed evidence record must not hide the actual running state.
-    status.trial_evidence = evidence.map(|value| {
-        decode(value, "status.trialEvidence").unwrap_or_else(Err)
-    });
+    status.trial_evidence =
+        evidence.map(|value| decode(value, "status.trialEvidence").unwrap_or_else(Err));
     Ok(status)
 }
 
@@ -199,7 +201,9 @@ impl Status {
     fn matches_trial_run(&self, run: &TrialRun) -> bool {
         // A restarted manager can retain evidence but no longer know the last
         // process generation. Only an offline status may show that history.
-        self.generation.as_ref().map_or_else(|| self.stopped(), |id| id == &run.generation)
+        self.generation
+            .as_ref()
+            .map_or_else(|| self.stopped(), |id| id == &run.generation)
     }
     pub fn label(&self) -> &str {
         match self.state.as_str() {
@@ -241,8 +245,64 @@ struct Journal {
     pub paths: Vec<String>,
     bytes: usize,
     ink: Ink,
+    query: String,
+    channel: Option<&'static str>,
+    matches: Vec<usize>,
 }
 impl Journal {
+    fn filtered(&self) -> bool {
+        self.channel.is_some() || !self.query.is_empty()
+    }
+
+    fn matches(&self, line: &Line) -> bool {
+        self.channel
+            .is_none_or(|channel| line.channel.as_ref() == channel)
+            && (self.query.is_empty() || line.text.to_lowercase().contains(&self.query))
+    }
+
+    fn set_filter(&mut self, text: &str, channel: Option<&'static str>) {
+        let query = text.to_lowercase();
+        if self.query == query && self.channel == channel {
+            return;
+        }
+        self.channel = channel;
+        self.query = query;
+        self.matches = if self.filtered() {
+            self.lines
+                .iter()
+                .enumerate()
+                .filter_map(|(index, line)| self.matches(line).then_some(index))
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
+
+    fn visible_len(&self) -> usize {
+        if self.filtered() {
+            self.matches.len()
+        } else {
+            self.lines.len()
+        }
+    }
+
+    fn visible_line(&self, index: usize) -> Option<(usize, &Line)> {
+        let index = if self.filtered() {
+            *self.matches.get(index)?
+        } else {
+            index
+        };
+        self.lines.get(index).map(|line| (index, line))
+    }
+
+    fn clear(&mut self) {
+        *self = Self {
+            query: std::mem::take(&mut self.query),
+            channel: self.channel,
+            ..Self::default()
+        };
+    }
+
     pub fn apply(&mut self, tail: Tail) -> Result<bool, String> {
         let count = tail.lines.len() as u64;
         if tail.lines.len() != tail.channels.len() || tail.cursor.offset < count {
@@ -260,19 +320,32 @@ impl Journal {
             tail.reset || count != 0 || self.warning != tail.capture_error || self.paths != paths;
         if tail.reset {
             self.lines.clear();
+            self.matches.clear();
             self.ink = Ink::default();
             self.bytes = 0
         }
         for (raw, channel) in tail.lines.into_iter().zip(tail.channels) {
             let line = Line::parse(&raw, channel, &mut self.ink);
+            if self.filtered() && self.matches(&line) {
+                self.matches.push(self.lines.len());
+            }
             self.bytes += line.text.len();
             self.lines.push_back(line);
         }
+        let mut retired = 0;
         while self.lines.len() > 1000 || self.bytes > 1024 * 1024 {
             if let Some(old) = self.lines.pop_front() {
-                self.bytes -= old.text.len()
+                self.bytes -= old.text.len();
+                retired += 1;
             } else {
                 break;
+            }
+        }
+        if retired != 0 && self.filtered() {
+            self.matches
+                .drain(..self.matches.partition_point(|index| *index < retired));
+            for index in &mut self.matches {
+                *index -= retired;
             }
         }
         self.cursor = Some(tail.cursor);
@@ -381,6 +454,68 @@ fn fleet_choices(rows: &[ServerRow]) -> Vec<crate::picker::Choice> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terminal_projection_preserves_the_original_filter_across_growth_and_reset() {
+        let mut journal = Journal::default();
+        let verify = |journal: &Journal, text: &str, channel: Option<&str>| {
+            let query = text.to_lowercase();
+            let legacy = journal
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| {
+                    channel.is_none_or(|v| v == line.channel.as_ref())
+                        && (query.is_empty() || line.text.to_lowercase().contains(&query))
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            assert_eq!(journal.visible_len(), legacy.len());
+            assert_eq!(
+                (0..journal.visible_len())
+                    .map(|i| journal.visible_line(i).unwrap().0)
+                    .collect::<Vec<_>>(),
+                legacy
+            );
+            assert!(journal.visible_line(legacy.len()).is_none());
+        };
+        for generation in ["first", "second"] {
+            for batch in 0..5 {
+                let filter = if batch % 2 == 0 { "测 LOG" } else { "" };
+                let channel = (batch % 3 != 1).then_some("warning");
+                journal.set_filter(filter, channel);
+                let batch_size = 290;
+                let start = batch * batch_size;
+                journal
+                    .apply(Tail {
+                        cursor: Cursor {
+                            generation: generation.into(),
+                            offset: ((batch + 1) * batch_size) as u64,
+                        },
+                        reset: batch == 0,
+                        lines: (start..start + batch_size)
+                            .map(|n| {
+                                if n % 7 == 3 {
+                                    format!("测 Log {n}")
+                                } else {
+                                    format!("消息 {n}")
+                                }
+                            })
+                            .collect(),
+                        channels: (start..start + batch_size)
+                            .map(|n| if n % 5 == 0 { "warning" } else { "chat" }.into())
+                            .collect(),
+                        capture_error: None,
+                        raw_logs: None,
+                    })
+                    .unwrap();
+                verify(&journal, filter, channel);
+            }
+        }
+        journal.clear();
+        assert_eq!(journal.query, "测 log");
+        assert_eq!(journal.channel, None);
+        assert_eq!(journal.visible_len(), 0);
+    }
     #[test]
     fn trial_evidence_decode_keeps_process_state_if_the_note_is_malformed() {
         let status = decode_trial_status(json!({

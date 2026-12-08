@@ -41,6 +41,8 @@ pub(in crate::server) struct Editor {
     skipped: bool,
     secret: bool,
     revealed: bool,
+    mounted: bool,
+    touched_fields: bool,
     read_seq: u64,
     loading: bool,
     writing: bool,
@@ -74,7 +76,9 @@ impl Editor {
                     && !s.writing
                     && let Some(doc) = &mut s.doc
                 {
-                    doc.text = document::edited(&doc.text, &i.read(cx).value());
+                    let text = document::edited(&doc.text, &i.read(cx).value());
+                    s.touched_fields |= text != doc.text;
+                    doc.text = text;
                     s.invalid.clear();
                     s.notice = None;
                     s.parse(w, cx);
@@ -94,6 +98,12 @@ impl Editor {
     pub(super) fn conceal(&mut self) {
         self.revealed = false;
         self.show_stale = false;
+        self.mounted = false;
+        if !self.touched_fields {
+            // The document and parsed values remain ready for the next visit;
+            // a never-edited field doesn't need to retain an input or menu.
+            self.widgets = HashMap::new();
+        }
     }
     pub(super) fn new(
         b: Binding,
@@ -119,6 +129,8 @@ impl Editor {
             skipped: false,
             secret: false,
             revealed: false,
+            mounted: false,
+            touched_fields: false,
             read_seq: 0,
             loading: false,
             writing: false,
@@ -127,8 +139,12 @@ impl Editor {
         }
     }
     pub(in crate::server) fn enter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.mounted = true;
         if self.doc.is_none() && !self.loading {
-            self.load(w, cx)
+            self.load(w, cx);
+        } else if self.doc.is_some() && self.widgets.is_empty() && !self.rows.is_empty() {
+            self.sync_widgets(w, cx);
+            cx.notify();
         }
     }
     fn remember(&mut self) {
@@ -223,82 +239,86 @@ impl Editor {
                 self.parse_error = None;
                 self.skipped = f.skipped;
                 self.rows = f.rows;
-                let mut present = HashSet::new();
-                for field in &self.rows {
-                    let key = field.key.clone();
-                    present.insert(key.clone());
-                    let choices: &[&str] = if d.format == Format::Properties {
-                        match field.label.as_str() {
-                            "difficulty" => &["peaceful", "easy", "normal", "hard"],
-                            "gamemode" => &["survival", "creative", "adventure", "spectator"],
-                            _ => &[],
-                        }
-                    } else {
-                        &[]
-                    };
-                    let select = choices.contains(&field.value.as_str());
-                    let flag = field.kind == Kind::Bool;
-                    let ok = matches!(
-                        (self.widgets.get(&key), select, flag),
-                        (Some(Widget::Select { .. }), true, _)
-                            | (Some(Widget::Flag), false, true)
-                            | (Some(Widget::Text { .. }), false, false)
-                    );
-                    if !ok {
-                        let widget = if select {
-                            let input = picker::new(w, cx);
-                            let k = key.clone();
-                            let sub = cx.subscribe_in(
-                                &input,
-                                w,
-                                move |s, _, Confirm(value): &Confirm, w, cx| {
-                                    s.edit(&k, value, w, cx)
-                                },
-                            );
-                            Widget::Select { input, _sub: sub }
-                        } else if flag {
-                            Widget::Flag
-                        } else {
-                            let secret = document::sensitive(&field.label);
-                            let input = cx.new(|cx| {
-                                InputState::new(w, cx)
-                                    .masked(secret)
-                                    .default_value(field.value.clone())
-                            });
-                            let k = key.clone();
-                            let sub =
-                                cx.subscribe_in(&input, w, move |s, i, e: &InputEvent, w, cx| {
-                                    if matches!(e, InputEvent::Change) {
-                                        let value = i.read(cx).value().to_string();
-                                        s.edit(&k, &value, w, cx)
-                                    }
-                                });
-                            Widget::Text { input, _sub: sub }
-                        };
-                        self.widgets.insert(key.clone(), widget);
-                    }
-                    match self.widgets.get(&key) {
-                        Some(Widget::Select { input: p, .. }) => picker::sync(
-                            p,
-                            choices.iter().map(|v| Choice::new(*v, *v, "")).collect(),
-                            Some(&field.value),
-                            w,
-                            cx,
-                        ),
-                        Some(Widget::Text { input: i, .. })
-                            if !self.invalid.contains_key(&key)
-                                && i.read(cx).value().as_ref() != field.value =>
-                        {
-                            i.update(cx, |i, cx| i.set_value(field.value.clone(), w, cx))
-                        }
-                        _ => {}
-                    }
+                if self.mounted || self.touched_fields {
+                    self.sync_widgets(w, cx);
                 }
-                self.widgets.retain(|k, _| present.contains(k));
-                self.invalid.retain(|k, _| present.contains(k));
             }
         }
         cx.notify()
+    }
+    fn sync_widgets(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(format) = self.doc.as_ref().map(|doc| doc.format) else {
+            return;
+        };
+        let mut present = HashSet::new();
+        for field in &self.rows {
+            let key = field.key.clone();
+            present.insert(key.clone());
+            let choices: &[&str] = if format == Format::Properties {
+                match field.label.as_str() {
+                    "difficulty" => &["peaceful", "easy", "normal", "hard"],
+                    "gamemode" => &["survival", "creative", "adventure", "spectator"],
+                    _ => &[],
+                }
+            } else {
+                &[]
+            };
+            let select = choices.contains(&field.value.as_str());
+            let flag = field.kind == Kind::Bool;
+            let ok = matches!(
+                (self.widgets.get(&key), select, flag),
+                (Some(Widget::Select { .. }), true, _)
+                    | (Some(Widget::Flag), false, true)
+                    | (Some(Widget::Text { .. }), false, false)
+            );
+            if !ok {
+                let widget = if select {
+                    let input = picker::new(w, cx);
+                    let k = key.clone();
+                    let sub =
+                        cx.subscribe_in(&input, w, move |s, _, Confirm(value): &Confirm, w, cx| {
+                            s.edit(&k, value, w, cx)
+                        });
+                    Widget::Select { input, _sub: sub }
+                } else if flag {
+                    Widget::Flag
+                } else {
+                    let secret = document::sensitive(&field.label);
+                    let input = cx.new(|cx| {
+                        InputState::new(w, cx)
+                            .masked(secret)
+                            .default_value(field.value.clone())
+                    });
+                    let k = key.clone();
+                    let sub = cx.subscribe_in(&input, w, move |s, i, e: &InputEvent, w, cx| {
+                        if matches!(e, InputEvent::Change) {
+                            let value = i.read(cx).value().to_string();
+                            s.edit(&k, &value, w, cx)
+                        }
+                    });
+                    Widget::Text { input, _sub: sub }
+                };
+                self.widgets.insert(key.clone(), widget);
+            }
+            match self.widgets.get(&key) {
+                Some(Widget::Select { input: p, .. }) => picker::sync(
+                    p,
+                    choices.iter().map(|v| Choice::new(*v, *v, "")).collect(),
+                    Some(&field.value),
+                    w,
+                    cx,
+                ),
+                Some(Widget::Text { input: i, .. })
+                    if !self.invalid.contains_key(&key)
+                        && i.read(cx).value().as_ref() != field.value =>
+                {
+                    i.update(cx, |i, cx| i.set_value(field.value.clone(), w, cx))
+                }
+                _ => {}
+            }
+        }
+        self.widgets.retain(|k, _| present.contains(k));
+        self.invalid.retain(|k, _| present.contains(k));
     }
     fn edit(&mut self, key: &str, value: &str, w: &mut Window, cx: &mut Context<Self>) {
         if self.writing {
@@ -308,6 +328,7 @@ impl Editor {
             return;
         };
         let Some(d) = self.doc.as_mut() else { return };
+        self.touched_fields = true;
         match document::replace(&d.text, d.format, f, value) {
             Ok(text) => {
                 self.invalid.remove(key);

@@ -3,7 +3,6 @@
   --radius: 7px;
   --copper: var(--accent);
   --rack-top: #394958; --rack-front: #273644; --rack-side: #1e2c37; --rack-line: #75848e;
-  --rail-bg: color-mix(in srgb, var(--bg) 40%, var(--surface));
 }
 :root[data-theme="light"] { --rack-top: #c3cfd8; --rack-front: #bac7d0; --rack-side: #a7b8c4; --rack-line: #697d8c; }
 *, *::before, *::after { box-sizing: border-box; }
@@ -13,7 +12,7 @@ html, body, .shell { height: 100%; overflow: hidden; }
 aside, main, pre { scrollbar-width: thin; scrollbar-color: var(--border) transparent; overscroll-behavior: contain; }
 aside {
   background: var(--rail-bg);
-  backdrop-filter: blur(10px); border-right: 1px solid var(--border);
+  border-right: 1px solid var(--border);
   padding: 19px 13px 12px; display: flex; flex-direction: column; min-height: 0; overflow-y: auto;
 }
 aside header { display: flex; gap: 9px; align-items: center; padding: 5px 8px; margin-bottom: 30px; }
@@ -158,6 +157,10 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .backup-detail details { margin-top: 10px; }
 .rollback-dialog { width: min(530px, calc(100vw - 24px)); max-height: 88vh; border: 1px solid var(--border); border-radius: 8px; padding: 16px; color: var(--text); background: var(--surface); }
 .rollback-dialog::backdrop { background: #06090ab8; }
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .rollback-dialog { border-color: var(--faint); }
+  .rollback-dialog::backdrop { background: var(--bg); }
+}
 .rollback-options { display: grid; gap: 8px; }
 .rollback-options label { display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
 .rollback-options strong, .rollback-options small { display: block; }

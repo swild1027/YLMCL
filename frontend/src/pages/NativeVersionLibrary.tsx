@@ -1,7 +1,5 @@
-import { useWorkspace } from "../lib/personalWorkspace";
-import CatalogArtwork from "../components/CatalogArtwork";
 import VersionRows from "../components/VersionRows";
-import { coverImage } from "../lib/coverImages";
+import { DiskVersionCover, VersionCover, versionSubtitle } from "../components/VersionArtwork";
 import RowActions from "../components/RowActions";
 import Dialog from "../components/Dialog";
 import NativeRuntime from "../components/NativeRuntime";
@@ -28,143 +26,10 @@ import {
   type VersionPoolList,
   type LocalVersionEntry,
   type VersionCategory,
-  type VersionCoverSource,
 } from "../lib/nativeVersionsGateway";
 import type { NativeVersionScan } from "../lib/useNativeVersionScan";
 import { loaderLabel } from "../lib/resourcePresentation";
 import "./local-versions.css";
-
-export function VersionCover({
-  instance,
-  loaderId,
-  broken = false,
-}: {
-  instance?: InstanceSummary;
-  loaderId?: string;
-  broken?: boolean;
-}) {
-  const loader =
-    loaderId ?? instance?.components.find((part) => part.id !== "game")?.id;
-  const fallback = <img className="version-cover" src={coverImage(loader, broken)} alt="" />;
-  const [cover, setCover] = useState<VersionCoverSource>();
-  const id = instance?.id;
-  useEffect(() => {
-    let active = true;
-    setCover(undefined);
-    if (id) void nativeVersions.cover(id).then(value => {
-      if (active) setCover(value);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [id]);
-  return id && cover
-    ? <VersionArtwork packName={instance?.name} game={instance?.components.find(p => p.id === "game" || p.id === "minecraft")?.version} cover={cover} instanceId={id} loaderId={loader} />
-    : fallback;
-}
-
-function PlayerVersionCover({
-  instanceId,
-  path,
-  loaderId,
-}: {
-  instanceId: string;
-  path: string;
-  loaderId?: string;
-}) {
-  const [src, setSrc] = useState("");
-  useEffect(() => {
-    let active = true;
-    let url: string | undefined;
-    void nativeVersions
-      .readCover(instanceId, path)
-      .then((bytes) => {
-        if (!active) return;
-        // PCL's Logo.png can contain a JPEG or GIF. The service accepts only
-        // raster headers and the image decoder reads the actual format.
-        url = URL.createObjectURL(new Blob([bytes]));
-        setSrc(url);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [instanceId, path]);
-
-  return src ? (
-    <img
-      className="version-cover"
-      src={src}
-      alt=""
-      onError={() => setSrc("")}
-    />
-  ) : (
-    <VersionCover loaderId={loaderId} />
-  );
-}
-
-export function VersionArtwork({
-  cover,
-  packName,
-  game,
-  instanceId,
-  loaderId,
-}: {
-  cover: VersionCoverSource;
-  packName?: string;
-  game?: string;
-  instanceId?: string;
-  loaderId?: string;
-}) {
-  const preferredSource = useWorkspace().catalog;
-  if (
-    (cover.kind === "player_image" || cover.kind === "custom_image") &&
-    instanceId
-  ) {
-    return (
-      <PlayerVersionCover
-        key={cover.image_path}
-        instanceId={instanceId}
-        path={cover.image_path}
-        loaderId={loaderId}
-      />
-    );
-  }
-  const fallback = <VersionCover loaderId={cover.kind === "loader_default" ? loaderId : undefined} broken={cover.kind === "broken"} />;
-  if (cover.kind === "broken" || (!packName && !cover.platform)) return fallback;
-  return (
-    <CatalogArtwork className="version-cover"
-      project={cover.platform && {source: cover.platform.source, id: cover.platform.project_id}}
-      legacyPack={packName ? { name: packName, game, preferredSource } : undefined}>
-      {fallback}
-    </CatalogArtwork>
-  );
-}
-
-export function DiskVersionCover({
-  entry,
-  managedId,
-}: {
-  entry: LocalVersionEntry;
-  managedId?: string;
-}) {
-  return (
-    <VersionArtwork
-      packName={entry.version_id}
-      game={entry.minecraft_version}
-      cover={entry.cover}
-      instanceId={entry.instance_id ?? managedId}
-      loaderId={entry.loader === "standard" ? undefined : entry.loader}
-    />
-  );
-}
-
-export function versionSubtitle(instance: InstanceSummary) {
-  return instance.components
-    .map(({ id, version }) =>
-      id === "game" ? `Minecraft ${version}` : `${loaderLabel(id)} ${version}`,
-    )
-    .join(" · ");
-}
 
 const ALL_INSTANCES = "all";
 const MANAGED_INSTANCES = "managed";
@@ -687,12 +552,12 @@ export default function NativeVersionLibrary({
                     >
                       {entry ? (
                         <DiskVersionCover
-                          key={revision}
+                          revision={revision}
                           entry={entry}
                           managedId={id}
                         />
                       ) : (
-                        <VersionCover instance={instance} />
+                        <VersionCover instance={instance} revision={revision} />
                       )}
                       <span className="version-row-copy">
                         <strong

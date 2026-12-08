@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use zip::ZipArchive;
 
@@ -11,8 +12,28 @@ pub const MAX_UNPACKED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 /// A seekable archive keeps only its central directory in memory.
 pub struct PackArchive {
-    zip: ZipArchive<BufReader<File>>,
-    names: BTreeMap<String, usize>,
+    zip: OpenZip,
+    names: OnceLock<BTreeMap<String, usize>>,
+}
+
+type OpenZip = ZipArchive<BufReader<File>>;
+
+// Pack extraction and names() have always visited normalized names in sort order.
+// Mod metadata normally needs only a few exact lookups; those can use ZipArchive's
+// existing index without copying every class and asset name into another index.
+fn sorted_names<'a>(
+    names: &'a OnceLock<BTreeMap<String, usize>>,
+    zip: &OpenZip,
+) -> &'a BTreeMap<String, usize> {
+    names.get_or_init(|| {
+        zip.file_names_raw()
+            .enumerate()
+            .map(|(index, raw)| {
+                let name = std::str::from_utf8(raw).expect("open validated canonical UTF-8 names");
+                (name.to_owned(), index)
+            })
+            .collect()
+    })
 }
 
 fn open_source(path: &Path) -> Result<File, String> {
@@ -60,23 +81,38 @@ impl PackArchive {
 
     fn from_file(file: File) -> Result<Self, String> {
         let zip = ZipArchive::new(BufReader::new(file)).map_err(|error| error.to_string())?;
-        let mut names = BTreeMap::new();
-        for (index, name) in zip.file_names().enumerate() {
+        let mut canonical = true;
+        for (raw, name) in zip.file_names_raw().zip(zip.file_names()) {
             let name = name.map_err(|error| error.to_string())?;
-            let name = if name.contains('\\') {
-                name.replace('\\', "/")
-            } else {
-                name.into_owned()
-            };
-            if names.insert(name, index).is_some() {
-                return Err("archive contains conflicting normalized entry names".into());
+            if name.as_bytes() != raw || name.contains('\\') {
+                canonical = false;
+                break;
             }
         }
+        let names = if canonical {
+            OnceLock::new()
+        } else {
+            let mut normalized = BTreeMap::new();
+            for (index, name) in zip.file_names().enumerate() {
+                let name = name.map_err(|error| error.to_string())?;
+                let name = if name.contains('\\') {
+                    name.replace('\\', "/")
+                } else {
+                    name.into_owned()
+                };
+                if normalized.insert(name, index).is_some() {
+                    return Err("archive contains conflicting normalized entry names".into());
+                }
+            }
+            OnceLock::from(normalized)
+        };
         Ok(Self { zip, names })
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.names.keys().map(String::as_str)
+        sorted_names(&self.names, &self.zip)
+            .keys()
+            .map(String::as_str)
     }
 
     /// Hash only the selected override entries, without buffering their contents.
@@ -117,7 +153,11 @@ impl PackArchive {
     }
 
     pub fn read_optional(&mut self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
-        let Some(&index) = self.names.get(name) else {
+        let index = match self.names.get() {
+            Some(normalized) => normalized.get(name).copied(),
+            None => self.zip.index_for_name_raw(name.as_bytes()),
+        };
+        let Some(index) = index else {
             return Ok(None);
         };
         let entry = self
@@ -196,7 +236,8 @@ impl PackArchive {
         remaining: &mut u64,
         checkpoint: &impl Fn() -> Result<(), String>,
     ) -> Result<(), String> {
-        for (name, &index) in &self.names {
+        let names = sorted_names(&self.names, &self.zip);
+        for (name, &index) in names {
             checkpoint()?;
             let path = Path::new(name);
             if !path.starts_with(prefix) || excludes.iter().any(|exclude| name == exclude) {
@@ -211,8 +252,7 @@ impl PackArchive {
             copy_entry(&mut self.zip, index, name, &target, remaining, checkpoint)?;
         }
         for (source, target) in mapped {
-            let index = self
-                .names
+            let index = names
                 .get(source)
                 .ok_or_else(|| format!("zip entry {source} not found"))?;
             let target = staging.join(prefix).join(safe_entry_path(target)?);

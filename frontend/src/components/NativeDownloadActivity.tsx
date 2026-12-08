@@ -1,31 +1,35 @@
 import { useEffect, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ArrowDownToLine } from "lucide-react";
 import {
   startTaskObservation,
   useDownloadTaskObservation,
 } from "../lib/nativeTransferActivity";
 import { taskPhase } from "../lib/downloadStages";
+import type { DownloadTaskObservation } from "../lib/nativeDownloadTasks";
 import { nativeInstanceStore } from "../lib/nativeInstanceStore";
 import ErrorBoundary from "./ErrorBoundary";
 
 export function NativeInstallProvider({ children }: { children: ReactNode }) {
-  const { tasks, latest_finished } = useDownloadTaskObservation();
-  const targets = tasks
-    .map(
-      (task) =>
-        `${task.task_id}:${task.execution_id}:${task.instance_id}:${task.state}`,
-    )
-    .sort()
-    .join("|") + (latest_finished?.execution_id ?? "");
+  const instanceRevision = useDownloadTaskObservation(state => state.instanceRevision);
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     void nativeInstanceStore.refresh().catch(() => {});
-  }, [targets]);
+  }, [instanceRevision]);
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     return startTaskObservation();
   }, []);
   return <ErrorBoundary>{children}</ErrorBoundary>;
+}
+
+function selectIndicator({ tasks, latest_finished }: DownloadTaskObservation) {
+  const attention = latest_finished?.state === "failed" || latest_finished?.state === "requires_resume";
+  return {
+    count: tasks.length,
+    phase: tasks.length ? taskPhase(tasks[0]) : "",
+    attentionLabel: !tasks.length && attention ? taskPhase(latest_finished) : "",
+  };
 }
 
 export function NativeDownloadIndicator({
@@ -37,17 +41,12 @@ export function NativeDownloadIndicator({
   current: boolean;
   onOpen: () => void;
 }) {
-  const { tasks, latest_finished } = useDownloadTaskObservation();
-  const attention =
-    latest_finished?.state === "failed" ||
-    latest_finished?.state === "requires_resume";
-  const title = tasks.length
-    ? `${tasks.length} 个进行中的下载任务 · ${taskPhase(tasks[0])}`
+  const { count, phase, attentionLabel } = useDownloadTaskObservation(useShallow(selectIndicator));
+  const title = count
+    ? `${count} 个进行中的下载任务 · ${phase}`
     : busy
       ? "正在提交整合包安装"
-      : attention
-        ? taskPhase(latest_finished)
-        : "查看下载任务";
+      : attentionLabel || "查看下载任务";
   return (
     <button
       type="button"
@@ -60,10 +59,10 @@ export function NativeDownloadIndicator({
     >
       <ArrowDownToLine size={17} aria-hidden="true" />
       <span className="task-trigger-label">下载任务</span>
-      {tasks.length > 0 ? (
-        <span className="task-trigger-count" aria-hidden="true">{tasks.length}</span>
-      ) : (busy || attention) && (
-        <span className="task-trigger-dot" data-attention={attention} aria-hidden="true" />
+      {count > 0 ? (
+        <span className="task-trigger-count" aria-hidden="true">{count}</span>
+      ) : (busy || attentionLabel) && (
+        <span className="task-trigger-dot" data-attention={!!attentionLabel} aria-hidden="true" />
       )}
     </button>
   );

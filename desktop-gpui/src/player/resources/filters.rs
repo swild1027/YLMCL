@@ -48,7 +48,7 @@ impl BrowseContext {
         });
         for version in shelf
             .into_iter()
-            .flat_map(|s| &s.rows)
+            .flat_map(|s| s.rows.iter())
             .filter_map(|r| r.instance.game_version())
         {
             if !local_games.iter().any(|v| v == version) {
@@ -71,21 +71,17 @@ pub(super) struct Origin {
 
 pub(super) struct Filters {
     pub selected: Selection,
-    pub game: Picker,
-    pub loader: Picker,
     context: BrowseContext,
     versions: Vec<GameVersionEntry>,
     fetching: bool,
     problem: Option<String>,
-    dirty: bool,
+    pub(super) dirty: bool,
 }
 
 impl Filters {
-    pub fn new(inp: &mut Origin, w: &mut Window, cx: &mut App) -> Self {
+    pub fn new(inp: &mut Origin) -> Self {
         Self {
             selected: std::mem::take(&mut inp.selected),
-            game: picker::new(w, cx),
-            loader: picker::new(w, cx),
             context: std::mem::take(&mut inp.context),
             versions: Vec::new(),
             fetching: false,
@@ -98,7 +94,7 @@ impl Filters {
         self.context.current.as_ref().and_then(|(_, s)| s.game())
     }
 
-    pub fn sync(&mut self, w: &mut Window, cx: &mut App) {
+    pub fn sync(&mut self, game: &Picker, loader: &Picker, w: &mut Window, cx: &mut App) {
         if !std::mem::take(&mut self.dirty) {
             return;
         }
@@ -133,7 +129,7 @@ impl Filters {
                 ));
             }
         }
-        picker::sync(&self.game, games, Some(&self.selected.game), w, cx);
+        picker::sync(game, games, Some(&self.selected.game), w, cx);
 
         let mut loaders = [
             ("", "全部加载器"),
@@ -152,7 +148,7 @@ impl Filters {
                 "实例指定",
             ));
         }
-        picker::sync(&self.loader, loaders, Some(&self.selected.loader), w, cx);
+        picker::sync(loader, loaders, Some(&self.selected.loader), w, cx);
     }
 }
 impl Resources {
@@ -253,7 +249,7 @@ impl Resources {
                     .child(label("Minecraft 版本"))
                     .child(
                         div().w(px(160.)).h(px(34.)).child(
-                            Field::new(&f.game)
+                            Field::new(&self.catalogue_fields().game)
                                 .accessibility_label("筛选 Minecraft 版本")
                                 .menu_width(px(280.))
                                 .search_placeholder("搜索 Minecraft 版本"),
@@ -269,7 +265,7 @@ impl Resources {
                         .child(label("加载器"))
                         .child(
                             div().w(px(136.)).h(px(34.)).child(
-                                Field::new(&f.loader)
+                                Field::new(&self.catalogue_fields().loader)
                                     .accessibility_label("筛选模组加载器")
                                     .menu_width(px(158.)),
                             ),
@@ -284,7 +280,7 @@ impl Resources {
                     .child(label("来源"))
                     .child(
                         div().w(px(126.)).h(px(34.)).child(
-                            Field::new(&self.source)
+                            Field::new(&self.catalogue_fields().source)
                                 .accessibility_label("来源")
                                 .menu_width(px(142.)),
                         ),

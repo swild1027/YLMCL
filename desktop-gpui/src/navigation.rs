@@ -280,9 +280,6 @@ impl Desktop {
             s.set_sample(sample, cx);
             s.ensure_loaded(cx);
         });
-        self.leave_java(cx);
-        self.leave_catalog(cx);
-        self.leave_transfers(cx);
         self.home_layout.update(cx, |s, cx| s.prepare(w, cx));
         self.chrome.update(cx, |s, cx| s.prepare(w, cx));
         if self.settings_page.is_none() {

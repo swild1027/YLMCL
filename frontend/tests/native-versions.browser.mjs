@@ -20,8 +20,21 @@ try {
     colorScheme: "light",
   });
   page.setDefaultTimeout(10000);
-  await page.addInitScript(() => {
+  const automaticCover = "test-game/vanilla/cover.png";
+  const customCover = "test-profile/自选封面.png";
+  const chosenCover = "test/所选图片.png";
+  const coverRequests = [];
+  await page.route("http://versioncover.localhost/**", (route) => {
+    coverRequests.push(new URL(route.request().url()));
+    return route.fulfill({
+      contentType: "image/png",
+      headers: { "access-control-allow-origin": "*" },
+      body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j4TcAAAAASUVORK5CYII=", "base64"),
+    });
+  });
+  await page.addInitScript(({ automaticCover, customCover, chosenCover }) => {
     let selected = "vanilla";
+    let useCustomCover = false;
     const instances = ["vanilla", "fabric"].map((id) => ({
       schema_version: 1,
       id,
@@ -148,7 +161,7 @@ try {
         currentWebview: { label: "main" },
       },
       transformCallback: () => 1,
-      convertFileSrc: (path) => path,
+      convertFileSrc: (path, protocol) => `http://${protocol}.localhost/${encodeURIComponent(path)}`,
       invoke: async (command, args) => {
         args = args && JSON.parse(JSON.stringify(args));
         window.calls.push({ command, args });
@@ -289,13 +302,6 @@ try {
               instance_id: request.instance_id,
               deleted_path: request.confirmed_path,
             };
-          case "read_version_cover":
-            return Uint8Array.from(
-              atob(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j4TcAAAAASUVORK5CYII=",
-              ),
-              (byte) => byte.charCodeAt(0),
-            ).buffer;
           case "choose_version_launch_script":
             return "test/chosen.cmd";
           case "export_version_launch_script":
@@ -306,12 +312,22 @@ try {
           case "version_mods_shared":
             return args.instanceId === "external";
           case "get_version_cover":
+            if (args.instanceId === "vanilla") {
+              return useCustomCover
+                ? { kind: "custom_image", image_path: customCover }
+                : { kind: "player_image", image_path: automaticCover };
+            }
             return args.instanceId === "external" && addedRoot
               ? addedRoot.versions[0].cover
               : {
                   kind:
                     args.instanceId === "fabric" ? "loader_default" : "vanilla",
                 };
+          case "choose_version_cover":
+            return chosenCover;
+          case "set_version_cover":
+            useCustomCover = args.path === chosenCover;
+            return null;
           case "host_memory_capacity":
             if (location.search === "?memory-read-error" && !window.memoryReadRecovered) throw new Error("受控内存读取失败");
             return {total_mb:16384,available_mb:4096,max_fixed_mb:16384};
@@ -511,7 +527,7 @@ try {
         }
       },
     };
-  });
+  }, { automaticCover, customCover, chosenCover });
   await page.goto(
     (process.env.FRONTEND_URL || "http://127.0.0.1:1420") + "/#home",
   );
@@ -643,7 +659,7 @@ try {
   await library.getByText("外部版本", { exact: true }).waitFor();
   await selectPool(/^手选根/);
   await page.waitForFunction(() =>
-    [...document.querySelectorAll('img.version-cover[src^="blob:"]')].some(
+    [...document.querySelectorAll('img.version-cover[src^="http://versioncover.localhost/external?"]')].some(
       (image) => image.naturalWidth > 0,
     ),
   );
@@ -758,6 +774,33 @@ try {
       animations: "disabled",
       path: process.env.VERSION_SCREENSHOT_DIR + "/version-library.png",
     });
+
+  const vanillaRow = library
+    .locator(".version-row")
+    .filter({ hasText: "原版存档" });
+  const coverEditor = page.getByRole("region", { name: "版本设置", exact: true });
+  const icon = coverEditor
+    .locator("select")
+    .filter({ has: page.locator('option[value="custom"]') });
+  async function decodeCover(container, path) {
+    const query = new URLSearchParams({ path }).toString();
+    const image = container.locator('img.version-cover[src*="?' + query + '"]');
+    await image.waitFor();
+    await image.evaluate((element) => element.decode());
+  }
+  await decodeCover(vanillaRow, automaticCover);
+  for (const [mode, expectedCover] of [
+    ["custom", customCover],
+    ["auto", automaticCover],
+  ]) {
+  await more("原版存档");
+    await vanillaRow.getByRole("button", { name: "设置 原版存档" }).click();
+  await fold("个性化");
+    await icon.selectOption(mode);
+    await decodeCover(coverEditor.locator(".version-summary"), expectedCover);
+    await coverEditor.getByRole("button", { name: "游戏实例", exact: true }).click();
+    await decodeCover(vanillaRow, expectedCover);
+  }
 
   await page.evaluate(() => { window.failVersionSettings = true; });
   await more("林间小屋");
@@ -986,12 +1029,17 @@ try {
       .args,
     { request: { instance_id: "external", target_path: "test/chosen.cmd" } },
   );
+  assert.ok(coverRequests.some((url) => url.pathname === "/external" &&
+    url.searchParams.get("path") === "test/手选根/versions/same/.ylmcl/cover.png"));
+  assert.equal(calls.filter(({ command }) => command === "read_version_cover").length, 0);
   assert.deepEqual(
-    calls.find(({ command }) => command === "read_version_cover").args,
-    {
-      instanceId: "external",
-      imagePath: "test/手选根/versions/same/.ylmcl/cover.png",
-    },
+    calls
+      .filter(({ command }) => command === "set_version_cover")
+      .map(({ args }) => args),
+    [
+      { instanceId: "vanilla", path: chosenCover },
+      { instanceId: "vanilla", path: null },
+    ],
   );
   assert.deepEqual(
     calls

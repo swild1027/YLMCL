@@ -124,9 +124,61 @@ impl TaskRecord {
 
 #[derive(Default)]
 pub(crate) struct Tasks {
-    jobs: Mutex<BTreeMap<String, TaskEntry>>,
+    jobs: Mutex<TaskIndex>,
     active: Arc<ActiveTasks>,
     issues: Vec<CommandError>,
+}
+
+/// Registration owns both lookup and chronology. They change under one lock;
+/// reading a history page never builds and sorts all the task summaries.
+#[derive(Default)]
+struct TaskIndex {
+    by_id: BTreeMap<Arc<str>, TaskEntry>,
+    order: std::collections::BTreeSet<(u64, Arc<str>)>,
+}
+
+impl TaskIndex {
+    fn get(&self, id: &str) -> Option<&TaskEntry> {
+        self.by_id.get(id)
+    }
+
+    fn insert(&mut self, id: String, entry: TaskEntry) {
+        let created = entry.created_at();
+        let id = if let Some((key, old)) = self.by_id.get_key_value(id.as_str()) {
+            let key = key.clone();
+            let previous = old.created_at();
+            if previous != created {
+                self.order.remove(&(previous, key.clone()));
+            }
+            key
+        } else {
+            Arc::<str>::from(id)
+        };
+        self.by_id.insert(id.clone(), entry);
+        self.order.insert((created, id));
+    }
+
+    fn remove(&mut self, id: &str) {
+        if let Some((id, entry)) = self.by_id.remove_entry(id) {
+            self.order.remove(&(entry.created_at(), id));
+        }
+    }
+
+    fn page(&self, offset: usize, count: usize) -> (Vec<DownloadTaskSummary>, Option<usize>) {
+        let mut history = self
+            .order
+            .iter()
+            .rev()
+            .map(|(_, id)| &self.by_id[id])
+            .filter(|entry| entry.in_history())
+            .skip(offset);
+        let page = history
+            .by_ref()
+            .take(count)
+            .map(TaskEntry::summary)
+            .collect();
+        (page, history.next().map(|_| offset.saturating_add(count)))
+    }
 }
 
 #[derive(Clone)]
@@ -141,6 +193,35 @@ enum TaskEntry {
 }
 
 impl TaskEntry {
+    fn created_at(&self) -> u64 {
+        match self {
+            Self::Live(job) => {
+                job.task_record
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .expect("registered task")
+                    .facts
+                    .created_unix_ms
+            }
+            Self::Stored(record) => record.facts.created_unix_ms,
+            Self::Succeeded { summary, .. } => summary.created_unix_ms,
+        }
+    }
+
+    fn in_history(&self) -> bool {
+        match self {
+            Self::Live(job) => {
+                let record = job.task_record.lock().unwrap();
+                let record = record.as_ref().expect("registered task");
+                // For an active record, task_summary can only refine Running
+                // to Paused or Cancelling; these are all still active.
+                !is_active(record.facts.state)
+            }
+            Self::Stored(_) | Self::Succeeded { .. } => true,
+        }
+    }
+
     fn restored(record: TaskRecord) -> Self {
         if record.facts.state == State::Succeeded {
             if let Some(path) = &record.path {
@@ -588,7 +669,7 @@ impl Tasks {
     }
     fn release_completed_result(&self, job: &Arc<Job>) {
         let mut jobs = self.jobs.lock().unwrap();
-        let Some(entry) = jobs.get_mut(&job.id) else {
+        let Some(entry) = jobs.get(&job.id) else {
             return;
         };
         if !matches!(entry, TaskEntry::Live(current) if Arc::ptr_eq(current, job))
@@ -596,18 +677,21 @@ impl Tasks {
         {
             return;
         }
-        let record = job.task_record.lock().unwrap();
-        if let Some(record) = record
-            .as_ref()
-            .filter(|r| r.facts.state == State::Succeeded && r.facts.result.is_some())
-        {
-            if let Some(path) = &record.path {
-                *entry = TaskEntry::Succeeded {
-                    summary: record.facts.summary(),
-                    path: path.clone(),
-                    completed_here: true,
-                };
-            }
+        let finished = {
+            let record = job.task_record.lock().unwrap();
+            record
+                .as_ref()
+                .filter(|r| r.facts.state == State::Succeeded && r.facts.result.is_some())
+                .and_then(|record| {
+                    record.path.as_ref().map(|path| TaskEntry::Succeeded {
+                        summary: record.facts.summary(),
+                        path: path.clone(),
+                        completed_here: true,
+                    })
+                })
+        };
+        if let Some(entry) = finished {
+            jobs.insert(job.id.clone(), entry);
         }
     }
     fn insert(&self, job: &Arc<Job>) {
@@ -706,6 +790,7 @@ impl Tasks {
                 || !matches!(fresh.facts.state, State::Failed | State::RequiresResume)
             {
                 jobs.insert(id.into(), TaskEntry::restored(fresh));
+                self.active.notify();
                 return Err(CommandError::invalid_argument(
                     "任务状态已改变，请重新读取。",
                 ));
@@ -798,6 +883,7 @@ impl Tasks {
                             .lock()
                             .unwrap()
                             .insert(id.into(), TaskEntry::restored(fresh));
+                        self.active.notify();
                         return Err(CommandError::invalid_argument(
                             "任务已由其他窗口重新执行，请核对最新结果后再清除。",
                         ));
@@ -1563,26 +1649,21 @@ impl AppService {
         offset: usize,
         limit: usize,
     ) -> ylmcl_contract::DownloadTaskPage {
+        self.history_range(offset, limit.clamp(1, 50))
+    }
+
+    /// The desktop app displays the loaded pages as one snapshot. Read the
+    /// prefix under the same registry lock, not as several independent pages.
+    pub fn download_history_prefix(&self, pages: usize) -> ylmcl_contract::DownloadTaskPage {
+        self.history_range(0, pages.max(1).saturating_mul(50))
+    }
+
+    fn history_range(&self, offset: usize, count: usize) -> ylmcl_contract::DownloadTaskPage {
         let jobs = self.tasks.jobs.lock().unwrap();
-        let mut tasks: Vec<_> = jobs
-            .values()
-            .filter_map(|entry| {
-                let summary = entry.summary();
-                (!is_active(summary.state) || matches!(entry, TaskEntry::Stored(_)))
-                    .then_some(summary)
-            })
-            .collect();
-        tasks.sort_by(|left, right| {
-            right
-                .created_unix_ms
-                .cmp(&left.created_unix_ms)
-                .then_with(|| right.task_id.cmp(&left.task_id))
-        });
-        let limit = limit.clamp(1, 50);
-        let next = offset.saturating_add(limit);
+        let (tasks, next_offset) = jobs.page(offset, count);
         ylmcl_contract::DownloadTaskPage {
-            next_offset: (next < tasks.len()).then_some(next),
-            tasks: tasks.into_iter().skip(offset).take(limit).collect(),
+            next_offset,
+            tasks,
             issues: self.tasks.issues.clone(),
         }
     }
@@ -1646,7 +1727,15 @@ impl AppService {
         }
     }
     pub fn list_downloads(&self) -> ylmcl_contract::DownloadTaskList {
-        let entries: Vec<_> = self.tasks.jobs.lock().unwrap().values().cloned().collect();
+        let entries: Vec<_> = self
+            .tasks
+            .jobs
+            .lock()
+            .unwrap()
+            .by_id
+            .values()
+            .cloned()
+            .collect();
         let mut tasks = Vec::with_capacity(entries.len());
         let mut issues = self.tasks.issues.clone();
         for entry in entries {
@@ -1826,6 +1915,49 @@ impl AppService {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn history_index_preserves_ties_and_tracks_replacement_and_dismissal() {
+        let finished = |id: &str, created| TaskEntry::Succeeded {
+            summary: DownloadTaskSummary {
+                task_id: id.into(),
+                execution_id: "attempt".into(),
+                kind: "install".into(),
+                title: id.into(),
+                instance_id: None,
+                created_unix_ms: created,
+                state: State::Succeeded,
+                phase: "done".into(),
+            },
+            path: PathBuf::from(id),
+            completed_here: false,
+        };
+        let mut jobs = TaskIndex::default();
+        for (id, stamp) in [("a", 4), ("b", 4), ("c", 2), ("d", 3)] {
+            jobs.insert(id.into(), finished(id, stamp));
+        }
+        let (page, next) = jobs.page(0, 2);
+        assert_eq!(
+            page.iter().map(|t| t.task_id.as_str()).collect::<Vec<_>>(),
+            ["b", "a"]
+        );
+        assert_eq!(next, Some(2));
+        let (page, next) = jobs.page(2, 2);
+        assert_eq!(
+            page.iter().map(|t| t.task_id.as_str()).collect::<Vec<_>>(),
+            ["d", "c"]
+        );
+        assert_eq!(next, None);
+        jobs.insert("c".into(), finished("c", 5));
+        jobs.remove("b");
+        let (page, next) = jobs.page(0, 50);
+        assert_eq!(
+            page.iter().map(|t| t.task_id.as_str()).collect::<Vec<_>>(),
+            ["c", "a", "d"]
+        );
+        assert_eq!(next, None);
+        assert!(jobs.page(usize::MAX, 50).0.is_empty());
+    }
 
     #[test]
     fn idle_activity_does_not_include_five_hundred_completed_tasks() {

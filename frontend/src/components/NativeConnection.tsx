@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Ban,
   Check,
@@ -19,7 +19,7 @@ import { getErrorMessage } from "../lib/gateway";
 import { describeJobEvent } from "../lib/jobEventText";
 import { EVENT_LIMIT } from "../lib/eventTail";
 import {
-  useDownloadTaskObservation,
+  useDownloadTaskQueue,
   refreshTaskObservation,
   retryTransfer,
   controlTransfer,
@@ -134,36 +134,8 @@ function StageList({
   stages: DownloadStage[];
   visible: boolean;
 }) {
-  const list = useRef<HTMLOListElement>(null);
-  const previous = useRef<{ height: number; width: number } | null>(null);
-  const layoutKey = stages.map((stage) => stage.id).join("/");
-  useLayoutEffect(() => {
-    const target = list.current!;
-    const width = target.clientWidth;
-    const height = target.scrollHeight;
-    const before = previous.current;
-    previous.current = { height, width };
-    if (
-      !visible ||
-      !before ||
-      before.width !== width ||
-      before.height === height ||
-      document.documentElement.dataset.reduceMotion === "true" ||
-      matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      return;
-    const animation = target.animate(
-      [
-        { height: `${before.height}px`, overflow: "clip" },
-        { height: `${height}px`, overflow: "clip" },
-      ],
-      { duration: 220, easing: "cubic-bezier(0.2, 0.75, 0.25, 1)" },
-    );
-    return () => animation.cancel();
-  }, [layoutKey, visible]);
   return (
     <ol
-      ref={list}
       className="download-stages"
       data-visible={visible}
       aria-label="任务阶段"
@@ -710,7 +682,7 @@ export default function NativeConnection({
   onFocusTask: (id: string) => void;
   onClearTask: (id: string) => void;
 }) {
-  const { tasks, error, loading, revision, latest_finished } = useDownloadTaskObservation();
+  const { tasks, error, loading, revision, latest_finished } = useDownloadTaskQueue(visible);
   const [history, setHistory] = useState<DownloadTaskPage | null>(null);
   const [historyError, setHistoryError] = useState("");
   const [offset, setOffset] = useState(0);

@@ -108,41 +108,8 @@ impl Workspace {
                 }
                 let work = s
                     .workshop
-                    .get_or_insert_with(|| super::workshop::Workshop::new(b.clone(), owner, w, cx));
-                work.attach(w, cx);
-                match tab {
-                    Tab::Setup => work.open_startup(b, s.service.clone(), w, cx),
-                    Tab::Points => work.points.update(cx, |e, cx| e.load(w, cx)),
-                    Tab::Extensions => work.extensions.update(cx, |e, cx| {
-                        if let Some(id) = linked.as_ref().and_then(|v| v["id"].as_str()) {
-                            e.target(id, w, cx)
-                        }
-                        e.load(cx)
-                    }),
-                    Tab::Config => work.config.update(cx, |e, cx| e.enter(w, cx)),
-                    Tab::Changes => work.maintenance.update(cx, |e, cx| {
-                        e.expect_draft(
-                            linked
-                                .as_ref()
-                                .filter(|v| v["kind"] == "draft")
-                                .and_then(|v| v["id"].as_str())
-                                .map(str::to_owned),
-                        );
-                        let record = linked
-                            .as_ref()
-                            .filter(|v| v["kind"] == "maintenance")
-                            .and_then(|v| v["id"].as_str())
-                            .map(str::to_owned);
-                        e.load_record(record, w, cx)
-                    }),
-                    Tab::Backups => work.backups.update(cx, |e, cx| {
-                        if let Some(id) = linked.as_ref().and_then(|v| v["id"].as_str()) {
-                            e.target(id.into())
-                        }
-                        e.load(w, cx)
-                    }),
-                    _ => {}
-                }
+                    .get_or_insert_with(|| super::workshop::Workshop::new(owner, w));
+                work.open(tab, b, linked.as_ref(), s.service.clone(), w, cx);
                 cx.notify();
             });
         }
@@ -175,7 +142,7 @@ impl Workspace {
         }
         self.evidence = None;
         if tab == Tab::Terminal && self.follow {
-            self.scroll_to_tail(cx)
+            self.scroll_to_tail()
         }
         cx.notify()
     }
@@ -613,16 +580,8 @@ impl Render for Workspace {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(if tab == Tab::Points {
-                            div().children(self.workshop.as_ref().map(|a| a.points.clone()))
-                        } else if tab == Tab::Extensions {
-                            div().children(self.workshop.as_ref().map(|a| a.extensions.clone()))
-                        } else if tab == Tab::Config {
-                            div().children(self.workshop.as_ref().map(|a| a.config.clone()))
-                        } else if tab == Tab::Changes {
-                            div().children(self.workshop.as_ref().map(|a| a.maintenance.clone()))
-                        } else if tab == Tab::Backups {
-                            div().children(self.workshop.as_ref().map(|a| a.backups.clone()))
+                        .child(if matches!(tab, Tab::Points | Tab::Extensions | Tab::Config | Tab::Changes | Tab::Backups) {
+                            div().children(self.workshop.as_ref().and_then(|a| a.view(tab)))
                         } else if tab == Tab::Players {
                             div().children(self.players.clone())
                         } else if tab == Tab::Setup {

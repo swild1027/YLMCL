@@ -46,11 +46,11 @@ async fn player_moments_saves_and_frames_only_on_explicit_apply(cx: &mut TestApp
     let (settings, preferences) = crate::preferences::Panel::load(data.clone(), handle.clone());
     let mut issues = Vec::new();
     let shelf = Shelf {
-        rows: vec![Row::read(&app, instance, &mut issues)],
+        rows: Arc::new(vec![Row::read(&app, instance, &mut issues)]),
         selected: Some(id.clone()),
         accounts: app.accounts().map_err(|e| e.message),
         login: Ok(None),
-        issues,
+        issues: issues.into(),
     };
     cx.update(|cx| {
         gpui_kit::init(cx);

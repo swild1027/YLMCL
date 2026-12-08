@@ -20,6 +20,7 @@ ylmcl-orchestrator = { path = "../ylmcl-orchestrator" }
 ylmcl-storage = { path = "../ylmcl-storage" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "http2", "json"] }
 same-file = "1"
+rayon = "1.12"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["raw_value"] }
 toml = "1"

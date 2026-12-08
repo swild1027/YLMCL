@@ -126,6 +126,14 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
             "200 OK",
             r#"{"available_lts_releases":[8,17,21],"available_releases":[8,17,21],"most_recent_feature_release":21,"most_recent_feature_version":21,"most_recent_lts":21,"tip_version":22}"#,
         ),
+        "/search" if route.contains("query=memoryprobe") => (
+            "200 OK",
+            r#"{"hits":[{"project_id":"memoryprobe","slug":"memoryprobe","title":"Replay Memory Probe","description":"Local metadata only","versions":["1.21.1"],"categories":["fabric"]}],"total_hits":1}"#,
+        ),
+        "/project/memoryprobe/version" => (
+            "200 OK",
+            r#"[{"id":"memoryfile","name":"Replay Release","version_number":"1.0","version_type":"release","game_versions":["1.21.1"],"loaders":["fabric"],"files":[{"filename":"replay-memory.jar","primary":true,"size":1,"hashes":{"sha1":"0000000000000000000000000000000000000000"}}]}]"#,
+        ),
         _ => ("404 Not Found", "{}"),
     };
     let headers = format!(

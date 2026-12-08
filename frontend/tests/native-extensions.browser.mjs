@@ -49,12 +49,50 @@ try {
   assert.equal(await serverTab.count(), 0);
   await trigger.click();
   await drawer.waitFor({ state: "visible" });
+  assert.deepEqual(
+    await page.locator(".sidebar, .titlebar, .extension-drawer").evaluateAll(
+      (surfaces) => surfaces.map((surface) => getComputedStyle(surface).backdropFilter),
+    ),
+    ["none", "none", "none"],
+  );
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
   assert.equal(
     await trigger.evaluate((node) => node === document.activeElement),
     true,
   );
+  const media = await page.context().newCDPSession(page);
+  await media.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
+  });
+  await trigger.click();
+  await drawer.waitFor({ state: "visible" });
+  assert.deepEqual(
+    await drawer.evaluate((node) => {
+      const panel = getComputedStyle(node);
+      const scrim = getComputedStyle(node, "::backdrop");
+      const heading = getComputedStyle(node.querySelector(".dialog-heading"));
+      const canvas = getComputedStyle(document.documentElement);
+      return {
+        preference: matchMedia("(prefers-reduced-transparency: reduce)").matches,
+        solidPanel: panel.backgroundColor === heading.backgroundColor,
+        solidScrim: scrim.backgroundColor === canvas.backgroundColor,
+        panelAnimation: panel.animationName,
+        scrimAnimation: scrim.animationName,
+      };
+    }),
+    {
+      preference: true,
+      solidPanel: true,
+      solidScrim: true,
+      panelAnimation: "none",
+      scrimAnimation: "none",
+    },
+  );
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  await media.send("Emulation.setEmulatedMedia", { features: [] });
+  await media.detach();
   await trigger.click();
   const load = drawer.getByRole("button", { name: "载入此模块" });
   await load.click();

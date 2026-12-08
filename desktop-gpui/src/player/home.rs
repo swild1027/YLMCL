@@ -43,9 +43,6 @@ fn title(s: &str) -> Div {
 impl Desktop {
     pub(crate) fn open_library(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.before_page(Page::Library, cx);
-        self.leave_java(cx);
-        self.leave_catalog(cx);
-        self.leave_transfers(cx);
         self.set_page(Page::Library, cx);
         self.library_rows.start();
         self.library_search
@@ -169,7 +166,8 @@ impl Desktop {
     fn scene(&self, active: Option<&Row>, width: f32, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let rule = theme.border.opacity(0.8);
-        let using_fallback = self.home_scene.read(cx).missing_active_picture();
+        let artwork = self.home_scene.read(cx);
+        let using_fallback = artwork.missing_active_picture();
         let mut scene = div()
             .flex()
             .flex_col()
@@ -179,17 +177,17 @@ impl Desktop {
             .border_color(rule)
             .overflow_hidden()
             .bg(theme.secondary)
-            .child(
-                div()
-                    .id("home-hero-art")
-                    .w_full()
-                    .flex_shrink_0()
-                    .child(
-                        self.home_scene
-                            .read(cx)
-                            .backdrop(crate::home_scene::hero_height(width)),
-                    )
-                    .test_support(),
+            .children(
+                artwork
+                    .backdrop(crate::home_scene::hero_height(width))
+                    .map(|art| {
+                        div()
+                            .id("home-hero-art")
+                            .w_full()
+                            .flex_shrink_0()
+                            .child(art)
+                            .test_support()
+                    }),
             )
             .children(using_fallback.then(|| {
                 div()

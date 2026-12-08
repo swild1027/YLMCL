@@ -1,15 +1,16 @@
 import type { LauncherAppearance } from "../lib/launcherAppearance";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import NativeLocalDeleteDialog from "./NativeLocalDeleteDialog";
-import NativeInstanceEditor, { type VersionTab } from "./NativeInstanceEditor";
+import type { VersionTab } from "./NativeInstanceEditor";
 import NativeInstances from "../pages/NativeInstances";
-import NativeVersionLibrary from "../pages/NativeVersionLibrary";
-import NativeMaintenance from "../pages/NativeMaintenance";
-import NativeSettings from "../pages/NativeSettings";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import { useNativeVersionScan } from "../lib/useNativeVersionScan";
 
 const ImportLocalPack = lazy(() => import("../pages/ResourceTools").then(({ImportLocalPack}) => ({ default: ImportLocalPack })));
+const NativeVersionLibrary = lazy(() => import("../pages/NativeVersionLibrary"));
+const NativeInstanceEditor = lazy(() => import("./NativeInstanceEditor"));
+const NativeMaintenance = lazy(() => import("../pages/NativeMaintenance"));
+const NativeSettings = lazy(() => import("../pages/NativeSettings"));
+const NativeLocalDeleteDialog = lazy(() => import("./NativeLocalDeleteDialog"));
 
 export default function NativeWorkspace({
   route,

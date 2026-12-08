@@ -3,6 +3,7 @@ use ylmcl_contract::{AcquisitionAvailability as Availability, DependencyKind};
 impl Resources {
     pub(super) fn confirmation(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(f) = &self.chosen else { return div() };
+        let fields = self.install_fields();
         let t = cx.theme().clone();
         let pack = self.category == Cat::Modpack;
         let mut d = div()
@@ -55,13 +56,13 @@ impl Resources {
         }
         if pack {
             d = d.child("新实例名称").child(
-                Input::new(&self.name)
+                Input::new(&fields.name)
                     .aria_label("新实例名称")
                     .disabled(self.installing),
             );
             for (label, e) in [
-                ("游戏 Java（可选）", &self.game_java),
-                ("安装器 Java（可选）", &self.installer_java),
+                ("游戏 Java（可选）", &fields.game_java),
+                ("安装器 Java（可选）", &fields.installer_java),
             ] {
                 if label.starts_with("安装器")
                     && !f
@@ -97,7 +98,7 @@ impl Resources {
         } else {
             d = d.child("目标实例").child(
                 div().h(px(36.)).child(
-                    Field::new(&self.destination)
+                    Field::new(&fields.destination)
                         .accessibility_label("目标实例")
                         .placeholder("选择已安装且适配的实例")
                         .disabled(self.installing),
@@ -119,7 +120,7 @@ impl Resources {
             if self.category == Cat::DataPack {
                 let rows = self.worlds.as_deref().unwrap_or_default();
                 picker::sync(
-                    &self.world,
+                    &fields.world,
                     rows.iter().map(|v| Choice::new(v, v, "")).collect(),
                     self.world_id.as_ref(),
                     w,
@@ -127,7 +128,7 @@ impl Resources {
                 );
                 d = d.child("目标世界").child(
                     div().h(px(36.)).child(
-                        Field::new(&self.world)
+                        Field::new(&fields.world)
                             .accessibility_label("目标世界")
                             .placeholder(if self.world_loading {
                                 "正在读取世界…"
@@ -206,7 +207,7 @@ impl Resources {
                             self.installing
                                 || !downloadable
                                 || if pack {
-                                    self.name.read(cx).value().trim().is_empty()
+                                    fields.name.read(cx).value().trim().is_empty()
                                 } else {
                                     self.target_id.is_none()
                                         || self.category == Cat::DataPack && self.world_id.is_none()

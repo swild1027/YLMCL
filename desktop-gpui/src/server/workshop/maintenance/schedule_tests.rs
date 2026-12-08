@@ -227,6 +227,8 @@ async fn maintenance_template_and_appointment_stay_draft_until_due(cx: &mut Test
             .as_ref()
             .unwrap()
             .maintenance
+            .as_ref()
+            .expect("maintenance page opened")
             .read(cx);
         assert_eq!(plan.at.read(cx).value().as_str(), at);
         assert!(plan.conditions(true, cx).is_ok());
@@ -242,6 +244,8 @@ async fn maintenance_template_and_appointment_stay_draft_until_due(cx: &mut Test
             .as_ref()
             .unwrap()
             .maintenance
+            .as_ref()
+            .expect("maintenance page reopened")
             .read(cx);
         if let Some(Err(error)) = &plan.notice {
             panic!("schedule preview failed: {error}");

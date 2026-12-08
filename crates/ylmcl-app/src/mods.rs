@@ -9,7 +9,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+use rayon::prelude::*;
 use serde_json::Value;
 use ylmcl_contract::{
     AcquisitionCategory, CheckModUpdatesRequest, CheckModUpdatesResponse, CommandError,
@@ -48,18 +50,24 @@ fn invalid_argument(message: impl Into<String>) -> CommandError {
     CommandError::new(ErrorCode::InvalidArgument, message)
 }
 
+fn relative_mods_prefix(root: &Path, writable: &Path) -> String {
+    let mut prefix = String::new();
+    if let Ok(nested) = writable.strip_prefix(root) {
+        for component in nested.components() {
+            if let std::path::Component::Normal(part) = component {
+                prefix.push_str(&part.to_string_lossy());
+                prefix.push('/');
+            }
+        }
+    }
+    prefix.push_str("mods/");
+    prefix
+}
+
 fn relative_path(root: &Path, writable: &Path, file_name: &str) -> String {
-    let nested = writable.strip_prefix(root).unwrap_or(Path::new(""));
-    let mut parts: Vec<String> = nested
-        .components()
-        .filter_map(|component| match component {
-            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect();
-    parts.push("mods".to_string());
-    parts.push(file_name.to_string());
-    parts.join("/")
+    let mut path = relative_mods_prefix(root, writable);
+    path.push_str(file_name);
+    path
 }
 
 /// One opaque row key. The backend resolves it again from the directory instead
@@ -381,7 +389,7 @@ fn collect_disk_rows(mods_dir: &Path) -> Result<DiskRows, CommandError> {
         }
         Err(error) => return Err(storage_error(mods_dir, "read", error)),
     };
-    let mut rows: BTreeMap<String, DiskRow> = BTreeMap::new();
+    let mut rows = Vec::new();
     for entry in entries.flatten() {
         let Ok(file_type) = entry.file_type() else {
             continue;
@@ -389,23 +397,47 @@ fn collect_disk_rows(mods_dir: &Path) -> Result<DiskRows, CommandError> {
         if !file_type.is_file() {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let lower = name.to_lowercase();
-        let (base, enabled) = if lower.ends_with(".jar.disabled") {
-            (name[..name.len() - ".disabled".len()].to_string(), false)
-        } else if lower.ends_with(".jar") {
-            (name.clone(), true)
-        } else {
+        let mut base = entry.file_name().to_string_lossy().into_owned();
+        let enabled = !base
+            .as_bytes()
+            .last_chunk::<9>()
+            .is_some_and(|s| s.eq_ignore_ascii_case(b".disabled"));
+        if !enabled {
+            base.truncate(base.len() - ".disabled".len());
+        }
+        if !base
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|s| s.eq_ignore_ascii_case(b".jar"))
+        {
             continue;
-        };
-        let row = rows.entry(base.clone()).or_insert(DiskRow {
-            active: None,
-            disabled: None,
-        });
-        if enabled {
-            row.active = Some(entry.path());
+        }
+        let path = entry.path();
+        let row = if enabled {
+            DiskRow {
+                active: Some(path),
+                disabled: None,
+            }
         } else {
-            row.disabled = Some(entry.path());
+            DiskRow {
+                active: None,
+                disabled: Some(path),
+            }
+        };
+        rows.push((base, row));
+    }
+    // Stable sort also preserves read_dir's last-file-wins behavior when a
+    // case-sensitive filesystem has several spellings of the disabled suffix.
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.dedup_by(|(base, next), (previous, row)| {
+        if base != previous {
+            return false;
+        }
+        if next.active.is_some() {
+            row.active = next.active.take();
+        }
+        if next.disabled.is_some() {
+            row.disabled = next.disabled.take();
         }
         if let (Some(active), Some(_)) = (&row.active, &row.disabled) {
             issues.push(VersionPoolIssue {
@@ -415,8 +447,9 @@ fn collect_disk_rows(mods_dir: &Path) -> Result<DiskRows, CommandError> {
                 ),
             });
         }
-    }
-    Ok((rows.into_iter().collect(), issues))
+        true
+    });
+    Ok((rows, issues))
 }
 
 fn describe_row(
@@ -489,20 +522,33 @@ fn collect_rows_with(
         .then(|| ylmcl_storage::jar_index::JarIndex::open(&data_dir.join("cache/jars")))
         .flatten();
     let mut receipts = mod_receipts(data_dir, instance_id, &root);
-    let mut rows = Vec::with_capacity(disk.len());
-    for (base, files) in disk {
-        let active = files.active.as_deref();
-        let path = active
-            .or(files.disabled.as_deref())
-            .expect("a row has a file");
-        let relative_path = relative_path(&root, &writable, &base);
-        let receipt = receipts.remove(&relative_path.to_ascii_lowercase());
-        let read = || read_jar_metadata(data_dir, path, &base);
+    let prefix = relative_mods_prefix(&root, &writable);
+    let inputs: Vec<_> = disk
+        .into_iter()
+        .map(|(base, files)| {
+            let relative_path = format!("{prefix}{base}");
+            let receipt = if receipts.is_empty() {
+                None
+            } else {
+                receipts.remove(&relative_path.to_ascii_lowercase())
+            };
+            (base, files, relative_path, receipt)
+        })
+        .collect();
+    let describe = |(base, files, relative_path, receipt): (
+        String,
+        DiskRow,
+        String,
+        Option<ResourceReceipt>,
+    )| {
+        let active = files.active.is_some();
+        let path = files.active.or(files.disabled).expect("a row has a file");
+        let read = || read_jar_metadata(data_dir, &path, &base);
         let description = match cache.as_ref() {
             None => read(),
             Some(index) => index
                 .describe(
-                    path,
+                    &path,
                     "player-mod-v3",
                     |(meta, issues): &(LocalModMetadata, Vec<ModIssue>)| {
                         issues.is_empty()
@@ -514,19 +560,36 @@ fn collect_rows_with(
                 )
                 .unwrap_or_else(|never| match never {}),
         };
-        let row = row_with_description(
+        row_with_description(
             relative_path,
             base,
-            path,
-            active.is_some(),
+            &path,
+            active,
             receipt.as_ref(),
             description,
-        );
+        )
+    };
+    // All simultaneous listings share this cap. Small lists stay on the caller.
+    static READERS: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
+        let threads = std::thread::available_parallelism().ok()?.get().min(4);
+        if threads < 2 {
+            return None;
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .ok()
+    });
+    let readers = (inputs.len() >= 64).then(|| READERS.as_ref()).flatten();
+    let rows: Vec<_> = match readers {
+        Some(pool) => pool.install(|| inputs.into_par_iter().map(describe).collect()),
+        None => inputs.into_iter().map(describe).collect(),
+    };
+    for row in &rows {
         issues.extend(row.issues.iter().map(|issue| VersionPoolIssue {
-            path: path.to_path_buf(),
+            path: row.disk_path.clone(),
             message: format!("{}: {}", issue.code.as_str(), issue.message),
         }));
-        rows.push(row);
     }
     for receipt in receipts.into_values() {
         issues.push(VersionPoolIssue {
@@ -537,7 +600,6 @@ fn collect_rows_with(
             ),
         });
     }
-    // collect_disk_rows emits the BTreeMap in file-name order.
     Ok(ListLocalModsResponse {
         instance_id: instance_id.to_string(),
         mods_dir,
@@ -554,8 +616,9 @@ struct ResolvedRow {
 fn resolve_row(root: &Path, writable: &Path, wanted: &str) -> Result<ResolvedRow, CommandError> {
     let mods_dir = writable.join("mods");
     let (disk, _issues) = collect_disk_rows(&mods_dir)?;
+    let prefix = relative_mods_prefix(root, writable);
     for (base, disk) in disk {
-        let relative = relative_path(root, writable, &base);
+        let relative = format!("{prefix}{base}");
         if row_id(&relative) == wanted {
             return Ok(ResolvedRow { base, disk });
         }
@@ -713,8 +776,19 @@ impl AppService {
             )));
         }
         fs::rename(from, to).map_err(|error| storage_error(to, "rename", error))?;
-        let relative_path = relative_path(&root, &writable, &resolved.base);
-        current_row(data_dir, &request.instance_id, &relative_path)
+        if !fs::symlink_metadata(to).is_ok_and(|meta| meta.is_file()) {
+            return Err(invalid_argument("Mod file changed; refresh the list"));
+        }
+        let receipt = mod_receipts(data_dir, &request.instance_id, &root)
+            .remove(&relative.to_ascii_lowercase());
+        Ok(describe_row(
+            data_dir,
+            relative,
+            resolved.base,
+            to,
+            request.enabled,
+            receipt.as_ref(),
+        ))
     }
 
     /// Remove one row. Managed files keep the receipt sha1 guard; a player file
@@ -859,8 +933,9 @@ impl AppService {
         let mut queries = BTreeMap::new();
         let mut managed = Vec::new();
         let mut unverified_rows = 0;
+        let prefix = relative_mods_prefix(&dirs.root, &dirs.writable);
         for (base, _) in disk {
-            let relative = relative_path(&dirs.root, &dirs.writable, &base);
+            let relative = format!("{prefix}{base}");
             let Some(receipt) = receipts.get(&relative.to_ascii_lowercase()) else {
                 unverified_rows += 1;
                 continue;
@@ -1311,12 +1386,39 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let active = temp.path().join("example.jar");
         fs::write(&active, "").unwrap();
-        fs::write(temp.path().join("example.jar.disabled"), "").unwrap();
+        let disabled = temp.path().join("example.jar.DISABLED");
+        fs::write(&disabled, "").unwrap();
+        fs::write(temp.path().join("A.JAR"), "").unwrap();
+        fs::write(temp.path().join("unrelated.txt.DISABLED"), "").unwrap();
+        fs::write(temp.path().join("测试.jar.disabled"), "").unwrap();
         let (rows, issues) = collect_disk_rows(temp.path()).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].1.active.as_ref(), Some(&active));
+        let names: Vec<_> = rows.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["A.JAR", "example.jar", "测试.jar"]);
+        assert_eq!(rows[1].1.active.as_ref(), Some(&active));
+        assert_eq!(rows[1].1.disabled.as_ref(), Some(&disabled));
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].path, active);
+    }
+
+    #[test]
+    fn jar_lookups_keep_entry_identity_before_and_after_sorted_enumeration() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("indexed.jar");
+        for entry in ["assets/preview", r"assets\preview"] {
+            fs::write(
+                &path,
+                stored_zip(&[("z", b"last"), (entry, b"icon"), ("a", b"first")]),
+            )
+            .unwrap();
+            let mut jar = PackArchive::open(&path).unwrap();
+            assert_eq!(jar.read("assets/preview", 4).unwrap(), b"icon");
+            assert_eq!(
+                jar.names().collect::<Vec<_>>(),
+                ["a", "assets/preview", "z"]
+            );
+            assert_eq!(jar.read("z", 4).unwrap(), b"last");
+            assert!(jar.read_optional("missing", 4).unwrap().is_none());
+        }
     }
 
     #[test]

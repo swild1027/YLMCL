@@ -97,7 +97,7 @@ struct SnapshotPage {
     more: bool,
     issues: Vec<String>,
     detail: Option<Result<Snapshot, String>>,
-    revision: u64,
+    history_revision: u64,
     origins: Vec<ylmcl_contract::DownloadOriginActivity>,
 }
 pub struct Transfers {
@@ -192,26 +192,20 @@ impl Transfers {
         let svc = self.service.clone();
         let id = self.selected.clone();
         let pages = self.pages;
-        // Re-sort persisted history only when the engine revision or requested
-        // page count changed. Detail progress may change between revisions.
-        let known = self.page.as_ref().map(|p| p.revision);
+        // History only needs a new snapshot when the engine revision or
+        // requested count changes. Detail progress can change independently.
+        let known = self.page.as_ref().map(|p| p.history_revision);
         let show_origins = self.origins.open();
         let task = self.runtime.spawn_blocking(move || {
             let live = svc.active_downloads();
-            let history = if known != Some(live.revision) {
-                let mut rows = vec![];
-                let mut offset = Some(0);
-                let mut issues = vec![];
-                for _ in 0..pages {
-                    let Some(at) = offset else { break };
-                    let page = svc.download_history(at, 50);
-                    if at == 0 {
-                        issues = page.issues.into_iter().map(|e| e.message).collect()
-                    }
-                    rows.extend(page.tasks);
-                    offset = page.next_offset
-                }
-                Some((rows, offset.is_some(), issues))
+            let history_revision = live.revision;
+            let history = if known != Some(history_revision) {
+                let history = svc.download_history_prefix(pages);
+                Some((
+                    history.tasks,
+                    history.next_offset.is_some(),
+                    history.issues.into_iter().map(|e| e.message).collect(),
+                ))
             } else {
                 None
             };
@@ -223,7 +217,7 @@ impl Transfers {
             } else {
                 vec![]
             };
-            (live, history, detail, id, origins)
+            (live, history, history_revision, detail, id, origins)
         });
         cx.spawn(async move |view, cx| {
             let r = task.await;
@@ -231,7 +225,7 @@ impl Transfers {
                 if s.serial == serial && s.visible {
                     s.read_busy = false;
                     match r {
-                        Ok((live, history, detail, id, origins)) => {
+                        Ok((live, history, history_revision, detail, id, origins)) => {
                             let last = s.page.take();
                             let (mut history, more, issues) = history
                                 .or_else(|| last.map(|p| (p.history, p.more, p.issues)))
@@ -245,7 +239,7 @@ impl Transfers {
                             s.page = Some(SnapshotPage {
                                 origins,
                                 active: live.tasks,
-                                revision: live.revision,
+                                history_revision,
                                 history,
                                 more,
                                 issues,

@@ -134,7 +134,7 @@ impl Workspace {
                 Ok(changed) => {
                     log_changed = changed;
                     if changed && self.follow && self.tab == Tab::Terminal {
-                        self.scroll_to_tail(cx);
+                        self.scroll_to_tail();
                     }
                 }
                 Err(e) => {

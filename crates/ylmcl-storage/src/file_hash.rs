@@ -1,12 +1,14 @@
 //! Source-declared file hashes. Minecraft still uses SHA-1; pack formats also
 //! publish SHA-2, MD5 and CurseForge's whitespace-normalized Murmur2.
+use std::io::{Read, Seek};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use md5_simd::Md5;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use sha2::{Sha256, Sha512};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::sync::{oneshot, Semaphore};
 
 use crate::StorageError;
 
@@ -162,17 +164,65 @@ pub fn md5_batch(inputs: &[&[u8]], outputs: &mut [[u8; 16]]) {
 /// SHA-1 for cache/report identity and the source-declared hash share one pass.
 /// Murmur2 alone needs a length pass because its seed includes filtered length.
 pub async fn hash_file(path: &Path, algorithm: HashAlgorithm) -> Result<FileHashes, StorageError> {
+    // One blocking job owns the file and buffer from open through verification.
+    // Cap simultaneous disk reads across download managers and cache consumers.
+    static READERS: LazyLock<Semaphore> = LazyLock::new(|| {
+        Semaphore::new(
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(8),
+        )
+    });
+    let reader = READERS
+        .acquire()
+        .await
+        .expect("hash reader gate remains open");
+    let (reply, result) = oneshot::channel();
+    let file_path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let _reader = reader;
+        if reply.is_closed() {
+            return;
+        }
+        let hashes = read_hashes(&file_path, algorithm, || reply.is_closed());
+        let _ = reply.send(hashes);
+    });
+    result.await.map_err(|error| StorageError::Io {
+        op: "hash_file",
+        path: path.to_owned(),
+        source: std::io::Error::other(error),
+    })?
+}
+
+fn read_hashes(
+    path: &Path,
+    algorithm: HashAlgorithm,
+    cancelled: impl Fn() -> bool,
+) -> Result<FileHashes, StorageError> {
     let io_error = |source| StorageError::Io {
         op: "hash_file",
         path: path.to_path_buf(),
         source,
     };
-    let mut file = tokio::fs::File::open(path).await.map_err(io_error)?;
-    let mut buffer = vec![0u8; 64 * 1024];
+    let mut file = std::fs::File::open(path).map_err(io_error)?;
+    let mut buffer = [0u8; 64 * 1024];
+    let read_block = |file: &mut std::fs::File, buffer: &mut [u8]| {
+        if cancelled() {
+            return Err(StorageError::Cancelled {
+                target: path.to_owned(),
+            });
+        }
+        loop {
+            match file.read(buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => return result.map_err(io_error),
+            }
+        }
+    };
     let mut length = 0;
     if algorithm == HashAlgorithm::Murmur2 {
         loop {
-            let read = file.read(&mut buffer).await.map_err(io_error)?;
+            let read = read_block(&mut file, &mut buffer)?;
             if read == 0 {
                 break;
             }
@@ -181,12 +231,12 @@ pub async fn hash_file(path: &Path, algorithm: HashAlgorithm) -> Result<FileHash
                 .filter(|byte| significant(**byte))
                 .count() as u64;
         }
-        file.rewind().await.map_err(io_error)?;
+        file.rewind().map_err(io_error)?;
     }
     let mut hasher = Hasher::new(algorithm, length);
     let mut sha1 = Sha1::new();
     loop {
-        let read = file.read(&mut buffer).await.map_err(io_error)?;
+        let read = read_block(&mut file, &mut buffer)?;
         if read == 0 {
             break;
         }
@@ -247,6 +297,22 @@ impl Murmur2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn abandoned_hash_stops_between_blocks_including_the_murmur_length_pass() {
+        use std::cell::Cell;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("multiple-blocks");
+        std::fs::write(&path, vec![b'a'; 256 * 1024]).unwrap();
+        for algorithm in [HashAlgorithm::Sha1, HashAlgorithm::Murmur2] {
+            let polls = Cell::new(0);
+            let result = read_hashes(&path, algorithm, || {
+                polls.set(polls.get() + 1);
+                polls.get() == 2
+            });
+            assert!(matches!(result, Err(StorageError::Cancelled { target }) if target == path));
+            assert_eq!(polls.get(), 2);
+        }
+    }
     #[test]
     fn curseforge_murmur_matches_an_upstream_ftb_fingerprint() {
         let bytes = include_bytes!("../../../fixtures/pack-auth/ftb-additions-client.toml");

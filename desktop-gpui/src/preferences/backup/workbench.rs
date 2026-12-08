@@ -148,7 +148,12 @@ fn describe_layout(value: &Layout) -> String {
 }
 
 fn describe_scene(value: &scene::Config) -> String {
-    let art = value.scene_name();
+    let art = match (value.mode(), value.saved_picture_name(), value.rotate) {
+        (scene::Mode::Custom, _, _) => value.scene_name().to_owned(),
+        (_, Some(name), _) => format!("{} · 保留的图片：{name}", value.scene_name()),
+        (_, None, true) => format!("{} · 保留图库取景", value.scene_name()),
+        (_, None, false) => return value.scene_name().to_owned(),
+    };
     let f = value.framing;
     format!(
         "{art} · {} · 取景 {}/{} · 暗度 {}% · 模糊 {}{}",
@@ -328,6 +333,7 @@ pub(super) fn reset(root: &Path, group: super::ResetGroup) -> Result<Changes, St
 struct Portable {
     layout: Option<Layout>,
     picture: Option<String>,
+    picture_mode: Option<scene::Mode>,
     rotate: Option<bool>,
     fit: Option<Fit>,
     x: Option<f64>,
@@ -393,6 +399,7 @@ pub(super) fn preview(
         }
     }
     if p.picture.is_some()
+        || p.picture_mode.is_some()
         || p.rotate.is_some()
         || p.fit.is_some()
         || p.x.is_some()
@@ -403,6 +410,7 @@ pub(super) fn preview(
         let old = scene::read(root)?;
         let mut next = old.clone();
         let mut source_missing = false;
+        let has_picture_field = p.picture.is_some();
         if let Some(reference) = p.picture {
             if reference.is_empty() {
                 next.active = None;
@@ -416,15 +424,25 @@ pub(super) fn preview(
             }
         }
         if !source_missing {
+            if has_picture_field || p.picture_mode.is_some() {
+                next.display = p.picture_mode;
+            }
             next.rotate = p.rotate.unwrap_or(old.rotate);
             next.framing.fit = p.fit.unwrap_or(old.framing.fit);
             next.framing.x = round(p.x, old.framing.x, 100, "水平取景")?;
             next.framing.y = round(p.y, old.framing.y, 100, "垂直取景")?;
             next.framing.dim = round(p.dim, old.framing.dim, 85, "画面暗度")?;
             next.framing.blur = round(p.blur, old.framing.blur, 16, "画面模糊")?;
-            if next != old {
-                changes.0.push(Change::Scene(old, next));
-            }
+        } else if matches!(
+            p.picture_mode,
+            Some(scene::Mode::Off | scene::Mode::Default)
+        ) {
+            // A missing portable image must not prevent selecting a mode
+            // that does not display the custom image at all.
+            next.display = p.picture_mode;
+        }
+        if next != old {
+            changes.0.push(Change::Scene(old, next));
         }
     }
     if p.title.is_some() || p.title_align.is_some() || p.title_image.is_some() || p.hidden.is_some()
@@ -526,7 +544,7 @@ pub(super) fn export(root: &Path) -> Result<Map<String, Value>, String> {
         .filter(|id| Preset::from_id(id).is_some())
         .map(str::to_owned)
         .unwrap_or_else(|| legacy_reference(scene.active.as_deref()));
-    let Value::Object(fields) = json!({
+    let Value::Object(mut fields) = json!({
         "layout": layout, "homeMode": "local",
         "picture": picture, "rotate": scene.rotate,
         "fit": scene.framing.fit, "x": scene.framing.x, "y": scene.framing.y,
@@ -540,6 +558,9 @@ pub(super) fn export(root: &Path) -> Result<Map<String, Value>, String> {
     }) else {
         unreachable!("known JSON object")
     };
+    if let Some(mode) = scene.display {
+        fields.insert("pictureMode".into(), json!(mode));
+    }
     Ok(fields)
 }
 
@@ -569,6 +590,34 @@ mod tests {
         assert_eq!(cfg.framing.fit, Fit::Contain);
         assert!(cfg.assets.is_empty());
         assert_eq!(export(root).unwrap()["picture"], "blue-camp");
+    }
+
+    #[test]
+    fn settings_backup_keeps_off_mode_and_the_saved_custom_framing() {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let fields = fixture(json!({
+            "picture": "blue-camp", "pictureMode": "off", "fit": "contain", "x": 60
+        }));
+        let mut notes = Vec::new();
+        preview(source.path(), &fields, &mut notes)
+            .unwrap()
+            .apply(source.path())
+            .unwrap();
+        let exported = export(source.path()).unwrap();
+        assert_eq!(exported["pictureMode"], "off");
+        assert_eq!(exported["picture"], "blue-camp");
+        preview(target.path(), &exported, &mut notes)
+            .unwrap()
+            .apply(target.path())
+            .unwrap();
+        assert!(notes.is_empty());
+        let restored = scene::read(target.path()).unwrap();
+        assert_eq!(restored.mode(), scene::Mode::Off);
+        assert_eq!(restored.active.as_deref(), Some("blue-camp"));
+        assert_eq!(restored.framing.fit, Fit::Contain);
+        assert_eq!(restored.framing.x, 60);
+        assert!(describe_scene(&restored).starts_with("关闭 · 保留的图片：蓝夜营地"));
     }
 
     #[test]

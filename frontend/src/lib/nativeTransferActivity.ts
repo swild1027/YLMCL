@@ -1,9 +1,10 @@
-import { useSyncExternalStore } from "react";
+import { useStore } from "zustand";
 import { getErrorMessage } from "./gateway";
 import {
   createTaskObserver,
   type DownloadTaskSnapshot,
   type ActiveDownloads,
+  type DownloadTaskObservation,
   type DownloadTaskPage,
   type DownloadOriginActivity,
   type UrlDownloadRequest,
@@ -40,8 +41,11 @@ export function startTaskObservation() {
   };
 }
 export const refreshTaskObservation = () => observer.refresh();
-export function useDownloadTaskObservation() {
-  return useSyncExternalStore(observer.subscribe, observer.getSnapshot);
+export function useDownloadTaskObservation<T>(select: (state: DownloadTaskObservation) => T) {
+  return useStore(observer, select);
+}
+export function useDownloadTaskQueue(visible: boolean) {
+  return useStore(observer, state => visible ? state : observer.getInitialState());
 }
 export type TransferActivity = DownloadTaskSnapshot;
 export async function controlTransfer(

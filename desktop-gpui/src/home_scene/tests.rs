@@ -7,11 +7,64 @@ use gpui_kit::{
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::time::Duration;
+use storage::Mode;
 
 fn picture_at(path: &std::path::Path, rgb: [u8; 3]) {
     image::RgbImage::from_pixel(24, 16, image::Rgb(rgb))
         .save(path)
         .unwrap();
+}
+
+#[test]
+fn imported_photo_reuses_its_original_frame_and_preserves_blur_pixels() {
+    use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
+    use std::sync::Arc;
+
+    for (width, height) in [(1, 1), (1, 19), (31, 1), (21, 37), (137, 87), (2048, 9)] {
+        let rgba = RgbaImage::from_fn(width, height, |x, y| {
+            Rgba([
+                (x * 23 + y * 51) as u8,
+                (x * 91 + y * 11) as u8,
+                (x * 17 + y * 139 + 103) as u8,
+                (x * 17 + y * 27) as u8,
+            ])
+        });
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(rgba.as_raw(), width, height, ExtendedColorType::Rgba8)
+            .unwrap();
+        let photo = storage::import_bytes("gradient.png".into(), png).unwrap();
+        let original = photo.render(0);
+        let saved = photo.clone().saved();
+        assert!(Arc::ptr_eq(&original, &saved.render(0)));
+
+        for blur in 0..=16 {
+            // Previous order: blur decoded RGBA, then convert to GPUI BGRA.
+            let mut reference = if blur == 0 {
+                rgba.clone()
+            } else {
+                let scale = width.max(height) as f32 / 1600.;
+                image::imageops::fast_blur(&rgba, f32::from(blur) * scale.max(0.5))
+            }
+            .into_raw();
+            for pixel in reference.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+
+            let frame = photo.render(blur);
+            let dimensions = frame.size(0);
+            assert_eq!(
+                (dimensions.width.0 as u32, dimensions.height.0 as u32),
+                (width, height)
+            );
+            assert_eq!(
+                frame.as_bytes(0).unwrap(),
+                reference,
+                "{width}×{height}, blur {blur}"
+            );
+        }
+        assert!(Arc::ptr_eq(&original, &photo.render(0)));
+    }
 }
 
 #[test]
@@ -74,6 +127,116 @@ fn folder_relink_and_remove_do_not_retarget_or_touch_originals() {
             .0,
         [92, 43, 23]
     );
+}
+
+#[gpui_kit::test]
+async fn home_picture_modes_preserve_the_saved_selection_and_release_art_when_off(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("profile");
+    let first = temp.path().join("first.png");
+    let second = temp.path().join("second.png");
+    picture_at(&first, [12, 34, 56]);
+    picture_at(&second, [50, 70, 90]);
+    let all = storage::collect(&root, Default::default(), &[first, second]).unwrap();
+    let photo = storage::open(&root, &all.assets[0]).unwrap();
+    let pin = storage::select(
+        &root,
+        all,
+        Some(&photo),
+        Framing {
+            x: 23,
+            blur: 4,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let saved = storage::set_rotation(&root, &pin, true).unwrap();
+    assert_eq!(saved.display, None, "old-style scene without the new field");
+    assert_eq!(saved.mode(), Mode::Custom);
+    cx.update(gpui_kit::init);
+    let mut model = None;
+    let window = cx.open_window(size(px(1000.), px(760.)), |w, cx| {
+        let files = FileWork::Headless(cx.background_executor().clone());
+        let view = cx.new(|cx| {
+            let mut s = HomeScene::new(root.clone(), files);
+            s.ensure_loaded(cx);
+            s
+        });
+        model = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = model.unwrap();
+    let wait = Duration::from_secs(4);
+    cx.wait_for(window.into(), wait, |_, cx| view.read(cx).active.is_some())
+        .await;
+    for (index, label, mode) in [
+        (2usize, "关闭", Mode::Off),
+        (0, "默认", Mode::Default),
+        (1, "自定义", Mode::Custom),
+        (2, "关闭", Mode::Off),
+    ] {
+        cx.update_window(window.into(), |_, w, cx| {
+            let mut choices = w.within("scene-display");
+            assert_eq!(choices.find(index).label(), Some(label));
+            choices.click(index, cx);
+        })
+        .unwrap();
+        cx.wait_for(window.into(), wait, |_, cx| {
+            let s = view.read(cx);
+            !s.working && s.config.as_ref().is_some_and(|c| c.mode() == mode)
+        })
+        .await;
+        let persisted = storage::read(&root).unwrap();
+        assert_eq!(persisted.mode(), mode);
+        assert_eq!(persisted.active, saved.active);
+        assert_eq!(persisted.framing, saved.framing);
+        assert_eq!(persisted.assets, saved.assets);
+        assert!(persisted.rotate);
+        cx.update(|cx| {
+            let s = view.read(cx);
+            assert_eq!(s.backdrop(px(124.)).is_some(), mode != Mode::Off);
+            assert_eq!(s.active.is_some(), mode == Mode::Custom);
+            if mode == Mode::Off {
+                assert!(s.valley.is_none());
+                assert_eq!(s.title_choices().count(), 2);
+            }
+        });
+    }
+
+    // Even if the saved source becomes unavailable while off, entering the
+    // homepage must not read it, start rotation, or fall back to the valley.
+    for asset in &saved.assets {
+        std::fs::remove_file(root.join(format!(
+            "native-desktop/home-scene/images/{}.image",
+            asset.id
+        )))
+        .unwrap();
+    }
+    let mut reopened = None;
+    let reopened_window = cx.open_window(size(px(1000.), px(760.)), |w, cx| {
+        let files = FileWork::Headless(cx.background_executor().clone());
+        let view = cx.new(|cx| {
+            let mut s = HomeScene::new(root.clone(), files);
+            s.set_home_visible(true, cx);
+            s
+        });
+        reopened = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let reopened = reopened.unwrap();
+    cx.wait_for(reopened_window.into(), wait, |_, cx| {
+        let s = reopened.read(cx);
+        !s.working && s.config.as_ref().is_some_and(|c| c.mode() == Mode::Off)
+    })
+    .await;
+    cx.update(|cx| {
+        let s = reopened.read(cx);
+        assert!(s.notice.is_none());
+        assert!(s.active.is_none() && s.valley.is_none());
+        assert!(s.backdrop(px(124.)).is_none());
+    });
 }
 
 #[gpui_kit::test]
@@ -232,17 +395,20 @@ async fn blue_camp_uses_builtin_art_and_retains_framing_without_gallery_copy(
     .await;
     assert_eq!(storage::read(&root).unwrap(), edited);
 
-    cx.update_window(window.into(), |_, w, cx| w.click("scene-default", cx))
-        .unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.within("scene-display").click(0usize, cx)
+    })
+    .unwrap();
     cx.wait_for(window.into(), wait, |_, cx| {
         let s = scene.read(cx);
         !s.working && s.active.is_none()
     })
     .await;
     let restored = storage::read(&root).unwrap();
-    assert!(restored.active.is_none());
+    assert_eq!(restored.mode(), Mode::Default);
+    assert_eq!(restored.active, edited.active);
     assert_eq!(restored.assets, gallery.assets);
-    assert_eq!(restored.framing, Framing::default());
+    assert_eq!(restored.framing, edited.framing);
 }
 
 #[test]

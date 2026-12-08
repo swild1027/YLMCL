@@ -46,6 +46,7 @@ impl Resources {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.mount_project_fields(w, cx);
         self.return_row = Some((
             format!("{}:{}", p.source_id, p.project_id),
             cx.focus_handle(),
@@ -83,7 +84,7 @@ impl Resources {
             games.insert(0, id.to_owned());
         }
         picker::sync(
-            &self.game,
+            &self.project_fields().game,
             games.into_iter().map(|g| Choice::new(&g, &g, "")).collect(),
             self.game_id.as_ref(),
             w,
@@ -161,6 +162,10 @@ impl Resources {
         cx.notify()
     }
     pub(super) fn inspect(&mut self, f: ResourceFile, w: &mut Window, cx: &mut Context<Self>) {
+        if self.project.is_none() || self.game_id.is_none() {
+            return;
+        }
+        self.mount_install_fields(w, cx);
         let Some(p) = &self.project else { return };
         let Some(game) = self.game_id.as_deref() else {
             return;
@@ -171,7 +176,7 @@ impl Resources {
         let rows = d.read(cx).shelf.as_ref();
         let targets: Vec<_> = rows
             .into_iter()
-            .flat_map(|s| &s.rows)
+            .flat_map(|s| s.rows.iter())
             .filter(|r| compatible(&r.instance, self.category, game, &f))
             .map(|r| {
                 Choice::new(
@@ -192,8 +197,9 @@ impl Resources {
                 .or_else(|| (targets.len() == 1).then(|| &targets[0]))
                 .map(|r| r.value.clone())
         };
-        picker::sync(&self.destination, targets, self.target_id.as_ref(), w, cx);
-        self.name.update(cx, |v, cx| {
+        let fields = self.install_fields();
+        picker::sync(&fields.destination, targets, self.target_id.as_ref(), w, cx);
+        fields.name.update(cx, |v, cx| {
             v.set_value(
                 format!(
                     "{} {}",
@@ -204,8 +210,8 @@ impl Resources {
                 cx,
             )
         });
-        self.game_java.update(cx, |i, cx| i.set_value("", w, cx));
-        self.installer_java
+        fields.game_java.update(cx, |i, cx| i.set_value("", w, cx));
+        fields.installer_java
             .update(cx, |i, cx| i.set_value("", w, cx));
         self.chosen = Some(f);
         self.read_worlds(cx);
@@ -236,7 +242,7 @@ impl Resources {
             .map(|c| c.value.clone());
         let svc = self.service.clone();
         let recipe = if self.category == Cat::Modpack {
-            let name = self.name.read(cx).value().trim().to_owned();
+            let name = self.install_fields().name.read(cx).value().trim().to_owned();
             if name.is_empty() {
                 self.files_error = Some("请输入新实例名称。".into());
                 cx.notify();
@@ -249,14 +255,14 @@ impl Resources {
                     file_id: f.file_id.clone(),
                     name: Some(name),
                     expected_sha1: hash,
-                    java: nonempty_path(&self.game_java, cx),
+                    java: nonempty_path(&self.install_fields().game_java, cx),
                 },
                 installer_java: if f
                     .loaders
                     .iter()
                     .any(|v| matches!(v.as_str(), "forge" | "neoforge"))
                 {
-                    nonempty_path(&self.installer_java, cx)
+                    nonempty_path(&self.install_fields().installer_java, cx)
                 } else {
                     None
                 },

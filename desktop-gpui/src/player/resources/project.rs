@@ -200,7 +200,7 @@ impl Resources {
             options.push(Choice::new(&self.loader_id, &self.loader_id, ""))
         }
         let show_loader = uses_loader && options.len() > 1;
-        picker::sync(&self.loader, options, Some(&self.loader_id), w, cx);
+        picker::sync(&self.project_fields().loader, options, Some(&self.loader_id), w, cx);
         d = d.child(
             div()
                 .border_t_1()
@@ -223,7 +223,7 @@ impl Resources {
                         .child("游戏版本")
                         .child(
                             div().w(px(164.)).h(px(36.)).child(
-                                Field::new(&self.game)
+                                Field::new(&self.project_fields().game)
                                     .accessibility_label("资源游戏版本")
                                     .placeholder("来源未提供版本")
                                     .disabled(self.game_id.is_none()),
@@ -234,7 +234,7 @@ impl Resources {
                                 div()
                                     .w(px(148.))
                                     .h(px(36.))
-                                    .child(Field::new(&self.loader).accessibility_label("加载器")),
+                                    .child(Field::new(&self.project_fields().loader).accessibility_label("加载器")),
                             )
                         }),
                 ),

@@ -69,6 +69,7 @@ mod source;
 mod tasks;
 mod url_download;
 mod version_pools;
+pub use version_pools::cover_media_type;
 mod version_service;
 mod version_settings;
 

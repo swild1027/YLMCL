@@ -8,7 +8,10 @@ mod mods;
 mod moments;
 pub mod resources;
 use gpui_kit::{Image, ImageFormat};
-use std::sync::{Arc, LazyLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
 use ylmcl_app::AppService;
 use ylmcl_contract::{
     InstanceSummary, SelectInstanceRequest, VersionCategory, VersionCover, VersionCoverKind,
@@ -68,12 +71,16 @@ impl Row {
 pub struct Shelf {
     pub accounts: Result<ylmcl_contract::AccountsResponse, String>,
     pub login: Result<Option<ylmcl_contract::VersionLogin>, String>,
-    pub rows: Vec<Row>,
+    pub rows: Arc<Vec<Row>>,
     pub selected: Option<String>,
-    pub issues: Vec<String>,
+    pub issues: Arc<[String]>,
 }
 
-pub async fn shelf(service: Arc<AppService>, select: Option<String>) -> Result<Shelf, String> {
+pub async fn shelf(
+    service: Arc<AppService>,
+    select: Option<String>,
+    previous: Option<Arc<Vec<Row>>>,
+) -> Result<Shelf, String> {
     if let Some(id) = select {
         let service = service.clone();
         tokio::task::spawn_blocking(move || {
@@ -86,10 +93,19 @@ pub async fn shelf(service: Arc<AppService>, select: Option<String>) -> Result<S
     let list = service.open_instances().await.map_err(|e| e.message)?;
     tokio::task::spawn_blocking(move || {
         let mut issues: Vec<_> = list.issues.into_iter().map(|i| i.message).collect();
+        let mut covers: HashMap<_, _> = previous
+            .iter()
+            .flat_map(|rows| rows.iter())
+            .map(|row| (row.art.id(), row.art.clone()))
+            .collect();
         let rows = list
             .instances
             .into_iter()
-            .map(|instance| Row::read(&service, instance, &mut issues))
+            .map(|instance| {
+                let mut row = Row::read(&service, instance, &mut issues);
+                share_cover(&mut covers, &mut row.art);
+                row
+            })
             .collect();
         let accounts = service.accounts().map_err(|e| e.message);
         if let Err(e) = &accounts {
@@ -114,13 +130,26 @@ pub async fn shelf(service: Arc<AppService>, select: Option<String>) -> Result<S
         Shelf {
             accounts,
             login,
-            rows,
+            rows: Arc::new(rows),
             selected: list.selected_instance_id,
-            issues,
+            issues: issues.into(),
         }
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Share only after the ordinary per-instance read and format validation.
+/// A content hash is a lookup aid, not permission to reuse another cover.
+fn share_cover(covers: &mut HashMap<u64, Arc<Image>>, art: &mut Arc<Image>) {
+    if let Some(previous) = covers
+        .get(&art.id())
+        .filter(|previous| previous.format == art.format && previous.bytes == art.bytes)
+    {
+        *art = previous.clone();
+    } else {
+        covers.insert(art.id(), art.clone());
+    }
 }
 
 fn cover_art(
@@ -250,6 +279,22 @@ impl Shelf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_covers_do_not_hide_content_changes_or_hash_collisions() {
+        let original = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]));
+        let mut cache = HashMap::from([(original.id(), original.clone())]);
+        let mut same = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]));
+        share_cover(&mut cache, &mut same);
+        assert!(Arc::ptr_eq(&same, &original));
+
+        let mut collision = Image::from_bytes(ImageFormat::Png, vec![3, 2, 1]);
+        collision.id = original.id();
+        let mut changed = Arc::new(collision);
+        share_cover(&mut cache, &mut changed);
+        assert!(!Arc::ptr_eq(&changed, &original));
+        assert_eq!(changed.bytes, [3, 2, 1]);
+    }
     use ylmcl_app::AppConfig;
     use ylmcl_contract::CreateInstanceRequest;
 
@@ -278,18 +323,23 @@ mod tests {
             let b = service
                 .create_instance(CreateInstanceRequest::new("Second", "1.21.11"))
                 .unwrap();
-            let view = shelf(service.clone(), Some(b.id.clone())).await.unwrap();
+            let view = shelf(service.clone(), Some(b.id.clone()), None)
+                .await
+                .unwrap();
             assert_eq!(view.rows.len(), 2);
             assert_eq!(view.selected.as_deref(), Some(b.id.as_str()));
             assert_ne!(a.id, b.id);
             assert!(
-                shelf(service.clone(), Some("missing-id".into()))
+                shelf(service.clone(), Some("missing-id".into()), None)
                     .await
                     .is_err()
             );
             drop(service);
             let reopened = Arc::new(AppService::new(config).unwrap());
-            assert_eq!(shelf(reopened, None).await.unwrap().selected, Some(b.id));
+            assert_eq!(
+                shelf(reopened, None, None).await.unwrap().selected,
+                Some(b.id)
+            );
         });
     }
 }

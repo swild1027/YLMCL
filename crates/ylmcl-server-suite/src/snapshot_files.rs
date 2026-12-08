@@ -5,6 +5,7 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 type Files = BTreeMap<String, String>;
@@ -33,10 +34,11 @@ fn previous(store: &Path) -> Option<(PathBuf, Files)> {
         .max_by_key(|(time, _)| *time)?
         .1;
     plain(&directory).ok()?;
-    plain(&directory.join("manifest.json")).ok()?;
-    let manifest: serde_json::Value =
-        serde_json::from_reader(fs::File::open(directory.join("manifest.json")).ok()?).ok()?;
-    let files = serde_json::from_value(manifest.get("files")?.clone()).ok()?;
+    let manifest_path = directory.join("manifest.json");
+    plain(&manifest_path).ok()?;
+    let reader = io::BufReader::new(fs::File::open(manifest_path).ok()?);
+    let mut manifest: serde_json::Value = serde_json::from_reader(reader).ok()?;
+    let files = serde_json::from_value(manifest.get_mut("files")?.take()).ok()?;
     let payload = directory.join("files");
     plain(&payload).ok()?;
     Some((payload, files))
@@ -87,27 +89,41 @@ pub(crate) fn capture(
     let mut work = Vec::new();
     enumerate(root, dest, Path::new(""), &mut entries, &mut work)?;
     let previous = previous(store);
+    let try_reflink = OnceLock::new();
     let copy = |rel: &PathBuf| -> Result<_, String> {
         let key = rel.to_string_lossy().into_owned();
         let source = root.join(rel);
         let target = dest.join(rel);
-        if let Some((payload, manifest)) = &previous {
-            if let Some(expected) = manifest.get(&key) {
-                let prev = payload.join(rel);
-                let safe = rel.ancestors().all(|p| plain(&payload.join(p)).is_ok());
-                if safe
-                    && prev.is_file()
-                    && fs::metadata(&prev).map(|m| m.len()).ok() == Some(plain(&source)?.len())
-                    && &digest(&source)? == expected
-                    && digest(&prev).as_ref() == Ok(expected)
-                    && fs::hard_link(&prev, &target).is_ok()
-                {
-                    return Ok((key, expected.clone(), true, false));
-                }
+        let previous_file = previous.as_ref().and_then(|(payload, manifest)| {
+            let expected = manifest.get(&key)?;
+            let path = payload.join(rel);
+            let metadata = plain(&path).ok()?;
+            let safe = rel
+                .ancestors()
+                .skip(1)
+                .all(|p| plain(&payload.join(p)).is_ok());
+            (metadata.is_file() && safe).then_some((path, metadata.len(), expected))
+        });
+        if let Some((prev, len, expected)) = previous_file {
+            if len == plain(&source)?.len()
+                && &digest(&source)? == expected
+                && digest(&prev).as_ref() == Ok(expected)
+                && fs::hard_link(&prev, &target).is_ok()
+            {
+                return Ok((key, expected.clone(), true, false));
             }
         }
-        let (hash, cloned) = ylmcl_storage::copy_hash::copy_verified_sha256(&source, &target, true)
-            .map_err(|e| format!("{}：{e}", source.display()))?;
+        // On Windows, enumerate rejects reparse points and creates fresh destination directories.
+        // The volume check therefore covers every file. An unknown result still tries cloning.
+        let allow_clone = *try_reflink.get_or_init(|| {
+            !matches!(
+                reflink_copy::check_reflink_support(root, dest),
+                Ok(reflink_copy::ReflinkSupport::NotSupported)
+            )
+        });
+        let (hash, cloned) =
+            ylmcl_storage::copy_hash::copy_verified_sha256(&source, &target, allow_clone)
+                .map_err(|e| format!("{}：{e}", source.display()))?;
         Ok((key, hash, false, cloned))
     };
     let threads = std::thread::available_parallelism()
@@ -158,5 +174,43 @@ mod tests {
         let three = crate::backup::backup(&root, &vault).unwrap();
         assert_eq!(three["hardlinkedFiles"], 0);
         assert_eq!(fs::read(snapshot_path(&three)).unwrap(), b"day two");
+    }
+
+    #[test]
+    fn previous_payload_must_match_the_manifest_before_reuse() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("server");
+        let vault = temp.path().join("vault");
+        fs::create_dir_all(root.join("world/region")).unwrap();
+        let relative = "world/region/r.0.0.mca";
+        fs::write(root.join(relative), b"original").unwrap();
+        let previous = crate::backup::backup(&root, &vault).unwrap();
+        let capture_path = |info: &serde_json::Value| {
+            vault
+                .join(info["id"].as_str().unwrap())
+                .join("files")
+                .join(relative)
+        };
+        fs::write(capture_path(&previous), b"tampered").unwrap();
+
+        let replacement = crate::backup::backup(&root, &vault).unwrap();
+        assert_eq!(replacement["hardlinkedFiles"], 0);
+        assert_eq!(fs::read(capture_path(&replacement)).unwrap(), b"original");
+        assert_eq!(fs::read(capture_path(&previous)).unwrap(), b"tampered");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn existing_capture_targets_are_not_overwritten() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("server");
+        let dest = temp.path().join("destination");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&dest).unwrap();
+        fs::write(root.join("world.dat"), b"new").unwrap();
+        fs::write(dest.join("world.dat"), b"original").unwrap();
+
+        assert!(capture(&root, &dest, temp.path()).is_err());
+        assert_eq!(fs::read(dest.join("world.dat")).unwrap(), b"original");
     }
 }

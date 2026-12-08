@@ -87,11 +87,11 @@ async fn virtual_library_keeps_the_tail_anchor_and_focus_through_the_real_detail
     let last = &ids[299];
     let tail_button: SharedString = format!("choose-{last}").into();
     let shelf = Shelf {
-        rows,
+        rows: Arc::new(rows),
         selected: Some(first.clone()),
         accounts: app.accounts().map_err(|e| e.message),
         login: Ok(None),
-        issues: vec![],
+        issues: Arc::default(),
     };
     let (window, desktop) = root(cx, app.clone(), dir, runtime.handle().clone(), shelf);
     let initial = cx
@@ -168,6 +168,14 @@ async fn virtual_library_keeps_the_tail_anchor_and_focus_through_the_real_detail
         w.try_find("back-instance").is_some()
     })
     .await;
+    cx.wait_for(window.into(), WAIT, |_, cx| {
+        desktop
+            .read(cx)
+            .manager
+            .as_ref()
+            .is_some_and(|m| m.read(cx).can_bookmark(cx))
+    })
+    .await;
     cx.update(|cx| {
         assert_eq!(
             desktop
@@ -185,7 +193,7 @@ async fn virtual_library_keeps_the_tail_anchor_and_focus_through_the_real_detail
     let inserted = record(&app, "扫描中新增的行".into());
     cx.update(|cx| {
         desktop.update(cx, |d, cx| {
-            d.shelf.as_mut().unwrap().rows.insert(0, inserted);
+            Arc::make_mut(&mut d.shelf.as_mut().unwrap().rows).insert(0, inserted);
             d.library_rows.invalidate();
             cx.notify();
         })
@@ -212,13 +220,27 @@ async fn virtual_library_keeps_the_tail_anchor_and_focus_through_the_real_detail
             (new_y - old_y).abs() <= px(3.),
             "return keeps the row relative to the viewport"
         );
-        w.click(tail_button.clone(), cx);
+        assert!(
+            desktop.read(cx).manager.is_none(),
+            "a pristine history entry must not retain the live editor"
+        );
+        w.click("nav-forward", cx);
     })
     .unwrap();
     cx.wait_for(window.into(), WAIT, |w, _| {
         w.try_find("back-instance").is_some()
     })
     .await;
+    cx.update_window(window.into(), |_, w, cx| {
+        let editor = desktop.read(cx).manager.as_ref().unwrap().read(cx);
+        assert_eq!(editor.instance_id(), last);
+        assert!(
+            editor.can_bookmark(cx),
+            "restoring a pristine overview does not re-fetch its readback"
+        );
+        w.click("toggle-instance-presentation", cx);
+    })
+    .unwrap();
     cx.update_window(window.into(), |_, w, cx| w.press("alt-left", cx))
         .unwrap();
     cx.update_window(window.into(), |_, w, cx| {
@@ -336,11 +358,11 @@ async fn virtual_library_delete_confirms_the_exact_directory_and_preserves_its_n
         .map(|id| Row::read(&app, app.instance(id).unwrap(), &mut vec![]))
         .collect();
     let shelf = Shelf {
-        rows,
+        rows: Arc::new(rows),
         selected: Some(sibling.clone()),
         accounts: app.accounts().map_err(|e| e.message),
         login: Ok(None),
-        issues: vec![],
+        issues: Arc::default(),
     };
     let (window, desktop) = root(cx, app.clone(), dir, runtime.handle().clone(), shelf);
     let actions: SharedString = format!("library-more:{target}").into();

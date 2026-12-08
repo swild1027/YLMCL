@@ -40,3 +40,7 @@ raw-window-handle = "0.6"
 [[example]]
 name = "ui-replay"
 required-features = ["headless-ui"]
+
+[patch.crates-io]
+# Keep the Windows presentation fix scoped to the already locked platform crate.
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }

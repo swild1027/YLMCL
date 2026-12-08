@@ -168,13 +168,13 @@ impl Desktop {
                     .unwrap_or_default()
             });
         if self.page == Page::Resources {
-            self.remember_visit(cx)
+            self.remember_visit(cx);
+            if let Some(resources) = &self.resources {
+                resources.update(cx, |r, _| r.park_catalogue());
+            }
         } else {
             self.before_page(Page::Resources, cx)
         }
-        self.leave_catalog(cx);
-        self.leave_java(cx);
-        self.leave_transfers(cx);
 
         let origin = filters::Origin {
             scope,
@@ -217,14 +217,37 @@ impl Drop for Lane {
 }
 const SOURCES: [ResourceSource; 2] = [ResourceSource::Modrinth, ResourceSource::CurseForge];
 const SOURCE_LABELS: [&str; 2] = ["Modrinth", "CurseForge"];
+struct ProjectFields {
+    game: Picker,
+    loader: Picker,
+    _subs: [Subscription; 2],
+}
+
+struct CatalogueFields {
+    text: Entity<InputState>,
+    source: Picker,
+    game: Picker,
+    loader: Picker,
+    _subs: [Subscription; 4],
+}
+
+struct InstallFields {
+    destination: Picker,
+    world: Picker,
+    name: Entity<InputState>,
+    game_java: Entity<InputState>,
+    installer_java: Entity<InputState>,
+    _subs: [Subscription; 3],
+}
+
 pub struct Resources {
     pub(crate) category: Cat,
     pub(crate) scope: Option<Row>,
     service: Arc<AppService>,
     rt: Handle,
     owner: WeakEntity<Desktop>,
-    text: Entity<InputState>,
-    source: Picker,
+    catalogue_fields: Option<CatalogueFields>,
+    catalogue_edited: bool,
     source_id: String,
     filters: filters::Filters,
     query: String,
@@ -238,15 +261,13 @@ pub struct Resources {
     note: Option<String>,
     _subs: Vec<Subscription>,
     project: Option<ResourceProject>,
-    loader: Picker,
+    project_fields: Option<ProjectFields>,
+    install_fields: Option<InstallFields>,
     loader_id: String,
-    world: Picker,
     world_id: Option<String>,
     worlds: Result<Vec<String>, String>,
     world_loading: bool,
     world_epoch: u64,
-    game_java: Entity<InputState>,
-    installer_java: Entity<InputState>,
     window: AnyWindowHandle,
     art: Entity<artwork::Gallery>,
     fallback: Arc<Image>,
@@ -258,7 +279,6 @@ pub struct Resources {
     return_row: Option<(String, FocusHandle)>,
     back: FocusHandle,
 
-    game: Picker,
     game_id: Option<String>,
     files: Option<ResourceFilesResponse>,
     files_error: Option<String>,
@@ -267,9 +287,7 @@ pub struct Resources {
     file_request: Option<tokio::task::AbortHandle>,
     chosen: Option<ResourceFile>,
     delivery: Option<detail::Delivery>,
-    destination: Picker,
     target_id: Option<String>,
-    name: Entity<InputState>,
     installing: bool,
 }
 fn caption(c: Cat) -> &'static str {
@@ -285,32 +303,12 @@ impl Resources {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filters = filters::Filters::new(&mut origin, w, cx);
+        let filters = filters::Filters::new(&mut origin);
         let filters::Origin {
             scope, source_id, ..
         } = origin;
-        let text = cx.new(|cx| InputState::new(w, cx).placeholder("搜索中文或英文名称"));
-        let name = cx.new(|cx| InputState::new(w, cx).placeholder("新实例名称"));
-        let source = picker::new(w, cx);
-        let game = picker::new(w, cx);
-        let destination = picker::new(w, cx);
-
-        picker::sync(
-            &source,
-            vec![
-                Choice::new("all", "全部", ""),
-                Choice::new("modrinth-v2", "Modrinth", ""),
-                Choice::new("curseforge-v1", "CurseForge", ""),
-            ],
-            Some(&source_id),
-            w,
-            cx,
-        );
-        let loader = picker::new(w, cx);
-        let world = picker::new(w, cx);
-        let game_java = cx.new(|cx| InputState::new(w, cx).placeholder("自动选择游戏 Java"));
-        let installer_java = cx.new(|cx| InputState::new(w, cx).placeholder("按安装要求选择 Java"));
         let art = artwork::shared(rt.clone(), cx);
+        let visit = cx.entity_id();
         let fallback = items()[match category {
             Cat::Mod => 1,
             Cat::Modpack => 0,
@@ -320,60 +318,20 @@ impl Resources {
             _ => unreachable!(),
         }]
         .clone();
-        let subs = vec![
-            cx.subscribe(
-                &filters.game,
-                |s: &mut Self, _, Confirm(id): &Confirm, cx| {
-                    s.change_filter_value(id.clone(), true, cx)
-                },
-            ),
-            cx.subscribe(
-                &filters.loader,
-                |s: &mut Self, _, Confirm(id): &Confirm, cx| {
-                    s.change_filter_value(id.clone(), false, cx)
-                },
-            ),
-            cx.subscribe(&name, |_, _, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::Change) {
-                    cx.notify()
-                }
-            }),
-            cx.observe(&art, |s, _, cx| {
-                if s.owner
-                    .read_with(cx, |owner, _| owner.page == Page::Resources)
-                    .unwrap_or(false)
-                {
-                    cx.notify();
-                }
-            }),
-            cx.subscribe(&loader, |s: &mut Self, _, Confirm(id): &Confirm, cx| {
-                s.loader_id = id.clone();
-                s.read_files(0, cx)
-            }),
-            cx.subscribe(&world, |s: &mut Self, _, Confirm(id): &Confirm, cx| {
-                s.world_id = Some(id.clone());
-                cx.notify()
-            }),
-            cx.subscribe(&text, |s, _, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    s.search(cx)
-                }
-            }),
-            cx.subscribe(&source, |s, _, Confirm(id): &Confirm, cx| {
-                s.source_id = id.clone();
-                let _ = s.owner.update(cx, |o, _| o.center_source = id.clone());
-                s.search(cx)
-            }),
-            cx.subscribe(&game, |s, _, Confirm(id): &Confirm, cx| {
-                s.game_id = Some(id.clone());
-                s.read_files(0, cx)
-            }),
-            cx.subscribe(&destination, |s, _, Confirm(id): &Confirm, cx| {
-                s.target_id = Some(id.clone());
-                s.read_worlds(cx);
-                cx.notify()
-            }),
-        ];
+        let subs = vec![cx.observe(&art, move |s, _, cx| {
+            if s.owner
+                .read_with(cx, |owner, _| {
+                    owner.page == Page::Resources
+                        && owner
+                            .resources
+                            .as_ref()
+                            .is_some_and(|view| view.entity_id() == visit)
+                })
+                .unwrap_or(false)
+            {
+                cx.notify();
+            }
+        })];
 
         let mut s = Self {
             category,
@@ -381,8 +339,8 @@ impl Resources {
             service,
             rt,
             owner,
-            text,
-            source,
+            catalogue_fields: None,
+            catalogue_edited: false,
             source_id,
             filters,
             query: String::new(),
@@ -396,15 +354,13 @@ impl Resources {
             note: None,
             _subs: subs,
             project: None,
-            loader,
+            project_fields: None,
+            install_fields: None,
             loader_id: String::new(),
-            world,
             world_id: None,
             worlds: Ok(vec![]),
             world_loading: false,
             world_epoch: 0,
-            game_java,
-            installer_java,
             window: w.window_handle(),
             art,
             fallback,
@@ -414,7 +370,6 @@ impl Resources {
             return_row: None,
             back: cx.focus_handle(),
 
-            game,
             game_id: None,
             files: None,
             files_error: None,
@@ -423,16 +378,135 @@ impl Resources {
             file_request: None,
             chosen: None,
             delivery: None,
-            destination,
             target_id: None,
-            name,
             installing: false,
         };
+        s.mount_catalogue(w, cx);
         s.bind_result_scroll(cx);
         s.bookmark(None, cx);
         s.read_filter_versions(cx);
         s.search(cx);
         s
+    }
+
+    /// Readback, row order and the exact scroll anchor belong to the visit.
+    /// An untouched catalogue needs none of its picker/input entities while
+    /// parked. Edited controls are retained with their existing undo state.
+    pub(crate) fn park_catalogue(&mut self) {
+        if !self.catalogue_edited && self.project.is_none() {
+            self.catalogue_fields = None;
+            self.filters.dirty = true;
+        }
+    }
+
+    fn mount_catalogue(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.catalogue_fields.get_or_insert_with(|| {
+            let text = cx.new(|cx| InputState::new(w, cx).placeholder("搜索中文或英文名称"));
+            let source = picker::new(w, cx);
+            let game = picker::new(w, cx);
+            let loader = picker::new(w, cx);
+            let subs = [
+                cx.subscribe(&text, |s, _, event: &InputEvent, cx| match event {
+                    InputEvent::Change => s.catalogue_edited = true,
+                    InputEvent::PressEnter { .. } => s.search(cx),
+                    _ => {}
+                }),
+                cx.subscribe(&source, |s, _, Confirm(id): &Confirm, cx| {
+                    s.catalogue_edited = true;
+                    s.source_id = id.clone();
+                    let _ = s.owner.update(cx, |o, _| o.center_source = id.clone());
+                    s.search(cx);
+                }),
+                cx.subscribe(&game, |s, _, Confirm(id): &Confirm, cx| {
+                    s.catalogue_edited = true;
+                    s.change_filter_value(id.clone(), true, cx);
+                }),
+                cx.subscribe(&loader, |s, _, Confirm(id): &Confirm, cx| {
+                    s.catalogue_edited = true;
+                    s.change_filter_value(id.clone(), false, cx);
+                }),
+            ];
+            CatalogueFields {
+                text,
+                source,
+                game,
+                loader,
+                _subs: subs,
+            }
+        });
+    }
+
+    fn catalogue_fields(&self) -> &CatalogueFields {
+        self.catalogue_fields.as_ref().expect("mounted catalogue")
+    }
+
+    fn mount_project_fields(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.project_fields.get_or_insert_with(|| {
+            let game = picker::new(w, cx);
+            let loader = picker::new(w, cx);
+            let subs = [
+                cx.subscribe(&game, |s, _, Confirm(id): &Confirm, cx| {
+                    s.game_id = Some(id.clone());
+                    s.read_files(0, cx);
+                }),
+                cx.subscribe(&loader, |s, _, Confirm(id): &Confirm, cx| {
+                    s.loader_id = id.clone();
+                    s.read_files(0, cx);
+                }),
+            ];
+            ProjectFields {
+                game,
+                loader,
+                _subs: subs,
+            }
+        });
+    }
+
+    fn mount_install_fields(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.install_fields.get_or_insert_with(|| {
+            let destination = picker::new(w, cx);
+            let world = picker::new(w, cx);
+            let name = cx.new(|cx| InputState::new(w, cx).placeholder("新实例名称"));
+            let game_java = cx.new(|cx| InputState::new(w, cx).placeholder("自动选择游戏 Java"));
+            let installer_java =
+                cx.new(|cx| InputState::new(w, cx).placeholder("按安装要求选择 Java"));
+            let subs = [
+                cx.subscribe(&destination, |s, _, Confirm(id): &Confirm, cx| {
+                    s.target_id = Some(id.clone());
+                    s.read_worlds(cx);
+                    cx.notify();
+                }),
+                cx.subscribe(&world, |s, _, Confirm(id): &Confirm, cx| {
+                    s.world_id = Some(id.clone());
+                    cx.notify();
+                }),
+                cx.subscribe(&name, |_, _, e: &InputEvent, cx| {
+                    if matches!(e, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+            ];
+            InstallFields {
+                destination,
+                world,
+                name,
+                game_java,
+                installer_java,
+                _subs: subs,
+            }
+        });
+    }
+
+    fn project_fields(&self) -> &ProjectFields {
+        self.project_fields
+            .as_ref()
+            .expect("opened resource project")
+    }
+
+    fn install_fields(&self) -> &InstallFields {
+        self.install_fields
+            .as_ref()
+            .expect("inspected resource file")
     }
     pub(crate) fn use_source(&mut self, source: &str, cx: &mut Context<Self>) {
         if self.source_id != source {
@@ -489,7 +563,9 @@ impl Resources {
 
     fn search(&mut self, cx: &mut Context<Self>) {
         self.serial += 1;
-        self.query = self.text.read(cx).value().trim().to_string();
+        if let Some(fields) = &self.catalogue_fields {
+            self.query = fields.text.read(cx).value().trim().to_string();
+        }
         self.lanes = Default::default();
         self.order.clear();
         self.results_list.reset(2);
@@ -857,7 +933,7 @@ impl Resources {
                     .gap_2()
                     .child(
                         div().flex_1().child(
-                            Input::new(&self.text)
+                            Input::new(&self.catalogue_fields().text)
                                 .aria_label(format!("搜索{label}"))
                                 .prefix(Icon::from(IconName::Search)),
                         ),
@@ -953,7 +1029,9 @@ impl Resources {
                         .outline()
                         .label("清除搜索")
                         .on_click(cx.listener(|s, _, w, cx| {
-                            s.text.update(cx, |i, cx| i.set_value("", w, cx));
+                            s.catalogue_fields()
+                                .text
+                                .update(cx, |i, cx| i.set_value("", w, cx));
                             s.search(cx)
                         })),
                 ),
@@ -982,6 +1060,7 @@ impl Drop for Resources {
 }
 impl Render for Resources {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.mount_catalogue(w, cx);
         let options = [
             ("all", "全部"),
             ("modrinth-v2", "Modrinth"),
@@ -989,9 +1068,10 @@ impl Render for Resources {
         ]
         .map(|(id, l)| Choice::new(id, l, ""))
         .to_vec();
-        picker::sync(&self.source, options, Some(&self.source_id), w, cx);
+        let fields = self.catalogue_fields.as_ref().expect("mounted catalogue");
+        picker::sync(&fields.source, options, Some(&self.source_id), w, cx);
         self.window = w.window_handle();
-        self.filters.sync(w, cx);
+        self.filters.sync(&fields.game, &fields.loader, w, cx);
         if self.project.is_some() {
             return div()
                 .id("project-scroll")

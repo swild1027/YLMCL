@@ -22,7 +22,7 @@ import {
   DiskVersionCover,
   VersionCover,
   versionSubtitle,
-} from "./NativeVersionLibrary";
+} from "../components/VersionArtwork";
 import {
   displayJavaPath,
   nativeJava,
@@ -97,7 +97,7 @@ function JavaReadError({ label, detail }: { label: string; detail: string }) {
 
 export default function NativeJava({ onEdit }: { onEdit: (id: string) => void }) {
   const { instances } = useNativeInstances();
-  const { java_revision: completedJava } = useDownloadTaskObservation();
+  const completedJava = useDownloadTaskObservation(state => state.java_revision);
 
   const [runtimes, setRuntimes] = useState<JavaRuntime[]>([]);
   const [statuses, setStatuses] = useState<InstanceJavaStatus[]>([]);

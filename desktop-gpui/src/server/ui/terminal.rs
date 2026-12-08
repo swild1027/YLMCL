@@ -1,8 +1,7 @@
 use super::*;
 impl Workspace {
     pub(super) fn terminal(&self, cx: &Context<Self>) -> Div {
-        let rows = self.visible_lines(cx);
-        let len = rows.len();
+        let len = self.journal.visible_len();
         let fg = cx.theme().foreground;
         let warn = cx.theme().primary;
         let evidence = self.evidence.as_ref().map(|(lines, at)| {
@@ -20,70 +19,80 @@ impl Workspace {
                         .child(l.styled())
                 }))
         });
-        let generation = self.journal.cursor.as_ref().map_or("", |c| &c.generation);
-        let prefix = format!("{}:{generation}", self.selected.as_deref().unwrap_or(""));
-        let first = self.journal.cursor.as_ref().map_or(0, |c| {
-            c.offset.saturating_sub(self.journal.lines.len() as u64)
-        });
-        let list = uniform_list("server-lines", len, move |range, _, _| {
-            range
-                .map(|i| {
-                    let (ix, line) = &rows[i];
-                    let message = line.clone();
-                    let key = format!("{}:{}", prefix, first + *ix as u64);
-                    Button::new(SharedString::from(key))
-                        .ghost()
-                        .tab_stop(false)
-                        .p_0()
-                        .rounded(px(0.))
-                        .h(px(23.))
-                        .w_full()
-                        .accessibility_label(line.text.as_ref().to_owned())
-                        .child(
-                            div()
+        let list = uniform_list(
+            "server-lines",
+            len,
+            cx.processor(move |s, range: std::ops::Range<usize>, _, _| {
+                let generation = s.journal.cursor.as_ref().map_or("", |c| &c.generation);
+                let prefix = format!("{}:{generation}", s.selected.as_deref().unwrap_or(""));
+                let first = s
+                    .journal
+                    .cursor
+                    .as_ref()
+                    .map_or(0, |c| c.offset.saturating_sub(s.journal.lines.len() as u64));
+                range
+                    .filter_map(|i| {
+                        let (ix, line) = s.journal.visible_line(i)?;
+                        let message = line.clone();
+                        let key = format!("{}:{}", prefix, first + ix as u64);
+                        Some(
+                            Button::new(SharedString::from(key))
+                                .ghost()
+                                .tab_stop(false)
+                                .p_0()
+                                .rounded(px(0.))
+                                .h(px(23.))
                                 .w_full()
-                                .px_2()
-                                .font_family("Consolas")
-                                .text_size(px(13.))
-                                .text_color(if &*line.channel == "warning" {
-                                    warn
-                                } else {
-                                    fg
-                                })
-                                .truncate()
-                                .child(line.styled()),
+                                .accessibility_label(line.text.as_ref().to_owned())
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .px_2()
+                                        .font_family("Consolas")
+                                        .text_size(px(13.))
+                                        .text_color(if &*line.channel == "warning" {
+                                            warn
+                                        } else {
+                                            fg
+                                        })
+                                        .truncate()
+                                        .child(line.styled()),
+                                )
+                                .on_click(move |_, w, cx| {
+                                    use gpui_kit::component::WindowExt;
+                                    let line = message.clone();
+                                    w.open_dialog(cx, move |d, _, _| {
+                                        let text = line.text.clone();
+                                        d.centered()
+                                            .w(px(650.))
+                                            .title("完整输出")
+                                            .child(
+                                                div()
+                                                    .id("full-log-scroll")
+                                                    .max_h(px(340.))
+                                                    .overflow_y_scroll()
+                                                    .font_family("Consolas")
+                                                    .child(line.styled()),
+                                            )
+                                            .child(
+                                                Button::new("copy-line")
+                                                    .outline()
+                                                    .label("复制这一行")
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                text.to_string(),
+                                                            ),
+                                                        )
+                                                    }),
+                                            )
+                                    });
+                                }),
                         )
-                        .on_click(move |_, w, cx| {
-                            use gpui_kit::component::WindowExt;
-                            let line = message.clone();
-                            w.open_dialog(cx, move |d, _, _| {
-                                let text = line.text.clone();
-                                d.centered()
-                                    .w(px(650.))
-                                    .title("完整输出")
-                                    .child(
-                                        div()
-                                            .id("full-log-scroll")
-                                            .max_h(px(340.))
-                                            .overflow_y_scroll()
-                                            .font_family("Consolas")
-                                            .child(line.styled()),
-                                    )
-                                    .child(
-                                        Button::new("copy-line")
-                                            .outline()
-                                            .label("复制这一行")
-                                            .on_click(move |_, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    text.to_string(),
-                                                ))
-                                            }),
-                                    )
-                            });
-                        })
-                })
-                .collect()
-        })
+                    })
+                    .collect()
+            }),
+        )
         .track_scroll(&self.scroll)
         .flex_1()
         .min_h_0();
@@ -143,9 +152,10 @@ impl Workspace {
                         Button::new(label)
                             .ghost()
                             .label(label)
-                            .when(self.channel == key, |b| b.bg(cx.theme().accent))
+                            .when(self.journal.channel == key, |b| b.bg(cx.theme().accent))
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.channel = key;
+                                s.journal
+                                    .set_filter(s.filter.read(cx).value().as_ref(), key);
                                 cx.notify()
                             })),
                     );
@@ -169,7 +179,7 @@ impl Workspace {
                             .on_click(cx.listener(|s, v, _, cx| {
                                 s.follow = *v;
                                 if *v {
-                                    s.scroll_to_tail(cx)
+                                    s.scroll_to_tail()
                                 }
                                 cx.notify()
                             })),

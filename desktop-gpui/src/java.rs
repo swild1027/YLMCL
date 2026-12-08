@@ -43,7 +43,7 @@ pub(crate) struct Environment {
     rt: Handle,
     owner: WeakEntity<Desktop>,
     window: AnyWindowHandle,
-    rows: Vec<Row>,
+    rows: Arc<Vec<Row>>,
     fields: HashMap<String, RuntimeField>,
     inventory: Read<Vec<JavaRuntime>>,
     status: Read<HashMap<String, InstanceJavaStatus>>,
@@ -151,8 +151,6 @@ fn status_label(s: &InstanceJavaStatus) -> (String, bool) {
 impl Desktop {
     pub(crate) fn open_java(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.before_page(Page::Java, cx);
-        self.leave_catalog(cx);
-        self.leave_transfers(cx);
         self.set_page(Page::Java, cx);
         self.scroll.set_offset(point(px(0.), px(0.)));
         let owner = cx.weak_entity();
@@ -196,7 +194,7 @@ impl Environment {
             rt,
             owner,
             window: w.window_handle(),
-            rows: vec![],
+            rows: Arc::default(),
             fields: HashMap::new(),
             inventory: Read::Loading,
             status: Read::Loading,
@@ -224,7 +222,7 @@ impl Environment {
     ) {
         crate::navigation::after_event(self.owner.clone(), self.window, Page::Java, cx, f);
     }
-    pub(crate) fn update_rows(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
+    pub(crate) fn update_rows(&mut self, rows: Arc<Vec<Row>>, cx: &mut Context<Self>) {
         self.rows = rows;
         if self.visible && matches!(self.inventory, Read::Ready(_)) {
             self.read_status(cx)
@@ -381,7 +379,7 @@ impl Environment {
             return;
         };
         self.fields.retain(|k, _| statuses.contains_key(k));
-        for row in &self.rows {
+        for row in self.rows.iter() {
             let id = &row.instance.id;
             let Some(status) = statuses.get(id) else {
                 continue;

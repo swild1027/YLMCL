@@ -108,7 +108,7 @@ async fn failed_java_download_keeps_recovery_bound_to_the_original_instance(
         .settings
         .java;
     let shelf = rt
-        .block_on(crate::player::shelf(service.clone(), None))
+        .block_on(crate::player::shelf(service.clone(), None, None))
         .unwrap();
     let handle = rt.handle().clone();
     let (settings, prefs) = crate::preferences::Panel::load(data.clone(), handle.clone());

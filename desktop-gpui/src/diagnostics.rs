@@ -26,8 +26,8 @@ pub(crate) struct Diagnostics {
     files: FileWork,
     owner: WeakEntity<Desktop>,
     w: AnyWindowHandle,
-    rows: Vec<Row>,
-    issues: Vec<String>,
+    rows: Arc<Vec<Row>>,
+    issues: Arc<[String]>,
     target: Option<String>,
     record: Option<String>,
     compare: Option<String>,
@@ -129,9 +129,6 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         self.before_page(Page::Diagnostics, cx);
-        self.leave_java(cx);
-        self.leave_catalog(cx);
-        self.leave_transfers(cx);
         let owner = cx.weak_entity();
         if self.diagnostics.is_none() {
             self.diagnostics =
@@ -259,8 +256,8 @@ impl Diagnostics {
             files,
             owner,
             w: w.window_handle(),
-            rows: vec![],
-            issues: vec![],
+            rows: Arc::default(),
+            issues: Arc::default(),
             target: None,
             record: None,
             compare: None,
@@ -333,8 +330,8 @@ impl Diagnostics {
     }
     pub(crate) fn update_rows(
         &mut self,
-        rows: Vec<Row>,
-        issues: Vec<String>,
+        rows: Arc<Vec<Row>>,
+        issues: Arc<[String]>,
         default: Option<String>,
         cx: &mut Context<Self>,
     ) {

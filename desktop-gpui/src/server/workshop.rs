@@ -67,56 +67,133 @@ impl Binding {
 }
 pub(super) struct Workshop {
     window: AnyWindowHandle,
-    pub points: Entity<points::Points>,
-    pub extensions: Entity<extensions::Extensions>,
-    pub config: Entity<config::Editor>,
-    pub maintenance: Entity<maintenance::Plan>,
-    pub backups: Entity<backups::Archive>,
+    owner: WeakEntity<Workspace>,
+    points: Option<Entity<points::Points>>,
+    extensions: Option<Entity<extensions::Extensions>>,
+    config: Option<Entity<config::Editor>>,
+    maintenance: Option<Entity<maintenance::Plan>>,
+    backups: Option<Entity<backups::Archive>>,
     startup: Option<Entity<startup::Editor>>,
 }
 impl Workshop {
-    pub fn attach(&mut self, w: &mut Window, cx: &mut App) {
+    fn attach(&mut self, w: &mut Window, cx: &mut App) {
         if self.window != w.window_handle() {
             self.window = w.window_handle();
-            self.config.update(cx, |s, cx| s.rebind(w, cx));
-            self.backups.update(cx, |s, cx| s.rebind(w, cx));
+            if let Some(config) = &self.config {
+                config.update(cx, |s, cx| s.rebind(w, cx));
+            }
+            if let Some(backups) = &self.backups {
+                backups.update(cx, |s, cx| s.rebind(w, cx));
+            }
             if let Some(startup) = &self.startup {
                 startup.update(cx, |s, cx| s.rebind(w, cx));
             }
         }
     }
     pub fn suspend(&self, cx: &mut App) {
-        self.points.update(cx, |p, _| p.suspend());
-        self.config.update(cx, |e, _| e.conceal());
-        self.maintenance.update(cx, |p, _| p.suspend());
+        if let Some(points) = &self.points {
+            points.update(cx, |p, _| p.suspend());
+        }
+        if let Some(config) = &self.config {
+            config.update(cx, |e, _| e.conceal());
+        }
+        if let Some(maintenance) = &self.maintenance {
+            maintenance.update(cx, |p, _| p.suspend());
+        }
     }
-    pub fn new(b: Binding, owner: WeakEntity<Workspace>, w: &mut Window, cx: &mut App) -> Self {
+
+    pub fn resume_view(&mut self, tab: Tab, w: &mut Window, cx: &mut App) {
+        self.attach(w, cx);
+        if tab == Tab::Config
+            && let Some(config) = &self.config
+        {
+            config.update(cx, |e, cx| e.enter(w, cx));
+        }
+    }
+    pub fn new(owner: WeakEntity<Workspace>, w: &Window) -> Self {
         Self {
             window: w.window_handle(),
-            points: cx.new(|cx| points::Points::new(b.clone(), owner.clone(), w, cx)),
-            extensions: cx.new(|cx| extensions::Extensions::new(b.clone(), owner.clone(), w, cx)),
-            config: cx.new(|cx| config::Editor::new(b.clone(), owner.clone(), w, cx)),
-            maintenance: cx.new(|cx| maintenance::Plan::new(b.clone(), owner.clone(), w, cx)),
-            backups: cx.new(|cx| backups::Archive::new(b, owner, w, cx)),
+            owner,
+            points: None,
+            extensions: None,
+            config: None,
+            maintenance: None,
+            backups: None,
             startup: None,
         }
     }
 
-    pub fn open_startup(
+    pub fn open(
         &mut self,
+        tab: Tab,
         b: Binding,
+        linked: Option<&Value>,
         svc: Arc<ylmcl_app::AppService>,
         w: &mut Window,
         cx: &mut App,
     ) {
-        let view = self
-            .startup
-            .get_or_insert_with(|| cx.new(|cx| startup::Editor::new(b, svc, w, cx)));
-        view.update(cx, |s, cx| s.enter(w, cx));
+        self.attach(w, cx);
+        let owner = &self.owner;
+        match tab {
+            Tab::Setup => self
+                .startup
+                .get_or_insert_with(|| cx.new(|cx| startup::Editor::new(b, svc, w, cx)))
+                .update(cx, |s, cx| s.enter(w, cx)),
+            Tab::Points => self
+                .points
+                .get_or_insert_with(|| cx.new(|cx| points::Points::new(b, owner.clone(), w, cx)))
+                .update(cx, |s, cx| s.load(w, cx)),
+            Tab::Extensions => self
+                .extensions
+                .get_or_insert_with(|| {
+                    cx.new(|cx| extensions::Extensions::new(b, owner.clone(), w, cx))
+                })
+                .update(cx, |s, cx| {
+                    if let Some(id) = linked.and_then(|v| v["id"].as_str()) {
+                        s.target(id, w, cx);
+                    }
+                    s.load(cx);
+                }),
+            Tab::Config => self
+                .config
+                .get_or_insert_with(|| cx.new(|cx| config::Editor::new(b, owner.clone(), w, cx)))
+                .update(cx, |s, cx| s.enter(w, cx)),
+            Tab::Changes => self
+                .maintenance
+                .get_or_insert_with(|| cx.new(|cx| maintenance::Plan::new(b, owner.clone(), w, cx)))
+                .update(cx, |s, cx| {
+                    let target = |kind| {
+                        linked
+                            .filter(|v| v["kind"] == kind)
+                            .and_then(|v| v["id"].as_str())
+                            .map(str::to_owned)
+                    };
+                    s.expect_draft(target("draft"));
+                    s.load_record(target("maintenance"), w, cx);
+                }),
+            Tab::Backups => self
+                .backups
+                .get_or_insert_with(|| cx.new(|cx| backups::Archive::new(b, owner.clone(), w, cx)))
+                .update(cx, |s, cx| {
+                    if let Some(id) = linked.and_then(|v| v["id"].as_str()) {
+                        s.target(id.into());
+                    }
+                    s.load(w, cx);
+                }),
+            _ => {}
+        }
     }
 
-    pub fn startup_view(&self) -> Option<AnyElement> {
-        self.startup.clone().map(IntoElement::into_any_element)
+    pub fn view(&self, tab: Tab) -> Option<AnyElement> {
+        match tab {
+            Tab::Setup => self.startup.clone().map(IntoElement::into_any_element),
+            Tab::Points => self.points.clone().map(IntoElement::into_any_element),
+            Tab::Extensions => self.extensions.clone().map(IntoElement::into_any_element),
+            Tab::Config => self.config.clone().map(IntoElement::into_any_element),
+            Tab::Changes => self.maintenance.clone().map(IntoElement::into_any_element),
+            Tab::Backups => self.backups.clone().map(IntoElement::into_any_element),
+            _ => None,
+        }
     }
 }
 fn route(owner: &WeakEntity<Workspace>, tab: Tab, cx: &mut App) {
