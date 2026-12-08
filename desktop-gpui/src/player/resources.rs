@@ -1,8 +1,13 @@
-use crate::catalog_art as artwork;
+use crate::{
+    catalog_art as artwork,
+    catalog_feed::{self, Feed, Viewport, ViewportProbe},
+    catalog_selection::{self, Choice as SourceChoice, Scope as SourceScope},
+};
 mod confirmation;
 mod detail;
 mod filters;
 mod project;
+mod providers;
 mod tools;
 use crate::{
     Desktop, Page,
@@ -15,16 +20,20 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, WindowExt,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement,
     },
     prelude::FluentBuilder as _,
     *,
 };
 use std::{ops::Range, sync::Arc};
 use tokio::runtime::Handle;
-use ylmcl_app::AppService;
+use ylmcl_app::{
+    AppService,
+    catalog_provider::{CatalogProvider, CatalogQuery},
+};
 use ylmcl_contract::{
     AcquisitionCategory as Cat, PageRequest, ResourceFile, ResourceFilesResponse, ResourceProject,
-    ResourceQuery, ResourceQueryResult, ResourceSource,
+    ResourceSource,
 };
 const SECTIONS: [(Cat, &str, &str); 3] = [
     (Cat::Modpack, "整合包", "从一套完整配置开始"),
@@ -168,7 +177,10 @@ impl Desktop {
                     .unwrap_or_default()
             });
         if self.page == Page::Resources {
-            self.remember_visit(cx)
+            self.remember_visit(cx);
+            if let Some(prior) = &self.resources {
+                prior.update(cx, |view, cx| view.suspend_feed(cx));
+            }
         } else {
             self.before_page(Page::Resources, cx)
         }
@@ -178,7 +190,6 @@ impl Desktop {
 
         let origin = filters::Origin {
             scope,
-            source_id: self.center_source.clone(),
             selected,
             context: filters::BrowseContext::from_shelf(self.shelf.as_ref()),
         };
@@ -198,39 +209,19 @@ impl Desktop {
         cx.notify()
     }
 }
-#[derive(Default)]
-struct Lane {
-    items: Vec<ResourceProject>,
-    busy: bool,
-    more: bool,
-    offset: u32,
-    error: Option<String>,
-    empty: Option<String>,
-    request: Option<tokio::task::AbortHandle>,
-}
-impl Drop for Lane {
-    fn drop(&mut self) {
-        if let Some(task) = self.request.take() {
-            task.abort()
-        }
-    }
-}
-const SOURCES: [ResourceSource; 2] = [ResourceSource::Modrinth, ResourceSource::CurseForge];
-const SOURCE_LABELS: [&str; 2] = ["Modrinth", "CurseForge"];
+const RESULT_STRIDE: f32 = 95.;
 pub struct Resources {
     pub(crate) category: Cat,
     pub(crate) scope: Option<Row>,
     service: Arc<AppService>,
     rt: Handle,
     owner: WeakEntity<Desktop>,
+    view_id: EntityId,
     text: Entity<InputState>,
-    source: Picker,
-    source_id: String,
+    source_choice: SourceChoice,
     filters: filters::Filters,
     query: String,
-    serial: u64,
-    lanes: [Lane; 2],
-    order: Vec<(usize, usize)>,
+    feed: Feed,
     bookmarks: Vec<ResourceProject>,
     saved_only: bool,
     bookmark_busy: bool,
@@ -238,6 +229,7 @@ pub struct Resources {
     note: Option<String>,
     _subs: Vec<Subscription>,
     project: Option<ResourceProject>,
+    provider_detail: Option<providers::Detail>,
     loader: Picker,
     loader_id: String,
     world: Picker,
@@ -253,7 +245,10 @@ pub struct Resources {
     /// The first item is the catalogue controls and the last item the paging
     /// footer. Preserve this scroll state while drilling into a project.
     results_list: ListState,
+    probe: ViewportProbe,
+    list_focus: FocusHandle,
     warm: Range<usize>,
+    visible_rows: Range<usize>,
     detail_scroll: ScrollHandle,
     return_row: Option<(String, FocusHandle)>,
     back: FocusHandle,
@@ -286,26 +281,14 @@ impl Resources {
         cx: &mut Context<Self>,
     ) -> Self {
         let filters = filters::Filters::new(&mut origin, w, cx);
-        let filters::Origin {
-            scope, source_id, ..
-        } = origin;
+        let filters::Origin { scope, .. } = origin;
         let text = cx.new(|cx| InputState::new(w, cx).placeholder("搜索中文或英文名称"));
         let name = cx.new(|cx| InputState::new(w, cx).placeholder("新实例名称"));
-        let source = picker::new(w, cx);
         let game = picker::new(w, cx);
         let destination = picker::new(w, cx);
 
-        picker::sync(
-            &source,
-            vec![
-                Choice::new("all", "全部", ""),
-                Choice::new("modrinth-v2", "Modrinth", ""),
-                Choice::new("curseforge-v1", "CurseForge", ""),
-            ],
-            Some(&source_id),
-            w,
-            cx,
-        );
+        let providers = CatalogProvider::for_category(category, false);
+        let source_choice = catalog_selection::preference(SourceScope::Player(category), cx);
         let loader = picker::new(w, cx);
         let world = picker::new(w, cx);
         let game_java = cx.new(|cx| InputState::new(w, cx).placeholder("自动选择游戏 Java"));
@@ -338,12 +321,24 @@ impl Resources {
                     cx.notify()
                 }
             }),
-            cx.observe(&art, |s, _, cx| {
-                if s.owner
-                    .read_with(cx, |owner, _| owner.page == Page::Resources)
-                    .unwrap_or(false)
-                {
-                    cx.notify();
+            cx.observe(&art, |s, gallery, cx| {
+                if s.visible(cx) {
+                    let gallery = gallery.read(cx);
+                    let impacted = if s.saved_only {
+                        s.bookmarks
+                            .iter()
+                            .filter_map(|p| p.icon_url.as_deref())
+                            .any(|key| gallery.changed(key))
+                    } else {
+                        s.warm
+                            .clone()
+                            .filter_map(|i| s.feed.row(i))
+                            .filter_map(|(_, p)| p.icon_url.as_deref())
+                            .any(|key| gallery.changed(key))
+                    };
+                    if impacted {
+                        cx.notify();
+                    }
                 }
             }),
             cx.subscribe(&loader, |s: &mut Self, _, Confirm(id): &Confirm, cx| {
@@ -358,11 +353,6 @@ impl Resources {
                 if matches!(e, InputEvent::PressEnter { .. }) {
                     s.search(cx)
                 }
-            }),
-            cx.subscribe(&source, |s, _, Confirm(id): &Confirm, cx| {
-                s.source_id = id.clone();
-                let _ = s.owner.update(cx, |o, _| o.center_source = id.clone());
-                s.search(cx)
             }),
             cx.subscribe(&game, |s, _, Confirm(id): &Confirm, cx| {
                 s.game_id = Some(id.clone());
@@ -381,14 +371,12 @@ impl Resources {
             service,
             rt,
             owner,
+            view_id: cx.entity_id(),
             text,
-            source,
-            source_id,
+            source_choice,
             filters,
             query: String::new(),
-            serial: 0,
-            lanes: Default::default(),
-            order: vec![],
+            feed: Feed::new(providers),
             bookmarks: vec![],
             saved_only: false,
             bookmark_busy: false,
@@ -396,6 +384,7 @@ impl Resources {
             note: None,
             _subs: subs,
             project: None,
+            provider_detail: None,
             loader,
             loader_id: String::new(),
             world,
@@ -409,7 +398,10 @@ impl Resources {
             art,
             fallback,
             results_list: ListState::new(2, ListAlignment::Top, px(180.)),
+            probe: ViewportProbe::default(),
+            list_focus: cx.focus_handle(),
             warm: 0..7,
+            visible_rows: 0..7,
             detail_scroll: ScrollHandle::new(),
             return_row: None,
             back: cx.focus_handle(),
@@ -428,59 +420,102 @@ impl Resources {
             name,
             installing: false,
         };
-        s.bind_result_scroll(cx);
         s.bookmark(None, cx);
         s.read_filter_versions(cx);
         s.search(cx);
         s
     }
-    pub(crate) fn use_source(&mut self, source: &str, cx: &mut Context<Self>) {
-        if self.source_id != source {
-            self.source_id = source.into();
-            self.search(cx)
+    pub(crate) fn reload_source_preference(&mut self, cx: &mut Context<Self>) {
+        let choice = catalog_selection::preference(SourceScope::Player(self.category), cx);
+        if self.source_choice != choice {
+            self.source_choice = choice;
+            self.search(cx);
         }
     }
-    fn bind_result_scroll(&mut self, cx: &Context<Self>) {
-        let view = cx.weak_entity();
-        // Do not mutate the virtualizer's intrusive list state inside a scroll
-        // handler: it is already borrowed while it dispatches this event.
-        self.results_list.set_scroll_handler(move |event, _, cx| {
-            let view = view.clone();
-            let visible = event.visible_range.start.saturating_sub(2)
-                ..event.visible_range.end.saturating_add(2);
-            let near_end = event.visible_range.end.saturating_add(2) >= event.count;
-            cx.defer(move |cx| {
-                let _ = view.update(cx, |s, cx| {
-                    if s.project.is_some() {
-                        return;
-                    }
-                    if visible != s.warm {
-                        s.warm = visible;
-                        s.warm_result_art(cx);
-                    }
-                    if near_end {
-                        for i in 0..SOURCES.len() {
-                            let l = &s.lanes[i];
-                            if l.more && !l.busy && l.error.is_none() {
-                                s.load_lane(i, cx);
-                            }
-                        }
-                    }
-                });
-            });
-        });
+    fn choose_sources(&mut self, choice: SourceChoice, cx: &mut Context<Self>) {
+        if self.source_choice != choice {
+            self.source_choice = choice;
+            catalog_selection::save(SourceScope::Player(self.category), choice, cx);
+            self.search(cx);
+        }
+    }
+
+    fn visible(&self, cx: &App) -> bool {
+        self.owner
+            .read_with(cx, |owner, _| {
+                owner.page == Page::Resources
+                    && owner
+                        .resources
+                        .as_ref()
+                        .is_some_and(|view| view.entity_id() == self.view_id)
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn suspend_feed(&mut self, cx: &mut Context<Self>) {
+        self.feed.suspend();
+        self.warm = 0..0;
+        self.visible_rows = 0..0;
+        self.clear_result_art(cx);
+    }
+
+    fn clear_result_art(&self, cx: &mut Context<Self>) {
+        let id = cx.entity_id();
+        self.art.update(cx, |a, _| a.remove_viewport(id));
+    }
+
+    pub(crate) fn suspend_if_hidden(&mut self, cx: &mut Context<Self>) {
+        if !self.visible(cx) {
+            self.suspend_feed(cx);
+        }
+    }
+
+    fn apply_viewport(&mut self, generation: u64, viewport: Viewport, cx: &mut Context<Self>) {
+        if self.project.is_some() || !self.visible(cx) || !self.feed.observe(generation, viewport) {
+            return;
+        }
+        let warm = viewport.first.saturating_sub(1)..(viewport.end + 3).min(self.feed.len());
+        let visible = viewport.first..viewport.end;
+        if warm != self.warm || visible != self.visible_rows {
+            self.warm = warm;
+            self.visible_rows = visible;
+            self.warm_result_art(cx);
+        }
+        self.prefetch(cx);
+    }
+
+    #[cfg(all(windows, feature = "ui-replay"))]
+    pub(crate) fn replay_status(&self, window: &Window) -> serde_json::Value {
+        serde_json::json!({
+            "samples":self.feed.replay_samples(),
+            "restored_focus":self.return_row.as_ref().is_some_and(|(_, f)| f.is_focused(window)),
+            "sources": self.feed.providers().iter().enumerate().filter_map(|(i, p)| self.feed.selected(i).then_some(p.id())).collect::<Vec<_>>(),
+            "cancelled": self.feed.cancelled(),
+            "results": (0..self.feed.len().min(36)).filter_map(|i| self.feed.row(i)).map(|(_, p)| (&p.source_id, &p.project_id)).collect::<Vec<_>>(),
+        })
+    }
+
+    fn prefetch(&mut self, cx: &mut Context<Self>) {
+        catalog_feed::defer_rank(&mut self.feed, Self::flush_rank, cx);
+        for i in 0..self.feed.providers().len() {
+            if let Some(offset) = self.feed.demand(i) {
+                self.load_lane(i, offset, cx);
+            }
+        }
     }
 
     fn warm_result_art(&self, cx: &mut Context<Self>) {
-        let orders = &self.order;
-        let visible = orders
-            .get(self.warm.start.min(orders.len())..self.warm.end.min(orders.len()))
-            .unwrap_or_default();
-        self.art.update(cx, |a, cx| {
-            for &(lane, i) in visible {
-                a.want(self.lanes[lane].items[i].icon_url.as_deref(), cx)
-            }
-        });
+        let id = cx.entity_id();
+        let requested = self
+            .visible_rows
+            .clone()
+            .chain(self.warm.clone().filter(|i| !self.visible_rows.contains(i)))
+            .filter_map(|i| {
+                let (_, row) = self.feed.row(i)?;
+                Some((row.icon_url.as_deref()?, self.visible_rows.contains(&i)))
+            });
+        self.art
+            .update(cx, |a, cx| a.set_viewport(id, requested, cx));
     }
 
     fn remeasure_results_header(&self) {
@@ -488,30 +523,53 @@ impl Resources {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        self.serial += 1;
         self.query = self.text.read(cx).value().trim().to_string();
-        self.lanes = Default::default();
-        self.order.clear();
+        self.feed.reset(self.source_choice.effective(self.feed.providers()), !self.query.is_empty());
+        self.clear_result_art(cx);
         self.results_list.reset(2);
+        self.return_row = None;
         self.warm = 0..7;
-        for (ix, src) in SOURCES.iter().enumerate() {
-            if self.source_id == "all" || self.source_id == src.id() {
-                self.load_lane(ix, cx)
-            }
-        }
+        self.visible_rows = 0..7;
+        self.prefetch(cx);
         cx.notify()
     }
-    fn load_lane(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let lane = &mut self.lanes[ix];
-        if lane.busy {
-            return;
+
+    fn update_ranked_rows(&mut self, old: usize, cx: &mut Context<Self>) {
+        let added = self.feed.len() - old;
+        if added != 0 {
+            self.results_list.splice(old + 1..old + 1, added);
+            self.warm_result_art(cx);
         }
-        let serial = self.serial;
-        lane.busy = true;
-        lane.error = None;
-        let limit = if self.source_id == "all" { 10 } else { 20 };
-        let query = ResourceQuery {
-            source: SOURCES[ix],
+    }
+
+    fn flush_rank(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let old = self.feed.len();
+        if self.feed.flush_rank(generation) {
+            self.update_ranked_rows(old, cx);
+            if self.feed.len() == old && self.project.is_none() && self.visible(cx) {
+                self.prefetch(cx);
+            }
+            self.remeasure_results_header();
+            cx.notify();
+        }
+    }
+
+    fn cancel_search(&mut self, cx: &mut Context<Self>) {
+        let old = self.feed.len();
+        self.feed.cancel();
+        self.update_ranked_rows(old, cx);
+        self.remeasure_results_header();
+        cx.notify();
+    }
+
+    fn load_lane(&mut self, ix: usize, offset: u32, cx: &mut Context<Self>) {
+        let base = if self.feed.selected_count() > 1 { 10 } else { 20 };
+        let Some(page) = self.feed.page_request(ix, offset, base, RESULT_STRIDE) else {
+            return;
+        };
+        let provider = self.feed.providers()[ix];
+        let query = CatalogQuery {
+            plugins: false,
             category: self.category,
             search: self.query.clone(),
             game_version: self.filters.selected.game().map(str::to_owned),
@@ -520,63 +578,42 @@ impl Resources {
                 .selected
                 .loader(self.category)
                 .map(str::to_owned),
-            page: PageRequest {
-                offset: lane.offset,
-                limit,
-            },
+            page,
         };
         let service = self.service.clone();
         let task = self
             .rt
-            .spawn(async move { service.search_resources(query).await });
-        lane.request = Some(task.abort_handle());
-        self.remeasure_results_header();
+            .spawn(async move { service.search_catalog_provider(provider, query).await });
+        let ticket = self.feed.start(ix, page, task.abort_handle());
+        if offset == 0 {
+            self.remeasure_results_header();
+        }
         cx.spawn(async move |v, cx| {
-            let r = task
+            let result = task
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.message));
             let _ = v.update(cx, |s, cx| {
-                if s.serial != serial {
+                let old = s.feed.len();
+                if !s.feed.receive(ticket, result) {
                     return;
                 }
-                let lane = &mut s.lanes[ix];
-                lane.busy = false;
-                lane.request = None;
-                let old_len = s.order.len();
-                match r {
-                    Ok(ResourceQueryResult {
-                        items,
-                        page,
-                        empty_reason,
-                        ..
-                    }) => {
-                        lane.more = page.has_more;
-                        lane.offset = page.offset.saturating_add(page.limit);
-                        lane.empty = empty_reason;
-                        for p in items {
-                            if !lane.items.iter().any(|x| x.project_id == p.project_id) {
-                                s.order.push((ix, lane.items.len()));
-                                lane.items.push(p)
-                            }
-                        }
-                    }
-                    Err(e) => lane.error = Some(e),
+                s.update_ranked_rows(old, cx);
+                catalog_feed::defer_rank(&mut s.feed, Self::flush_rank, cx);
+                if s.feed.len() == old && s.project.is_none() && s.visible(cx) {
+                    // No geometry change: the probe will not fire for a duplicate/empty page.
+                    s.prefetch(cx);
                 }
-                if s.order.len() != old_len {
-                    let first = old_len + 1;
-                    s.results_list.splice(first..first, s.order.len() - old_len);
-                    s.warm_result_art(cx);
+                if offset == 0 {
+                    s.remeasure_results_header();
                 }
-                s.remeasure_results_header();
-                let tail = s.order.len() + 1;
-                s.results_list.remeasure_items(tail..tail + 1);
                 cx.notify()
             });
         })
         .detach();
         cx.notify()
     }
+
     fn bookmark(&mut self, change: Option<(ResourceProject, bool)>, cx: &mut Context<Self>) {
         if self.bookmark_busy {
             return;
@@ -615,7 +652,7 @@ impl Resources {
         })
         .detach()
     }
-    fn result_row(&self, p: &ResourceProject, cx: &Context<Self>) -> Div {
+    fn result_row(&self, p: &Arc<ResourceProject>, cx: &Context<Self>) -> Div {
         let title = p.localized_title.as_ref().unwrap_or(&p.title).clone();
         let key = format!("{}:{}", p.source_id, p.project_id);
         let sub_title = p
@@ -625,6 +662,9 @@ impl Resources {
             .map(|_| p.title.clone());
         let tags = crate::catalog::facts::tags(&p.categories);
         let range = detail::game_range(&p.game_versions);
+        let provider = CatalogProvider::find(&p.source_id);
+        let legacy = provider.and_then(CatalogProvider::legacy).is_some();
+        let edition_count = self.feed.editions(p).len();
         let item = p.clone();
         let save = p.clone();
         let saved = self
@@ -716,10 +756,11 @@ impl Resources {
                                                     .and_then(|v| v.get(..10))
                                                     .unwrap_or("—")
                                             ))
-                                            .child(if p.source_id == SOURCES[0].id() {
-                                                SOURCE_LABELS[0]
-                                            } else {
-                                                SOURCE_LABELS[1]
+                                            .child(
+                                                provider.map_or("未知来源", CatalogProvider::label),
+                                            )
+                                            .when(edition_count > 1, |d| {
+                                                d.child(format!("{edition_count} 个发行源"))
                                             }),
                                     )
                                     .when(!tags.is_empty(), |d| {
@@ -748,10 +789,14 @@ impl Resources {
                             s.saved_only = false;
                             w.close_dialog(cx)
                         }
-                        s.open_project(item.clone(), w, cx)
+                        if legacy {
+                            s.open_project(item.as_ref().clone(), w, cx)
+                        } else if let Some(provider) = provider {
+                            s.open_provider_project(provider, item.as_ref().clone(), w, cx)
+                        }
                     })),
             )
-            .child(
+            .children(legacy.then(|| {
                 Button::new(SharedString::from(format!("save-{key}")))
                     .ghost()
                     .accessibility_label(format!(
@@ -761,12 +806,10 @@ impl Resources {
                     ))
                     .label(if saved { "取消收藏" } else { "想试试" })
                     .disabled(self.bookmark_busy)
-                    .on_click(
-                        cx.listener(move |s, _, _, cx| {
-                            s.bookmark(Some((save.clone(), !saved)), cx)
-                        }),
-                    ),
-            )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.bookmark(Some((save.as_ref().clone(), !saved)), cx)
+                    }))
+            }))
     }
 }
 impl Resources {
@@ -789,7 +832,7 @@ impl Resources {
                             .font_weight(FontWeight::BOLD)
                             .child(label),
                     )
-                    .child(
+                    .child({
                         div()
                             .flex()
                             .gap_1()
@@ -821,15 +864,15 @@ impl Resources {
                                             s.receipts(w, cx)
                                         }
                                     })),
-                            ),
-                    ),
+                            )
+                    }),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(muted)
                     .child(if self.category == Cat::Modpack {
-                        "安装到独立的游戏实例。".into()
+                        "选择整合包和来源，查看对应的获取方式。".into()
                     } else {
                         self.scope.as_ref().map_or_else(
                             || "安装时选择目标实例。".into(),
@@ -870,6 +913,7 @@ impl Resources {
                     ),
             )
             .child(self.filter_ui(cx))
+            .children(catalog_feed::search_status(&self.feed, Self::cancel_search, cx))
             .child(
                 div()
                     .flex()
@@ -893,25 +937,40 @@ impl Resources {
                             .child(format!("Minecraft {v}"))
                     })),
             );
-        for (ix, lane) in self.lanes.iter().enumerate() {
-            if self.source_id != "all" && self.source_id != SOURCES[ix].id() {
+        for (ix, lane) in self.feed.lanes.iter().enumerate() {
+            if !self.feed.selected(ix) {
                 continue;
             }
-            if let Some(e) = &lane.error {
+            if let Some((0, e)) = &lane.issue {
                 page = page.child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().text_sm().child(format!("{}：{e}", SOURCE_LABELS[ix])))
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(format!("{}：{e}", self.feed.providers()[ix].label())),
+                        )
                         .child(
                             Button::new(("retry-source", ix))
                                 .ghost()
                                 .label("重试")
-                                .on_click(cx.listener(move |s, _, _, cx| s.load_lane(ix, cx))),
+                                .on_click(cx.listener(move |s, _, _, cx| s.load_lane(ix, 0, cx))),
                         ),
                 );
-                if ix == 1 {
+                let provider = self.feed.providers()[ix];
+                if provider.legacy().is_none() {
+                    page = page.child(
+                        div().child(
+                            Button::new(("catalog-site-fallback", ix))
+                                .ghost()
+                                .label(format!("打开 {} 官网", provider.label()))
+                                .on_click(move |_, _, cx| cx.open_url(provider.website())),
+                        ),
+                    );
+                }
+                if provider == CatalogProvider::CurseForge {
                     page = page.child(
                         div().child(
                             Button::new("curseforge-settings")
@@ -929,15 +988,15 @@ impl Resources {
                     )
                 }
             }
-            if lane.busy {
+            if lane.page.is_none() && lane.pending() {
                 page = page.child(
                     div()
                         .text_sm()
                         .text_color(muted)
-                        .child(format!("正在读取 {}…", SOURCE_LABELS[ix])),
+                        .child(format!("正在读取 {}…", self.feed.providers()[ix].label())),
                 )
             }
-            if lane.items.is_empty() {
+            if lane.page.is_none_or(|p| !p.has_more) && lane.is_empty() {
                 page = page.children(lane.empty.clone());
             }
         }
@@ -945,31 +1004,57 @@ impl Resources {
     }
 
     fn results_footer(&self, cx: &Context<Self>) -> Div {
-        let mut page = div().w_full().flex().flex_wrap().gap_2().py_2();
-        if self.order.is_empty() && !self.query.is_empty() && self.lanes.iter().all(|l| !l.busy) {
-            page = page.child(
-                div().child(
-                    Button::new("clear-resource-search")
-                        .outline()
-                        .label("清除搜索")
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.text.update(cx, |i, cx| i.set_value("", w, cx));
-                            s.search(cx)
-                        })),
-                ),
-            )
+        let mut tail = div()
+            .w_full()
+            .h(px(44.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .overflow_hidden();
+        if self.feed.limited {
+            return tail.child("本次浏览已达到容量上限，请缩小搜索范围。");
         }
-        for (ix, lane) in self.lanes.iter().enumerate() {
-            if lane.more && !lane.busy {
-                page = page.child(
-                    Button::new(("more-source", ix))
+        if self.feed.len() == 0
+            && !self.query.is_empty()
+            && self.feed.lanes.iter().all(|l| !l.pending())
+        {
+            tail = tail.child(
+                Button::new("clear-resource-search")
+                    .outline()
+                    .label("清除搜索")
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.text.update(cx, |i, cx| i.set_value("", w, cx));
+                        s.search(cx)
+                    })),
+            );
+        }
+        for (ix, lane) in self.feed.lanes.iter().enumerate() {
+            if lane.limited {
+                tail = tail.child(div().text_sm().child(format!(
+                    "{} 已到来源浏览上限",
+                    self.feed.providers()[ix].label()
+                )));
+            } else if let Some((offset, message)) = lane.issue.as_ref().filter(|(o, _)| *o > 0) {
+                let offset = *offset;
+                tail = tail.child(
+                    Button::new(("retry-more", ix))
                         .outline()
-                        .label(format!("更多 {}", SOURCE_LABELS[ix]))
-                        .on_click(cx.listener(move |s, _, _, cx| s.load_lane(ix, cx))),
-                )
+                        .label(format!("重试 {}", self.feed.providers()[ix].label()))
+                        .accessibility_label(format!(
+                            "{}：{message}。重试",
+                            self.feed.providers()[ix].label()
+                        ))
+                        .on_click(cx.listener(move |s, _, _, cx| s.load_lane(ix, offset, cx))),
+                );
+            } else if lane.pending() && lane.page.is_some() {
+                tail = tail.child(
+                    div()
+                        .text_sm()
+                        .child(format!("正在读取 {}…", self.feed.providers()[ix].label())),
+                );
             }
         }
-        page
+        tail
     }
 }
 
@@ -982,14 +1067,6 @@ impl Drop for Resources {
 }
 impl Render for Resources {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let options = [
-            ("all", "全部"),
-            ("modrinth-v2", "Modrinth"),
-            ("curseforge-v1", "CurseForge"),
-        ]
-        .map(|(id, l)| Choice::new(id, l, ""))
-        .to_vec();
-        picker::sync(&self.source, options, Some(&self.source_id), w, cx);
         self.window = w.window_handle();
         self.filters.sync(w, cx);
         if self.project.is_some() {
@@ -999,22 +1076,51 @@ impl Render for Resources {
                 .min_h_0()
                 .track_scroll(&self.detail_scroll)
                 .overflow_y_scroll()
-                .child(self.detail_view(w, cx))
+                .child(if self.provider_detail.is_some() {
+                    self.provider_detail_view(cx)
+                } else {
+                    self.detail_view(w, cx)
+                })
                 .into_any_element();
         }
         let render_item = cx.processor(|s, item: usize, _, cx| {
             if item == 0 {
                 return s.results_header(cx).pb(px(10.)).into_any_element();
             }
-            if let Some(&(lane, row)) = s.order.get(item - 1) {
-                return s
-                    .result_row(&s.lanes[lane].items[row], cx)
-                    .into_any_element();
+            if let Some((_, row)) = s.feed.row(item - 1) {
+                return s.result_row(row, cx).into_any_element();
             }
             s.results_footer(cx).into_any_element()
         });
-        list(self.results_list.clone(), render_item)
+        let keys = self.results_list.clone();
+        let list_owner = cx.entity_id();
+        let key_focus = self.list_focus.clone();
+        div()
+            .id("player-resource-list")
+            .track_focus(&self.list_focus)
+            .tab_stop(true)
+            .aria_label("资源搜索结果")
+            .relative()
             .size_full()
+            .min_h_0()
+            .capture_key_down(move |e, w, cx| {
+                crate::catalog_feed::page_keys(list_owner, &key_focus, &keys, e, w, cx)
+            })
+            .child(
+                list(self.results_list.clone(), render_item)
+                    .size_full()
+                    .pr(px(10.)),
+            )
+            .vertical_scrollbar(&self.results_list)
+            .child(self.probe.overlay(
+                cx,
+                &self.results_list,
+                self.feed.generation(),
+                self.feed.len(),
+                1,
+                RESULT_STRIDE,
+                Self::apply_viewport,
+            ))
             .into_any_element()
     }
 }

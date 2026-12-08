@@ -615,6 +615,7 @@ impl Service {
                 | "toggleExtension"
                 | "stageLocalExtension"
                 | "stageCatalogFile"
+                | "stageHangarFile"
                 | "stage"
                 | "disable"
                 | "loadTemplate"
@@ -1017,6 +1018,11 @@ impl Service {
                     &json!({"time":now(),"op":"note","text":field(&req,"text")?}),
                 )?;
                 return Ok(Value::Null);
+            }
+            "stageHangarFile" => {
+                let choice: ylmcl_contract::HangarSavedExtension =
+                    serde_json::from_value(req["choice"].clone()).map_err(|e| e.to_string())?;
+                return maintenance::stage_hangar_file(&root, &draft, &path(&req, "jar")?, &choice);
             }
             "stageCatalogFile" => {
                 return crate::mod_draft::stage(

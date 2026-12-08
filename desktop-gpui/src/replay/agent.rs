@@ -352,6 +352,12 @@ fn inspection(
     }))
 }
 
+fn query_is_catalog(value: &Value) -> bool {
+    value["query"]
+        .as_str()
+        .is_some_and(|q| q.starts_with("查看项目：回放项目"))
+}
+
 fn describe() -> Value {
     json!({
         "protocol":1, "backend":"gpui", "scope":"hidden fixture window only; not an OS sandbox",
@@ -631,7 +637,19 @@ impl Driver {
             other => self.update(cx, |w, cx| {
                 w.render_frame(cx);
                 match other {
-                    Action::Inspect { query, limit } => return inspection(w, self.desktop.read(cx).page, input, query, limit),
+                    Action::Inspect { query, limit } => {
+                        use gpui_kit::component::WindowExt as _;
+                        let notifications = w.notifications(cx).len();
+                        let desktop = self.desktop.read(cx);
+                        let mut value = inspection(w, desktop.page, input, query, limit)?;
+                        value["notifications"] = json!(notifications);
+                        if desktop.page == Page::Resources && query_is_catalog(&value) {
+                            if let Some(view) = &desktop.resources {
+                                value["catalog"] = view.read(cx).replay_status(w);
+                            }
+                        }
+                        return Ok(value);
+                    }
                     Action::Click { target } => {
                         if input.pressed { return Err(issue("Release the held button before clicking").into()); }
                         let p = require(w, &target)?;

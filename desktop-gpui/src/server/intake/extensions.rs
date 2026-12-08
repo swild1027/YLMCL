@@ -1,16 +1,24 @@
 use super::*;
 use create::version_field;
-use feed::{Feed, SOURCES, source_name};
+use feed::{Feed, Viewport, ViewportProbe};
+use crate::{catalog_feed, catalog_selection::{self, Choice as SourceChoice, Scope as SourceScope, Selections}};
+use ylmcl_app::catalog_provider::{CatalogProvider, CatalogQuery, SERVER_EXTENSION_PROVIDERS as SOURCES};
+
+mod hosted;
+
+const EXTENSION_STRIDE: f32 = 88.;
 use packs::{file_name, release_detail, title};
 use ylmcl_contract::{
     AcquisitionAvailability, AcquisitionCategory, DependencyKind, PageInfo, PageRequest,
-    ResourceFile, ResourceFilesRequest, ResourceProject, ResourceQuery, ResourceSource,
+    ResourceFile, ResourceFilesRequest, ResourceProject, ResourceSource,
     ServerExtensionChoice,
 };
 use ylmcl_desktop_host::suite_resources::{self, CatalogTransfers};
 
 mod shelf;
 mod view;
+#[cfg(test)]
+mod source_tests;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::server) struct Target {
@@ -119,19 +127,20 @@ pub(super) struct Explorer {
     user_filters: bool,
     saved: bool,
     group: Group,
-    source: Option<ResourceSource>,
+    sources: Selections,
     version: Option<String>,
     loader: String,
     manual: bool,
     term: String,
     input: Entity<InputState>,
     manual_input: Entity<InputState>,
-    source_picker: Picker,
     loader_picker: Picker,
     version_picker: Picker,
     file_picker: Picker,
     feed: Feed,
     project: Option<ProjectDetail>,
+    hosted_project: Option<hosted::Detail>,
+    return_row: Option<(String, FocusHandle)>,
     transfers: Arc<CatalogTransfers>,
     watch: Option<Task<()>>,
     library: shelf::Library,
@@ -140,7 +149,8 @@ pub(super) struct Explorer {
     note: Option<Result<String, String>>,
     manifest_error: Option<String>,
     list: ListState,
-    listed: usize,
+    probe: ViewportProbe,
+    art_range: std::ops::Range<usize>,
     art: Entity<crate::catalog_art::Gallery>,
     dependency_names: std::collections::BTreeMap<String, String>,
 }
@@ -151,27 +161,11 @@ impl Explorer {
         w: &mut Window,
         cx: &mut Context<Intake>,
     ) -> (Self, Vec<Subscription>) {
-        let source_picker = picker::new(w, cx);
         let loader_picker = picker::new(w, cx);
         let version_picker = picker::new(w, cx);
         let file_picker = picker::new(w, cx);
         let input = cx.new(|cx| InputState::new(w, cx).placeholder("搜索名称或关键词"));
         let manual_input = cx.new(|cx| InputState::new(w, cx).placeholder("例如 1.21.1"));
-        picker::sync(
-            &source_picker,
-            vec![
-                Choice::new("", "全部来源", ""),
-                Choice::new(SOURCES[0].id(), source_name(SOURCES[0]), ""),
-                Choice::new(SOURCES[1].id(), source_name(SOURCES[1]), ""),
-            ],
-            Some(&String::new()),
-            w,
-            cx,
-        );
-        let source = cx.subscribe(&source_picker, |s: &mut Intake, _, e: &Confirm, cx| {
-            s.extensions.source = SOURCES.into_iter().find(|x| x.id() == e.0);
-            s.query_extensions(cx);
-        });
         let loader = cx.subscribe(&loader_picker, |s: &mut Intake, _, e: &Confirm, cx| {
             if s.extensions.group.loaders().contains(&e.0.as_str()) {
                 s.extensions.loader = e.0.clone();
@@ -196,12 +190,25 @@ impl Explorer {
             }
         });
         let art = crate::catalog_art::shared(runtime, cx);
-        let on_art = cx.observe(&art, |s: &mut Intake, _, cx| {
-            if s.page == Some(Page::Resources) {
+        let mut sources = Selections::default();
+        for scope in [SourceScope::ServerPlugin, SourceScope::ServerMod, SourceScope::ServerData] {
+            sources.set(scope, catalog_selection::preference(scope, cx));
+        }
+        let on_art = cx.observe(&art, |s: &mut Intake, gallery, cx| {
+            let e = &s.extensions;
+            if s.page == Some(Page::Resources)
+                && (e.saved
+                    || e.has_project()
+                    || e.art_range
+                        .clone()
+                        .filter_map(|i| e.feed.row(i))
+                        .filter_map(|(_, p)| p.icon_url.as_deref())
+                        .any(|url| gallery.read(cx).changed(url)))
+            {
                 cx.notify();
             }
         });
-        let mut subscriptions = vec![source, loader, version, release, on_art];
+        let mut subscriptions = vec![loader, version, release, on_art];
         for field in [&input, &manual_input] {
             subscriptions.push(
                 cx.subscribe(field, |s: &mut Intake, _, e: &InputEvent, cx| {
@@ -218,19 +225,25 @@ impl Explorer {
                 user_filters: false,
                 saved: false,
                 group: Group::Plugin,
-                source: None,
+                sources,
                 version: None,
                 loader: "paper".into(),
                 manual: false,
                 term: String::new(),
                 input,
                 manual_input,
-                source_picker,
                 loader_picker,
                 version_picker,
                 file_picker,
-                feed: Default::default(),
+                feed: {
+                    let mut feed = Feed::new(SOURCES);
+                    let choice = catalog_selection::preference(SourceScope::ServerPlugin, cx);
+                    feed.reset(choice.effective(SOURCES), false);
+                    feed
+                },
                 project: None,
+                hosted_project: None,
+                return_row: None,
                 transfers: Arc::default(),
                 watch: None,
                 library: Default::default(),
@@ -239,7 +252,8 @@ impl Explorer {
                 note: None,
                 manifest_error: None,
                 list: ListState::new(0, ListAlignment::Top, px(180.)),
-                listed: 0,
+                probe: ViewportProbe::default(),
+                art_range: 0..0,
                 art,
                 dependency_names: Default::default(),
             },
@@ -251,7 +265,6 @@ impl Explorer {
         self.feed.suspend();
         self.watch = None;
         for p in [
-            &self.source_picker,
             &self.loader_picker,
             &self.version_picker,
             &self.file_picker,
@@ -260,23 +273,34 @@ impl Explorer {
         }
     }
 
-    fn replace_count(&mut self) {
-        let rows = self.feed.lanes.iter().map(|lane| lane.rows.len()).sum();
-        self.list.splice(0..self.listed, rows);
-        self.listed = rows;
+    fn has_project(&self) -> bool {
+        self.project.is_some() || self.hosted_project.is_some()
     }
 
-    fn append_count(&mut self, i: usize, old: usize) {
-        let new = self.feed.lanes[i].rows.len();
-        let start = if i == 0 {
-            old
-        } else {
-            self.feed.lanes[0].rows.len() + old
-        };
-        if new > old {
-            self.list.splice(start..start, new - old);
-            self.listed += new - old;
+    fn scope(&self) -> SourceScope {
+        match self.group {
+            Group::Plugin => SourceScope::ServerPlugin,
+            Group::Mod => SourceScope::ServerMod,
+            Group::Data => SourceScope::ServerData,
         }
+    }
+
+    fn eligible(&self) -> impl Iterator<Item = CatalogProvider> + '_ {
+        SOURCES.iter().copied().filter(|p| p.supports_server_extension(&self.loader))
+    }
+
+    fn source_choice(&self) -> SourceChoice {
+        self.sources.choice(self.scope(), "all")
+    }
+
+    fn reset_feed(&mut self) {
+        let choice = self.source_choice();
+        let active = catalog_selection::ProviderSet::of(self.eligible().filter(|&p| choice.allows(p)));
+        self.feed.reset(active, !self.term.is_empty());
+    }
+
+    fn replace_count(&mut self) {
+        self.list.reset(self.feed.len());
     }
 
     fn default_group(&self) -> Group {
@@ -374,7 +398,10 @@ impl Intake {
             self.extensions.version = self.extensions.target.version.clone();
             self.extensions.manual = false;
             self.extensions.project = None;
-            self.extensions.feed.clear();
+            self.extensions.hosted_project = None;
+            self.extensions.return_row = None;
+            self.extensions.reset_feed();
+            self.clear_extension_art(cx);
             self.extensions.replace_count();
             self.extensions.library = Default::default();
             self.sync_extension_pickers(w, cx);
@@ -410,19 +437,10 @@ impl Intake {
             self.read_extension_library(cx);
         } else {
             self.sync_extensions_later(cx);
-            if self.extensions.project.is_none() {
-                for (i, source) in SOURCES.into_iter().enumerate() {
-                    let lane = &self.extensions.feed.lanes[i];
-                    if self.extensions.source.is_none_or(|filter| filter == source)
-                        && !lane.pending()
-                        && lane.page.is_none()
-                        && lane.issue.is_none()
-                    {
-                        self.load_extension_lane(i, 0, cx);
-                    }
-                }
+            if !self.extensions.has_project() {
+                self.prefetch_extensions(cx);
             }
-            if self.games.is_none() && self.extensions.project.is_none() {
+            if self.games.is_none() && !self.extensions.has_project() {
                 self.load_extension_games(cx);
             } else if self
                 .extensions
@@ -558,6 +576,7 @@ impl Intake {
             return;
         }
         self.extensions.user_filters = true;
+        self.sync_extensions_later(cx);
         if self.extensions.manual {
             let v = self
                 .extensions
@@ -580,55 +599,132 @@ impl Intake {
             .take(150)
             .collect();
         self.extensions.project = None;
+        self.extensions.hosted_project = None;
         self.extensions.note = None;
-        self.extensions.feed.clear();
+        self.extensions.return_row = None;
+        self.extensions.reset_feed();
+        self.clear_extension_art(cx);
         self.extensions.replace_count();
-        for (i, source) in SOURCES.into_iter().enumerate() {
-            if self.extensions.source.is_none_or(|f| f == source) {
-                self.load_extension_lane(i, 0, cx);
-            }
+        self.prefetch_extensions(cx);
+        cx.notify();
+    }
+
+    fn choose_extension_sources(&mut self, choice: SourceChoice, cx: &mut Context<Self>) {
+        let scope = self.extensions.scope();
+        self.extensions.sources.set(scope, choice);
+        catalog_selection::save(scope, choice, cx);
+        self.query_extensions(cx);
+    }
+
+    fn apply_extension_rows(&mut self, old: usize) {
+        let added = self.extensions.feed.len() - old;
+        if added != 0 {
+            self.extensions.list.splice(old..old, added);
         }
+    }
+
+    fn flush_extensions(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let old = self.extensions.feed.len();
+        if self.extensions.feed.flush_rank(generation) {
+            self.apply_extension_rows(old);
+            if self.extensions.feed.len() == old {
+                self.prefetch_extensions(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn cancel_extension_search(&mut self, cx: &mut Context<Self>) {
+        let old = self.extensions.feed.len();
+        self.extensions.feed.cancel();
+        self.apply_extension_rows(old);
         cx.notify();
     }
 
     fn load_extension_lane(&mut self, i: usize, offset: u32, cx: &mut Context<Self>) {
         let service = self.service.clone();
         let e = &mut self.extensions;
-        let q = ResourceQuery {
-            source: SOURCES[i],
-            category: if e.group == Group::Data {
-                AcquisitionCategory::DataPack
-            } else {
-                AcquisitionCategory::Mod
-            },
-            search: e.term.clone(),
-            game_version: e.version.clone(),
-            loader: Some(e.loader.clone()),
-            page: PageRequest {
-                offset,
-                limit: if e.source.is_none() { 6 } else { 12 },
-            },
+        let base = if e.feed.selected_count() > 1 { 8 } else { 16 };
+        let Some(page) = e.feed.page_request(i, offset, base, EXTENSION_STRIDE) else {
+            return;
         };
+        let provider = SOURCES[i];
+        let category = if e.group == Group::Data { AcquisitionCategory::DataPack } else { AcquisitionCategory::Mod };
+        let term = e.term.clone();
+        let game = e.version.clone();
+        let loader = e.loader.clone();
         e.feed.begin(
             i,
-            offset,
+            page,
             async move {
-                service
-                    .search_server_extensions(q)
-                    .await
-                    .map_err(|e| e.message)
+                service.search_server_catalog_provider(provider, CatalogQuery {
+                    category, plugins: matches!(loader.as_str(), "paper" | "spigot" | "bukkit"),
+                    search: term, game_version: game, loader: Some(loader), page,
+                }).await.map_err(|e| e.message)
             },
             &self.runtime,
-            |s, cx, rev, lane, offset, result| {
-                let e = &mut s.extensions;
-                let before = e.feed.lanes[lane].rows.len();
-                if e.feed.receive(rev, lane, offset, result) {
-                    e.append_count(lane, before);
+            |s, cx, ticket, result| {
+                let old = s.extensions.feed.len();
+                if s.extensions.feed.receive(ticket, result) {
+                    s.apply_extension_rows(old);
+                    catalog_feed::defer_rank(&mut s.extensions.feed, Self::flush_extensions, cx);
+                    if s.extensions.feed.len() == old {
+                        s.prefetch_extensions(cx);
+                    }
                     cx.notify();
                 }
             },
             cx,
         );
+    }
+
+    fn apply_extension_viewport(
+        &mut self,
+        generation: u64,
+        viewport: Viewport,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page == Some(Page::Resources)
+            && !self.extensions.saved
+            && !self.extensions.has_project()
+            && self.extensions.feed.observe(generation, viewport)
+        {
+            let e = &mut self.extensions;
+            let warm = viewport.first.saturating_sub(1)..(viewport.end + 3).min(e.feed.len());
+            let visible = viewport.first..viewport.end;
+            let requested = visible
+                .clone()
+                .chain(warm.clone().filter(|i| !visible.contains(i)))
+                .filter_map(|i| {
+                    let (_, row) = e.feed.row(i)?;
+                    Some((row.icon_url.as_deref()?, visible.contains(&i)))
+                });
+            let id = cx.entity_id();
+            e.art.update(cx, |a, cx| a.set_viewport(id, requested, cx));
+            e.art_range = warm;
+            self.prefetch_extensions(cx);
+        }
+    }
+
+    pub(super) fn clear_extension_art(&mut self, cx: &mut Context<Self>) {
+        let id = cx.entity_id();
+        self.extensions.art_range = 0..0;
+        self.extensions.art.update(cx, |a, _| a.remove_viewport(id));
+    }
+
+    fn prefetch_extensions(&mut self, cx: &mut Context<Self>) {
+        if self.page != Some(Page::Resources)
+            || self.extensions.saved
+            || self.extensions.has_project()
+        {
+            return;
+        }
+        catalog_feed::defer_rank(&mut self.extensions.feed, Self::flush_extensions, cx);
+        for i in 0..SOURCES.len() {
+            if let Some(offset) = self.extensions.feed.demand(i) {
+                self.load_extension_lane(i, offset, cx);
+            }
+        }
     }
 
     fn open_extension(
@@ -641,7 +737,14 @@ impl Intake {
         if project.source_id != source.id() {
             return;
         }
+        self.stop_read();
+        self.extensions.hosted_project = None;
+        self.extensions.return_row = Some((
+            format!("{}:{}", source.id(), project.project_id),
+            cx.focus_handle(),
+        ));
         self.extensions.feed.suspend();
+        self.clear_extension_art(cx);
         self.extensions.dependency_names.clear();
         let preferred = self
             .extensions
@@ -666,8 +769,34 @@ impl Intake {
             trail: Vec::new(),
         });
         self.sync_extension_pickers(w, cx);
+        self.catalog_back.focus(w, cx);
         self.read_extension_files(0, cx);
         cx.notify();
+    }
+
+    fn extension_editions(&self, current: &ResourceProject, cx: &Context<Self>) -> Option<Div> {
+        let editions = self.extensions.feed.editions(current);
+        if editions.len() < 2 {
+            return None;
+        }
+        Some(div().flex().flex_wrap().items_center().gap_2()
+            .child(hint("其他发行源", cx))
+            .children(editions.iter().filter(|row| row.source_id != current.source_id)
+                .filter_map(|row| {
+                    let provider = CatalogProvider::find(&row.source_id)?;
+                    let row = row.clone();
+                    Some(Button::new(SharedString::from(format!("server-edition:{}", provider.id())))
+                        .outline().label(provider.label())
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            let anchor = s.extensions.return_row.clone();
+                            if let Some(source) = provider.legacy() {
+                                s.open_extension(source, row.as_ref().clone(), w, cx);
+                            } else {
+                                s.open_hosted_project(provider, row.as_ref().clone(), w, cx);
+                            }
+                            s.extensions.return_row = anchor;
+                        })))
+                })))
     }
 
     fn read_extension_files(&mut self, offset: u32, cx: &mut Context<Self>) {

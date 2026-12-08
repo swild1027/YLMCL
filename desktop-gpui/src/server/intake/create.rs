@@ -357,7 +357,13 @@ impl Intake {
                     .child(self.terms(version.is_some(), cx))
                 })
         };
-        div().flex().flex_col().gap_4().child(tabs).child(body)
+        div()
+            .when(self.browsing_packs(), |d| d.flex_1().min_h_0())
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(tabs)
+            .child(body)
     }
 
     pub(super) fn terms(&self, ready: bool, cx: &mut Context<Self>) -> Div {

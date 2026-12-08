@@ -10,6 +10,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement,
     },
     prelude::FluentBuilder as _,
     *,
@@ -51,6 +52,8 @@ pub(super) struct Intake {
     games: Option<Vec<GameVersionEntry>>,
     create: create::Form,
     packs: packs::Packs,
+    catalog_back: FocusHandle,
+    catalog_list_focus: FocusHandle,
     tasks: tasks::Tasks,
     extensions: extensions::Explorer,
     _bindings: Vec<Subscription>,
@@ -87,6 +90,8 @@ impl Intake {
             issue: None,
             create,
             packs,
+            catalog_back: cx.focus_handle(),
+            catalog_list_focus: cx.focus_handle(),
             tasks: Default::default(),
             extensions,
             _bindings: bindings,
@@ -100,6 +105,7 @@ impl Intake {
         self.stop_read();
         self.packs.suspend(cx);
         self.extensions.suspend(cx);
+        self.clear_extension_art(cx);
         self.create.close(cx);
         self.issue = None;
         self.page = page;
@@ -299,7 +305,14 @@ impl Render for Intake {
         if self.page == Some(Page::Resources) {
             return self.extension_view(cx).into_any_element();
         }
+        let pack_browse = self.browsing_packs();
         div()
+            .id("operator-intake-body")
+            .when(self.page == Some(Page::Create), |d| {
+                d.flex_1()
+                    .min_h_0()
+                    .when(!pack_browse, |d| d.overflow_y_scroll())
+            })
             .flex()
             .flex_col()
             .gap_4()

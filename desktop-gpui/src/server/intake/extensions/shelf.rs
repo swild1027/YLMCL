@@ -1,4 +1,6 @@
 use super::*;
+use gpui_kit::component::{WindowExt, notification::Notification};
+use ylmcl_contract::ServerShelfChoice;
 use std::collections::HashSet;
 
 pub(super) struct Library {
@@ -20,7 +22,7 @@ struct Items {
 struct Saved {
     key: String,
     title: String,
-    choice: ServerExtensionChoice,
+    choice: ServerShelfChoice,
     available: bool,
     #[serde(rename = "iconUrl")]
     icon_url: Option<String>,
@@ -126,7 +128,7 @@ impl Intake {
                             &svc,
                             &transfers,
                             data.clone(),
-                            json!({"op":"extensionLibrary"}),
+                            json!({"op":"extensionLibrary","includeHangar":true}),
                         )
                         .await?,
                         "extensionLibrary",
@@ -175,6 +177,8 @@ impl Intake {
         if self.extensions.writing {
             return;
         }
+        let transfer = matches!(request["op"].as_str(), Some("extensionAcquire" | "extensionAcquireHangar"));
+        let draft = request["stage"] == true || request["op"] == "extensionStage";
         self.extensions.writing = true;
         self.extensions.note = None;
         let (svc, data, transfers) = (
@@ -189,6 +193,26 @@ impl Intake {
             let result = work.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
                 s.extensions.writing = false;
+                let toast = match &result {
+                    Ok(value) if value["cancelled"] != true && (transfer || draft) => {
+                        let title = match (transfer, draft) {
+                            (true, true) => "下载完成 · 已加入待安装",
+                            (true, false) => "服务器资源下载完成",
+                            (false, _) => "已加入待安装",
+                        };
+                        Some(Notification::success(feedback.clone()).title(title))
+                    }
+                    Err(error) if transfer && error.starts_with("文件已下载，但未加入维护：") => {
+                        Some(Notification::warning(error.clone()).title("下载完成 · 未加入待安装"))
+                    }
+                    _ => None,
+                };
+                if let Some(toast) = toast {
+                    let window = s.window;
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, w, cx| w.push_notification(toast, cx));
+                    });
+                }
                 s.extensions.note = Some(result.map(|r| {
                     if r["cancelled"] == true {
                         "已取消下载，没有新增文件或安装计划。".into()
@@ -437,13 +461,16 @@ impl Intake {
             .library
             .planned
             .as_ref()
-            .is_ok_and(|items| items.contains(&choice.sha1));
+            .is_ok_and(|items| items.contains(choice.sha1()));
         let target = e
             .target
             .id
             .as_deref()
             .zip(e.target.version.as_deref())
-            .filter(|_| e.target.loader_compatible(&choice.loader) && e.library.planned.is_ok());
+            .filter(|(_, game)| {
+                e.target.loader_compatible(choice.loader()) && e.library.planned.is_ok()
+                    && (!matches!(choice, ServerShelfChoice::Hangar(_)) || choice.game_version() == Some(*game))
+            });
         let item_action = |op: &str| json!({"op":op,"key":key});
         let mut controls = div().flex().flex_wrap().gap_2().child(
             Button::new(SharedString::from(format!("locate-saved:{key}")))
@@ -456,7 +483,10 @@ impl Intake {
                 })),
         );
         if !row.available {
-            let request = json!({"op":"extensionAcquire","choice":choice});
+            let request = match choice {
+                ServerShelfChoice::Hangar(c) => json!({"op":"extensionAcquireHangar","selection":c.hangar}),
+                ServerShelfChoice::Legacy(c) => json!({"op":"extensionAcquire","choice":c}),
+            };
             controls = controls.child(
                 Button::new(SharedString::from(format!("repair-saved:{key}")))
                     .outline()
@@ -478,7 +508,7 @@ impl Intake {
             controls = controls.child(
                 Button::new(SharedString::from(format!("stage-saved:{key}")))
                     .primary()
-                    .label(if game == choice.game_version {
+                    .label(if Some(game) == choice.game_version() {
                         "准备安装"
                     } else {
                         "核对版本并准备安装"
@@ -520,15 +550,15 @@ impl Intake {
                             .flex_col()
                             .gap_1()
                             .child(subtitle(row.title.clone()))
-                            .child(row.choice.file_name.clone()),
+                            .child(choice.file_name().to_owned()),
                     ),
             )
             .child(hint(
                 format!(
                     "{} · {} · 下载时匹配 Minecraft {}{}",
-                    source_name(choice.source),
-                    loader_label(&choice.loader),
-                    choice.game_version,
+                    match choice { ServerShelfChoice::Hangar(_) => "Hangar", ServerShelfChoice::Legacy(c) => super::super::feed::source_name(c.source) },
+                    loader_label(choice.loader()),
+                    choice.game_version().unwrap_or("未筛选"),
                     if !row.available {
                         " · 文件已移除"
                     } else if staged {
@@ -541,7 +571,7 @@ impl Intake {
             ))
             .when(target.is_none(), |d| {
                 d.child(hint(
-                    if choice.loader == "datapack" {
+                    if choice.loader() == "datapack" {
                         "数据包不会被自动放进任何世界。"
                     } else if e.target.remote {
                         "远程面板仅下载到本机，可定位后自行从面板上传。"
@@ -559,7 +589,7 @@ impl Intake {
                 d.child(hint(
                     format!(
                         "仅移除本机下载库中的 {}。已安装文件和待安装计划不变。",
-                        choice.file_name
+                        choice.file_name()
                     ),
                     cx,
                 ))

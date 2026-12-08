@@ -180,6 +180,11 @@ impl Desktop {
                 self.return_focus = trigger
             }
             Surface::Community(view) => {
+                if let Some(prior) = &self.resources
+                    && prior.entity_id() != view.entity_id()
+                {
+                    prior.update(cx, |view, cx| view.suspend_feed(cx));
+                }
                 self.center_scope = view.read(cx).scope.clone();
                 self.resources = Some(view)
             }

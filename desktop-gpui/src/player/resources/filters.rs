@@ -64,7 +64,6 @@ impl BrowseContext {
 
 pub(super) struct Origin {
     pub scope: Option<Row>,
-    pub source_id: String,
     pub selected: Selection,
     pub context: BrowseContext,
 }
@@ -275,21 +274,13 @@ impl Resources {
                             ),
                         ),
                 )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(label("来源"))
-                    .child(
-                        div().w(px(126.)).h(px(34.)).child(
-                            Field::new(&self.source)
-                                .accessibility_label("来源")
-                                .menu_width(px(142.)),
-                        ),
-                    ),
-            );
+            });
+        let providers = self.feed.providers();
+        group = group.child(
+            crate::catalog_selection::controls(
+                "catalog-source", self.source_choice, providers, providers, Self::choose_sources, cx,
+            ).when(self.category == Cat::Modpack, |row| row.w_full()),
+        );
         if let Some((name, current)) = &f.context.current {
             let same = f.selected.game() == current.game()
                 && f.selected.loader(self.category) == current.loader(self.category);

@@ -1507,3 +1507,32 @@ async fn closed_diagnostic_pipe_preserves_verified_transfer() {
     ));
     assert!(!dir.path().join("blocked.bin").exists());
 }
+
+#[tokio::test]
+async fn a_local_fingerprint_is_published_once_and_cannot_alias_different_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("artifact");
+    let cache = dir.path().join("cache");
+    let data = b"synthetic official archive";
+    tokio::fs::write(&source, data).await.unwrap();
+    let digest = ylmcl_storage::sha1_hex(data);
+    let manager = manager();
+    let cancel = ylmcl_download::CancelToken::default();
+    let lease = std::time::Duration::from_secs(1);
+    manager
+        .admit_local_fingerprint(&cache, &source, &digest, data.len() as u64, &cancel, lease)
+        .await
+        .unwrap();
+    let path = cache.join(format!("{digest}.blob"));
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), data);
+    manager
+        .admit_local_fingerprint(&cache, &source, &digest, data.len() as u64, &cancel, lease)
+        .await
+        .unwrap();
+    let wrong = ylmcl_storage::sha1_hex(b"a different object");
+    assert!(manager
+        .admit_local_fingerprint(&cache, &source, &wrong, data.len() as u64, &cancel, lease)
+        .await
+        .is_err());
+    assert!(!cache.join(format!("{wrong}.blob")).exists());
+}

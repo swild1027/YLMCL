@@ -62,7 +62,21 @@ pub(crate) fn stage_plugin(
     jar: &Path,
     choice: Option<&ylmcl_contract::ServerExtensionChoice>,
 ) -> Result<Value, String> {
-    stage_plugin_checked(root, store, jar, choice, |_, _, _| Ok(()))
+    stage_plugin_checked(root, store, jar, choice, None, |_, _, _| Ok(()))
+}
+
+pub(crate) fn stage_hangar_file(
+    root: &Path, store: &Path, jar: &Path, choice: &ylmcl_contract::HangarSavedExtension,
+) -> Result<Value, String> {
+    let game = choice.hangar.game_version.as_deref().ok_or("没有核对 Hangar 目标版本")?;
+    crate::mod_draft::target_matches(root, "paper", game)?;
+    if !filename(&choice.file_name) || !choice.file_name.to_ascii_lowercase().ends_with(".jar")
+        || jar.file_name().and_then(|v| v.to_str()) != Some(&choice.file_name)
+        || choice.sha256.len() != 64 || !choice.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("Hangar 回执、文件名或摘要无效。".into());
+    }
+    stage_plugin_checked(root, store, jar, None, Some(choice), |_, _, _| Ok(()))
 }
 
 pub(crate) fn stage_trial_plugin(
@@ -72,7 +86,7 @@ pub(crate) fn stage_trial_plugin(
     snapshot: &Path,
     protect_pending: bool,
 ) -> Result<Value, String> {
-    stage_plugin_checked(root, store, jar, None, |name, target, baseline| {
+    stage_plugin_checked(root, store, jar, None, None, |name, target, baseline| {
         if optional_hash(&snapshot.join("plugins").join(target))?.as_deref() != baseline {
             return Err("正式服插件在创建副本后已改变".into());
         }
@@ -95,6 +109,7 @@ fn stage_plugin_checked(
     store: &Path,
     jar: &Path,
     choice: Option<&ylmcl_contract::ServerExtensionChoice>,
+    hosted: Option<&ylmcl_contract::HangarSavedExtension>,
     check: impl FnOnce(&str, &str, Option<&str>) -> Result<(), String>,
 ) -> Result<Value, String> {
     fs::create_dir_all(store).map_err(|e| e.to_string())?;
@@ -159,6 +174,9 @@ fn stage_plugin_checked(
     // Check the same copied plugin whose descriptor and digest are staged.
     check(name, target, baseline.as_deref())?;
     let digest = hash(tmp.path())?;
+    if hosted.is_some_and(|choice| !digest.eq_ignore_ascii_case(&choice.sha256)) {
+        return Err("Hangar 文件校验不符，未加入维护。".into());
+    }
     let payload = store.join(&digest);
     if !payload.exists() {
         tmp.persist_noclobber(payload).map_err(|e| e.to_string())?;
@@ -170,7 +188,7 @@ fn stage_plugin_checked(
             .as_str()
             .is_some_and(|t| t.eq_ignore_ascii_case(target))
             && (matches!(r["kind"].as_str(), Some("disable" | "enable"))
-                || (choice.is_some() && r["kind"] == "install" && r["sha256"] != digest))
+                || ((choice.is_some() || hosted.is_some()) && r["kind"] == "install" && r["sha256"] != digest))
     }) {
         return Err("该插件已有不同的待执行改动，请先撤回原计划再选择文件。".into());
     }
@@ -194,6 +212,9 @@ fn stage_plugin_checked(
     let mut row = json!({"kind":"install","name":name,"version":meta["version"],"depends":meta["depends"],"target":target,"sha256":digest,"baseline":baseline});
     if let Some(choice) = choice {
         row["choice"] = json!(choice);
+    }
+    if let Some(hosted) = hosted {
+        row["choice"] = json!(hosted);
     }
     arr.push(row);
     write_pending(store, &rows)?;
@@ -338,9 +359,10 @@ fn preflight(root: &Path, store: &Path, rows: &Value) -> Result<(), String> {
             return Err("无效插件名".into());
         }
         if let Some(choice) = row.get("choice") {
-            let choice: ylmcl_contract::ServerExtensionChoice =
+            let choice: ylmcl_contract::ServerShelfChoice =
                 serde_json::from_value(choice.clone()).map_err(|e| e.to_string())?;
-            crate::mod_draft::target_matches(root, &choice.loader, &choice.game_version)?;
+            let game = choice.game_version().ok_or("未核对扩展的 Minecraft 版本")?;
+            crate::mod_draft::target_matches(root, choice.loader(), game)?;
         }
         let p = dir.join(target);
         let current = optional_hash(&p)?;

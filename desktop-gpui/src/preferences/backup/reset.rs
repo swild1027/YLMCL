@@ -171,6 +171,7 @@ mod tests {
             catalog: CatalogSource::CurseForge,
             naming: Naming::Suffix,
             mod_file_first: true,
+            sources: Default::default(),
         };
         write_preferences(root, custom).unwrap();
         let mut launch = svc.launch_defaults().unwrap();

@@ -311,3 +311,25 @@ async fn platform_page_resolves_exact_version_checks_bytes_and_reuses_the_verifi
     let ambiguous = fx.run("https://modrinth.com/mod/demo", None).await;
     assert_eq!(ambiguous.error.unwrap().code, ErrorCode::LinkRequiresAction);
 }
+
+#[tokio::test]
+async fn successful_download_notifications_are_batched_without_replaying_history() {
+    let f = Fixture::new().await;
+    let cursor = f.app.download_success_cursor();
+    let mut ids = Vec::new();
+    for name in ["one", "two"] {
+        let dir = f.output.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let task = f.app.start_download(DownloadRecipe::Url(UrlDownloadRequest {
+            url: Some(f.server.url("/artifact")), directory: dir, sha1: None,
+        })).unwrap();
+        ids.push(task.task_id);
+    }
+    for id in &ids {
+        assert_eq!(f.app.wait_download(id).await.unwrap().state, State::Succeeded);
+    }
+    let (next, events) = f.app.download_successes_since(cursor);
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|row| row.kind == "url" && ids.contains(&row.task_id)));
+    assert!(f.app.download_successes_since(next).1.is_empty());
+}

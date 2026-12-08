@@ -7,7 +7,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{atomic::Ordering, Arc, Mutex, Weak},
 };
@@ -212,6 +212,8 @@ impl TaskEntry {
 struct ActiveState {
     jobs: BTreeMap<String, Weak<Job>>,
     latest_finished: Option<DownloadTaskSummary>,
+    success_sequence: u64,
+    successes: VecDeque<(u64, DownloadTaskSummary)>,
     java_revision: u64,
 }
 
@@ -243,7 +245,13 @@ impl ActiveTasks {
     pub(crate) fn settled(&self, job: &Job) {
         let summary = job.task_summary();
         let mut state = self.state.lock().unwrap();
-        state.jobs.remove(&summary.task_id);
+        let live = state.jobs.remove(&summary.task_id).is_some();
+        if live && summary.state == State::Succeeded {
+            state.success_sequence += 1;
+            let sequence = state.success_sequence;
+            if state.successes.len() == 64 { state.successes.pop_front(); }
+            state.successes.push_back((sequence, summary.clone()));
+        }
         if summary.kind == "java" && summary.state == State::Succeeded {
             state.java_revision += 1;
         }
@@ -855,6 +863,11 @@ fn recipe_identity(recipe: &DownloadRecipe) -> (String, String, Option<String>) 
                 .name
                 .clone()
                 .unwrap_or_else(|| "在线整合包".into()),
+            None,
+        ),
+        DownloadRecipe::CatalogPack(request) => (
+            "pack".into(),
+            request.name.clone().unwrap_or_else(|| "在线目录整合包".into()),
             None,
         ),
         DownloadRecipe::PreparePack(request) => (
@@ -1554,6 +1567,21 @@ impl AppService {
         }
     }
 
+    /// Completion cursor for live consumers. Restored history is not a notification.
+    pub fn download_success_cursor(&self) -> u64 {
+        self.tasks.active.state.lock().unwrap().success_sequence
+    }
+
+    /// Unlike latest_finished, retain a bounded batch of successes even when a change
+    /// subscription coalesces multiple terminal transitions into one wakeup.
+    pub fn download_successes_since(&self, after: u64) -> (u64, Vec<DownloadTaskSummary>) {
+        let state = self.tasks.active.state.lock().unwrap();
+        let completed = state.successes.iter()
+            .filter(|(sequence, _)| *sequence > after)
+            .map(|(_, row)| row.clone()).collect();
+        (state.success_sequence, completed)
+    }
+
     pub fn subscribe_download_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.tasks.active.revision.subscribe()
     }
@@ -1690,6 +1718,9 @@ impl AppService {
             let started = self.start_install(request)?;
             return self.download_status(&started.job_id);
         }
+        if let DownloadRecipe::CatalogPack(request) = &recipe {
+            crate::catalog_install::validate(&request.release)?;
+        }
         if let DownloadRecipe::Url(request) = &mut recipe {
             crate::url_download::validate_request(request)?;
         }
@@ -1744,6 +1775,9 @@ impl AppService {
                         service
                             .run_online_pack_import(&task_job, request.pack)
                             .await?,
+                    ),
+                    DownloadRecipe::CatalogPack(request) => Some(
+                        crate::catalog_install::prepare(&service, &task_job, request).await?,
                     ),
                     DownloadRecipe::PreparePack(request) => {
                         let result = crate::modpack::import_local(

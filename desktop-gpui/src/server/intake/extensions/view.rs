@@ -56,6 +56,7 @@ impl Intake {
                                     }
                                     s.stop_read();
                                     s.extensions.feed.suspend();
+                                    s.clear_extension_art(cx);
                                     s.extensions.saved = saved;
                                     s.extensions.note = None;
                                     s.enter_extensions(cx);
@@ -66,6 +67,8 @@ impl Intake {
             );
         let content = if e.saved {
             self.saved_view(cx).into_any_element()
+        } else if let Some(detail) = &e.hosted_project {
+            self.hosted_view(detail, cx).into_any_element()
         } else if let Some(detail) = &e.project {
             div()
                 .id("operator-extension-detail")
@@ -152,7 +155,6 @@ impl Intake {
                         ),
                     ),
             )
-            .child(version_field(&e.source_picker, "资源来源", "全部来源", "", cx).max_w(px(139.)))
             .when(e.group != Group::Data, |d| {
                 d.child(
                     version_field(&e.loader_picker, "加载器", "选择加载器", "", cx).max_w(px(133.)),
@@ -200,6 +202,9 @@ impl Intake {
             .child(groups)
             .child(hint(e.group.about(), cx))
             .child(controls)
+            .child(catalog_selection::controls("server-extension-source", e.source_choice(), SOURCES,
+                &e.eligible().collect::<Vec<_>>(), Self::choose_extension_sources, cx))
+            .children(catalog_feed::search_status(&e.feed, Self::cancel_extension_search, cx))
             .children(e.manifest_error.as_ref().map(|e| {
                 div()
                     .flex()
@@ -218,15 +223,15 @@ impl Intake {
                     )
             }));
         let rows = cx.processor(|s, i: usize, _, cx| {
-            let lanes = &s.extensions.feed.lanes;
-            let left = lanes[0].rows.len();
-            let (lane, index) = if i < left { (0, i) } else { (1, i - left) };
-            let Some(row) = lanes[lane].rows.get(index) else {
+            let Some((lane, row)) = s.extensions.feed.row(i) else {
                 return div().into_any_element();
             };
             s.extension_project_row(SOURCES[lane], row, cx)
                 .into_any_element()
         });
+        let keys = e.list.clone();
+        let list_owner = cx.entity_id();
+        let key_focus = self.catalog_list_focus.clone();
         div()
             .flex_1()
             .min_h_0()
@@ -247,29 +252,64 @@ impl Intake {
                     }))
                     .child(hint(
                         format!(
-                            "{} · {} · {}",
-                            e.source.map_or("全部来源", source_name),
+                            "{} · {}",
                             loader_label(&e.loader),
                             e.version.as_deref().unwrap_or("全部版本")
                         ),
                         cx,
                     )),
             )
-            .when(e.listed > 0, |d| {
-                d.child(list(e.list.clone(), rows).flex_1().min_h_0().w_full())
-            })
+            .child(
+                div()
+                    .id("operator-extension-list")
+                    .track_focus(&self.catalog_list_focus)
+                    .tab_stop(true)
+                    .aria_label("扩展搜索结果")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .capture_key_down(move |e, w, cx| {
+                        crate::catalog_feed::page_keys(list_owner, &key_focus, &keys, e, w, cx)
+                    })
+                    .child(list(e.list.clone(), rows).size_full().pr(px(10.)))
+                    .vertical_scrollbar(&e.list)
+                    .child(e.probe.overlay(
+                        cx,
+                        &e.list,
+                        e.feed.generation(),
+                        e.feed.len(),
+                        0,
+                        EXTENSION_STRIDE,
+                        Self::apply_extension_viewport,
+                    )),
+            )
             .children(
                 SOURCES
-                    .into_iter()
+                    .iter().copied()
                     .enumerate()
-                    .filter(|(_, source)| e.source.is_none_or(|wanted| wanted == *source))
+                    .filter(|(i, _)| e.feed.selected(*i))
                     .map(|(i, source)| self.source_footer(i, source, cx)),
             )
     }
 
-    fn source_footer(&self, i: usize, source: ResourceSource, cx: &mut Context<Self>) -> Div {
+    fn source_footer(&self, i: usize, source: CatalogProvider, cx: &mut Context<Self>) -> Div {
         let lane = &self.extensions.feed.lanes[i];
-        let mut footer = div().flex().items_center().gap_2();
+        let mut footer = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(36.))
+            .flex_shrink_0()
+            .overflow_hidden();
+        if self.extensions.feed.limited {
+            return footer.child(hint("本次浏览已达到容量上限，请缩小搜索范围。", cx));
+        }
+        if lane.limited {
+            return footer.child(hint(
+                format!("{} 已到来源浏览上限。", source.label()),
+                cx,
+            ));
+        }
         if let Some((offset, e)) = &lane.issue {
             let offset = *offset;
             footer = footer
@@ -279,7 +319,7 @@ impl Intake {
                     } else {
                         "curseforge-extension-error"
                     },
-                    &format!("{} · {e}", source_name(source)),
+                    &format!("{} · {e}", source.label()),
                     cx,
                 ))
                 .child(
@@ -291,37 +331,26 @@ impl Intake {
                         ),
                 );
         } else if lane.pending() {
-            footer = footer.child(hint(format!("正在读取 {}…", source_name(source)), cx));
-        } else if let Some(page) = &lane.page {
-            if lane.rows.is_empty() {
-                footer = footer.child(hint(
-                    format!("{} 没有匹配的项目。", source_name(source)),
-                    cx,
-                ));
-            }
-            if page.has_more {
-                let offset = page.offset + page.limit;
-                footer = footer.child(
-                    Button::new(("more-server-resources", i))
-                        .outline()
-                        .label(format!("加载更多 {}", source_name(source)))
-                        .on_click(
-                            cx.listener(move |s, _, _, cx| s.load_extension_lane(i, offset, cx)),
-                        ),
-                );
-            }
+            footer = footer.child(hint(format!("正在读取 {}…", source.label()), cx));
+        } else if lane.page.is_some_and(|p| !p.has_more) && lane.is_empty() {
+            footer = footer.child(hint(
+                format!("{} 没有匹配的项目。", source.label()),
+                cx,
+            ));
         }
         footer
     }
 
     fn extension_project_row(
         &self,
-        source: ResourceSource,
+        source: CatalogProvider,
         p: &ResourceProject,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = cx.theme().clone();
         let project = p.clone();
+        let editions = self.extensions.feed.editions(p).len();
+        let key = format!("{}:{}", source.id(), p.project_id);
         let heading = title(p);
         let original = (heading != p.title).then_some(p.title.as_str());
         let access =
@@ -384,7 +413,11 @@ impl Intake {
                             .items_end()
                             .gap_1()
                             .flex_shrink_0()
-                            .child(hint(source_name(source), cx))
+                            .child(if editions > 1 {
+                                hint(format!("{} 等 {editions} 个来源", source.label()), cx)
+                            } else {
+                                hint(source.label(), cx)
+                            })
                             .children(p.downloads.map(|n| {
                                 hint(
                                     format!("{} 次下载", crate::catalog::facts::count(Some(n))),
@@ -398,8 +431,21 @@ impl Intake {
                             .text_color(t.muted_foreground),
                     ),
             )
+            .when_some(
+                self.extensions
+                    .return_row
+                    .as_ref()
+                    .filter(|(id, _)| *id == key),
+                |b, (_, f)| b.track_focus(f),
+            )
             .on_click(
-                cx.listener(move |s, _, w, cx| s.open_extension(source, project.clone(), w, cx)),
+                cx.listener(move |s, _, w, cx| {
+                    if let Some(legacy) = source.legacy() {
+                        s.open_extension(legacy, project.clone(), w, cx);
+                    } else {
+                        s.open_hosted_project(source, project.clone(), w, cx);
+                    }
+                }),
             ),
         )
     }
@@ -414,7 +460,8 @@ impl Intake {
         let t = cx.theme().clone();
         let gallery = &self.extensions.art;
         let art = gallery.read(cx).loaded(url);
-        if let Some(url) = url
+        if (self.extensions.saved || self.extensions.has_project())
+            && let Some(url) = url
             && !gallery.read(cx).knows(url)
         {
             let gallery = gallery.clone();
@@ -470,7 +517,8 @@ impl Intake {
                             "返回资源列表"
                         },
                     )
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .track_focus(&self.catalog_back)
+                    .on_click(cx.listener(|s, _, w, cx| {
                         if let Some(d) = &mut s.extensions.project
                             && d.trail.pop().is_some()
                         {
@@ -479,6 +527,11 @@ impl Intake {
                             s.stop_read();
                             s.extensions.project = None;
                             s.enter_extensions(cx);
+                            crate::catalog_feed::restore_focus(
+                                s.extensions.return_row.as_ref().map(|r| r.1.clone()),
+                                w,
+                                cx,
+                            );
                         }
                         cx.notify();
                     })),
@@ -512,10 +565,11 @@ impl Intake {
                             }),
                     ),
             )
+            .children((!is_dep).then(|| self.extension_editions(&d.project, cx)).flatten())
             .child(hint(
                 format!(
                     "{} · {} · {}",
-                    source_name(d.source),
+                    CatalogProvider::find(d.source.id()).map_or("来源", CatalogProvider::label),
                     loader_label(&e.loader),
                     if e.group == Group::Data {
                         "只保存 ZIP，不修改任何世界。"
