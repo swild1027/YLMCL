@@ -82,8 +82,7 @@ impl AppService {
         let owner = runtime::BusyOwner::Config("delete local version".to_string());
         let game_scope = runtime::SessionScope::for_instance(instance);
         let _game =
-            runtime::ScopeGuard::acquire(&self.coordination, game_scope.clone(), owner.clone())?;
-        runtime::ensure_previous_session_is_settled(&self.coordination, &game_scope)?;
+            runtime::GameWriteGuard::acquire(&self.coordination, game_scope, owner.clone())?;
         let metadata = runtime::SessionScope::for_instance_metadata(instance);
         let _metadata = runtime::ScopeGuard::acquire(&self.coordination, metadata, owner)?;
         instances::delete_local_version(data_dir, instance_id, confirmed_path)
@@ -182,10 +181,8 @@ impl AppService {
             .clone();
         let scope = runtime::SessionScope::for_instance_metadata(&instance);
         let owner = runtime::BusyOwner::Config("rename".to_string());
-        runtime::acquire_scope(&self.coordination, &scope, owner.clone())?;
-        let result = instances::rename(data_dir, request);
-        runtime::release_scope(&self.coordination, &scope, &owner);
-        result
+        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        instances::rename(data_dir, request)
     }
 
     pub fn update_instance_config(
@@ -198,10 +195,8 @@ impl AppService {
             .ok_or_else(|| CommandError::invalid_argument("instance disappeared"))?;
         let scope = runtime::SessionScope::for_instance_metadata(instance);
         let owner = runtime::BusyOwner::Config("configuration".to_string());
-        runtime::acquire_scope(&self.coordination, &scope, owner.clone())?;
-        let result = instances::update_config(self.require_data_dir()?, request);
-        runtime::release_scope(&self.coordination, &scope, &owner);
-        result
+        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        instances::update_config(self.require_data_dir()?, request)
     }
 
     pub async fn explain_material(

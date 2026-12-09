@@ -213,12 +213,11 @@ impl AppService {
         }
         let instance = instances::load(self.require_data_dir()?, id)?;
         let scope = runtime::SessionScope::for_instance(&instance);
-        let _runtime = runtime::ScopeGuard::acquire(
+        let _runtime = runtime::GameWriteGuard::acquire(
             &self.coordination,
-            scope.clone(),
+            scope,
             runtime::BusyOwner::Config("pack-repair".into()),
         )?;
-        runtime::ensure_previous_session_is_settled(&self.coordination, &scope)?;
         let root = instance.game_dir();
         let _publication = ylmcl_orchestrator::lock_client_root(&root)
             .await

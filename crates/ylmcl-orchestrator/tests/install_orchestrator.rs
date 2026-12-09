@@ -2797,6 +2797,77 @@ async fn commit_failure_ends_with_a_failed_event() {
     );
 }
 
+#[tokio::test]
+async fn a_pause_at_the_end_of_staging_waits_before_publishing_the_marker() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    let native = stored_zip("next.dll", b"new contents");
+    server.set_body("/native", native.clone());
+    let natives_dir = plan.layout.natives_dir.clone();
+    std::fs::create_dir_all(&natives_dir).unwrap();
+    std::fs::write(natives_dir.join("keep.dll"), b"keep").unwrap();
+    plan.natives.push(NativePlan {
+        archive: planned(
+            FileRole::NativeArchive,
+            TargetRoot::LibrariesDir,
+            "org/example/native.jar",
+            &server.url("/native"),
+            &native,
+        ),
+        extract_to: natives_dir.clone(),
+        excludes: Vec::new(),
+    });
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+    let token = CancelToken::default();
+    let staged = Arc::new(tokio::sync::Notify::new());
+    let options = InstallOptions {
+        facts: Some(ylmcl_orchestrator::FactSink::new({
+            let token = token.clone();
+            let staged = staged.clone();
+            move |event| {
+                if matches!(event, InstallEvent::StateChanged(InstallState::StagingMarker)) {
+                    token.set_paused(true);
+                    staged.notify_one();
+                }
+            }
+        })),
+        cancel: token.clone(),
+        ..Default::default()
+    };
+    let mut install = tokio::spawn(async move {
+        InstallOrchestrator::new(manager(), FakeSidecars::failing(), OrchestratorConfig::default())
+            .install(input, options)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), staged.notified()).await.unwrap();
+    let early = tokio::time::timeout(Duration::from_millis(400), &mut install).await;
+    let marker = root.join("versions/test/test.json");
+    let published_while_paused = marker.exists();
+    let previous_natives_while_paused =
+        std::fs::read(natives_dir.join("keep.dll")).ok().as_deref() == Some(&b"keep"[..]);
+    token.set_paused(false);
+    let outcome = match early {
+        Ok(result) => result,
+        Err(_) => tokio::time::timeout(Duration::from_secs(5), install).await.unwrap(),
+    };
+    outcome.unwrap().unwrap();
+    assert!(marker.is_file());
+    assert!(!published_while_paused, "publication bypassed a pending pause");
+    assert!(previous_natives_while_paused, "live natives were swapped during the pause");
+    assert_eq!(std::fs::read(natives_dir.join("next.dll")).unwrap(), b"new contents");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cancellation_between_files_returns_cancelled() {
     let (_dir, root, home) = temp_root();

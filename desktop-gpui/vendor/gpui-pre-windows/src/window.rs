@@ -6,7 +6,10 @@ use std::{
     path::PathBuf,
     rc::{Rc, Weak},
     str::FromStr,
-    sync::{Arc, Once, atomic::AtomicBool},
+    sync::{
+        Arc, Once,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -252,6 +255,13 @@ impl WindowsWindowState {
     /// whether the mouse collides with other elements of GPUI).
     fn content_size(&self) -> Size<Pixels> {
         self.logical_size.get()
+    }
+
+    fn size_initial_surface(&self) -> Result<()> {
+        self.renderer
+            .borrow_mut()
+            .size_initial_surface()
+            .inspect_err(|_| self.invalidate_devices.store(true, Ordering::Release))
     }
 }
 
@@ -569,6 +579,10 @@ impl WindowsWindow {
         let hwnd = creation_result?;
         let this = this.unwrap();
 
+        // A new HWND has no focused GPUI text input yet. Disassociate its
+        // default IME context before the first show can activate it. The
+        // first focused text input restores the default context at paint.
+        this.set_ime_association(hwnd, false);
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
@@ -581,6 +595,7 @@ impl WindowsWindow {
                 placement.showCmd = SW_SHOWNOACTIVATE.0 as u32;
             }
             unsafe { SetWindowPlacement(hwnd, &placement)? };
+            this.state.size_initial_surface().log_err();
         } else {
             this.state.initial_placement.set(Some(WindowOpenStatus {
                 placement,
@@ -1034,6 +1049,11 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) {
+        // A window created hidden can reach its first draw after a separate
+        // placement or resize. It does not need backing before that point.
+        if self.state.size_initial_surface().log_err().is_none() {
+            return;
+        }
         self.state
             .renderer
             .borrow_mut()
@@ -1043,6 +1063,7 @@ impl PlatformWindow for WindowsWindow {
 
     #[cfg(feature = "test-support")]
     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
+        self.state.size_initial_surface()?;
         self.state
             .renderer
             .borrow_mut()

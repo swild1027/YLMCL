@@ -1174,11 +1174,15 @@ async fn checksum_mismatch_discards_part_and_preserves_old_target() {
     let destination = dir.path().join("checksum.bin");
     tokio::fs::write(&destination, b"old bytes").await.unwrap();
 
+    let (observer, mut progress) = ylmcl_download::download_progress_channel();
     let error = manager()
         .download(
             &spec(&server, &["/bad-sha"], b"hello world"),
             &destination,
-            DownloadOptions::default(),
+            DownloadOptions {
+                progress_observer: Some(observer),
+                ..Default::default()
+            },
         )
         .await
         .unwrap_err();
@@ -1187,6 +1191,10 @@ async fn checksum_mismatch_discards_part_and_preserves_old_target() {
         error,
         DownloadError::Storage(ylmcl_storage::StorageError::ChecksumMismatch { .. })
     ));
+    let observed = progress.recv().await.unwrap();
+    assert_eq!(observed.downloaded, 11);
+    assert_eq!(observed.total, Some(11));
+    assert_eq!(progress.recv().await, None);
     assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"old bytes");
     assert!(!part_of(&destination).exists());
     assert!(!meta_of(&destination).exists());
@@ -1506,6 +1514,87 @@ async fn closed_diagnostic_pipe_preserves_verified_transfer() {
         Err(DownloadError::AllSourcesCooling { .. })
     ));
     assert!(!dir.path().join("blocked.bin").exists());
+}
+
+#[tokio::test]
+async fn cache_collection_waits_for_the_handed_off_reader_not_the_producer() {
+    use std::{collections::HashSet, time::SystemTime};
+    use tokio::sync::oneshot;
+    use ylmcl_download::{gc_download_cache, hold_cache_use, CacheGcPolicy, CancelToken};
+
+    let cache = tempfile::tempdir().unwrap();
+    let payload = b"verified artifact";
+    let sha = ylmcl_storage::sha1_hex(payload);
+    let path = cache.path().join(format!("{sha}.blob"));
+    tokio::fs::write(&path, payload).await.unwrap();
+    let cancel = CancelToken::default();
+    let batch = hold_cache_use(cache.path(), &cancel).await.unwrap();
+    let spec = DownloadSpec::new(std::iter::empty::<&str>(), sha, Some(payload.len() as u64));
+    let (artifact, report) = manager()
+        .cache_artifact(&batch, &spec, Default::default(), Duration::from_secs(1), true)
+        .await
+        .unwrap();
+    assert!(report.is_none());
+    let (entered, reading) = oneshot::channel();
+    let (release, finish) = oneshot::channel();
+    let consumer = tokio::spawn(async move {
+        entered.send(()).unwrap();
+        finish.await.unwrap();
+        tokio::fs::read(artifact.path()).await.unwrap()
+    });
+    reading.await.unwrap();
+    drop(batch);
+    cancel.cancel();
+    let policy = CacheGcPolicy { max_idle: Duration::ZERO, max_bytes: 0 };
+    // Use the real collector, not only an exclusive lock probe.
+    let keep = HashSet::new();
+    let sweep = || gc_download_cache(cache.path(), &policy, &keep, SystemTime::now());
+    assert!(sweep().await.unwrap().skipped_in_use);
+    release.send(()).unwrap();
+    assert_eq!(consumer.await.unwrap(), payload);
+    assert_eq!(sweep().await.unwrap().deleted, [path]);
+}
+
+#[test]
+fn a_dropped_waiter_cannot_unpin_a_queued_cache_copy() {
+    use std::{future::{poll_fn, Future}, task::Poll};
+    use tokio::sync::oneshot;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let fixture = tempfile::tempdir().unwrap();
+        let cache = fixture.path().join("cache");
+        let output = fixture.path().join("copy");
+        let sha = ylmcl_storage::sha1_hex(b"verified");
+        let batch = ylmcl_download::hold_cache_use(&cache, &Default::default()).await.unwrap();
+        std::fs::write(cache.join(format!("{sha}.blob")), b"verified").unwrap();
+        let spec = DownloadSpec::new(std::iter::empty::<&str>(), sha, Some(8));
+        let (artifact, _) = manager().cache_artifact(
+            &batch, &spec, Default::default(), Duration::from_secs(1), true
+        ).await.unwrap();
+        let (ready, running) = oneshot::channel();
+        let (release, wait) = oneshot::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            ready.send(()).unwrap();
+            wait.blocking_recv().unwrap()
+        });
+        running.await.unwrap();
+        let mut copy = Box::pin(artifact.copy_to(&output));
+        assert!(poll_fn(|cx| Poll::Ready(copy.as_mut().poll(cx))).await.is_pending());
+        drop(copy);
+        drop((artifact, batch));
+        let lease = cache.join(".ylmcl/use.lease");
+        assert!(ylmcl_storage::FileLease::try_acquire(&lease, false).unwrap().is_none());
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        assert_eq!(std::fs::read(output).unwrap(), b"verified");
+        assert!(ylmcl_storage::FileLease::try_acquire(&lease, false).unwrap().is_some());
+    });
 }
 
 #[tokio::test]

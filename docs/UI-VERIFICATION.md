@@ -34,3 +34,21 @@ WinApp CLI 使用前用 `winapp target snapshot sandbox --json` 核对已装工�
 启动时记录测试窗口和进程归属；验收完成、换构建或异常中断后正常关窗，并复查本次的启动器及辅助进程退出。未响应时只终止重新核实过 PID 和隔离工件路径的专用进程。保留证据，不把测试进程留着当证据；仅在用户明确要求时保留窗口。
 
 结果写清操作到哪一步、观察到了什么、还有什么未验。细微手感、观感和只有真人能察觉的微卡留给人工，不阻塞其他已能完成的验证。
+
+### Windows 衣柜同设备路径
+
+旧衣柜仍是默认路径。显式设置 `YLMCL_WARDROBE_BACKEND=native` 可以在独立测试进程启用同设备渲染；原生绘制失败只对当前衣柜会话回到原有路径。没有改变皮肤、设置或保存协议。
+
+- 先用支持 `ui-replay` 的 Release 构建运行 `node scripts/gpui/wardrobe-surface-replay.mjs <exe> <新目录>`。在同一台机器与 DPI 下比较原样、原生和强制初始化失败的各张整窗图。失败注入仅编译进回放构建；不要拿冷打开的空白帧当最终图，也不要跨 DPI 对比。
+- 用正常 Release 在用户确认可临时专注窗口时，分别运行 `scripts/gpui/measure-wardrobe-foreground.ps1` 的 `-Backend legacy` 与 `-Backend native`，各用新的 `-Output`。它只走正常启动入口和目标进程的 UI Automation，校验人物旋转后角度、关闭与回落，并记录私有提交、私有工作集和已加载模块。动作回执不等同于屏幕呈现时刻；两个运行的叠层、DPI 或物理尺寸不一致时不称为严格同条件。
+
+### Windows 隔离窗口异常取证
+
+确认测试窗的 PID、隔离 EXE 路径和测试资料归属后，可用微软签名的 [ProcDump](https://learn.microsoft.com/sysinternals/downloads/procdump) 只监视该进程的首个未处理异常：
+
+```powershell
+pwsh -File scripts/gpui/watch-test-window-crash.ps1 -ProcessId 12345 `
+  -Exe 'A:\lab\fixture\ylmcl-gpui.exe' -ProcDump 'A:\tools\procdump64.exe' -Output 'A:\lab\capture-01'
+```
+
+等 ProcDump 确认已开始监视，再执行缩放等最短复现步骤。脚本不注册全局调试器，不改 WER 策略；中止时在该控制台按 Ctrl+C。保留原始 EXE、同构建的符号和 `target.json`。转储可能包含该进程的资料，只在本机保留，不加入仓库或对外发布。失焦、正常退出和没有生成转储都不算复现。

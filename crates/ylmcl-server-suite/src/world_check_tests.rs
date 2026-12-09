@@ -96,3 +96,47 @@ fn trial_world_check_requires_readiness_and_keeps_other_runs_and_notes_separate(
         note
     );
 }
+
+#[test]
+fn launch_evidence_recovers_only_the_matching_generation_after_an_interrupted_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let attempt = dir.join(crate::duty::START_ATTEMPT_FILE);
+    let projection = dir.join(crate::duty::LAUNCH_EVIDENCE_FILE);
+    let output = dir.join("output");
+    fs::create_dir(&output).unwrap();
+
+    let old = json!({"generation":"100", "startedAt":10, "pid":123});
+    let launched = json!({"generation":"200", "startedAt":20, "pid":456});
+    store(&projection, &old).unwrap();
+    store(&output.join("100-ready.json"), &json!(11)).unwrap();
+    assert_eq!(crate::duty::run_evidence(dir).unwrap()["readyAt"], 11);
+
+    // Only the intent was written; neither data source proves the new
+    // launch. Older readiness must not become a new reviewable run.
+    store(
+        &attempt,
+        &json!({"generation":"200", "stage":"validating_instance", "lastLaunch":old}),
+    )
+    .unwrap();
+    assert!(crate::duty::run_evidence(dir).unwrap_err().contains("上一代"));
+
+    // The compatibility projection survived but the final attempt write did
+    // not. It supplies launch facts for this exact generation, not readiness.
+    store(&projection, &launched).unwrap();
+    let observed = crate::duty::run_evidence(dir).unwrap();
+    assert_eq!(observed["generation"], "200");
+    assert_eq!(observed["pid"], 456);
+    assert!(observed["readyAt"].is_null());
+
+    // The final attempt, when available, owns the current evidence even if
+    // a reader cannot open or parse the older compatibility file.
+    store(
+        &attempt,
+        &json!({"generation":"200","stage":"process_started","failed":false,"lastLaunch":launched}),
+    )
+    .unwrap();
+    fs::write(&projection, b"not a readable JSON projection").unwrap();
+    store(&output.join("200-ready.json"), &json!(21)).unwrap();
+    assert_eq!(crate::duty::run_evidence(dir).unwrap()["readyAt"], 21);
+}

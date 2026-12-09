@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use ylmcl_core::install_plan::{
-    apply_asset_index, merge_standard, resolve_install_plan, AssetLayout, ChecksumPolicy,
+    apply_asset_index, apply_asset_index_bytes, merge_standard, resolve_install_plan, AssetLayout, ChecksumPolicy,
     ChecksumRef, FileRole, InstallPlan, InstallRequest, InstanceOverrides, LaunchProfile,
     LoaderKind, LoaderRegistry, LoaderSelection, PlanError, PlanPaths, PlanWarning,
     RuleEnvironment, SafeRelativePath, TargetRoot, VersionDocument, VersionGraph,
@@ -859,6 +859,42 @@ fn invalid_asset_hash_is_skipped_with_a_warning() {
         PlanWarning::InvalidAssetHash { path, hash }
             if path == "bad/file" && hash == "later"
     )));
+}
+
+#[test]
+fn asset_index_wire_parser_preserves_layout_order_and_lenient_inputs() {
+    let digest = "0123456789AbCdEf0123456789AbCdEf01234567";
+    let plan = synthetic_plan(json!([]));
+    for bytes in [
+        format!(r#"{{"virtual":true,"map_to_resources":true,"objects":{{"z/file":{{"hash":"{digest}","size":2}},"\u97f3/file":{{"hash":"{digest}"}},"a/file":{{"hash":"{digest}","size":1}},"invalid":{{"hash":"xyz"}},"skip":{{"hash":"x"}}}}}}"#),
+        format!(r#"{{"map_to_resources":true,"objects":{{"a/file":{{"hash":null,"hash":"{digest}","size":1}},"b/file":{{"hash":"{digest}","size":-1,"extra":true}},"ignored":["{digest}",2]}},"extension":{{}}}}"#),
+        format!(r#"{{"objects":{{"same":{{"hash":"{digest}","size":1}},"same":{{"hash":"{digest}","size":2}}}}}}"#),
+        format!(r#"{{"objects":{{"old":{{"hash":"{digest}"}}}},"objects":{{"new":{{"hash":"{digest}"}}}}}}"#),
+        format!(r#"[true,false,{{"not-an-object":{{"hash":"{digest}"}}}}]"#),
+        r#"{"virtual":"true","objects":[{"hash":"xyz"}]}"#.into(),
+        r#"{"objects":null}"#.into(),
+    ] {
+        let mut legacy = plan.clone();
+        let mut direct = plan.clone();
+        let value = serde_json::from_str(&bytes).unwrap();
+        apply_asset_index(&mut legacy, &value).unwrap();
+        apply_asset_index_bytes(&mut direct, bytes.as_bytes()).unwrap();
+        assert_eq!(direct.assets, legacy.assets, "{bytes}");
+        assert_eq!(direct.warnings, legacy.warnings, "{bytes}");
+    }
+}
+
+#[test]
+fn an_unreadable_index_does_not_replace_the_previous_assets() {
+    let mut plan = synthetic_plan(json!([]));
+    let good = br#"{"objects":{"a":{"hash":"0123456789abcdef0123456789abcdef01234567"}}}"#;
+    apply_asset_index_bytes(&mut plan, good).unwrap();
+    let before = plan.clone();
+    for invalid in [b"{".as_slice(), br#"{"unknown":1e9999}"#.as_slice()] {
+        assert!(apply_asset_index_bytes(&mut plan, invalid).is_err());
+        assert_eq!(plan.assets, before.assets);
+        assert_eq!(plan.warnings, before.warnings);
+    }
 }
 
 #[test]

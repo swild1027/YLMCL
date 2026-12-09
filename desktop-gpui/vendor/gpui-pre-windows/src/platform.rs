@@ -59,7 +59,7 @@ pub struct WindowsPlatform {
     /// The windowing mode to start in, applied when `run` starts. Windowed when unset.
     initial_windowing: RefCell<Option<WindowingRequest>>,
     /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
-    vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
+    vsync_worker: RefCell<Option<VSyncWorker>>,
     // The below members will never change throughout the entire lifecycle of the app.
     /// Created with `headless()`: never windowed, and without a real text system.
     headless: bool,
@@ -183,6 +183,18 @@ impl Drop for PowerRequest {
     }
 }
 
+struct VSyncWorker {
+    stop: Arc<AtomicBool>,
+    thread: std::thread::Thread,
+}
+
+impl Drop for VSyncWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.thread.unpark();
+    }
+}
+
 impl WindowsPlatform {
     pub fn new(headless: bool) -> Result<Self> {
         unsafe {
@@ -275,7 +287,7 @@ impl WindowsPlatform {
             handle,
             raw_window_handles,
             initial_windowing: RefCell::new(None),
-            vsync_stop: RefCell::new(None),
+            vsync_worker: RefCell::new(None),
             headless,
             icon,
             background_executor,
@@ -421,11 +433,8 @@ impl WindowsPlatform {
 
     /// Stops vsync and releases the DirectX devices. No window may be open.
     fn detach_gpu(&self) {
-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
-            // Not joined: the thread can be sending this thread a message. It exits after its
-            // next vsync, and drops its reference to the devices then.
-            stop.store(true, Ordering::Release);
-        }
+        // Never join here: the worker can be sending this thread a message.
+        self.vsync_worker.borrow_mut().take();
         self.inner.state.directx_devices.borrow_mut().take();
     }
 
@@ -434,21 +443,31 @@ impl WindowsPlatform {
             return;
         };
         let stop = Arc::new(AtomicBool::new(false));
-        *self.vsync_stop.borrow_mut() = Some(stop.clone());
+        let worker_stop = stop.clone();
         let mut directx_device = directx_devices;
         let platform_window: SafeHwnd = self.handle.into();
         let validation_number = self.inner.validation_number;
         let all_windows = Arc::downgrade(&self.raw_window_handles);
         let invalidate_devices = self.invalidate_devices.clone();
 
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("VSyncProvider".to_owned())
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
                 loop {
+                    if worker_stop.load(Ordering::Acquire) { break; }
+                    let Some(windows) = all_windows.upgrade() else { break; };
+                    let idle = windows.read().is_empty();
+                    drop(windows);
+                    if idle {
+                        // open_window and worker teardown both publish a wake
+                        // token; unpark before park is safe as well.
+                        std::thread::park();
+                        continue;
+                    }
                     let signal_source = vsync_provider.wait_for_vsync();
                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
-                    if stop.load(Ordering::Acquire) {
+                    if worker_stop.load(Ordering::Acquire) {
                         break;
                     }
                     if check_device_lost(&directx_device.device)
@@ -456,6 +475,7 @@ impl WindowsPlatform {
                     {
                         if let Err(err) = handle_gpu_device_lost(
                             &mut directx_device,
+                            &worker_stop,
                             platform_window.as_raw(),
                             validation_number,
                             &all_windows,
@@ -497,6 +517,7 @@ impl WindowsPlatform {
                 }
             })
             .unwrap();
+        self.vsync_worker.replace(Some(VSyncWorker { stop, thread: worker.thread().clone() }));
     }
 }
 
@@ -761,6 +782,12 @@ impl Platform for WindowsPlatform {
         if !self.is_windowed() {
             return Err(anyhow!("cannot open windows while headless"));
         }
+        let needs_device = self.raw_window_handles.read().is_empty()
+            && self.inner.state.directx_devices.borrow().as_ref().is_some_and(|devices| check_device_lost(&devices.device));
+        if needs_device {
+            self.detach_gpu();
+            self.attach_gpu()?;
+        }
         let window = WindowsWindow::new(handle, options, self.generate_creation_info())?;
         let handle = window.get_raw_handle();
         self.raw_window_handles.write().push(TrackedWindow {
@@ -769,6 +796,9 @@ impl Platform for WindowsPlatform {
             presentable: AtomicBool::new(false),
         });
 
+        if let Some(worker) = self.vsync_worker.borrow().as_ref() {
+            worker.thread.unpark();
+        }
         Ok(Box::new(window))
     }
 
@@ -1316,8 +1346,20 @@ impl WindowsPlatformInner {
             .position(|handle| handle.as_raw() == target_window)
             .unwrap();
         lock.remove(index);
-
-        lock.is_empty()
+        let idle = lock.is_empty();
+        drop(lock);
+        if idle {
+            use windows::{core::Interface, Win32::Graphics::Dxgi::IDXGIDevice3};
+            if let Some(devices) = self.state.directx_devices.borrow().as_ref() {
+                // This is the native HWND destruction notification, not a
+                // loss of focus or the earlier logical window count.
+                unsafe { devices.device_context.ClearState() };
+                if let Ok(device) = devices.device.cast::<IDXGIDevice3>() {
+                    unsafe { device.Trim() };
+                }
+            }
+        }
+        idle
     }
 
     #[inline]
@@ -1438,12 +1480,14 @@ impl WindowsPlatformInner {
     }
 
     fn handle_device_lost(&self, lparam: LPARAM) -> Option<isize> {
-        let directx_devices = lparam.0 as *const DirectXDevices;
-        let directx_devices = unsafe { &*directx_devices };
+        let recovery = unsafe { (lparam.0 as *const GpuRecovery<'_>).as_ref()? };
+        if recovery.stopping.load(Ordering::Acquire) {
+            return Some(0);
+        }
         let mut current = self.state.directx_devices.borrow_mut();
         // The platform may have switched to headless while the device was being recovered.
         if current.is_some() {
-            *current = Some(directx_devices.clone());
+            *current = Some(recovery.devices.clone());
         }
 
         Some(0)
@@ -1469,9 +1513,7 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
 
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
-            stop.store(true, Ordering::Release);
-        }
+        self.vsync_worker.borrow_mut().take();
         unsafe {
             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
                 // SAFETY: notification was returned by RegisterSuspendResumeNotification.
@@ -1775,8 +1817,15 @@ fn is_window_station_visible() -> bool {
     result.is_ok() && flags.dwFlags & WSF_VISIBLE as u32 != 0
 }
 
+// Borrowed only across the worker's synchronous SendMessage calls.
+pub(crate) struct GpuRecovery<'a> {
+    pub(crate) devices: &'a DirectXDevices,
+    pub(crate) stopping: &'a AtomicBool,
+}
+
 fn handle_gpu_device_lost(
     directx_devices: &mut DirectXDevices,
+    stopping: &AtomicBool,
     platform_window: HWND,
     validation_number: usize,
     all_windows: &std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
@@ -1784,13 +1833,17 @@ fn handle_gpu_device_lost(
     // Here we wait a bit to ensure the system has time to recover from the device lost state.
     // If we don't wait, the final drawing result will be blank.
     std::thread::sleep(std::time::Duration::from_millis(350));
+    if stopping.load(Ordering::Acquire) {
+        return Ok(());
+    }
 
     *directx_devices = try_to_recover_from_device_lost(|| {
         DirectXDevices::new().context("Failed to recreate new DirectX devices after device lost")
     })?;
     log::info!("DirectX devices successfully recreated.");
 
-    let lparam = LPARAM(directx_devices as *const _ as _);
+    let recovery = GpuRecovery { devices: directx_devices, stopping };
+    let lparam = LPARAM(&recovery as *const _ as _);
     unsafe {
         SendMessageW(
             platform_window,
@@ -1801,7 +1854,9 @@ fn handle_gpu_device_lost(
     }
 
     if let Some(all_windows) = all_windows.upgrade() {
-        for window in all_windows.read().iter() {
+        let handles: Vec<_> = all_windows.read().iter().map(|w| w.handle).collect();
+        for window in handles {
+            if stopping.load(Ordering::Acquire) { return Ok(()); }
             unsafe {
                 SendMessageW(
                     window.as_raw(),
@@ -1812,7 +1867,9 @@ fn handle_gpu_device_lost(
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
-        for window in all_windows.read().iter() {
+        let handles: Vec<_> = all_windows.read().iter().map(|w| w.handle).collect();
+        for window in handles {
+            if stopping.load(Ordering::Acquire) { return Ok(()); }
             unsafe {
                 SendMessageW(
                     window.as_raw(),

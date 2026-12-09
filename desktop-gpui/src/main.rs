@@ -62,7 +62,12 @@ enum Event {
     Launch(String),
     SessionStarted(String),
     #[cfg(windows)]
-    Visible(u32, LaunchWindow),
+    Visible(u32, tokio::sync::oneshot::Sender<bool>, tokio::sync::oneshot::Sender<()>),
+    ExitAfterLaunch,
+    BackgroundWorkContinues,
+    ServerLaunchChoice(server::launch_choice::Choice),
+    #[cfg(windows)]
+    OpenWorkbench,
     GameDone(Result<String, String>),
     MissingJava(Box<launch_java::Missing>),
 }
@@ -248,12 +253,23 @@ impl Desktop {
                                 }
                             }
                             #[cfg(windows)]
-                            Event::Visible(pid, policy) => {
+                            Event::Visible(pid, parked, reopen) => {
                                 let view = cx.entity();
                                 let window = this.window;
                                 cx.defer(move |cx| {
-                                    session_window::on_game_window(pid, policy, view, window, cx)
+                                    let _ = parked.send(session_window::on_game_window(pid, view, window, reopen, cx));
                                 });
+                            }
+                            #[cfg(windows)]
+                            Event::OpenWorkbench => cx.defer(session_window::request_open),
+                            Event::ExitAfterLaunch => cx.quit(),
+                            Event::BackgroundWorkContinues => {
+                                let _ = this.window.update(cx, |_, window, cx| {
+                                    session_window::notify_background_work(window, cx)
+                                });
+                            }
+                            Event::ServerLaunchChoice(choice) => {
+                                let _ = this.window.update(cx, |_, window, cx| choice.show(window, cx));
                             }
                             Event::Launch(message) => this.launch_message = message,
                             Event::SessionStarted(instance) => {
@@ -951,14 +967,25 @@ fn stage_label(stage: LaunchStage) -> &'static str {
 }
 async fn run_game(
     service: Arc<AppService>,
+    data: PathBuf,
     intent: launch_java::Intent,
     mode: launch_java::Mode,
     send: &UnboundedSender<Event>,
 ) -> Result<launch_java::Finish, String> {
     use launch_java::{Finish, Mode};
     use std::sync::atomic::{AtomicBool, Ordering};
-    let policy = intent.policy;
+    let Some(policy) = server::launch_choice::resolve(data, intent.policy, |choice| {
+        let _ = send.send(Event::ServerLaunchChoice(choice));
+    }).await else {
+        return Ok(Finish::Ended("已取消本次启动。".into()));
+    };
+    let mut notice_started = None;
+    if cfg!(windows) && policy != LaunchWindow::KeepOpen && service.background_work_is_running() {
+        let _ = send.send(Event::BackgroundWorkContinues);
+        notice_started = Some(std::time::Instant::now());
+    }
     let (settled, mut finished) = tokio::sync::oneshot::channel();
+    let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
     let at_java_stage = AtomicBool::new(false);
     let observe = |stage| {
         at_java_stage.store(
@@ -983,7 +1010,11 @@ async fn run_game(
         None
     };
     let report = match service
-        .launch_desktop_observed(request, download, force, Some(settled), &observe)
+        .launch_desktop_session(request, download, force, ylmcl_app::DesktopSessionControl {
+            finished: settled,
+            exit: Some(exit_rx),
+            capture_console: !cfg!(windows) || policy != LaunchWindow::ExitWhenReady,
+        }, &observe)
         .await
     {
         Ok(r) => r,
@@ -1042,12 +1073,87 @@ async fn run_game(
             }
         }
         observed(LaunchStage::WindowReady);
-        let _ = send.send(Event::Visible(report.pid, policy));
+        if policy != LaunchWindow::KeepOpen {
+            if notice_started.is_none() && service.background_work_is_running() {
+                let _ = send.send(Event::BackgroundWorkContinues);
+                notice_started = Some(std::time::Instant::now());
+            }
+            if let Some(started) = notice_started {
+                let remaining = Duration::from_millis(1400).saturating_sub(started.elapsed());
+                tokio::select! { biased;
+                    result = &mut finished => {
+                        result.map_err(|_| "游戏进程监督已中断")?;
+                        return Ok(Finish::Ended("游戏会话已结束。".into()));
+                    }
+                    _ = tokio::time::sleep(remaining) => {}
+                }
+            }
+            let (park, parked) = tokio::sync::oneshot::channel();
+            let (reopen, reopened) = tokio::sync::oneshot::channel();
+            let parked = if send.send(Event::Visible(report.pid, park, reopen)).is_ok() {
+                parked.await.unwrap_or(false)
+            } else { false };
+            if parked {
+                return finish_parked_game(&service, policy, finished, exit_tx, reopened).await;
+            }
+        }
     }
     #[cfg(not(windows))]
     observed(LaunchStage::WindowDetectionUnavailable);
     finished.await.map_err(|_| "游戏进程监督已中断")?;
     Ok(Finish::Ended("游戏会话已结束".into()))
+}
+
+#[cfg(windows)]
+async fn finish_parked_game(
+    service: &AppService,
+    policy: LaunchWindow,
+    mut finished: tokio::sync::oneshot::Receiver<()>,
+    exit: tokio::sync::oneshot::Sender<ylmcl_app::SessionExit>,
+    mut reopened: tokio::sync::oneshot::Receiver<()>,
+) -> Result<launch_java::Finish, String> {
+    use launch_java::Finish;
+    let ended = || Finish::Ended("游戏会话已结束。".into());
+    let restore = policy == LaunchWindow::RestoreAfterGame;
+    let idle = service.wait_for_idle_exit();
+    tokio::pin!(idle);
+    let permit = tokio::select! { biased;
+        result = &mut finished => {
+            result.map_err(|_| "游戏进程监督已中断")?;
+            if restore { return Ok(ended()); }
+            let permit = tokio::select! {
+                biased;
+                Ok(()) = &mut reopened => return Ok(ended()),
+                permit = &mut idle => permit.map_err(|error| error.message)?,
+            };
+            permit.commit();
+            return Ok(Finish::Quit);
+        }
+        Ok(()) = &mut reopened => {
+            finished.await.map_err(|_| "游戏进程监督已中断")?;
+            return Ok(ended());
+        }
+        permit = &mut idle => permit.map_err(|error| error.message)?,
+    };
+    drop(reopened);
+    let (reply, result) = tokio::sync::oneshot::channel();
+    let adopted = if exit.send(ylmcl_app::SessionExit { restore, reply }).is_ok() {
+        result.await.ok().transpose().map_err(|error| error.message)?.unwrap_or(false)
+    } else { false };
+    if adopted {
+        permit.commit();
+        return Ok(Finish::Quit);
+    }
+    // A game that exits before the supervisor commits belongs to the old
+    // monitor. Keep the live view, not a second copy of the whole application.
+    if !restore {
+        finished.await.map_err(|_| "游戏进程监督已中断")?;
+        permit.commit();
+        return Ok(Finish::Quit);
+    }
+    drop(permit);
+    finished.await.map_err(|_| "游戏进程监督已中断")?;
+    Ok(ended())
 }
 
 /// The real desktop root and its startup path. Developer automation only
@@ -1113,8 +1219,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         replay::run(std::env::args_os().skip(2))?;
         return Ok(());
     }
-    // Opt-in pilot: no implicit migration and no fallback to the active profile.
-    let (data, mode) = entry::parse(std::env::args_os().skip(1))?;
+    // A marked preview can only open the isolated directory beside its exe.
+    // Nothing falls back to the user's existing launcher profile.
+    let entry::Startup { data, mode, preview } =
+        entry::startup(std::env::args_os().skip(1), &std::env::current_exe()?)?;
     if matches!(mode, entry::Mode::Instance(_)) {
         let metadata = std::fs::metadata(&data)
             .map_err(|e| format!("无法读取脚本引用的资料目录 {}：{e}", data.display()))?;
@@ -1124,6 +1232,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         std::fs::create_dir_all(&data)?;
     }
+    // Gate by profile, not executable name. Scripts remain independent;
+    // a supervisor will not create a duplicate interactive workbench.
+    #[cfg(windows)]
+    let wake = if matches!(mode, entry::Mode::Instance(_)) {
+        None
+    } else {
+        Some(ylmcl_session::ProfileWake::open(&data)?)
+    };
+    let _workbench_lease = if matches!(mode, entry::Mode::Instance(_)) { None } else {
+        match ylmcl_storage::FileLease::try_acquire(&data.join("native-desktop/workbench.lease"), false)? {
+            Some(lease) => Some(lease),
+            None => {
+                #[cfg(windows)]
+                if !matches!(mode, entry::Mode::Restore(_)) {
+                    wake.as_ref().expect("interactive profile").request()?;
+                }
+                return Ok(());
+            }
+        }
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -1153,7 +1281,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             drop(runtime);
             std::process::exit(report.code);
         }
-        entry::Mode::Player => false,
+        entry::Mode::Player | entry::Mode::Restore(_) => false,
         entry::Mode::Operator => true,
     };
     let shutdown_service = service.clone();
@@ -1162,9 +1290,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_quit_mode(QuitMode::Explicit)
         .with_assets(art::Art)
         .run(move |cx| {
-            workbench
+            if preview {
+                cx.set_global(player::library::discovery::IsolatedPreview);
+            }
+            let (_, view) = workbench
                 .open(start_operator, |_| {}, cx)
                 .expect("创建原生工作台");
+            #[cfg(windows)]
+            if let Some(wake) = wake {
+                session_window::listen_for_open(cx, wake, view.read(cx).send.clone());
+            }
             cx.activate(true);
         });
     // Only an actual application exit reaches this point. Parking the window

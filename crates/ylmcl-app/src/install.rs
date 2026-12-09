@@ -929,6 +929,15 @@ pub(crate) async fn run(
             .checkpoint_publication(head)
             .map_err(|e| e.message)
     });
+    let publication_job = Arc::clone(&job);
+    orchestrator.before_commit(move || {
+        let job = Arc::clone(&publication_job);
+        async move {
+            job.admit_publication()
+                .await
+                .map_err(|_| OrchestratorError::Cancelled)
+        }
+    });
     let result = orchestrator.install_prepared(input, options, early).await;
     if let Some(scratch) = processor_workspace {
         let _ = tokio::task::spawn_blocking(move || drop(scratch)).await;

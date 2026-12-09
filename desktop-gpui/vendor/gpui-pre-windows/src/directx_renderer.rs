@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use gpui_util::ResultExt;
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, RECT},
         Graphics::{
             Direct3D::*,
             Direct3D11::*,
@@ -16,6 +16,7 @@ use windows::{
             DirectWrite::*,
             Dxgi::{Common::*, *},
         },
+        UI::WindowsAndMessaging::GetClientRect,
     },
     core::{HSTRING, Interface},
 };
@@ -42,11 +43,13 @@ pub(crate) struct DirectXRenderer {
     resources: Option<DirectXResources>,
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
+    native_sprites: Option<PipelineState<PolychromeSprite>>,
     direct_composition: Option<DirectComposition>,
     font_info: &'static FontInfo,
 
     width: u32,
     height: u32,
+    needs_initial_composition_size: bool,
     live_resize: bool,
     trim_live_surface_at: Option<std::time::Instant>,
 
@@ -192,10 +195,12 @@ impl DirectXRenderer {
             resources: Some(resources),
             globals,
             pipelines,
+            native_sprites: None,
             direct_composition,
             font_info: Self::get_font_info(),
             width: 1,
             height: 1,
+            needs_initial_composition_size: !disable_direct_composition,
             live_resize: false,
             trim_live_surface_at: None,
             skip_draws: false,
@@ -347,6 +352,7 @@ impl DirectXRenderer {
         self.resources = Some(resources);
         self.globals = globals;
         self.pipelines = pipelines;
+        self.native_sprites = None;
         self.direct_composition = direct_composition;
         self.skip_draws = true;
         Ok(())
@@ -376,6 +382,7 @@ impl DirectXRenderer {
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
+        let native_views = self.prepare_native_images(&scene.surfaces)?;
         let depth_scale = quad_depth_scale(scene.quads.len());
         self.pre_draw(
             &match background_appearance {
@@ -442,7 +449,7 @@ impl DirectXRenderer {
                 PrimitiveBatch::PolychromeSprites { texture_id, range } => {
                     self.draw_polychrome_sprites(texture_id, range.start, range.len())
                 }
-                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
+                PrimitiveBatch::Surfaces(range) => self.draw_native_images(&native_views[range]),
                 // Native views are only composited on macOS.
                 PrimitiveBatch::NativeViews(_) => Ok(()),
             }
@@ -639,10 +646,31 @@ impl DirectXRenderer {
     }
 
     pub(crate) fn resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {
+        if self.needs_initial_composition_size {
+            // Win32 can send WM_SIZE for CW_USEDEFAULT before initial placement.
+            // The window still tracks these messages for layout and DPI; only
+            // allocating GPU backing for the provisional size is deferred.
+            return Ok(());
+        }
         self.resize_surface(
             new_size.width.0.max(1) as u32,
             new_size.height.0.max(1) as u32,
         )
+    }
+
+    pub(crate) fn size_initial_surface(&mut self) -> Result<()> {
+        if !self.needs_initial_composition_size {
+            return Ok(());
+        }
+
+        let mut rect = RECT::default();
+        unsafe { GetClientRect(self.hwnd, &mut rect) }.context("reading initial client size")?;
+        self.resize_surface(
+            (rect.right - rect.left).max(1) as u32,
+            (rect.bottom - rect.top).max(1) as u32,
+        )?;
+        self.needs_initial_composition_size = false;
+        Ok(())
     }
 
     fn resize_surface(&mut self, width: u32, height: u32) -> Result<()> {
@@ -901,9 +929,100 @@ impl DirectXRenderer {
         )
     }
 
-    fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
+    fn prepare_native_images(
+        &mut self,
+        surfaces: &[PaintSurface],
+    ) -> Result<Vec<Option<(u32, ID3D11ShaderResourceView)>>> {
         if surfaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let mut images = Vec::with_capacity(surfaces.len());
+        let mut sprites = Vec::new();
+        for surface in surfaces {
+            match surface
+                .native
+                .clone()
+                .prepare(&devices.device, &devices.device_context)
+            {
+                Ok(frame) => {
+                    let (image, extent) = frame.into_parts();
+                    images.push(Some((sprites.len() as u32, image)));
+                    sprites.push(PolychromeSprite {
+                        order: surface.order,
+                        pad: 0,
+                        grayscale: false.into(),
+                        opacity: surface.opacity,
+                        bounds: surface.bounds,
+                        content_mask: surface.content_mask,
+                        corner_radii: Corners::default(),
+                        tile: AtlasTile {
+                            texture_id: AtlasTextureId {
+                                index: 0,
+                                kind: AtlasTextureKind::Polychrome,
+                            },
+                            tile_id: TileId(0),
+                            padding: 0,
+                            bounds: Bounds {
+                                origin: point(DevicePixels(0), DevicePixels(0)),
+                                size: extent,
+                            },
+                        },
+                    });
+                }
+                Err(error) => {
+                    log::warn!("Native D3D11 surface unavailable: {error:#}");
+                    images.push(None);
+                }
+            }
+        }
+        if sprites.is_empty() {
+            return Ok(images);
+        }
+        if self.native_sprites.is_none() {
+            let regular = &self.pipelines.poly_sprites;
+            self.native_sprites = Some(PipelineState {
+                vertex: regular.vertex.clone(),
+                fragment: regular.fragment.clone(),
+                instances: StructuredBuffer::new(&devices.device, "Native surface sprites", 1)?,
+                blend_state: regular.blend_state.clone(),
+                depth_stencil_state: regular.depth_stencil_state.clone(),
+            });
+        }
+        self.native_sprites.as_mut().unwrap().update_buffer(
+            &devices.device,
+            &devices.device_context,
+            &sprites,
+        )?;
+        Ok(images)
+    }
+
+    fn draw_native_images(&self, images: &[Option<(u32, ID3D11ShaderResourceView)>]) -> Result<()> {
+        let Some(pipeline) = &self.native_sprites else {
             return Ok(());
+        };
+        let ctx = &self
+            .devices
+            .as_ref()
+            .context("devices missing")?
+            .device_context;
+        for (index, image) in images.iter().flatten() {
+            pipeline.draw_range_with_texture(
+                ctx,
+                &[Some(image.clone())],
+                self.globals
+                    .batch_params_buffer
+                    .as_ref()
+                    .context("batch params buffer missing")?,
+                slice::from_ref(&self.globals.sampler),
+                *index,
+                1,
+            )?;
+        }
+        // Do not leave a reference in the context after the scene is done.
+        unsafe {
+            ctx.VSSetShaderResources(0, Some(&[None]));
+            ctx.PSSetShaderResources(0, Some(&[None]));
         }
         Ok(())
     }

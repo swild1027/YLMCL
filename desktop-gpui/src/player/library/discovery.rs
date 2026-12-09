@@ -21,6 +21,10 @@ use ylmcl_contract::{
 const ALL: &str = "all";
 const MANAGED: &str = "managed";
 
+/// A double-click preview must not automatically discover existing game data.
+pub(crate) struct IsolatedPreview;
+impl Global for IsolatedPreview {}
+
 pub(crate) enum Changed {
     Filter,
     Registry,
@@ -102,7 +106,7 @@ impl Discovery {
     }
 
     pub(crate) fn bootstrap(&mut self, cx: &mut Context<Self>) {
-        if self.bootstrapped || self.busy {
+        if cx.has_global::<IsolatedPreview>() || self.bootstrapped || self.busy {
             return;
         }
         self.bootstrapped = true;

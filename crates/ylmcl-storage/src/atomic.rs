@@ -1,28 +1,108 @@
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha1::{Digest, Sha1};
-use tokio::fs::{File, OpenOptions};
+use tempfile::TempPath;
+use tokio::fs::File;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::checksum::Integrity;
 use crate::error::StorageError;
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-const TEMP_ATTEMPTS: u8 = 32;
 const COPY_BUFFER: usize = 64 * 1024;
+
+struct StagedFile<F> {
+    // Close the handle before cleaning up the name.
+    file: F,
+    temp: TempPath,
+    target: PathBuf,
+}
+
+enum StageAccess {
+    Inherited,
+    OwnerOnly,
+}
+
+impl StagedFile<std::fs::File> {
+    fn open(target: PathBuf, access: StageAccess) -> Result<Self, StorageError> {
+        let parent = parent_of(&target)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if matches!(access, StageAccess::OwnerOnly) {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        // Windows uses the directory's inherited ACL in both cases.
+        #[cfg(not(unix))]
+        let _ = access;
+        let (file, temp) = tempfile::Builder::new()
+            .prefix(".ylmcl-")
+            .suffix(".tmp")
+            .make_in(parent, |path| options.open(path))
+            .map_err(|source| io_error("create_temp", &target, source))?
+            .into_parts();
+        Ok(Self { file, temp, target })
+    }
+
+    fn into_async(self) -> StagedFile<File> {
+        StagedFile {
+            file: File::from_std(self.file),
+            temp: self.temp,
+            target: self.target,
+        }
+    }
+
+    fn publish(self) -> Result<(), StorageError> {
+        sync_and_publish(self.file, self.temp, &self.target)
+    }
+
+    async fn publish_background(self) -> Result<(), StorageError> {
+        let Self { file, temp, target } = self;
+        replace_in_background(target, move |target| sync_and_publish(file, temp, target)).await
+    }
+
+    fn abort(self) -> Result<(), StorageError> {
+        drop(self.file);
+        let path = self.temp.to_path_buf();
+        match self.temp.close() {
+            Ok(()) => Ok(()),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(io_error("remove_temp", path, source)),
+        }
+    }
+}
+
+impl StagedFile<File> {
+    async fn into_std(self) -> StagedFile<std::fs::File> {
+        StagedFile {
+            file: self.file.into_std().await,
+            temp: self.temp,
+            target: self.target,
+        }
+    }
+}
+
+fn parent_of(path: &Path) -> Result<&Path, StorageError> {
+    path.parent().ok_or_else(|| StorageError::InvalidPath {
+        path: path.to_owned(),
+        reason: "target has no parent directory",
+    })
+}
+
+fn create_parent(path: &Path) -> Result<(), StorageError> {
+    let parent = parent_of(path)?;
+    std::fs::create_dir_all(parent).map_err(|source| io_error("create_dir_all", parent, source))
+}
 
 /// A same-directory temporary file that can only become visible through
 /// AtomicFile::commit, after size and SHA-1 verification.
 pub struct AtomicFile {
-    target: PathBuf,
-    temp: PathBuf,
-    file: Option<File>,
+    stage: StagedFile<File>,
     hasher: Option<Sha1>,
     written: u64,
     write_incomplete: bool,
     integrity: Integrity,
-    committed: bool,
 }
 
 impl AtomicFile {
@@ -47,79 +127,46 @@ impl AtomicFile {
         require_sha1: bool,
     ) -> Result<Self, StorageError> {
         let target = absolute_path(target)?;
-        let parent = target.parent().ok_or_else(|| StorageError::InvalidPath {
-            path: target.clone(),
-            reason: "target has no parent directory",
-        })?;
-        tokio::fs::create_dir_all(parent)
+        let diagnostic = target.clone();
+        // The blocking operation returns the cleanup owner, not a bare file
+        // handle. If its waiter disappears, Tokio drops the returned owner
+        // and the newly created temporary path is still unlinked.
+        tokio::task::spawn_blocking(move || Self::open_on_disk(target, integrity, require_sha1))
             .await
-            .map_err(|source| io_error("create_dir_all", parent, source))?;
+            .map_err(|error| io_error("create_temp_worker", &diagnostic, std::io::Error::other(error)))?
+    }
 
-        let mut last_collision = None;
-        for attempt in 0..TEMP_ATTEMPTS {
-            let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let temp = parent.join(format!(
-                ".ylmcl-{}-{}-{}.tmp",
-                std::process::id(),
-                counter,
-                attempt
-            ));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .await
-            {
-                Ok(file) => {
-                    return Ok(Self {
-                        target,
-                        temp,
-                        file: Some(file),
-                        hasher: (require_sha1 || integrity.expected_sha1().is_some())
-                            .then(Sha1::new),
-                        written: 0,
-                        write_incomplete: false,
-                        integrity,
-                        committed: false,
-                    });
-                }
-                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
-                    last_collision = Some(temp);
-                }
-                Err(source) => return Err(io_error("create_temp", &temp, source)),
-            }
-        }
-
-        Err(StorageError::TempCollision {
-            target: last_collision.unwrap_or(target),
-            attempts: TEMP_ATTEMPTS,
+    fn open_on_disk(
+        target: PathBuf,
+        integrity: Integrity,
+        require_sha1: bool,
+    ) -> Result<Self, StorageError> {
+        create_parent(&target)?;
+        Ok(Self {
+            stage: StagedFile::open(target, StageAccess::Inherited)?.into_async(),
+            hasher: (require_sha1 || integrity.expected_sha1().is_some()).then(Sha1::new),
+            written: 0,
+            write_incomplete: false,
+            integrity,
         })
     }
 
     pub fn temp_path(&self) -> &Path {
-        &self.temp
+        &self.stage.temp
     }
 
     pub fn target_path(&self) -> &Path {
-        &self.target
+        &self.stage.target
     }
 
     pub async fn write_all(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
         self.ensure_complete_write()?;
-        let Some(file) = self.file.as_mut() else {
-            return Err(StorageError::TransactionState {
-                id: self.temp.display().to_string(),
-                state: "closed",
-                expected: "open",
-            });
-        };
-
         // AsyncWriteExt::write_all can write a prefix before yielding or failing.
         // Keep the object unusable until the byte count and digest cover that write.
         self.write_incomplete = true;
-        file.write_all(bytes)
+        self.stage.file.write_all(bytes)
             .await
-            .map_err(|source| io_error("write_temp", &self.temp, source))?;
+            .map_err(|source| io_error("write_temp", self.temp_path(), source))?;
         if let Some(hasher) = self.hasher.as_mut() {
             hasher.update(bytes);
         }
@@ -128,7 +175,7 @@ impl AtomicFile {
         if let Some(expected) = self.integrity.expected_size() {
             if self.written > expected {
                 return Err(StorageError::SizeMismatch {
-                    target: self.target.clone(),
+                    target: self.target_path().to_owned(),
                     expected,
                     actual: self.written,
                 });
@@ -148,7 +195,7 @@ impl AtomicFile {
             let read = reader
                 .read(&mut buffer)
                 .await
-                .map_err(|source| io_error("read_source", &self.target, source))?;
+                .map_err(|source| io_error("read_source", self.target_path(), source))?;
             if read == 0 {
                 break;
             }
@@ -165,7 +212,7 @@ impl AtomicFile {
     pub async fn commit_with_sha1(self) -> Result<String, StorageError> {
         if self.hasher.is_none() {
             return Err(StorageError::TransactionState {
-                id: self.temp.display().to_string(),
+                id: self.temp_path().display().to_string(),
                 state: "SHA-1 disabled",
                 expected: "SHA-1 enabled",
             });
@@ -178,7 +225,7 @@ impl AtomicFile {
     fn ensure_complete_write(&self) -> Result<(), StorageError> {
         if self.write_incomplete {
             return Err(StorageError::TransactionState {
-                id: self.temp.display().to_string(),
+                id: self.temp_path().display().to_string(),
                 state: "interrupted write",
                 expected: "complete write",
             });
@@ -188,26 +235,14 @@ impl AtomicFile {
 
     async fn publish(mut self) -> Result<Option<String>, StorageError> {
         self.ensure_complete_write()?;
-        let mut file = self
-            .file
-            .take()
-            .ok_or_else(|| StorageError::TransactionState {
-                id: self.temp.display().to_string(),
-                state: "closed",
-                expected: "open",
-            })?;
-        file.flush()
+        self.stage.file.flush()
             .await
-            .map_err(|source| io_error("flush_temp", &self.temp, source))?;
-        file.sync_all()
-            .await
-            .map_err(|source| io_error("sync_temp", &self.temp, source))?;
-        drop(file);
+            .map_err(|source| io_error("flush_temp", self.temp_path(), source))?;
 
         if let Some(expected) = self.integrity.expected_size() {
             if self.written != expected {
                 return Err(StorageError::SizeMismatch {
-                    target: self.target.clone(),
+                    target: self.target_path().to_owned(),
                     expected,
                     actual: self.written,
                 });
@@ -222,36 +257,23 @@ impl AtomicFile {
             let actual = actual.as_deref().expect("verification requires SHA-1");
             if actual != expected.hex() {
                 return Err(StorageError::ChecksumMismatch {
-                    target: self.target.clone(),
+                    target: self.target_path().to_owned(),
                     expected: expected.hex().to_string(),
                     actual: actual.to_string(),
                 });
             }
         }
 
-        atomic_replace(&self.temp, &self.target).await?;
-        self.committed = true;
+        self.stage.into_std().await.publish_background().await?;
         Ok(actual)
     }
 
-    pub async fn abort(mut self) -> Result<(), StorageError> {
-        self.file.take();
-        self.committed = true;
-        match tokio::fs::remove_file(&self.temp).await {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(io_error("remove_temp", &self.temp, source)),
-        }
-    }
-}
-
-impl Drop for AtomicFile {
-    fn drop(&mut self) {
-        if self.committed {
-            return;
-        }
-        self.file.take();
-        let _ = std::fs::remove_file(&self.temp);
+    pub async fn abort(self) -> Result<(), StorageError> {
+        let stage = self.stage.into_std().await;
+        let temp = stage.temp.to_path_buf();
+        tokio::task::spawn_blocking(move || stage.abort())
+            .await
+            .map_err(|error| io_error("remove_temp_worker", temp, std::io::Error::other(error)))?
     }
 }
 
@@ -268,76 +290,76 @@ pub async fn write_atomic(target: impl AsRef<Path>, bytes: &[u8]) -> Result<(), 
 /// a small document in memory.
 pub fn write_atomic_blocking(target: impl AsRef<Path>, bytes: &[u8]) -> Result<(), StorageError> {
     let target = absolute_path(target.as_ref())?;
-    let parent = target.parent().ok_or_else(|| StorageError::InvalidPath {
-        path: target.clone(),
-        reason: "target has no parent directory",
-    })?;
-    std::fs::create_dir_all(parent).map_err(|source| io_error("create_dir_all", parent, source))?;
+    create_parent(&target)?;
+    let mut stage = StagedFile::open(target, StageAccess::Inherited)?;
+    stage.file.write_all(bytes)
+        .map_err(|source| io_error("write_temp", &*stage.temp, source))?;
+    stage.publish()
+}
 
-    let mut last_collision = None;
-    for attempt in 0..TEMP_ATTEMPTS {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!(
-            ".ylmcl-{}-{}-{}.tmp",
-            std::process::id(),
-            counter,
-            attempt
-        ));
-        let mut file = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
-            Ok(file) => file,
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
-                last_collision = Some(temp);
-                continue;
-            }
-            Err(source) => return Err(io_error("create_temp", &temp, source)),
-        };
-        let result = (|| {
-            use std::io::Write;
-            file.write_all(bytes)
-                .map_err(|source| io_error("write_temp", &temp, source))?;
-            file.sync_all()
-                .map_err(|source| io_error("sync_temp", &temp, source))?;
-            drop(file);
-            atomic_replace_blocking(&temp, &target)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temp);
-        }
-        return result;
+/// Serialize a replaceable internal JSON document into its private stage.
+/// The caller must have prepared the parent directory and any writer lease.
+/// Unlike exporting to a new filename, this operation may replace its target.
+/// On Unix the new document has owner-only permissions, like a named tempfile.
+pub fn write_json_atomic_blocking<T: serde::Serialize + ?Sized>(
+    target: impl AsRef<Path>,
+    value: &T,
+) -> Result<(), StorageError> {
+    let mut stage = StagedFile::open(absolute_path(target.as_ref())?, StageAccess::OwnerOnly)?;
+    {
+        let mut writer = BufWriter::new(&mut stage.file);
+        serde_json::to_writer(&mut writer, value).map_err(|source| StorageError::Json {
+            path: stage.target.clone(),
+            source,
+        })?;
+        writer.flush().map_err(|source| io_error("flush_temp", &*stage.temp, source))?;
     }
+    stage.publish()
+}
 
-    Err(StorageError::TempCollision {
-        target: last_collision.unwrap_or(target),
-        attempts: TEMP_ATTEMPTS,
-    })
+fn sync_and_publish(file: std::fs::File, temp: TempPath, target: &Path) -> Result<(), StorageError> {
+    let synced = file
+        .sync_all()
+        .map_err(|source| io_error("sync_temp", &*temp, source));
+    drop(file);
+    synced?;
+    publish_staged_blocking(temp, target)
+}
+
+/// Publish an already synced, closed, same-directory stage. The background
+/// job takes ownership of cleanup when submitted, even if its waiter goes away.
+pub async fn publish_staged(temp: TempPath, target: &Path) -> Result<(), StorageError> {
+    replace_in_background(target.to_owned(), move |target| publish_staged_blocking(temp, target))
+        .await
+}
+
+fn publish_staged_blocking(mut temp: TempPath, target: &Path) -> Result<(), StorageError> {
+    // Keep std's Windows long-path handling. Disarm cleanup only after the
+    // old name has moved, so no later Drop can remove a reused temp name.
+    atomic_replace_blocking(&temp, target)?;
+    temp.disable_cleanup(true);
+    Ok(())
+}
+
+async fn replace_in_background(
+    target: PathBuf,
+    replace: impl FnOnce(&Path) -> Result<(), StorageError> + Send + 'static,
+) -> Result<(), StorageError> {
+    let diagnostic = target.clone();
+    tokio::task::spawn_blocking(move || replace(&target))
+        .await
+        .map_err(|error| io_error("replace_worker", diagnostic, std::io::Error::other(error)))?
 }
 
 /// Replace target with temp in one filesystem operation.
 ///
-/// On Windows tokio::fs::rename maps to MoveFileExW with
+/// On Windows std::fs::rename maps to MoveFileExW with
 /// MOVEFILE_REPLACE_EXISTING; on Unix it maps to rename(2). Both replace an
 /// existing file atomically when the paths are on the same volume.
 pub async fn atomic_replace(temp: &Path, target: &Path) -> Result<(), StorageError> {
-    // Replacing an existing file changes a name that other data already
-    // depends on, so the parent directory entry has to be durable. Publishing
-    // a brand-new file does not: a crash may lose the name, but there is no
-    // previous content that could be resurrected inconsistently.
-    let overwriting = target.exists();
-    tokio::fs::rename(temp, target)
+    let temp = temp.to_owned();
+    replace_in_background(target.to_owned(), move |target| atomic_replace_blocking(&temp, target))
         .await
-        .map_err(|source| StorageError::AtomicReplace {
-            temp: temp.to_path_buf(),
-            target: target.to_path_buf(),
-            source,
-        })?;
-    if overwriting {
-        sync_parent(target).await;
-    }
-    Ok(())
 }
 
 /// Blocking form of [`atomic_replace`] for synchronous callers.
@@ -346,6 +368,7 @@ pub async fn atomic_replace(temp: &Path, target: &Path) -> Result<(), StorageErr
 /// exists so that every rename in the workspace is written down once, in the
 /// module that owns the atomic-replacement rule.
 pub fn atomic_replace_blocking(temp: &Path, target: &Path) -> Result<(), StorageError> {
+    // An overwrite has a previous directory entry to keep from resurfacing.
     let overwriting = target.exists();
     std::fs::rename(temp, target).map_err(|source| StorageError::AtomicReplace {
         temp: temp.to_path_buf(),
@@ -379,18 +402,6 @@ pub(crate) fn io_error(
 }
 
 #[cfg(unix)]
-async fn sync_parent(path: &Path) {
-    if let Some(parent) = path.parent() {
-        if let Ok(dir) = File::open(parent).await {
-            let _ = dir.sync_all().await;
-        }
-    }
-}
-
-#[cfg(not(unix))]
-async fn sync_parent(_path: &Path) {}
-
-#[cfg(unix)]
 fn sync_parent_blocking(path: &Path) {
     if let Some(parent) = path.parent() {
         if let Ok(dir) = std::fs::File::open(parent) {
@@ -401,3 +412,63 @@ fn sync_parent_blocking(path: &Path) {
 
 #[cfg(not(unix))]
 fn sync_parent_blocking(_path: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_submitted_replacement_owns_the_temporary_path_until_it_finishes() {
+        check_cancelled_waiter(false);
+    }
+
+    #[test]
+    fn a_prepared_download_stage_has_the_same_handoff() {
+        check_cancelled_waiter(true);
+    }
+
+    fn check_cancelled_waiter(already_synced: bool) {
+        use std::{future::{poll_fn, Future}, task::Poll};
+        use tokio::sync::oneshot;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("settings.json");
+            std::fs::write(&target, b"previous").unwrap();
+            let mut file = StagedFile::open(target.clone(), StageAccess::Inherited).unwrap();
+            file.file.write_all(b"new").unwrap();
+            // The downloader supplies an already synced stage; ordinary
+            // writes submit a file that still needs syncing.
+            if already_synced {
+                file.file.sync_all().unwrap();
+            }
+            let (ready, entered) = oneshot::channel();
+            let (release, hold) = oneshot::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || {
+                ready.send(()).unwrap();
+                let _ = hold.blocking_recv();
+            });
+            entered.await.unwrap();
+            let mut publishing = Box::pin(async {
+                if already_synced {
+                    drop(file.file);
+                    publish_staged(file.temp, &file.target).await
+                } else {
+                    file.publish_background().await
+                }
+            });
+            assert!(poll_fn(|cx| Poll::Ready(publishing.as_mut().poll(cx))).await.is_pending());
+            drop(publishing);
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            // Fence the queued replacement on the same, sole blocking worker.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        });
+    }
+}

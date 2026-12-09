@@ -74,10 +74,10 @@ impl Build {
                 .map(drop)
                 .map_err(|e| e.to_string());
         };
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = ylmcl_download::download_progress_channel();
         let options = DownloadOptions {
             cancel: Some(self.control.clone()),
-            progress: report.then_some(tx),
+            progress_observer: report.then_some(tx),
             max_bytes: Some(maximum),
             ..Default::default()
         };
@@ -105,6 +105,64 @@ mod tests {
     use super::*;
     use std::fs;
     use ylmcl_suite_ipc::creation::{Journal, Status};
+
+    #[tokio::test]
+    async fn a_build_observes_bytes_without_marking_a_partial_artifact_done() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let journal = Journal::new(tmp.path());
+        let id = "0fedcba9876543210fedcba987654321";
+        let (host, _host_lease, _) = journal.start(id, Some(serde_json::json!({})), None).unwrap();
+        host.enter(Phase::Handoff).await.unwrap();
+        let (run, _manager_lease) = journal.attach(id, 1).unwrap();
+        let build = Build::new(Some(run.clone()), CancelToken::default()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/artifact", listener.local_addr().unwrap());
+        let (release, withheld) = tokio::sync::oneshot::channel();
+        let origin = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nda")
+                .await
+                .unwrap();
+            withheld.await.unwrap();
+            stream.write_all(b"ta").await.unwrap();
+        });
+        let path = tmp.path().join("verified.bin");
+        let target = path.clone();
+        let task = tokio::spawn(async move {
+            let spec = DownloadSpec::new([url], ylmcl_storage::sha1_hex(b"data"), Some(4));
+            build.file(&spec, &target, 4, true).await
+        });
+        let observed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let row = journal.list().unwrap().remove(0);
+                if row.bytes.is_some() {
+                    break row;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(observed.status, Status::Running);
+        let (bytes, total) = observed.bytes.unwrap();
+        assert!(bytes <= 2);
+        assert_eq!(total, Some(4));
+        assert!(!path.exists());
+        release.send(()).unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap().is_ok());
+        origin.await.unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"data");
+        run.finish(&Ok(serde_json::Value::Null)).unwrap();
+        assert_eq!(journal.list().unwrap()[0].status, Status::Done);
+    }
+
     #[tokio::test]
     async fn stop_waits_for_installer_to_finish_its_write() {
         let dir = tempfile::tempdir().unwrap();

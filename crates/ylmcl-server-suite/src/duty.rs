@@ -124,8 +124,37 @@ pub(crate) fn read_record(dir: &Path, id: Option<&str>) -> Result<Value, String>
     Ok(record)
 }
 
+pub(crate) const START_ATTEMPT_FILE: &str = "start-attempt.json";
+pub(crate) const LAUNCH_EVIDENCE_FILE: &str = "launch-evidence.json";
+
+/// Launch facts are committed with the attempt. The separately published
+/// projection remains a compatible reader and a recovery path if only that
+/// write succeeded. Neither a pending intent nor an older projection proves
+/// this generation launched.
+pub(crate) fn latest_launch(dir: &Path) -> Result<Value, String> {
+    let mut attempt = read_optional(&dir.join(START_ATTEMPT_FILE))?;
+    let saved = attempt
+        .get_mut("lastLaunch")
+        .map(Value::take)
+        .unwrap_or_default();
+    let Some(generation) = attempt["generation"].as_str() else {
+        return read_optional(&dir.join(LAUNCH_EVIDENCE_FILE));
+    };
+    let failed_before_spawn = attempt["failed"] == true && attempt["stage"] != "process_started";
+    if saved["generation"].as_str().is_some()
+        && (saved["generation"] == generation || failed_before_spawn)
+    {
+        return Ok(saved);
+    }
+    let legacy = read_optional(&dir.join(LAUNCH_EVIDENCE_FILE))?;
+    if legacy["generation"] == generation || failed_before_spawn {
+        return Ok(legacy);
+    }
+    Err("最近一次启动的运行证据尚未保存，不能使用上一代记录".into())
+}
+
 pub(crate) fn run_evidence(dir: &Path) -> Result<Value, String> {
-    let mut record = read_optional(&dir.join("launch-evidence.json"))?;
+    let mut record = latest_launch(dir)?;
     if let Some(run) = record["generation"].as_str() {
         let run = key(run)?.to_owned();
         record["readyAt"] = read_optional(&dir.join("output").join(format!("{run}-ready.json")))?;

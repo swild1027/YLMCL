@@ -1237,21 +1237,28 @@ fn write_installed_marker(service: &AppService, instance_id: &str) {
     std::fs::write(dir.join(format!("{version}.jar")), b"client").unwrap();
 }
 
-async fn wait_for_session(
+async fn wait_for_settled_exit(
     service: &AppService,
     instance_id: &str,
-    wanted: SessionState,
+    session_id: &str,
 ) -> SessionReport {
     for _ in 0..120 {
         let response = service
             .list_instance_sessions(instance_id)
             .expect("list sessions");
-        if let Some(session) = response.sessions.into_iter().find(|s| s.state == wanted) {
+        // Process observation can say Exited before the monitor publishes the
+        // exit receipt and gives up the game lock. The next operation needs both.
+        if let Some(session) = response.sessions.into_iter().find(|s| {
+            s.session_id == session_id
+                && s.state == SessionState::Exited
+                && s.ended_unix_ms.is_some()
+                && !s.owned_by_this_process
+        }) {
             return session;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("session never reached {wanted:?}");
+    panic!("session {session_id} never recorded its exit and released ownership");
 }
 
 fn finished_pid() -> u32 {
@@ -1310,7 +1317,7 @@ async fn install_and_run_on_the_same_instance_are_mutually_exclusive() {
         legacy_error.message
     );
 
-    let ended = wait_for_session(&service, &instance.id, SessionState::Exited).await;
+    let ended = wait_for_settled_exit(&service, &instance.id, &session_id).await;
     assert_eq!(ended.session_id, session_id);
     assert!(
         ended.exit_code.is_some(),
@@ -1392,6 +1399,73 @@ async fn a_restarted_service_reports_the_previous_session_as_lost() {
     assert_eq!(report.process_alive, Some(false));
     assert_eq!(report.exit_code, None);
     assert!(!report.owned_by_this_process);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_waiting_caller_does_not_stop_or_lose_the_started_game() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let service = std::sync::Arc::new(
+        AppService::new(instance_config(&server, dir.path(), true, false)).unwrap(),
+    );
+    let instance = service
+        .create_instance(CreateInstanceRequest::new("detach waiter", VERSION))
+        .unwrap();
+    let install = service.start_instance_install(&instance.id).unwrap();
+    let outcome = service.wait(&install.job_id).await.unwrap();
+    assert!(matches!(outcome, JobOutcome::Succeeded(_)), "{outcome:?}");
+
+    let set_pre_launch = |command| {
+        service.set_version_settings(ylmcl_contract::SetVersionSettingsRequest {
+            instance_id: instance.id.clone(),
+            settings: ylmcl_contract::VersionSettingsOverrides {
+                pre_launch_command: command,
+                pre_launch_wait: Some(true),
+                ..Default::default()
+            },
+        }).unwrap();
+    };
+    set_pre_launch(Some(if cfg!(windows) { "exit /b 7" } else { "exit 7" }.into()));
+    let error = service.launch(LaunchRequest::for_instance(&instance.id)).await.unwrap_err();
+    assert!(error.message.contains("pre-launch command failed"), "{error}");
+    assert!(service.list_instance_sessions(&instance.id).unwrap().sessions.is_empty());
+    set_pre_launch(None);
+
+    let mut request = LaunchRequest::for_instance(&instance.id);
+    request.wait = true;
+    let (settled, finished) = tokio::sync::oneshot::channel();
+    let waiting = tokio::spawn({
+        let service = service.clone();
+        async move {
+            service
+                .launch_desktop_observed(request, false, None, Some(settled), &|_| {})
+                .await
+        }
+    });
+    let running = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let sessions = service.list_instance_sessions(&instance.id).unwrap().sessions;
+            if let Some(session) = sessions.into_iter().find(|s| {
+                s.state == SessionState::Started && s.process_alive == Some(true)
+            }) {
+                break session;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+
+    waiting.abort();
+    assert!(waiting.await.unwrap_err().is_cancelled());
+    let error = service.start_instance_install(&instance.id).unwrap_err();
+    assert!(error.message.contains(&running.session_id), "{error}");
+    tokio::time::timeout(Duration::from_secs(10), finished).await.unwrap().unwrap();
+    let ended = wait_for_settled_exit(&service, &instance.id, &running.session_id).await;
+    assert_eq!(ended.pid, running.pid);
+    assert_eq!(ended.reason, Some(SessionEndReason::NaturalExit));
+    let job = service.start_instance_install(&instance.id).unwrap();
+    let outcome = service.wait(&job.job_id).await.unwrap();
+    assert!(matches!(outcome, JobOutcome::Succeeded(_)), "{outcome:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2421,6 +2495,8 @@ mod local_mods {
             })
             .unwrap();
         assert!(!disabled.enabled);
+        assert!(disabled.managed);
+        assert_eq!(disabled.receipt_id.as_deref(), Some(receipt_id.as_str()));
         assert!(!instance.game_dir.join("mods/managed.jar").exists());
         assert!(instance.game_dir.join("mods/managed.jar.disabled").exists());
         let persisted: ResourceReceipt = serde_json::from_slice(

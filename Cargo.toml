@@ -10,5 +10,6 @@ members = [
     "crates/ylmcl-app",
     "crates/ylmcl-server-suite",
     "crates/ylmcl-suite-ipc",
+    "crates/ylmcl-session",
 ]
 resolver = "2"

@@ -6,7 +6,10 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
 };
-use ylmcl_download::{CancelToken, DownloadConfig, DownloadManager, DownloadOptions, DownloadSpec};
+use ylmcl_download::{
+    download_progress_channel, CancelToken, DownloadConfig, DownloadManager, DownloadOptions,
+    DownloadSpec,
+};
 
 #[tokio::test]
 async fn pause_drops_the_connection_and_resumes_its_verified_prefix_without_using_a_retry() {
@@ -51,11 +54,13 @@ async fn pause_drops_the_connection_and_resumes_its_verified_prefix_without_usin
     });
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("file.jar");
+    let staging = directory.path().join("private.staged");
     let token = CancelToken::default();
     let worker_token = token.clone();
     let target = destination.clone();
+    let staged_target = staging.clone();
     let sha1 = ylmcl_storage::sha1_hex(&bytes);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = download_progress_channel();
     let job = tokio::spawn(async move {
         DownloadManager::new(DownloadConfig {
             max_attempts: 1,
@@ -63,12 +68,13 @@ async fn pause_drops_the_connection_and_resumes_its_verified_prefix_without_usin
             ..Default::default()
         })
         .unwrap()
-        .download(
+        .download_to_stage(
             &DownloadSpec::new([url], sha1, Some(32768)),
-            target,
+            &staged_target,
+            &target,
             DownloadOptions {
                 cancel: Some(worker_token),
-                progress: Some(tx),
+                progress_observer: Some(tx),
                 ..Default::default()
             },
         )
@@ -105,6 +111,7 @@ async fn pause_drops_the_connection_and_resumes_its_verified_prefix_without_usin
     assert_eq!(resumed.lock().unwrap().as_deref(), Some("bytes=8192-"));
     assert!(!ylmcl_download::part_path(&destination).exists());
     assert!(!ylmcl_download::part_meta_path(&destination).exists());
-    assert_eq!(std::fs::read(destination).unwrap(), bytes);
+    assert!(!destination.exists());
+    assert_eq!(std::fs::read(staging).unwrap(), bytes);
     server.await.unwrap();
 }

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ylmcl_storage::atomic::AtomicFile;
@@ -22,12 +23,53 @@ pub fn is_download_cache(directory: &Path) -> bool {
     cache_use_lease_path(directory).is_file()
 }
 
+/// One shared lease for a whole install or read batch. Cloning the owner
+/// neither opens another handle nor takes another kernel lock.
+#[derive(Clone, Debug)]
+pub struct CacheUse(Arc<CacheUseInner>);
+
+#[derive(Debug)]
+struct CacheUseInner {
+    root: PathBuf,
+    _lease: FileLease,
+}
+
+impl CacheUse {
+    fn root(&self) -> &Path {
+        &self.0.root
+    }
+}
+
+/// A verified cache entry pinned against collection, including after handoff.
+/// The pin does not prevent external edits; consuming code still checks bytes.
+#[derive(Clone, Debug)]
+pub struct CachedArtifact {
+    path: PathBuf,
+    _cache: CacheUse,
+}
+
+impl CachedArtifact {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The queued filesystem operation owns the pin, not just the future
+    /// waiting for it. Cancelling a waiter does not let collection race the copy.
+    pub async fn copy_to(&self, destination: &Path) -> std::io::Result<u64> {
+        let artifact = self.clone();
+        let destination = destination.to_owned();
+        tokio::task::spawn_blocking(move || std::fs::copy(artifact.path(), destination))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+}
+
 /// Pin the cache while a consumer reads verified blobs. GC takes the same
 /// lease exclusively before deleting any entry.
 pub async fn hold_cache_use(
     cache: &Path,
     cancel: &CancelToken,
-) -> Result<FileLease, DownloadError> {
+) -> Result<CacheUse, DownloadError> {
     let path = cache_use_lease_path(cache);
     loop {
         if cancel.is_cancelled() {
@@ -43,7 +85,10 @@ pub async fn hold_cache_use(
                 source,
             })?
         {
-            return Ok(lease);
+            return Ok(CacheUse(Arc::new(CacheUseInner {
+                root: cache.to_owned(),
+                _lease: lease,
+            })));
         }
         tokio::select! {
             _ = cancel.wait() => return Err(DownloadError::Cancelled { url: "cache".into() }),
@@ -65,18 +110,18 @@ impl DownloadManager {
     ) -> Result<(), DownloadError> {
         let abort = self.abort_handle();
         let cancel = options.cancel.clone().unwrap_or_default();
-        let _lease = hold_cache_use(cache, &cancel).await?;
+        let cache = hold_cache_use(cache, &cancel).await?;
         let (blob, _) = self
-            .cache_artifact(cache, spec, options, lock_timeout, keep_resumable_parts)
+            .cache_artifact(&cache, spec, options, lock_timeout, keep_resumable_parts)
             .await?;
-        let mut source = tokio::fs::File::open(&blob)
+        let mut source = tokio::fs::File::open(blob.path())
             .await
             .map_err(|source| StorageError::Io {
                 op: "read_cache_blob",
-                path: blob.clone(),
+                path: blob.path().to_owned(),
                 source,
             })?;
-        let integrity = Integrity::sha1(blob.file_stem().unwrap().to_string_lossy(), spec.size)?;
+        let integrity = Integrity::sha1(blob.path().file_stem().unwrap().to_string_lossy(), spec.size)?;
         let mut copy = AtomicFile::create(destination, integrity).await?;
         tokio::select! {
             biased;
@@ -143,9 +188,23 @@ impl DownloadManager {
         Ok(())
     }
 
-    /// Verify the declared hash and read or fill the canonical blob cache. The caller keeps the
-    /// shared cache-use lease until it has finished reading the returned path.
+    /// Verify the declared hash and read or fill the canonical cache. The
+    /// result carries the same cache pin as its producer, without re-locking.
     pub async fn cache_artifact(
+        &self,
+        cache: &CacheUse,
+        spec: &DownloadSpec,
+        options: DownloadOptions,
+        lock_timeout: Duration,
+        keep_resumable_parts: bool,
+    ) -> Result<(CachedArtifact, Option<DownloadReport>), DownloadError> {
+        let (path, report) = self
+            .fill_cache(cache.root(), spec, options, lock_timeout, keep_resumable_parts)
+            .await?;
+        Ok((CachedArtifact { path, _cache: cache.clone() }, report))
+    }
+
+    async fn fill_cache(
         &self,
         cache: &Path,
         spec: &DownloadSpec,

@@ -316,6 +316,93 @@ async fn resource_transfer_can_pause_and_cancel_without_publishing_a_file_or_rec
     );
 }
 
+#[tokio::test]
+async fn resource_publication_does_not_replace_a_file_that_appears_during_download() {
+    let source = MockSource::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let app = Arc::new(service(&source, data.path()));
+    let instance = installed_instance(&app, mod_instance("Occupied during download", "1.20.1"));
+    let bytes = vec![1; 512 * 1024];
+    let sha1 = sha1_of(&bytes);
+    source.json(
+        "/v2/version/ver-001",
+        &version_json("proj-example", "1.20.1", "fabric", &source.url("/slow/mod.jar"), &sha1, bytes.len()),
+    );
+    source.bytes("/slow/mod.jar", bytes);
+    let task = tokio::spawn({
+        let request = request(&instance.id, Some(sha1));
+        let app = Arc::clone(&app);
+        async move { app.install_resource(request).await }
+    });
+    let target = instance.game_dir.join("mods/example-mod.jar");
+    let partial = ylmcl_download::part_path(&target);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !std::fs::metadata(&partial).is_ok_and(|meta| meta.len() > 0) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    std::fs::write(&target, b"player's existing file").unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(8), task).await.unwrap().unwrap();
+    assert!(std::fs::read(&target).unwrap() == b"player's existing file", "the competing file must be preserved");
+    assert!(result.is_err());
+    assert!(receipts(data.path()).is_empty());
+}
+
+#[tokio::test]
+async fn interrupted_first_install_is_recognized_only_after_matching_bytes_are_in_place() {
+    use ylmcl_contract::{DownloadRecipe, DownloadTaskState, ResourceInstallResponse};
+
+    let source = MockSource::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let app = service(&source, data.path());
+    let instance = installed_instance(&app, mod_instance("Interrupted first install", "1.20.1"));
+    let bytes = b"resource bytes for the fixture";
+    let sha1 = sha1_of(bytes);
+    let route = "/repo/mod.jar";
+    source.json(
+        "/v2/version/ver-001",
+        &version_json("proj-example", "1.20.1", "fabric", &source.url(route), &sha1, bytes.len()),
+    );
+    source.bytes(route, bytes.to_vec());
+    let req = request(&instance.id, Some(sha1));
+    let start = app.start_download(DownloadRecipe::Resource(req)).unwrap();
+    let task_id = start.task_id;
+    let result = app.wait_download(&task_id).await.unwrap().result.unwrap();
+    let installed = serde_json::from_value::<ResourceInstallResponse>(result).unwrap().receipt;
+    let target = instance.game_dir.join(&installed.relative_path);
+    let receipt_file = receipts(data.path()).pop().unwrap();
+    // Leave the exact disk shape of a first placement whose final receipt
+    // was not compacted. Observe both sides of the file commit point.
+    std::fs::write(&receipt_file, json!({"pending_install":installed}).to_string()).unwrap();
+    let task_file = data.path().join("acquisition/tasks").join(format!("{task_id}.json"));
+    let mut checkpoint: Value = serde_json::from_slice(&std::fs::read(&task_file).unwrap()).unwrap();
+    checkpoint["facts"]["state"] = json!("running");
+    checkpoint["facts"]["phase"] = json!("installing_resource");
+    checkpoint["facts"]["result"] = Value::Null;
+    std::fs::write(task_file, checkpoint.to_string()).unwrap();
+    std::fs::remove_file(&target).unwrap();
+    let reopened = service(&source, data.path());
+    let observed = || reopened.list_installed_resources(&instance.id).unwrap().receipts;
+    assert!(observed().is_empty(), "intent alone is not an installed resource");
+    std::fs::write(&target, vec![9; bytes.len()]).unwrap();
+    assert!(observed().is_empty(), "matching length is not matching content");
+    std::fs::write(&target, bytes).unwrap();
+    assert_eq!(observed(), [installed.clone()]);
+
+    assert_eq!(reopened.download_status(&task_id).unwrap().state, DownloadTaskState::RequiresResume);
+    reopened.retry_download(&task_id).unwrap();
+    let result = reopened.wait_download(&task_id).await.unwrap().result.unwrap();
+    let retry: ResourceInstallResponse = serde_json::from_value(result).unwrap();
+    assert!(retry.reused);
+    assert_eq!(retry.receipt, installed);
+    assert_eq!(source.hits(route), 1, "no second download after a committed placement");
+    let settled: Value = serde_json::from_slice(&std::fs::read(receipt_file).unwrap()).unwrap();
+    assert!(settled.get("pending_install").is_none());
+    assert_eq!(serde_json::from_value::<ResourceReceipt>(settled).unwrap(), installed);
+}
+
 fn receipts(data_dir: &Path) -> Vec<std::path::PathBuf> {
     std::fs::read_dir(data_dir.join("acquisition").join("receipts"))
         .map(|entries| {
@@ -641,6 +728,93 @@ impl ModUpdateFixture {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn a_reopened_launcher_checks_the_game_before_mutating_resources() {
+    use ylmcl_contract::{InstallLocalModRequest, LaunchRequest, RemoveLocalModRequest};
+
+    let fixture = ModUpdateFixture::new().await;
+    let sessions = fixture.game_dir.join(".ylmcl/runtime/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    // The live process is the test harness, not a game. A new service does
+    // not own this on-disk session, just as after losing an earlier owner.
+    let path = sessions.join("s-prior-live.json");
+    let mut record = json!({
+        "schema_version":1, "session_id":"s-prior-live",
+        "instance_id":fixture.update.instance_id, "pid":std::process::id(),
+        "owner_pid":std::process::id(), "state":"started",
+        "started_unix_ms":1, "log_path":"logs/s-prior-live.log"
+    });
+    std::fs::write(&path, record.to_string()).unwrap();
+    let reopened = service(&fixture.source, fixture.data.path());
+    let toggle = ResourceSetEnabledRequest {
+        instance_id: fixture.update.instance_id.clone(),
+        receipt_id: fixture.receipt.receipt_id.clone(),
+        enabled: false,
+    };
+    assert_eq!(
+        reopened.list_installed_resources(&toggle.instance_id).unwrap().receipts,
+        [fixture.receipt.clone()]
+    );
+    let error = reopened.set_resource_enabled(toggle.clone()).unwrap_err();
+    assert!(error.message.contains("s-prior-live"), "{error}");
+    let error = reopened.remove_resource(ResourceHandleRequest {
+        instance_id: toggle.instance_id.clone(),
+        receipt_id: toggle.receipt_id.clone(),
+    }).unwrap_err();
+    assert!(error.message.contains("s-prior-live"), "{error}");
+    let before = fixture.source.hits("/v2/version/ver-001");
+    let error = reopened.install_resource(request(&toggle.instance_id, None)).await.unwrap_err();
+    assert!(error.message.contains("s-prior-live"), "{error}");
+    assert_eq!(fixture.source.hits("/v2/version/ver-001"), before);
+    let local_jar = fixture.data.path().join("player.jar");
+    std::fs::write(&local_jar, b"manual Mod fixture").unwrap();
+    let local = InstallLocalModRequest {
+        instance_id: toggle.instance_id.clone(),
+        path: local_jar,
+        overwrite: false,
+    };
+    let error = reopened.install_local_mod(local.clone()).unwrap_err();
+    assert!(error.message.contains("s-prior-live"), "{error}");
+    let error = reopened.launch(LaunchRequest::new(
+        "missing-fixture-version",
+        fixture.game_dir.clone(),
+    )).await.unwrap_err();
+    assert!(error.message.contains("s-prior-live"), "{error}");
+    let live_file = fixture.game_dir.join(&fixture.receipt.relative_path);
+    assert_eq!(std::fs::read(&live_file).unwrap(), OLD_MOD);
+
+    record["state"] = json!("exited");
+    std::fs::write(path, record.to_string()).unwrap();
+    assert!(!reopened.set_resource_enabled(toggle).unwrap().enabled);
+    assert!(!live_file.exists());
+    let manual = reopened.install_local_mod(local).unwrap();
+    assert!(manual.disk_path.exists());
+    let removed = reopened.remove_local_mod(RemoveLocalModRequest {
+        instance_id: fixture.update.instance_id.clone(),
+        row_id: fixture.update.row_id.clone(),
+    }).unwrap();
+    assert!(removed.removed);
+    assert!(reopened.list_installed_resources(&fixture.update.instance_id).unwrap().receipts.is_empty());
+    assert!(manual.disk_path.exists());
+}
+
+#[tokio::test]
+async fn a_conflicting_disabled_copy_does_not_partially_remove_the_installed_resource() {
+    let fixture = ModUpdateFixture::new().await;
+    let active = fixture.game_dir.join(&fixture.receipt.relative_path);
+    let disabled = fixture.game_dir.join(format!("{}.disabled", fixture.receipt.relative_path));
+    std::fs::write(&disabled, b"player's different disabled copy").unwrap();
+    let error = fixture.app.remove_resource(ResourceHandleRequest {
+        instance_id: fixture.update.instance_id.clone(),
+        receipt_id: fixture.receipt.receipt_id.clone(),
+    }).unwrap_err();
+    assert!(error.message.contains("no longer matches"), "{error}");
+    assert_eq!(std::fs::read(active).unwrap(), OLD_MOD);
+    assert_eq!(std::fs::read(disabled).unwrap(), b"player's different disabled copy");
+    assert_eq!(fixture.current_receipt(), fixture.receipt);
+}
+
 #[tokio::test]
 async fn an_update_preserves_the_disabled_slot_and_reuses_its_receipt() {
     let fixture = ModUpdateFixture::new().await;
@@ -772,6 +946,22 @@ async fn an_interrupted_update_receipt_follows_the_installed_jar() {
     assert_eq!(current.sha1, fixture.update.expected_sha1);
 }
 
+#[tokio::test]
+async fn resource_publication_does_not_adopt_a_pending_receipt_for_a_different_slot() {
+    let fixture = ModUpdateFixture::new().await;
+    let path = &receipts(fixture.data.path())[0];
+    let mut record = serde_json::to_value(&fixture.receipt).unwrap();
+    let mut unrelated = record.clone();
+    unrelated["file_name"] = json!("other.jar");
+    unrelated["relative_path"] = json!("mods/other.jar");
+    unrelated["sha1"] = json!(&fixture.update.expected_sha1);
+    unrelated["file_id"] = json!("another-file");
+    record["pending_update"] = unrelated;
+    std::fs::write(path, record.to_string()).unwrap();
+    std::fs::write(fixture.game_dir.join(&fixture.receipt.relative_path), NEW_MOD).unwrap();
+    assert_eq!(fixture.current_receipt(), fixture.receipt);
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn a_locked_jar_or_receipt_keeps_the_previous_mod_usable() {
@@ -797,6 +987,30 @@ async fn a_locked_jar_or_receipt_keeps_the_previous_mod_usable() {
         assert_eq!(fixture.current_receipt(), fixture.receipt);
     }
     assert_eq!(fixture.source.hits(UPDATE_ROUTE), 2);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn an_update_with_identical_bytes_only_changes_the_receipt() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let fixture = ModUpdateFixture::new().await;
+    let mut request = fixture.update.clone();
+    request.expected_sha1 = fixture.receipt.sha1.clone();
+    let mut release = version_json(
+        "proj-example", "1.20.1", "fabric", &fixture.source.url(UPDATE_ROUTE),
+        &request.expected_sha1, OLD_MOD.len(),
+    );
+    release["id"] = json!("ver-002");
+    release["files"][0]["filename"] = json!(&request.file_name);
+    fixture.source.json("/v2/version/ver-002", &release);
+    fixture.source.bytes(UPDATE_ROUTE, OLD_MOD.to_vec());
+    let installed = fixture.game_dir.join(&fixture.receipt.relative_path);
+    let locked = std::fs::File::options().read(true).share_mode(1).open(&installed).unwrap();
+    fixture.app.apply_local_mod_update(request).await.unwrap();
+    drop(locked);
+    assert_eq!(std::fs::read(installed).unwrap(), OLD_MOD);
+    assert_eq!(fixture.current_receipt().file_id, "ver-002");
 }
 
 #[tokio::test]

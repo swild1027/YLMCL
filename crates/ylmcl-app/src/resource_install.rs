@@ -64,6 +64,19 @@ pub(crate) fn ensure_writable(dirs: &ResourceDirs) -> Result<(), CommandError> {
     Ok(())
 }
 
+pub(crate) fn writable_resource_root(
+    data_dir: &Path,
+    instance_id: &str,
+    guard: &runtime::GameWriteGuard,
+) -> Result<ResourceDirs, CommandError> {
+    let dirs = resource_root(data_dir, instance_id)?;
+    if !guard.owns(&runtime::SessionScope::for_game_dir(&dirs.root)) {
+        return Err(CommandError::invalid_argument("目标实例的写入租约不匹配。"));
+    }
+    ensure_writable(&dirs)?;
+    Ok(dirs)
+}
+
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -93,22 +106,58 @@ struct ReceiptRecord<T> {
     pending_update: Option<T>,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DiskReceipt {
+    Existing(ReceiptRecord<ResourceReceipt>),
+    PendingInstall { pending_install: ResourceReceipt },
+}
+
+/// Called only by the instance's writer after verifying the installed bytes.
+/// Reading a list never rewrites the journal. A retry can settle its record
+/// without downloading the artifact or keeping the pending hash check forever.
+pub(crate) fn compact_recovered_receipt(data_dir: &Path, receipt: &ResourceReceipt) {
+    let path = receipt_path(data_dir, &receipt.receipt_id);
+    let Some(record) = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<DiskReceipt>(&bytes).ok())
+    else {
+        return;
+    };
+    let pending = match record {
+        DiskReceipt::Existing(record) => record.pending_update,
+        DiskReceipt::PendingInstall { pending_install } => Some(pending_install),
+    };
+    if pending.as_ref() == Some(receipt) {
+        if let Err(error) = write_receipt(data_dir, receipt) {
+            ylmcl_storage::diagnostic!("resource receipt {} not compacted: {error}", receipt.receipt_id);
+        }
+    }
+}
+
 fn write_receipt_record(
     data_dir: &Path,
     current: &ResourceReceipt,
     pending_update: Option<&ResourceReceipt>,
 ) -> Result<(), CommandError> {
-    let bytes = serde_json::to_vec(&ReceiptRecord {
-        current,
-        pending_update,
-    })
-    .map_err(|error| {
+    persist_receipt(
+        data_dir,
+        &current.receipt_id,
+        &ReceiptRecord { current, pending_update },
+    )
+}
+
+fn persist_receipt(data_dir: &Path, id: &str, record: &impl Serialize) -> Result<(), CommandError> {
+    if !valid_receipt_key(id) {
+        return Err(CommandError::invalid_argument("无效的资源收据编号。"));
+    }
+    let bytes = serde_json::to_vec(record).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
             format!("cannot encode resource receipt: {error}"),
         )
     })?;
-    ylmcl_storage::write_atomic_blocking(receipt_path(data_dir, &current.receipt_id), &bytes)
+    ylmcl_storage::write_atomic_blocking(receipt_path(data_dir, id), &bytes)
         .map_err(|error| {
             CommandError::new(
                 ErrorCode::InstallFailed,
@@ -117,26 +166,67 @@ fn write_receipt_record(
         })
 }
 
+fn valid_receipt_key(id: &str) -> bool {
+    id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn read_receipt(path: &Path, instance_id: &str, game_dir: &Path) -> Option<ResourceReceipt> {
     let bytes = std::fs::read(path).ok()?;
-    let record: ReceiptRecord<ResourceReceipt> = serde_json::from_slice(&bytes).ok()?;
-    record.current.validate().ok()?;
-    if record.current.instance_id != instance_id {
-        return None;
-    }
-    if let Some(next) = record.pending_update {
-        let active = active_path(game_dir, &record.current);
-        let installed = if active.is_file() {
-            active
-        } else {
-            disabled_path(game_dir, &record.current)
-        };
-        if file_sha1(&installed).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&next.sha1)) {
-            next.validate().ok()?;
-            return Some(next);
+    let belongs_here = |receipt: &ResourceReceipt| {
+        receipt.instance_id == instance_id
+            && path.file_stem().is_some_and(|id| id == receipt.receipt_id.as_str())
+            && receipt.validate().is_ok()
+    };
+    match serde_json::from_slice(&bytes).ok()? {
+        DiskReceipt::Existing(record) => {
+            if !belongs_here(&record.current) {
+                return None;
+            }
+            if let Some(next) = record.pending_update {
+                if same_slot(&record.current, &next)
+                    && belongs_here(&next)
+                    && published_bytes_match(game_dir, &next)
+                {
+                    return Some(next);
+                }
+            }
+            Some(record.current)
+        }
+        DiskReceipt::PendingInstall { pending_install } => {
+            (belongs_here(&pending_install) && published_bytes_match(game_dir, &pending_install))
+                .then_some(pending_install)
         }
     }
-    Some(record.current)
+}
+
+fn same_slot(current: &ResourceReceipt, next: &ResourceReceipt) -> bool {
+    current.receipt_id == next.receipt_id
+        && current.instance_id == next.instance_id
+        && current.relative_path == next.relative_path
+        && current.file_name == next.file_name
+}
+
+fn placement_paths(game_dir: &Path, proposal: &ResourceReceipt) -> (PathBuf, PathBuf) {
+    if proposal.enabled {
+        (active_path(game_dir, proposal), disabled_path(game_dir, proposal))
+    } else {
+        (disabled_path(game_dir, proposal), active_path(game_dir, proposal))
+    }
+}
+
+fn published_bytes_match(game_dir: &Path, proposal: &ResourceReceipt) -> bool {
+    let (expected, alternate) = placement_paths(game_dir, proposal);
+    if !matches!(std::fs::symlink_metadata(alternate), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        return false;
+    }
+    let (Ok(root), Ok(path)) = (game_dir.canonicalize(), expected.canonicalize()) else {
+        return false;
+    };
+    path.starts_with(root)
+        && std::fs::metadata(&path).is_ok_and(|meta| {
+            meta.is_file() && (proposal.size_bytes == 0 || meta.len() == proposal.size_bytes)
+        })
+        && file_sha1(&path).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&proposal.sha1))
 }
 
 /// Every receipt of one instance. An unreadable receipt is skipped: it can only
@@ -152,24 +242,102 @@ pub(crate) fn instance_receipts(
     };
     entries
         .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "json"))
         .filter_map(|entry| read_receipt(&entry.path(), instance_id, game_dir))
         .collect()
 }
 
-pub(crate) fn publish_mod_update(
+#[derive(Clone, Copy)]
+pub(crate) enum Placement<'a> {
+    New { previous: Option<&'a ResourceReceipt> },
+    Replace(&'a ResourceReceipt),
+}
+
+fn write_pending_install(data_dir: &Path, receipt: &ResourceReceipt) -> Result<(), CommandError> {
+    #[derive(Serialize)]
+    struct PendingInstall<'a> {
+        pending_install: &'a ResourceReceipt,
+    }
+    let path = receipt_path(data_dir, &receipt.receipt_id);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            // A retry can reuse its own abandoned intent, not a different
+            // receipt or an unrecognized file with the same name.
+            if !matches!(
+                serde_json::from_slice::<DiskReceipt>(&bytes),
+                Ok(DiskReceipt::PendingInstall { pending_install })
+                    if same_slot(&pending_install, receipt)
+            ) {
+                return Err(CommandError::invalid_argument("资源收据已被其他记录占用。"));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(CommandError::new(ErrorCode::InstallFailed, error.to_string())),
+    }
+    persist_receipt(data_dir, &receipt.receipt_id, &PendingInstall { pending_install: receipt })
+}
+
+/// The caller owns the instance write scope and hands over a verified private
+/// file. First record the intent; only the matching live file can settle it.
+pub(crate) fn publish_resource(
     data_dir: &Path,
-    old: &ResourceReceipt,
+    game_dir: &Path,
+    placement: Placement<'_>,
     next: &ResourceReceipt,
-    staged: &Path,
-    installed: &Path,
+    staged: tempfile::TempPath,
 ) -> Result<(), CommandError> {
     next.validate()?;
-    write_receipt_record(data_dir, old, Some(next))?;
-    let replaced = ylmcl_storage::atomic::atomic_replace_blocking(staged, installed);
-    // If compacting the record fails or the process stops here, the pending
-    // record is already durable and reads select the receipt by installed hash.
-    let _ = write_receipt(data_dir, if replaced.is_ok() { next } else { old });
-    replaced.map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))
+    if !valid_receipt_key(&next.receipt_id) {
+        return Err(CommandError::invalid_argument("无效的资源收据编号。"));
+    }
+    let (installed, alternate) = placement_paths(game_dir, next);
+    match std::fs::symlink_metadata(&alternate) {
+        Ok(_) => return Err(CommandError::invalid_argument(format!(
+            "{} 已存在，请先核对资源的启用状态。", alternate.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(CommandError::new(ErrorCode::InstallFailed, error.to_string())),
+    }
+    let previous = match placement {
+        Placement::New { previous } => previous,
+        Placement::Replace(previous) => Some(previous),
+    };
+    if let Some(previous) = previous {
+        if !same_slot(previous, next) {
+            return Err(CommandError::invalid_argument("资源更新不能改变安装位置或归属。"));
+        }
+        // Some re-releases have identical bytes. There is no file change to
+        // prove in that case; replacing the receipt alone is the commit.
+        if matches!(placement, Placement::Replace(_))
+            && previous.sha1.eq_ignore_ascii_case(&next.sha1)
+        {
+            return write_receipt(data_dir, next);
+        }
+        write_receipt_record(data_dir, previous, Some(next))?;
+    } else {
+        write_pending_install(data_dir, next)?;
+    }
+    let put = match placement {
+        Placement::New { .. } => staged
+            .persist_noclobber(&installed)
+            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, format!(
+                "无法安装 {}，不会覆盖现有文件：{}", installed.display(), error.error
+            ))),
+        Placement::Replace(_) => ylmcl_storage::atomic::atomic_replace_blocking(staged.as_ref(), &installed)
+            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string())),
+    };
+    let settled = match (&put, previous) {
+        (Ok(()), _) => write_receipt(data_dir, next),
+        (Err(_), Some(previous)) => write_receipt(data_dir, previous),
+        (Err(_), None) => std::fs::remove_file(receipt_path(data_dir, &next.receipt_id))
+            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string())),
+    };
+    // Compaction is not the commit point; the intent plus the live file can
+    // still prove the placement if this follow-up write fails.
+    if let Err(error) = settled {
+        ylmcl_storage::diagnostic!("resource receipt {} not compacted: {error}", next.receipt_id);
+    }
+    put
 }
 
 fn file_sha1(path: &Path) -> Option<String> {
@@ -292,8 +460,8 @@ impl AppService {
         // must not race a resource write.
         let scope = runtime::SessionScope::for_game_dir(&game_dir);
         let owner = runtime::BusyOwner::Config("resource-install".to_string());
-        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
-        self.install_resource_locked(job, &data_dir, &game_dir, request)
+        let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
+        self.install_resource_locked(job, &data_dir, &guard, request)
             .await
     }
 
@@ -349,49 +517,61 @@ impl AppService {
         Ok(resolved)
     }
 
-    pub(crate) async fn download_resource_file(
+    pub(crate) async fn stage_resource_file(
         &self,
         job: &crate::job::Job,
         resolved: &resource_source::ResolvedFile,
-        destination: &Path,
-    ) -> Result<(), CommandError> {
+        resume_for: &Path,
+    ) -> Result<tempfile::TempPath, CommandError> {
         let spec = DownloadSpec::new(
             [resolved.url.as_str()],
             resolved.sha1.clone(),
             (resolved.size > 0).then_some(resolved.size),
         );
         job.checkpoint().await?;
-        let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
-        let transfer = self.transfer_sha1_file(
-            Some(job),
-            &spec,
-            destination,
-            DownloadOptions {
-                cancel: Some(job.cancel.clone()),
-                progress: Some(sender),
-                ..Default::default()
-            },
-        );
-        tokio::pin!(transfer);
-        let name = destination
+        let parent = resume_for
+            .parent()
+            .ok_or_else(|| CommandError::invalid_argument("resource destination has no directory"))?;
+        let staging = tempfile::Builder::new()
+            .prefix(".ylmcl-resource-")
+            .suffix(".staged")
+            .tempfile_in(parent)
+            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?
+            .into_temp_path();
+        let (sender, mut progress) = ylmcl_download::download_progress_channel();
+        let name = resume_for
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
         let mut last_report = std::time::Instant::now() - std::time::Duration::from_secs(1);
-        loop {
-            tokio::select! {
-                result = &mut transfer => { result?; break; }
-                Some(update) = progress.recv() => {
-                    if last_report.elapsed().as_millis() >= 200 {
-                        job.import_update(&ylmcl_contract::PackImportUpdate::DownloadingArchive { name: name.clone(), downloaded: update.downloaded, total: update.total });
-                        last_report = std::time::Instant::now();
+        {
+            let transfer = self.transfer_file(
+                Some(job),
+                &spec,
+                staging.as_ref(),
+                Some(resume_for),
+                DownloadOptions {
+                    cancel: Some(job.cancel.clone()),
+                    progress_observer: Some(sender),
+                    ..Default::default()
+                },
+            );
+            tokio::pin!(transfer);
+            loop {
+                tokio::select! {
+                    result = &mut transfer => { result?; break; }
+                    Some(update) = progress.recv() => {
+                        if last_report.elapsed().as_millis() >= 200 {
+                            job.import_update(&ylmcl_contract::PackImportUpdate::DownloadingArchive { name: name.clone(), downloaded: update.downloaded, total: update.total });
+                            last_report = std::time::Instant::now();
+                        }
                     }
                 }
             }
         }
         job.import_update(&PackImportUpdate::InstallingResource);
-        Ok(())
+        Ok(staging)
     }
 
     pub(crate) async fn transfer_sha1_file(
@@ -399,6 +579,17 @@ impl AppService {
         job: Option<&crate::job::Job>,
         spec: &DownloadSpec,
         destination: &Path,
+        options: DownloadOptions,
+    ) -> Result<(), CommandError> {
+        self.transfer_file(job, spec, destination, None, options).await
+    }
+
+    async fn transfer_file(
+        &self,
+        job: Option<&crate::job::Job>,
+        spec: &DownloadSpec,
+        destination: &Path,
+        resume_for: Option<&Path>,
         options: DownloadOptions,
     ) -> Result<(), CommandError> {
         let download = self.file_downloader(job)?;
@@ -414,10 +605,13 @@ impl AppService {
                 )
                 .await
         } else {
-            download
-                .download(spec, destination, options)
-                .await
-                .map(|_| ())
+            match resume_for {
+                Some(logical_target) => download
+                    .download_to_stage(spec, destination, logical_target, options)
+                    .await,
+                None => download.download(spec, destination, options).await,
+            }
+            .map(|_| ())
         };
         result.map_err(download_error)
     }
@@ -426,7 +620,7 @@ impl AppService {
         &self,
         job: &crate::job::Job,
         data_dir: &Path,
-        game_dir: &Path,
+        guard: &runtime::GameWriteGuard,
         mut request: ResourceInstallRequest,
     ) -> Result<ResourceInstallResponse, CommandError> {
         let target = request
@@ -444,8 +638,8 @@ impl AppService {
             request.file_label.as_ref(),
             matches!(target, ResourceInstallTarget::DataPacks { .. }),
         )?;
-        let dirs = resource_root(data_dir, &request.instance_id)?;
-        ensure_writable(&dirs)?;
+        let dirs = writable_resource_root(data_dir, &request.instance_id, guard)?;
+        let game_dir = dirs.root.as_path();
         let writable = dirs.writable;
         let relative_dir = writable
             .strip_prefix(game_dir)
@@ -538,6 +732,7 @@ impl AppService {
                 && file_sha1(&destination)
                     .is_some_and(|sha1| sha1.eq_ignore_ascii_case(&resolved.sha1))
             {
+                compact_recovered_receipt(data_dir, receipt);
                 return Ok(ResourceInstallResponse {
                     instance_id: request.instance_id,
                     receipt: receipt.clone(),
@@ -579,13 +774,11 @@ impl AppService {
             ));
         }
 
-        self.download_resource_file(job, &resolved, &destination)
-            .await?;
+        let staging = self.stage_resource_file(job, &resolved, &destination).await?;
 
+        let previous = receipts.iter().find(|receipt| receipt.relative_path == relative_path);
         let receipt = ResourceReceipt {
-            receipt_id: receipts
-                .iter()
-                .find(|receipt| receipt.relative_path == relative_path)
+            receipt_id: previous
                 .map(|receipt| receipt.receipt_id.clone())
                 .unwrap_or_else(|| {
                     sha1_hex(format!("{}:{relative_path}", request.instance_id).as_bytes())
@@ -607,17 +800,14 @@ impl AppService {
             installed_unix_ms: now_ms(),
         };
         receipt.validate()?;
-        if let Err(error) = write_receipt(data_dir, &receipt) {
-            // This call created the destination. A normal receipt-write failure
-            // must not strand it as an unmanaged file that blocks every retry.
-            std::fs::remove_file(&destination).map_err(|cleanup| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("{}; cannot remove the new file: {cleanup}", error.message),
-                )
-            })?;
-            return Err(error);
-        }
+        job.admit_publication().await?;
+        publish_resource(
+            data_dir,
+            game_dir,
+            Placement::New { previous },
+            &receipt,
+            staging,
+        )?;
         Ok(ResourceInstallResponse {
             instance_id: receipt.instance_id.clone(),
             receipt,
@@ -825,58 +1015,63 @@ impl AppService {
         request: ResourceHandleRequest,
     ) -> Result<ResourceInstalledResponse, CommandError> {
         request.validate()?;
-        let data_dir = self.require_data_dir()?.to_path_buf();
         let instance = self.instance(&request.instance_id)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-remove".to_string());
-        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
-        ensure_writable(&resource_root(&data_dir, &request.instance_id)?)?;
-        let result = (|| -> Result<(), CommandError> {
-            let path = receipt_path(&data_dir, &request.receipt_id);
-            let receipt = read_receipt(&path, &request.instance_id, &instance.game_dir)
-                .ok_or_else(|| {
-                    CommandError::invalid_argument(format!(
-                        "no managed resource with receipt {} in this data directory",
-                        request.receipt_id
-                    ))
-                })?;
-            ensure_not_required(&data_dir, &instance.game_dir, &receipt)?;
-            let active = active_path(&instance.game_dir, &receipt);
-            let disabled = disabled_path(&instance.game_dir, &receipt);
-            for candidate in [&active, &disabled] {
-                if !candidate.exists() {
-                    continue;
-                }
-                match file_sha1(candidate) {
-                    Some(sha1) if sha1.eq_ignore_ascii_case(&receipt.sha1) => {
-                        std::fs::remove_file(candidate).map_err(|error| {
-                            CommandError::new(
-                                ErrorCode::InstallFailed,
-                                format!("cannot remove {}: {error}", candidate.display()),
-                            )
-                        })?;
-                    }
-                    _ => {
-                        return Err(CommandError::new(
-                            ErrorCode::InstallFailed,
-                            format!(
-                                "{} no longer matches the receipt; leaving it in place",
-                                candidate.display()
-                            ),
-                        ))
-                    }
-                }
-            }
-            std::fs::remove_file(&path).map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("cannot remove receipt {}: {error}", path.display()),
-                )
-            })?;
-            Ok(())
-        })();
-        result?;
+        let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
+        self.remove_resource_locked(&request, &guard)?;
         self.list_installed_resources(&request.instance_id)
+    }
+
+    pub(crate) fn remove_resource_locked(
+        &self,
+        request: &ResourceHandleRequest,
+        guard: &runtime::GameWriteGuard,
+    ) -> Result<(), CommandError> {
+        request.validate()?;
+        let data_dir = self.require_data_dir()?;
+        let dirs = writable_resource_root(data_dir, &request.instance_id, guard)?;
+        let path = receipt_path(data_dir, &request.receipt_id);
+        let receipt = read_receipt(&path, &request.instance_id, &dirs.root)
+            .ok_or_else(|| {
+                CommandError::invalid_argument(format!(
+                    "no managed resource with receipt {} in this data directory",
+                    request.receipt_id
+                ))
+            })?;
+        ensure_not_required(data_dir, &dirs.root, &receipt)?;
+
+        let storage = |path: &Path, action: &str, error: std::io::Error| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("cannot {action} {}: {error}", path.display()),
+            )
+        };
+        let root = dirs.root.canonicalize().map_err(|e| storage(&dirs.root, "resolve", e))?;
+        let mut removable = Vec::with_capacity(2);
+        // A conflicting second location must not cause the first file to be
+        // removed before this operation has even proved which bytes are ours.
+        for candidate in [active_path(&dirs.root, &receipt), disabled_path(&dirs.root, &receipt)] {
+            let meta = match std::fs::symlink_metadata(&candidate) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(storage(&candidate, "inspect", error)),
+            };
+            if !meta.is_file()
+                || !candidate.canonicalize().is_ok_and(|path| path.starts_with(&root))
+                || !file_sha1(&candidate).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&receipt.sha1))
+            {
+                return Err(CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("{} no longer matches the receipt; leaving it in place", candidate.display()),
+                ));
+            }
+            removable.push(candidate);
+        }
+        for candidate in removable {
+            std::fs::remove_file(&candidate).map_err(|e| storage(&candidate, "remove", e))?;
+        }
+        std::fs::remove_file(&path).map_err(|e| storage(&path, "remove receipt", e))
     }
 
     /// Keep a file on disk but take it out of (or back into) the active set.
@@ -888,25 +1083,21 @@ impl AppService {
         let instance = self.instance(&request.instance_id)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-toggle".to_string());
-        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        let _guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
         self.set_resource_enabled_locked(request, &_guard)
     }
     pub(crate) fn set_resource_enabled_locked(
         &self,
         request: ResourceSetEnabledRequest,
-        guard: &runtime::ScopeGuard,
+        guard: &runtime::GameWriteGuard,
     ) -> Result<ResourceReceipt, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?.to_path_buf();
-        let instance = self.instance(&request.instance_id)?;
-        if !guard.owns(&runtime::SessionScope::for_game_dir(&instance.game_dir)) {
-            return Err(CommandError::invalid_argument("资源写入租约不匹配。"));
-        }
-
-        ensure_writable(&resource_root(&data_dir, &request.instance_id)?)?;
+        let dirs = writable_resource_root(&data_dir, &request.instance_id, guard)?;
+        let game_dir = &dirs.root;
         let result = (|| -> Result<ResourceReceipt, CommandError> {
             let path = receipt_path(&data_dir, &request.receipt_id);
-            let mut receipt = read_receipt(&path, &request.instance_id, &instance.game_dir)
+            let mut receipt = read_receipt(&path, &request.instance_id, game_dir)
                 .ok_or_else(|| {
                     CommandError::invalid_argument(format!(
                         "no managed resource with receipt {} in this data directory",
@@ -916,8 +1107,8 @@ impl AppService {
             if receipt.enabled == request.enabled {
                 // The receipt and the disk can disagree after a manual rename.
                 // Only a matching disk state is a real no-op.
-                let active = active_path(&instance.game_dir, &receipt);
-                let disabled = disabled_path(&instance.game_dir, &receipt);
+                let active = active_path(game_dir, &receipt);
+                let disabled = disabled_path(game_dir, &receipt);
                 let desired = if request.enabled {
                     active.is_file()
                 } else {
@@ -928,13 +1119,13 @@ impl AppService {
                 }
             }
             if !request.enabled {
-                ensure_not_required(&data_dir, &instance.game_dir, &receipt)?;
+                ensure_not_required(&data_dir, game_dir, &receipt)?;
             } else {
                 let active: Vec<_> =
-                    instance_receipts(&data_dir, &request.instance_id, &instance.game_dir)
+                    instance_receipts(&data_dir, &request.instance_id, game_dir)
                         .into_iter()
                         .filter(|other| {
-                            other.enabled && active_path(&instance.game_dir, other).is_file()
+                            other.enabled && active_path(game_dir, other).is_file()
                         })
                         .collect();
                 if dependency_report(&active, &receipt.source_id, &receipt.dependencies)
@@ -962,8 +1153,8 @@ impl AppService {
                     ));
                 }
             }
-            let active = active_path(&instance.game_dir, &receipt);
-            let disabled = disabled_path(&instance.game_dir, &receipt);
+            let active = active_path(game_dir, &receipt);
+            let disabled = disabled_path(game_dir, &receipt);
             let (from, to) = if request.enabled {
                 (&disabled, &active)
             } else {
@@ -1125,13 +1316,13 @@ impl AppService {
                 total,
             });
             let spec = DownloadSpec::new([resolved.url.as_str()], resolved.sha1.clone(), total);
-            let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
+            let (sender, mut progress) = ylmcl_download::download_progress_channel();
             let transfer = self.transfer_sha1_file(
                 Some(job),
                 &spec,
                 &path,
                 DownloadOptions {
-                    progress: Some(sender),
+                    progress_observer: Some(sender),
                     cancel: Some(job.cancel.clone()),
                     ..Default::default()
                 },

@@ -577,9 +577,9 @@ fn appearance(p: Preferences) -> String {
 
 fn launcher(value: LaunchWindow) -> &'static str {
     match value {
-        LaunchWindow::CloseWhenReady => "关闭启动器窗口",
-        LaunchWindow::MinimizeWhenReady => "最小化启动器",
-        LaunchWindow::KeepOpen => "保留启动器窗口",
+        LaunchWindow::KeepOpen => "保留启动器",
+        LaunchWindow::ExitWhenReady => "关闭启动器",
+        LaunchWindow::RestoreAfterGame => "游戏结束后恢复启动器",
     }
 }
 

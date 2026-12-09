@@ -2,30 +2,77 @@
 //! The same futures are consumed by normal staging, so no file gains a second
 //! attempt budget. Workers only write the cache and always settle before commit.
 use super::*;
-use tokio::sync::oneshot;
+use tokio::{runtime::Handle, sync::oneshot};
 
 type Pending = HashMap<String, oneshot::Receiver<Result<Fetched, OrchestratorError>>>;
 type Discovery = Arc<std::sync::Mutex<Option<Pending>>>;
 
 struct ObjectWindow {
-    cache: PathBuf,
+    cache: CacheUse,
     stop: CancelToken,
     shared: Discovery,
     limit: usize,
     wait_limit: Option<Duration>,
 }
 
+/// Stop admission and join workers without tying their lifetime to the waiter.
+/// Each cache worker owns a clone of the batch's pin.
+struct CacheWorkers {
+    tasks: JoinSet<()>,
+    stop: CancelToken,
+    executor: Handle,
+}
+
+impl CacheWorkers {
+    fn new(stop: CancelToken) -> Self {
+        Self {
+            tasks: JoinSet::new(),
+            stop,
+            executor: Handle::current(),
+        }
+    }
+
+    async fn stop_and_join(&mut self) {
+        self.stop.cancel();
+        Self::join(&mut self.tasks).await;
+    }
+
+    async fn join(tasks: &mut JoinSet<()>) {
+        while tasks.join_next().await.is_some() {}
+    }
+}
+
+impl Drop for CacheWorkers {
+    fn drop(&mut self) {
+        if self.tasks.is_empty() {
+            return;
+        }
+        self.stop.cancel();
+        let mut tasks = std::mem::take(&mut self.tasks);
+        // Joining has to be async. Keep the workers on the original runtime,
+        // even if the waiter was dropped outside that runtime.
+        self.executor.spawn(async move {
+            Self::join(&mut tasks).await;
+        });
+    }
+}
+
 pub struct CachePreparation {
+    work: CacheWorkers,
     /// Freeze new admissions at handoff without waiting for in-flight bodies.
     discovery: Option<Discovery>,
-    // An early worker may finish before the main transaction pins the cache.
-    lease: Option<ylmcl_storage::FileLease>,
-    pending: HashMap<String, oneshot::Receiver<Result<Fetched, OrchestratorError>>>,
+    pending: Pending,
     inventory_objects: Pending,
-    workers: JoinSet<()>,
-    stop: CancelToken,
 }
 impl CachePreparation {
+    fn new(stop: CancelToken) -> Self {
+        Self {
+            work: CacheWorkers::new(stop),
+            discovery: None,
+            pending: Pending::new(),
+            inventory_objects: Pending::new(),
+        }
+    }
     pub(super) fn handoff(&mut self) {
         if let Some(shared) = self.discovery.take() {
             if let Some(pending) = shared.lock().unwrap().take() {
@@ -53,8 +100,7 @@ impl CachePreparation {
 
     pub async fn settle(mut self) -> u64 {
         self.handoff();
-        self.stop.cancel();
-        while self.workers.join_next().await.is_some() {}
+        self.work.stop_and_join().await;
         // Entries may become valid on disk before the inventory takes them.
         // Their verified cache fill still consumed bytes in this installation.
         self.pending
@@ -82,7 +128,7 @@ impl InstallOrchestrator {
             .download_cache
             .clone()
             .unwrap_or_else(|| plan.layout.root_game_dir.join(".ylmcl-download-cache"));
-        let lease = ylmcl_download::hold_cache_use(&cache, cancel).await?;
+        let cache = ylmcl_download::hold_cache_use(&cache, cancel).await?;
         let options = InstallOptions {
             cancel: cancel.clone(),
             ..Default::default()
@@ -107,23 +153,19 @@ impl InstallOrchestrator {
                     index.file.size,
                 );
                 let (tx, rx) = oneshot::channel();
-                let mut pending = Pending::new();
-                pending.insert(hex.to_ascii_lowercase(), rx);
                 let shared = Arc::new(std::sync::Mutex::new(Some(Pending::new())));
                 let stop = cancel.child();
-                let mut early = CachePreparation {
-                    lease: Some(lease),
-                    pending,
-                    discovery: Some(shared.clone()),
-                    inventory_objects: Pending::new(),
-                    workers: JoinSet::new(),
-                    stop: stop.clone(),
-                };
+                let mut early = CachePreparation::new(stop.clone());
+                early.pending.insert(hex.to_ascii_lowercase(), rx);
+                early.discovery = Some(shared.clone());
                 let this = self.clone();
                 let mut plan = plan.clone();
-                early.workers.spawn(async move {
+                early.work.tasks.spawn(async move {
                     let result = this.early_fetch(&cache, &spec, &stop, false, None).await;
-                    let blob = result.as_ref().ok().map(|r| r.blob.clone());
+                    let blob = result.as_ref().ok().and_then(|r| match &r.input {
+                        StagingInput::Cache(blob) => Some(blob.clone()),
+                        StagingInput::Local(_) => None,
+                    });
                     let _ = tx.send(result);
                     let Some(blob) = blob else {
                         return;
@@ -132,7 +174,7 @@ impl InstallOrchestrator {
                         return;
                     }
                     use tokio::io::AsyncReadExt;
-                    let Ok(file) = tokio::fs::File::open(blob).await else {
+                    let Ok(file) = tokio::fs::File::open(blob.path()).await else {
                         return;
                     };
                     let mut bytes = Vec::new();
@@ -147,12 +189,14 @@ impl InstallOrchestrator {
                     {
                         return;
                     }
-                    let Ok(value) = serde_json::from_slice(&bytes) else {
-                        return;
-                    };
-                    if this.hydrate_assets(&mut plan, &value).is_err() {
+                    if apply_asset_index_bytes(&mut plan, &bytes).is_err()
+                        || Self::validate_asset_paths(&plan).is_err()
+                    {
                         return;
                     }
+                    // The plan now owns its paths and digests; fetching objects
+                    // need not keep the verified JSON bytes alive across I/O.
+                    drop(bytes);
                     this.fill_object_window(
                         plan.assets.objects.into_iter(),
                         |a| !plan.layout.assets_dir.join(a.relative_path()).is_file(),
@@ -169,18 +213,14 @@ impl InstallOrchestrator {
                 return Ok(Some(early));
             }
         }
-        let mut early = self.start_cache_preparation(plan, &cache, &options);
-        if let Some(preparation) = &mut early {
-            preparation.lease = Some(lease);
-        }
-        Ok(early)
+        Ok(self.start_cache_preparation(plan, &cache, &options))
     }
 
     /// Overlap read-only verification with bounded, cache-only acquisitions.
     /// Handoff closes admissions without cancelling already-started transfers.
     pub(super) async fn during_verification<T: Send + 'static>(
         &self,
-        cache: &Path,
+        cache: &CacheUse,
         preparation: &mut Option<CachePreparation>,
         options: &InstallOptions,
         missing: Vec<ylmcl_core::AssetObject>,
@@ -192,24 +232,15 @@ impl InstallOrchestrator {
             .min(self.config.max_concurrency);
         let shared = Arc::new(std::sync::Mutex::new(Some(Pending::new())));
         if limit > 0 && !missing.is_empty() {
-            let prep = preparation.get_or_insert_with(|| CachePreparation {
-                lease: None,
-                pending: Pending::new(),
-                discovery: None,
-                inventory_objects: Pending::new(),
-                workers: JoinSet::new(),
-                stop: options.cancel.child(),
-            });
-            if prep.lease.is_none() {
-                prep.lease = Some(ylmcl_download::hold_cache_use(cache, &options.cancel).await?);
-            }
-            let cache = cache.to_owned();
-            let stop = prep.stop.clone();
+            let prep = preparation
+                .get_or_insert_with(|| CachePreparation::new(options.cancel.child()));
+            let cache = cache.clone();
+            let stop = prep.work.stop.clone();
             let owner = self.clone();
             let shared = shared.clone();
             let wait_limit = options.cooldown_wait_limit;
             let known: HashSet<_> = prep.pending.keys().cloned().collect();
-            prep.workers.spawn(async move {
+            prep.work.tasks.spawn(async move {
                 owner
                     .fill_object_window(
                         missing.into_iter(),
@@ -292,7 +323,7 @@ impl InstallOrchestrator {
 
     async fn early_fetch(
         &self,
-        cache: &Path,
+        cache: &CacheUse,
         spec: &DownloadSpec,
         cancel: &CancelToken,
         asset_object: bool,
@@ -318,7 +349,7 @@ impl InstallOrchestrator {
                 other => other.into(),
             })?;
         Ok(Fetched {
-            blob,
+            input: StagingInput::Cache(blob),
             downloaded_bytes: source.as_ref().map_or(0, |r| r.network_bytes),
             source,
         })
@@ -327,7 +358,7 @@ impl InstallOrchestrator {
     pub(crate) fn start_cache_preparation(
         &self,
         plan: &InstallPlan,
-        cache: &Path,
+        cache: &CacheUse,
         options: &InstallOptions,
     ) -> Option<CachePreparation> {
         if self.config.prefetch_concurrency == 0 || self.config.between_files_delay.is_some() {
@@ -369,14 +400,7 @@ impl InstallOrchestrator {
         let available = Arc::new(AtomicU64::new(0));
         let failed = Arc::new(AtomicU64::new(0));
         let stop = options.cancel.child();
-        let mut preparation = CachePreparation {
-            lease: None,
-            discovery: None,
-            pending: HashMap::new(),
-            inventory_objects: Pending::new(),
-            workers: JoinSet::new(),
-            stop,
-        };
+        let mut preparation = CachePreparation::new(stop);
         self.emit(
             options,
             InstallEvent::CachePreparation {
@@ -392,38 +416,13 @@ impl InstallOrchestrator {
                 .pending
                 .insert(spec.checksum.value.to_ascii_lowercase(), receiver);
             let this = self.clone();
-            let cache = cache.to_path_buf();
+            let cache = cache.clone();
             let mut options = options.clone();
-            options.cancel = preparation.stop.clone();
+            options.cancel = preparation.work.stop.clone();
             let available = Arc::clone(&available);
             let failed = Arc::clone(&failed);
-            preparation.workers.spawn(async move {
-                let result = async {
-                    let _lease = ylmcl_download::hold_cache_use(&cache, &options.cancel).await?;
-                    let (blob, report) = this
-                        .download
-                        .cache_artifact(
-                            &cache,
-                            &spec,
-                            ylmcl_download::DownloadOptions {
-                                cancel: Some(options.cancel.clone()),
-                                ..Default::default()
-                            },
-                            this.config.cache_lock_timeout,
-                            this.config.keep_resumable_parts,
-                        )
-                        .await
-                        .map_err(|error| match error {
-                            DownloadError::Cancelled { .. } => OrchestratorError::Cancelled,
-                            other => other.into(),
-                        })?;
-                    Ok::<_, OrchestratorError>(Fetched {
-                        blob,
-                        downloaded_bytes: report.as_ref().map_or(0, |report| report.network_bytes),
-                        source: report,
-                    })
-                }
-                .await;
+            preparation.work.tasks.spawn(async move {
+                let result = this.early_fetch(&cache, &spec, &options.cancel, false, None).await;
                 if result.is_ok() {
                     available.fetch_add(1, Ordering::Relaxed);
                 } else {
@@ -451,6 +450,73 @@ impl InstallOrchestrator {
 mod inventory_tests {
     use super::*;
     use sha1::Digest;
+
+    #[tokio::test]
+    async fn dropped_preparation_does_not_unpin_cache_before_workers_finish() {
+        let cache = tempfile::tempdir().unwrap();
+        let stop = CancelToken::default();
+        let lease = ylmcl_download::hold_cache_use(cache.path(), &stop)
+            .await
+            .unwrap();
+        let mut prep = CachePreparation::new(stop.clone());
+        let blob = cache.path().join(format!("{}.blob", ylmcl_storage::sha1_hex(b"cache")));
+        std::fs::write(&blob, b"cache").unwrap();
+        let (started, running) = oneshot::channel();
+        let (cancelled, cancellation) = oneshot::channel();
+        let (allow_exit, exit) = oneshot::channel();
+        prep.work.tasks.spawn(async move {
+            let _lease = lease;
+            started.send(()).unwrap();
+            stop.wait().await;
+            cancelled.send(()).unwrap();
+            // Stand in for a cache write or cleanup still being awaited.
+            exit.await.unwrap();
+        });
+        running.await.unwrap();
+        // Exercise dropping outside Tokio too, without letting the
+        // current-thread executor poll the worker before checking the lease.
+        std::thread::spawn(move || drop(prep)).join().unwrap();
+
+        // On a current-thread executor the worker cannot have polled since
+        // the drop, even if its caller requested cancellation.
+        let lease_path = cache.path().join(".ylmcl").join("use.lease");
+        assert!(
+            ylmcl_storage::FileLease::try_acquire(&lease_path, false)
+                .unwrap()
+                .is_none(),
+            "the cache became collectible while a worker was still alive"
+        );
+        tokio::time::timeout(Duration::from_secs(3), cancellation)
+            .await
+            .unwrap()
+            .unwrap();
+        let policy = CacheGcPolicy {
+            max_idle: Duration::MAX,
+            max_bytes: 0,
+        };
+        let sweep = async || {
+            ylmcl_download::gc_download_cache(
+                cache.path(),
+                &policy,
+                &HashSet::new(),
+                std::time::SystemTime::now(),
+            )
+            .await
+            .unwrap()
+        };
+        assert!(sweep().await.skipped_in_use);
+        assert!(blob.is_file());
+        allow_exit.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while sweep().await.skipped_in_use {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!blob.exists());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn verification_hands_off_an_inflight_cache_only_request_without_waiting_for_its_body() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -492,8 +558,9 @@ mod inventory_tests {
             size: Some(4),
             virtual_path: "two".into(),
         };
+        let lease = ylmcl_download::hold_cache_use(cache.path(), &CancelToken::default()).await.unwrap();
         orch.during_verification(
-            cache.path(),
+            &lease,
             &mut prep,
             &Default::default(),
             vec![asset, later],
@@ -512,7 +579,7 @@ mod inventory_tests {
         release.send(()).unwrap();
         let fetched = receive.await.unwrap().unwrap();
         assert_eq!(fetched.downloaded_bytes, 4);
-        assert_eq!(tokio::fs::read(fetched.blob).await.unwrap(), b"body");
+        assert_eq!(tokio::fs::read(fetched.input.path()).await.unwrap(), b"body");
         server.await.unwrap();
         assert_eq!(prep.settle().await, 0);
     }

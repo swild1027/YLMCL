@@ -472,7 +472,7 @@ async fn acquire_hangar(
         }
     }
     let tmp = tempfile::tempdir_in(root).map_err(err)?;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = ylmcl_app::download_progress_channel();
     let work = service.fetch_hangar_plugin(&selection, tmp.path(), tx, transfer.control.clone());
     tokio::pin!(work);
     let mut published: Option<std::time::Instant> = None;
@@ -516,7 +516,7 @@ async fn fetch_file(
     directory: &Path,
     transfer: &Transfer<'_>,
 ) -> Result<(String, PathBuf, Option<String>), String> {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = ylmcl_app::download_progress_channel();
     let work =
         service.fetch_server_extension_with_art(choice, directory, tx, transfer.control.clone());
     tokio::pin!(work);

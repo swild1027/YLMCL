@@ -1,5 +1,6 @@
-use std::future::{ready, Future};
+use std::future::{poll_fn, ready, Future};
 use std::path::Path;
+use std::task::Poll;
 use tokio::{runtime::Builder, sync::oneshot};
 use ylmcl_storage::{atomic::AtomicFile, checksum::ExpectedSha1, Integrity};
 
@@ -38,6 +39,45 @@ async fn only_target(dir: &Path, name: &str) {
         .map(|x| x.unwrap().file_name())
         .collect::<Vec<_>>();
     assert_eq!(names, [name], "stray files after the operation");
+}
+
+#[test]
+fn cancelling_creation_before_receiving_the_file_does_not_leave_a_temp() {
+    exercise(async {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("previous");
+        std::fs::write(&target, b"previous").unwrap();
+        let mut create = Box::pin(AtomicFile::create(&target, Integrity::None));
+        let mut temp = None;
+        for _ in 0..3 {
+            let (entered, running) = oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                entered.send(()).unwrap();
+                let _ = wait.recv();
+            });
+            running.await.unwrap();
+            // Queue the next filesystem operation without ever giving back
+            // the newly created file to the caller of AtomicFile::create.
+            let pending = poll_fn(|cx| Poll::Ready(create.as_mut().poll(cx).is_pending())).await;
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            assert!(pending, "filesystem operation must be pending at this checkpoint");
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            temp = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path != &target);
+            if temp.is_some() {
+                break;
+            }
+        }
+        let temp = temp.expect("the blocking open must have created a temporary file");
+        drop(create);
+        assert!(!temp.exists(), "orphan temp after open was cancelled: {temp:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+        only_target(dir.path(), "previous").await;
+    });
 }
 
 #[test]

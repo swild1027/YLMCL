@@ -1,7 +1,6 @@
 use crate::{
     backup,
     inspect::{filename, plain},
-    service::store,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,6 +19,10 @@ fn interrupt(point: &str) {
 }
 
 const JOURNAL: &str = "rollback-pending.json";
+const STAGE_PREFIX: &str = ".ylmcl-rollback-";
+const CLEANUP_PREFIX: &str = "rollback-cleanup-";
+const OWNER_PREFIX: &str = ".owner-";
+const STAGE_CONTENTS: [&str; 3] = ["next", "previous", "unselected"];
 type Manifest = BTreeMap<String, String>;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -40,6 +43,9 @@ struct Rollback {
     stage: PathBuf,
     steps: Vec<Step>,
     committed: bool,
+    // Older journals can be replayed, but cannot authorize deletion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
 }
 
 pub(crate) fn components(relative: &Path) -> Result<Vec<&str>, String> {
@@ -193,22 +199,132 @@ fn mkdir_parent(path: &Path) -> Result<(), String> {
 // Recovery works only on paths recorded before the first rename.
 pub(crate) fn recover(root: &Path, data: &Path) -> Result<(), String> {
     let journal = data.join(JOURNAL);
-    let bytes = match fs::read(&journal) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+    match fs::read(&journal) {
+        Ok(bytes) => {
+            let tx: Rollback = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            let ticket = cleanup_ticket(root, data, &tx.stage)?;
+            if !plain(&tx.stage)?.is_dir() {
+                return Err("回滚恢复目录无效，请保留现场".into());
+            }
+            restore_uncommitted(root, &tx)?;
+            if can_collect(&tx) {
+                // Retire the recovery name before touching the stage. A crash
+                // during deletion must never send it back through restoration.
+                fs::rename(&journal, ticket).map_err(|e| e.to_string())?;
+                #[cfg(test)]
+                interrupt("cleanup-pending");
+            } else {
+                ylmcl_storage::diagnostic!("保留回滚恢复资料：{}", tx.stage.display());
+                fs::remove_file(&journal).map_err(|e| e.to_string())?;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
-    };
-    let tx: Rollback = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    plain(&tx.stage)?;
-    if tx.stage.parent() != root.parent()
-        || !tx
-            .stage
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(".ylmcl-rollback-"))
-    {
-        return Err("回滚恢复目录无效，请保留现场".into());
     }
+    collect_retired(root, data);
+    Ok(())
+}
+
+fn cleanup_ticket(root: &Path, data: &Path, stage: &Path) -> Result<PathBuf, String> {
+    let name = stage
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| filename(name) && name.starts_with(STAGE_PREFIX))
+        .filter(|_| stage.parent().is_some() && stage.parent() == root.parent())
+        .ok_or("回滚恢复目录无效，请保留现场")?;
+    Ok(data.join(format!("{CLEANUP_PREFIX}{name}.json")))
+}
+
+fn can_collect(tx: &Rollback) -> bool {
+    // A new live path moved back to next/ during recovery might be external
+    // data. A displaced replacement is kept in recovery-*/ for the same reason.
+    tx.owner.as_ref().is_some_and(|owner| {
+        filename(owner)
+            && owner.starts_with(OWNER_PREFIX)
+            && plain(&tx.stage.join(owner)).is_ok_and(|meta| meta.is_file())
+            && fs::read_dir(&tx.stage).is_ok_and(|mut entries| {
+                entries.all(|entry| {
+                    entry.is_ok_and(|entry| {
+                        entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| name == owner || STAGE_CONTENTS.contains(&name))
+                    })
+                })
+            })
+    }) && (tx.committed || tx.steps.iter().all(|step| step.existed))
+}
+
+fn collect_retired(root: &Path, data: &Path) {
+    // Iterate our durable tickets, not arbitrary siblings of the live server.
+    let entries = match fs::read_dir(data) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+        Err(e) => {
+            ylmcl_storage::diagnostic!("无法枚举回滚清理记录：{e}");
+            return;
+        }
+    };
+    for entry in entries.filter_map(|entry| match entry {
+        Ok(entry) => Some(entry),
+        Err(e) => {
+            ylmcl_storage::diagnostic!("无法读取回滚清理目录条目：{e}");
+            None
+        }
+    }) {
+        let ticket = entry.path();
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(CLEANUP_PREFIX) && name.ends_with(".json"))
+        {
+            continue;
+        }
+        if let Err(e) = collect_ticket(root, data, &ticket) {
+            ylmcl_storage::diagnostic!("保留回滚清理记录 {}：{e}", ticket.display());
+        }
+    }
+}
+
+fn collect_ticket(root: &Path, data: &Path, ticket: &Path) -> Result<(), String> {
+    if !plain(ticket)?.is_file() {
+        return Err("回滚清理记录不是普通文件".into());
+    }
+    let bytes = fs::read(ticket).map_err(|e| e.to_string())?;
+    let tx: Rollback = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let owner = tx.owner.as_ref().ok_or("回滚清理记录没有归属凭据")?;
+    if cleanup_ticket(root, data, &tx.stage)? != ticket {
+        return Err("无法确认暂存目录的归属".into());
+    }
+    match fs::symlink_metadata(&tx.stage) {
+        Ok(_) => {
+            if !plain(&tx.stage)?.is_dir() || !can_collect(&tx) {
+                return Err("无法确认暂存目录可以删除".into());
+            }
+            for folder in STAGE_CONTENTS {
+                let path = tx.stage.join(folder);
+                match fs::symlink_metadata(&path) {
+                    Ok(_) if plain(&path)?.is_dir() => {
+                        fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+                    }
+                    Ok(_) => return Err("暂存内容不是普通目录".into()),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+                #[cfg(test)]
+                interrupt("cleanup-partial");
+            }
+            // Keep the owner marker until all potentially large data is gone.
+            fs::remove_file(tx.stage.join(owner)).map_err(|e| e.to_string())?;
+            fs::remove_dir(&tx.stage).map_err(|e| e.to_string())?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    fs::remove_file(ticket).map_err(|e| e.to_string())
+}
+
+fn restore_uncommitted(root: &Path, tx: &Rollback) -> Result<(), String> {
     if !tx.committed {
         for step in tx.steps.iter().rev() {
             let live = root.join(&step.path);
@@ -238,7 +354,7 @@ pub(crate) fn recover(root: &Path, data: &Path) -> Result<(), String> {
             }
         }
     }
-    fs::remove_file(journal).map_err(|e| e.to_string())
+    Ok(())
 }
 
 pub(crate) fn apply(
@@ -255,7 +371,7 @@ pub(crate) fn apply(
     }
     let parent = root.parent().ok_or("服务端目录缺少父目录")?;
     let stage = tempfile::Builder::new()
-        .prefix(".ylmcl-rollback-")
+        .prefix(STAGE_PREFIX)
         .tempdir_in(parent)
         .map_err(|e| e.to_string())?;
     let next = stage.path().join("next");
@@ -290,12 +406,35 @@ fn publish(
 ) -> Result<usize, String> {
     let next = stage.path().join("next");
     let journal = data.join(JOURNAL);
+    let mut marker = tempfile::Builder::new()
+        .prefix(OWNER_PREFIX)
+        .rand_bytes(24)
+        .make_in(stage.path(), |path| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+        })
+        .map_err(|e| e.to_string())?;
+    let owner = marker
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("暂存目录归属标记无效")?
+        .to_owned();
+    marker.as_file().sync_all().map_err(|e| e.to_string())?;
+    marker.disable_cleanup(true);
+    drop(marker);
     let mut tx = Rollback {
         stage: stage.path().to_owned(),
         steps,
         committed: false,
+        owner: Some(owner),
     };
-    store(&journal, &json!(tx))?;
+    ylmcl_storage::write_json_atomic_blocking(&journal, &tx).map_err(|e| e.to_string())?;
+    // From here on, only the journal can authorize disposal of the staging
+    // area, whether we finish in this process or recover in the next one.
+    let location = stage.keep();
     let result = (|| {
         for step in &tx.steps {
             let live = root.join(&step.path);
@@ -314,13 +453,12 @@ fn publish(
             }
         }
         tx.committed = true;
-        store(&journal, &json!(tx))?;
+        ylmcl_storage::write_json_atomic_blocking(&journal, &tx).map_err(|e| e.to_string())?;
         #[cfg(test)]
         interrupt("committed");
         Ok::<(), String>(())
     })();
     if let Err(recovery) = recover(root, data) {
-        let location = stage.keep();
         return Err(format!(
             "需要恢复中断的回滚：{recovery}。恢复资料在 {}",
             location.display()
@@ -489,8 +627,17 @@ mod tests {
                 );
             };
             run("apply", point, 74);
+            let interrupted: Rollback =
+                serde_json::from_slice(&fs::read(data.join(JOURNAL)).unwrap()).unwrap();
+            let ticket = cleanup_ticket(&root, &data, &interrupted.stage).unwrap();
             if point != "committed" {
                 run("recover", "recover-step", 74);
+            }
+            if point != "new-published" {
+                run("recover", "cleanup-pending", 74);
+                assert!(!data.join(JOURNAL).exists() && ticket.is_file());
+                run("recover", "cleanup-partial", 74);
+                assert!(interrupted.stage.exists() && ticket.is_file());
             }
             run("recover", "", 0);
             assert_eq!(
@@ -506,6 +653,23 @@ mod tests {
                 "unchanged world"
             );
             assert!(!data.join(JOURNAL).exists());
+            assert!(!ticket.exists());
+            if point != "new-published" {
+                assert!(
+                    !interrupted.stage.exists(),
+                    "{point}: settled stage was leaked"
+                );
+            } else {
+                let evidence = fs::read_dir(&interrupted.stage)
+                    .unwrap()
+                    .flatten()
+                    .find(|entry| entry.file_name().to_string_lossy().starts_with("recovery-"))
+                    .unwrap();
+                assert_eq!(
+                    fs::read_to_string(evidence.path().join("replacement")).unwrap(),
+                    "motd=archive"
+                );
+            }
         }
     }
 
@@ -513,6 +677,75 @@ mod tests {
         let file = root.join(path);
         mkdir_parent(&file).unwrap();
         fs::write(file, value).unwrap();
+    }
+
+    #[test]
+    fn stale_cleanup_ticket_cannot_collect_a_reused_stage_name() {
+        let lab = tempfile::tempdir().unwrap();
+        let root = lab.path().join("server");
+        let data = lab.path().join("data");
+        let stage = lab.path().join(".ylmcl-rollback-reused");
+        put(&stage, "next/user-file", "keep");
+        put(&stage, ".owner-different-generation", "");
+        let tx = Rollback {
+            stage: stage.clone(),
+            steps: Vec::new(),
+            committed: true,
+            owner: Some(".owner-original-generation".into()),
+        };
+        let ticket = cleanup_ticket(&root, &data, &stage).unwrap();
+        fs::create_dir(&data).unwrap();
+        ylmcl_storage::write_json_atomic_blocking(&ticket, &tx).unwrap();
+        recover(&root, &data).unwrap();
+        assert!(ticket.is_file());
+        assert_eq!(fs::read(stage.join("next/user-file")).unwrap(), b"keep");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_cleanup_never_turns_a_finished_change_back_into_recovery() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let lab = tempfile::tempdir().unwrap();
+        let root = lab.path().join("server");
+        let data = lab.path().join("data");
+        let stage = lab.path().join(".ylmcl-rollback-locked");
+        let saved = stage.join("previous/server.properties");
+        let owner = ".owner-test";
+        put(&root, "server.properties", "installed");
+        put(&stage, "previous/server.properties", "old");
+        put(&stage, owner, "");
+        let tx = Rollback {
+            stage: stage.clone(),
+            steps: vec![Step {
+                path: "server.properties".into(),
+                existed: true,
+            }],
+            committed: true,
+            owner: Some(owner.into()),
+        };
+        fs::create_dir(&data).unwrap();
+        ylmcl_storage::write_json_atomic_blocking(data.join(JOURNAL), &tx).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(saved)
+            .unwrap();
+        let ticket = cleanup_ticket(&root, &data, &stage).unwrap();
+        recover(&root, &data).unwrap();
+        assert!(!data.join(JOURNAL).exists() && ticket.is_file());
+        assert!(stage.join(owner).is_file());
+        assert_eq!(
+            fs::read(root.join("server.properties")).unwrap(),
+            b"installed"
+        );
+        drop(lock);
+        recover(&root, &data).unwrap();
+        assert!(!stage.exists() && !ticket.exists());
+        assert_eq!(
+            fs::read(root.join("server.properties")).unwrap(),
+            b"installed"
+        );
     }
 
     #[test]
@@ -603,8 +836,9 @@ mod tests {
                 },
             ],
             committed: false,
+            owner: None,
         };
-        store(&data.join(JOURNAL), &json!(tx)).unwrap();
+        crate::service::store(&data.join(JOURNAL), &json!(tx)).unwrap();
         recover(&root, &data).unwrap();
         assert_eq!(
             fs::read_to_string(root.join("server.properties")).unwrap(),

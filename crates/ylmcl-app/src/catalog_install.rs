@@ -255,12 +255,12 @@ async fn archive(
     path: &Path,
 ) -> Result<(), CommandError> {
     let manager = service.file_downloader(Some(job))?;
-    let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
+    let (sender, mut progress) = ylmcl_download::download_progress_channel();
     let options = DownloadOptions {
         max_bytes: Some(ARCHIVE_LIMIT),
         require_file_response: true,
         cancel: Some(job.cancel.clone()),
-        progress: Some(sender),
+        progress_observer: Some(sender),
         ..Default::default()
     };
     let transfer = manager.download_link(url.as_str(), None, None, path, options);
@@ -289,6 +289,9 @@ async fn archive(
             .await
             .map_err(failed)?;
     }
+    // The transfer result owns completion. A sampled progress receiver need
+    // not have seen the last byte update before the transfer returned.
+    job.link_progress(bytes, Some(bytes));
     Ok(())
 }
 
@@ -348,6 +351,43 @@ pub(crate) async fn prepare(
 mod tests {
     use super::*;
     use ylmcl_contract::{DownloadRecipe, DownloadTaskState};
+
+    #[tokio::test]
+    async fn archive_completion_records_verified_length_without_draining_progress() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/archive", listener.local_addr().unwrap())).unwrap();
+        let source = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata")
+                .await
+                .unwrap();
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let service = AppService::new(crate::AppConfig {
+            data_dir: Some(temp.path().join("data")),
+            ..Default::default()
+        })
+        .unwrap();
+        let job = Job::new("tiny-archive".into(), temp.path().to_owned(), "archive".into());
+        job.enter_stage("downloading");
+        let file = temp.path().join("archive.zip");
+        tokio::time::timeout(std::time::Duration::from_secs(5), archive(&service, &job, &url, &file))
+            .await
+            .unwrap()
+            .unwrap();
+        source.await.unwrap();
+        assert_eq!(tokio::fs::read(&file).await.unwrap(), b"data");
+        let stages = job.stages.lock().unwrap();
+        let download = stages.iter().find(|stage| stage.id == "downloading").unwrap();
+        assert_eq!((download.completed, download.total), (Some(4), Some(4)));
+    }
 
     #[test]
     fn release_keys_do_not_accept_arbitrary_artifact_addresses() {

@@ -78,12 +78,8 @@ impl Preferences {
             return Err("最多可保存 16 条单行快捷命令".into());
         }
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        serde_json::to_writer(&mut temp, self).map_err(|e| e.to_string())?;
-        temp.as_file().sync_all().map_err(|e| e.to_string())?;
-        temp.persist(dir.join("preferences.json"))
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        ylmcl_storage::write_json_atomic_blocking(dir.join("preferences.json"), self)
+            .map_err(|e| e.to_string())
     }
     fn normalize(&mut self) {
         let legacy = self.legacy_memory_mib.take();

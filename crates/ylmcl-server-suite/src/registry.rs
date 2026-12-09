@@ -1,17 +1,114 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
-pub fn instances(data: &Path) -> Result<Value, String> {
-    match fs::read(data.join("instances.json")) {
-        Ok(b) => serde_json::from_slice::<Vec<Value>>(&b)
-            .map(Value::Array)
-            .map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!([])),
+fn read_document(file: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(file) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+fn decode(bytes: &[u8]) -> Result<Vec<Value>, String> {
+    serde_json::from_slice(bytes).map_err(|e| e.to_string())
+}
+
+pub fn instances(data: &Path) -> Result<Value, String> {
+    let rows = match read_document(&data.join("instances.json"))? {
+        Some(bytes) => decode(&bytes)?,
+        None => Vec::new(),
+    };
+    Ok(Value::Array(rows))
+}
+
+/// Reuse the routing projection, never the observation of the file. Each
+/// lookup opens the persisted registry, including the check after taking a
+/// server's lock. No metadata, expiry timer or in-process mutation is evidence
+/// that an independently replaced document is still current.
+pub(crate) struct Lookup {
+    file: PathBuf,
+    snapshot: Mutex<Option<RoutingSnapshot>>,
+}
+
+// Retain one ordinary registry, not an unbounded parsed copy of a large file.
+// Larger registries still resolve without imposing a new file-format limit.
+const MAX_MEMO_BYTES: usize = 128 * 1024;
+const MAX_MEMO_ROUTES: usize = 16;
+const UNKNOWN_SERVER: &str = "找不到已接入的服务器";
+
+struct RoutingSnapshot {
+    bytes: Vec<u8>,
+    roots: VecDeque<(String, PathBuf)>,
+}
+
+impl RoutingSnapshot {
+    fn start(bytes: Vec<u8>, id: &str) -> Result<(Self, PathBuf), String> {
+        let root = resolve_rows(&decode(&bytes)?, id)?;
+        let roots = VecDeque::from([(id.to_owned(), root.clone())]);
+        Ok((Self { bytes, roots }, root))
+    }
+
+    fn root(&mut self, id: &str) -> Result<PathBuf, String> {
+        if let Some((_, root)) = self.roots.iter().find(|(key, _)| key == id) {
+            return Ok(root.clone());
+        }
+        let root = resolve_rows(&decode(&self.bytes)?, id)?;
+        // Most observations address the selected or a few active servers.
+        // Don't materialize or keep a second copy of all registered paths.
+        if self.roots.len() == MAX_MEMO_ROUTES {
+            self.roots.pop_front();
+        }
+        self.roots.push_back((id.to_owned(), root.clone()));
+        Ok(root)
+    }
+}
+
+impl Lookup {
+    pub(crate) fn new(data: &Path) -> Self {
+        Self {
+            file: data.join("instances.json"),
+            snapshot: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn resolve(&self, id: &str) -> Result<PathBuf, String> {
+        // Do not serialize filesystem reads from different servers. The
+        // projection under the mutex is used only for these exact bytes.
+        let document = read_document(&self.file)?;
+        let mut memo = self.snapshot.lock().map_err(|e| e.to_string())?;
+        let Some(bytes) = document else {
+            *memo = None;
+            return Err(UNKNOWN_SERVER.into());
+        };
+        if bytes.len() > MAX_MEMO_BYTES {
+            *memo = None;
+            drop(memo);
+            return resolve_rows(&decode(&bytes)?, id);
+        }
+        if let Some(cached) = memo
+            .as_mut()
+            .filter(|entry| entry.bytes == bytes)
+        {
+            drop(bytes);
+            return cached.root(id);
+        }
+        *memo = None;
+        let (current, root) = RoutingSnapshot::start(bytes, id)?;
+        *memo = Some(current);
+        Ok(root)
+    }
+
+    pub(crate) fn recheck(&self, id: &str, expected_root: &Path) -> Result<(), String> {
+        if self.resolve(id)? != expected_root {
+            return Err("服务器登记路径已改变，请刷新后重试".into());
+        }
+        Ok(())
     }
 }
 fn path_id(root: &Path) -> String {
@@ -134,22 +231,20 @@ pub fn detach(data: &Path, id: &str) -> Result<Value, String> {
     Ok(Value::Null)
 }
 fn persist(data: &Path, all: &Value) -> Result<(), String> {
-    let mut tmp = tempfile::NamedTempFile::new_in(data).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut tmp, all).map_err(|e| e.to_string())?;
-    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-    tmp.persist(data.join("instances.json"))
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    ylmcl_storage::write_json_atomic_blocking(data.join("instances.json"), all)
+        .map_err(|e| e.to_string())
 }
 pub fn resolve(data: &Path, id: &str) -> Result<PathBuf, String> {
-    instances(data)?
-        .as_array()
-        .unwrap()
-        .iter()
+    let bytes = read_document(&data.join("instances.json"))?.ok_or(UNKNOWN_SERVER)?;
+    resolve_rows(&decode(&bytes)?, id)
+}
+
+fn resolve_rows(rows: &[Value], id: &str) -> Result<PathBuf, String> {
+    rows.iter()
         .find(|r| r["id"] == id)
         .and_then(|r| r["root"].as_str())
         .map(PathBuf::from)
-        .ok_or("找不到已接入的服务器".into())
+        .ok_or_else(|| UNKNOWN_SERVER.into())
 }
 
 pub fn new_destination(data: &Path, raw: &Path) -> Result<PathBuf, String> {
@@ -193,6 +288,85 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_detects_equal_length_equal_timestamp_replacement_and_removal() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("instances.json");
+        let store = |value| super::super::service::store(&path, &value).unwrap();
+        let lookup = Lookup::new(scratch.path());
+        store(json!([{"id":"river","root":"old-root"}]));
+        let original = fs::metadata(&path).unwrap();
+        assert_eq!(lookup.resolve("river").unwrap(), Path::new("old-root"));
+        store(json!([{"id":"river","root":"new-root"}]));
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(original.modified().unwrap()))
+            .unwrap();
+        let replacement = fs::metadata(&path).unwrap();
+        assert_eq!(replacement.len(), original.len());
+        assert_eq!(replacement.modified().unwrap(), original.modified().unwrap());
+        assert_eq!(lookup.resolve("river").unwrap(), Path::new("new-root"));
+
+        fs::write(&path, b"[malformed").unwrap();
+        assert!(lookup.resolve("river").is_err(), "must not serve an old root");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(lookup.resolve("river").unwrap_err(), UNKNOWN_SERVER);
+        assert!(lookup.snapshot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn both_memoized_and_oversized_reads_preserve_first_matching_row_semantics() {
+        let scratch = tempfile::tempdir().unwrap();
+        let data = scratch.path();
+        let file = data.join("instances.json");
+        let lookup = Lookup::new(data);
+        let rows = |extra: String| json!([
+            null,
+            ["a legacy non-object"],
+            {"id":"duplicate","root":false},
+            {"id":"duplicate","root":"must-not-be-selected"},
+            {"id":"valid","root":"server","extra":extra},
+        ]);
+        super::super::service::store(&file, &rows(String::new())).unwrap();
+        assert_eq!(lookup.resolve("valid"), resolve(data, "valid"));
+        assert_eq!(lookup.resolve("duplicate"), resolve(data, "duplicate"));
+        assert!(lookup.snapshot.lock().unwrap().is_some());
+        super::super::service::store(&file, &rows("x".repeat(MAX_MEMO_BYTES))).unwrap();
+        assert_eq!(lookup.resolve("valid").unwrap(), Path::new("server"));
+        assert_eq!(lookup.resolve("duplicate").unwrap_err(), UNKNOWN_SERVER);
+        assert!(lookup.snapshot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn memoizes_only_a_bounded_set_of_requested_servers() {
+        let scratch = tempfile::tempdir().unwrap();
+        let data = scratch.path();
+        let file = data.join("instances.json");
+        let lookup = Lookup::new(data);
+        let rows = (0..MAX_MEMO_ROUTES + 8)
+            .map(|id| json!({"id":id.to_string(),"root":format!("server-{id}")}))
+            .collect::<Vec<_>>();
+        super::super::service::store(&file, &json!(rows)).unwrap();
+        for id in 0..rows.len() {
+            assert_eq!(
+                lookup.resolve(&id.to_string()).unwrap(),
+                PathBuf::from(format!("server-{id}"))
+            );
+        }
+        assert!(lookup.resolve("missing").is_err());
+        {
+            let memo = lookup.snapshot.lock().unwrap();
+            let roots = &memo.as_ref().unwrap().roots;
+            assert_eq!(roots.len(), MAX_MEMO_ROUTES);
+            assert!(roots.iter().all(|(id, _)| id != "0"));
+        }
+        assert_eq!(lookup.resolve("0").unwrap(), Path::new("server-0"));
+    }
+
     #[test]
     fn replacing_a_directory_preserves_the_archive_and_requires_a_new_registration() {
         let scratch = tempfile::tempdir().unwrap();

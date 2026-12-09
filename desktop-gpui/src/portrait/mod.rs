@@ -4,6 +4,10 @@ mod font;
 mod gpu;
 mod inventory;
 mod mesh;
+#[cfg(windows)]
+mod native;
+#[cfg(windows)]
+mod native_mesh;
 mod pointer;
 mod preferences;
 mod skin;
@@ -34,6 +38,8 @@ pub struct Portrait {
     target: Option<AppearanceTarget>,
     skin: Option<Arc<Skin>>,
     worker: Option<Renderer>,
+    #[cfg(windows)]
+    native: Option<native::Preview>,
     inventory: std::rc::Rc<std::cell::RefCell<inventory::Surface>>,
     frame: Option<Arc<RenderImage>>,
     desired: Option<FrameSpec>,
@@ -99,6 +105,8 @@ impl Portrait {
             target: None,
             skin: None,
             worker: None,
+            #[cfg(windows)]
+            native: None,
             inventory: Default::default(),
             frame: None,
             desired: None,
@@ -198,6 +206,10 @@ impl Portrait {
         if !visible {
             self.stop_outside();
             self.worker = None;
+            #[cfg(windows)]
+            {
+                self.native = None;
+            }
             if let Some(old) = self.inventory.borrow_mut().release() {
                 retire_image(old, cx)
             }
@@ -240,6 +252,39 @@ impl Portrait {
         let (Some(spec), Some(skin)) = (self.desired, self.skin.clone()) else {
             return;
         };
+        #[cfg(windows)]
+        if native::enabled() && !self.native.as_ref().is_some_and(|n| n.failed()) {
+            if self.native.is_none() {
+                let (failed, ready) = tokio::sync::oneshot::channel();
+                let session = Arc::new(native_mesh::NativeMeshSession::new(move || {
+                    let _ = failed.send(());
+                }));
+                let identity = Arc::downgrade(&session);
+                self.native = Some(native::Preview::new(session));
+                cx.spawn(async move |view, cx| {
+                    if ready.await.is_err() {
+                        return;
+                    }
+                    let Some(identity) = identity.upgrade() else {
+                        return;
+                    };
+                    let _ = view.update(cx, |s, cx| {
+                        if s.visible
+                            && s.wardrobe
+                            && s.native.as_ref().is_some_and(|n| n.owns(&identity))
+                        {
+                            s.painted = None;
+                            s.draw(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            self.native.as_mut().unwrap().prepare(skin, spec);
+            self.painted = Some(spec);
+            cx.notify();
+            return;
+        }
         self.busy = true;
         let rev = self.revision;
         let requested = skin.clone();
@@ -433,6 +478,8 @@ impl Render for Portrait {
         if let Some(frame) = &self.frame {
             panel = panel.child(img(frame.clone()).absolute().inset_0().size_full())
         }
+        #[cfg(windows)]
+        let native_frame = self.native.as_ref().and_then(|n| n.frame());
         let (yaw, pitch, layers) = (self.yaw, self.pitch, self.layers);
         let preview = panel.child(
             canvas(
@@ -456,6 +503,18 @@ impl Render for Portrait {
                         cx.defer(move |cx| {
                             let _ = view.update(cx, |s, cx| s.request(spec, cx));
                         });
+                    }
+                    #[cfg(windows)]
+                    if let Some(frame) = &native_frame {
+                        if !frame.session.failed() {
+                            let size = size(
+                                DevicePixels(frame.width as i32),
+                                DevicePixels(frame.height as i32),
+                            );
+                            let visible =
+                                bounds.intersect(&ObjectFit::Contain.get_bounds(bounds, size));
+                            window.paint_d3d11_surface(visible, frame.clone());
+                        }
                     }
                     let owner = view.clone();
                     window.on_mouse_event::<MouseUpEvent>(move |e, phase, _, cx| {

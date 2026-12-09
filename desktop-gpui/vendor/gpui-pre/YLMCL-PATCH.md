@@ -1,0 +1,13 @@
+# GPUI 0.3.15 — Windows native surfaces
+
+Source: gpui-pre 0.3.15 from the crates.io lock used by GPUI Kit 0.12.0.
+Original archive checksum:
+`933811cd383807da1024c6804f7edc070075d2459c36b2f6981e159f11407086`.
+The Apache license, production source, build resources and README are retained.
+The packaged demo/test/benchmark targets are not built by YLMCL.
+
+The local additions are a Windows-only typed source, its view, and a thin
+Window method reusing GPUI's existing scene surface primitive. The Windows
+backend uses the same polychrome pipeline as ordinary images. No unrelated
+GPUI behavior is changed. The public upstream discussion to follow for
+removing this seam is https://github.com/zed-industries/zed/discussions/64849.

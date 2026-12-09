@@ -10,9 +10,6 @@ pub enum StorageError {
         source: std::io::Error,
     },
 
-    #[error("temp file collision for {target} after {attempts} attempts")]
-    TempCollision { target: PathBuf, attempts: u8 },
-
     #[error("checksum mismatch for {target}: expected {expected}, actual {actual}")]
     ChecksumMismatch {
         target: PathBuf,

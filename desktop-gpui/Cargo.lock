@@ -3130,8 +3130,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "933811cd383807da1024c6804f7edc070075d2459c36b2f6981e159f11407086"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -10076,6 +10074,7 @@ dependencies = [
  "ylmcl-core",
  "ylmcl-download",
  "ylmcl-orchestrator",
+ "ylmcl-session",
  "ylmcl-storage",
  "zip",
 ]
@@ -10147,6 +10146,7 @@ dependencies = [
 name = "ylmcl-gpui"
 version = "0.2.0-beta.1"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "bytemuck",
  "chrono",
@@ -10164,9 +10164,11 @@ dependencies = [
  "tree-sitter-yaml",
  "uuid",
  "wgpu",
+ "windows 0.62.2",
  "ylmcl-app",
  "ylmcl-contract",
  "ylmcl-desktop-host",
+ "ylmcl-session",
  "ylmcl-storage",
 ]
 
@@ -10190,6 +10192,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ylmcl-session"
+version = "0.1.0"
+dependencies = [
+ "same-file",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ylmcl-storage"
 version = "0.1.0"
 dependencies = [
@@ -10202,6 +10215,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "windows-sys 0.61.2",

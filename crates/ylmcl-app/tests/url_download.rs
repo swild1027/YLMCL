@@ -246,6 +246,47 @@ async fn only_complete_and_matching_files_are_published() {
 }
 
 #[tokio::test]
+async fn idle_exit_waits_for_download_without_interrupting_it() {
+    let fx = Fixture::new().await;
+    let task = fx.start(fx.server.url("/slow"), &fx.output, None);
+    let idle = fx.app.wait_for_idle_exit();
+    tokio::pin!(idle);
+    assert!(tokio::time::timeout(Duration::from_millis(120), &mut idle).await.is_err());
+    assert_eq!(fx.app.download_status(&task.task_id).unwrap().state, State::Running);
+    let permit = tokio::time::timeout(Duration::from_secs(6), &mut idle).await.unwrap().unwrap();
+    let completed = fx.wait(&task.task_id).await;
+    assert_eq!(completed.execution_id, task.execution_id);
+    assert_eq!(std::fs::read(result(completed).path).unwrap(), vec![7; 131072]);
+    assert_eq!(fx.server.slow_requests.load(Ordering::Relaxed), 1);
+
+    let another = || DownloadRecipe::Url(UrlDownloadRequest {
+        url: Some(fx.server.url("/artifact")),
+        directory: fx.output.clone(),
+        sha1: None,
+    });
+    assert!(fx.app.start_download(another()).is_err(), "sealed admission must remain idle");
+    drop(permit); // A failed handoff or a restored UI reopens admission.
+    let next = fx.app.start_download(another()).unwrap();
+    assert_eq!(fx.wait(&next.task_id).await.state, State::Succeeded);
+}
+
+#[tokio::test]
+async fn idle_exit_does_not_disturb_a_manually_paused_download() {
+    let fx = Fixture::new().await;
+    let task = fx.start(fx.server.url("/slow"), &fx.output, None);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while fx.app.download_status(&task.task_id).unwrap().network_bytes == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(fx.app.control_download(&task.task_id, DownloadAction::Pause).unwrap());
+    assert!(tokio::time::timeout(Duration::from_secs(2), fx.app.wait_for_idle_exit()).await.unwrap().is_err());
+    assert_eq!(fx.app.download_status(&task.task_id).unwrap().state, State::Paused);
+    assert!(fx.app.control_download(&task.task_id, DownloadAction::Resume).unwrap());
+    assert_eq!(fx.wait(&task.task_id).await.state, State::Succeeded);
+}
+
+#[tokio::test]
 async fn temporary_query_is_not_saved_and_unsigned_pause_never_ranges() {
     let fx = Fixture::new().await;
     let task = fx.start(

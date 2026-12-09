@@ -30,7 +30,7 @@ pub mod json;
 pub mod lease;
 pub mod revision;
 
-pub use atomic::{write_atomic, write_atomic_blocking};
+pub use atomic::{write_atomic, write_atomic_blocking, write_json_atomic_blocking};
 pub use checksum::{sha1_digest, sha1_file, sha1_file_blocking, sha1_hex, ExpectedSha1, Integrity};
 pub use error::StorageError;
 pub use file_hash::{hash_bytes, hash_file, FileHash, HashAlgorithm};

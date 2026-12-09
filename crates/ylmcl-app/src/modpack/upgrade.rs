@@ -178,12 +178,11 @@ pub(super) fn merge(
     expected: &str,
 ) -> Result<(), CommandError> {
     let scope = runtime::SessionScope::for_instance(source);
-    let _guard = runtime::ScopeGuard::acquire(
+    let _guard = runtime::GameWriteGuard::acquire(
         &service.coordination,
-        scope.clone(),
+        scope,
         runtime::BusyOwner::Config("pack-upgrade-copy".into()),
     )?;
-    runtime::ensure_previous_session_is_settled(&service.coordination, &scope)?;
     let base = reserve::baseline(source)?.ok_or_else(|| error("旧版缺少内容基线，请先独立试装"))?;
     let root = source.game_dir();
     let target = new_instance.game_dir();

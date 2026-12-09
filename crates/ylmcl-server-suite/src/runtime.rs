@@ -1,4 +1,7 @@
-use crate::performance::Performance;
+use crate::{
+    duty::{latest_launch, LAUNCH_EVIDENCE_FILE, START_ATTEMPT_FILE},
+    performance::Performance,
+};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -14,6 +17,7 @@ use std::{
 struct Output {
     lines: VecDeque<(String, &'static str)>,
     ready: bool,
+    closed: bool,
     seq: u64,
     bytes: usize,
     generation: u128,
@@ -27,10 +31,40 @@ pub struct Runtime {
     pub capture_generation: Option<u128>,
     child: Option<Child>,
     output: Arc<Mutex<Output>>,
-    failed: bool,
+    exit: RunExit,
     stopping: bool,
-    recorded: bool,
+    baseline: ReadyBaseline,
     local_port: Option<u16>,
+}
+
+/// The process is already gone when waiting for its final readiness evidence.
+/// A pipe inherited by an unrelated descendant must not prevent retirement,
+/// backup or another launch indefinitely.
+#[derive(Default)]
+enum RunExit {
+    #[default]
+    Stopped,
+    AwaitingOutput(Instant),
+    Failed,
+}
+
+const EXIT_OUTPUT_GRACE: Duration = Duration::from_millis(250);
+
+/// Only returned once the child and its streams belong to the supervisor.
+/// This is not a readiness observation or a persistence receipt.
+struct SpawnedRun {
+    pid: u32,
+    started_at: u64,
+    local_port: Option<u16>,
+    properties_sha256: Option<String>,
+}
+
+#[derive(Default)]
+enum ReadyBaseline {
+    #[default]
+    Pending,
+    RetryAfter(Instant),
+    Saved,
 }
 type LogRecord = (String, &'static str);
 fn consume(
@@ -46,7 +80,14 @@ fn consume(
         loop {
             let buf = match r.fill_buf() {
                 Ok(buf) if !buf.is_empty() => buf,
-                _ => break,
+                Ok(_) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    if let Ok(mut out) = output.lock() {
+                        out.capture_error = Some(format!("服务器日志管道读取失败：{error}"));
+                    }
+                    break;
+                }
             };
             let end = buf.iter().position(|b| *b == b'\n');
             let len = end.unwrap_or(buf.len());
@@ -84,6 +125,13 @@ fn output_line(line: &[u8], truncated: bool) -> LogRecord {
 }
 
 fn aggregate(output: Arc<Mutex<Output>>) -> crossbeam_channel::Sender<LogRecord> {
+    aggregate_with(output, |path, at| crate::service::store(path, &json!(at)))
+}
+
+fn aggregate_with(
+    output: Arc<Mutex<Output>>,
+    persist_ready: impl Fn(&Path, u64) -> Result<(), String> + Send + 'static,
+) -> crossbeam_channel::Sender<LogRecord> {
     let (send, recv) = crossbeam_channel::bounded(256);
     thread::spawn(move || {
         let mut batch = Vec::<LogRecord>::with_capacity(128);
@@ -96,45 +144,71 @@ fn aggregate(output: Arc<Mutex<Output>>) -> crossbeam_channel::Sender<LogRecord>
                     Err(_) => break,
                 }
             }
-            let Ok(mut out) = output.lock() else { break };
-            for (text, channel) in batch.drain(..) {
-                let message = text.split_once("]: ").map_or(text.as_str(), |(_, msg)| msg);
-                if !out.ready && message.starts_with("Done (") && message.contains(")! For help") {
-                    out.ready = true;
-                    if let Some(paths) = &out.log_paths {
-                        let file =
-                            paths[0].with_file_name(format!("{}-ready.json", out.generation));
-                        if let Err(e) = crate::service::store(&file, &json!(crate::service::now()))
-                        {
-                            out.capture_error = Some(e);
-                        }
+            let pending_ready = {
+                let Ok(mut out) = output.lock() else { break };
+                let mut pending_ready = None;
+                for record in batch.drain(..) {
+                    pending_ready = out.ingest(record).or(pending_ready);
+                }
+                pending_ready
+            };
+            // Live readiness and its log cursor are published under the
+            // lock; performing the durable write is not part of that update.
+            if let Some((file, at)) = pending_ready {
+                if let Err(error) = persist_ready(&file, at) {
+                    if let Ok(mut out) = output.lock() {
+                        out.capture_error = Some(format!("服务器就绪证据保存失败：{error}"));
                     }
                 }
-                if let Some((nonce, reply)) = &out.permission {
-                    if let Some(value) = message
-                        .strip_prefix("[YlmclPermissions] YLMCL_PERMISSION ")
-                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                        .filter(|v| v["nonce"] == nonce.as_str())
-                    {
-                        let _ = reply.try_send(value);
-                        out.permission = None;
-                    }
-                }
-                out.performance.observe(&text, Instant::now());
-                while out.lines.len() >= 1000 || out.bytes + text.len() > 1024 * 1024 {
-                    if let Some(removed) = out.lines.pop_front() {
-                        out.bytes -= removed.0.len();
-                    } else {
-                        break;
-                    }
-                }
-                out.bytes += text.len();
-                out.seq += 1;
-                out.lines.push_back((text, channel));
             }
+        }
+        if let Ok(mut out) = output.lock() {
+            out.closed = true;
         }
     });
     send
+}
+
+impl Output {
+    fn ingest(&mut self, (text, channel): LogRecord) -> Option<(PathBuf, u64)> {
+        let message = text.split_once("]: ").map_or(text.as_str(), |(_, msg)| msg);
+        let pending_ready = if !self.ready
+            && message.starts_with("Done (")
+            && message.contains(")! For help")
+        {
+            self.ready = true;
+            self.log_paths.as_ref().map(|paths| {
+                (
+                    paths[0].with_file_name(format!("{}-ready.json", self.generation)),
+                    crate::service::now(),
+                )
+            })
+        } else {
+            None
+        };
+        if let Some((nonce, reply)) = &self.permission {
+            if let Some(value) = message
+                .strip_prefix("[YlmclPermissions] YLMCL_PERMISSION ")
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .filter(|v| v["nonce"] == nonce.as_str())
+            {
+                let _ = reply.try_send(value);
+                self.permission = None;
+            }
+        }
+        self.performance.observe(&text, Instant::now());
+        while self.lines.len() >= 1000 || self.bytes + text.len() > 1024 * 1024 {
+            if let Some(removed) = self.lines.pop_front() {
+                self.bytes -= removed.0.len();
+            } else {
+                break;
+            }
+        }
+        self.bytes += text.len();
+        self.seq += 1;
+        self.lines.push_back((text, channel));
+        pending_ready
+    }
 }
 fn classify(text: &str) -> &'static str {
     use regex::Regex;
@@ -163,35 +237,47 @@ impl Runtime {
     pub fn status(&mut self) -> Value {
         if let Some(p) = self.child.as_mut() {
             if let Ok(Some(status)) = p.try_wait() {
-                self.failed = !status.success()
-                    || (!self.stopping && !self.output.lock().is_ok_and(|o| o.ready));
+                self.exit = if !status.success() {
+                    RunExit::Failed
+                } else if self.stopping {
+                    RunExit::Stopped
+                } else {
+                    RunExit::AwaitingOutput(Instant::now() + EXIT_OUTPUT_GRACE)
+                };
                 self.child = None;
                 self.capture_generation = None;
                 self.stopping = false
             }
         }
+        let output = self.output.lock().ok();
+        let ready = output.as_ref().is_some_and(|out| out.ready);
+        if let RunExit::AwaitingOutput(until) = self.exit {
+            if ready {
+                self.exit = RunExit::Stopped;
+            } else if output.as_ref().is_none_or(|out| out.closed) || Instant::now() >= until {
+                self.exit = RunExit::Failed;
+            }
+        }
         let state = if self.child.is_none() {
-            if self.failed {
-                "failed"
-            } else {
-                "stopped"
+            match self.exit {
+                RunExit::Stopped => "stopped",
+                RunExit::AwaitingOutput(_) => "stopping",
+                RunExit::Failed => "failed",
             }
         } else if self.stopping {
             "stopping"
-        } else if self.output.lock().is_ok_and(|o| o.ready) {
+        } else if ready {
             "running"
         } else {
             "starting"
         };
         let mut result = json!({"state":state,"pid":self.child.as_ref().map(Child::id)});
-        if let Ok(out) = self.output.lock() {
+        if let Some(out) = output {
             if out.generation != 0 {
                 result["generation"] = json!(out.generation.to_string());
             }
-        }
-        if state == "running" {
-            result["localPort"] = json!(self.local_port);
-            if let Ok(out) = self.output.lock() {
+            if state == "running" {
+                result["localPort"] = json!(self.local_port);
                 result["telemetry"] = out.performance.snapshot(Instant::now());
             }
         }
@@ -214,17 +300,46 @@ impl Runtime {
             .as_nanos();
         let mut attempt = json!({"generation":generation.to_string(),"stage":"validating_instance","startedAt":crate::service::now(),
             "environment":{"核心入口":jar,"Java 选择":ylmcl_storage::sha1_hex(java.as_os_str().as_encoded_bytes()),"JVM 参数":ylmcl_storage::sha1_hex(&serde_json::to_vec(jvm_options).map_err(|e|e.to_string())?) }});
-        let record = data.join("start-attempt.json");
+        // Keep the most recent established launch across a new attempt that
+        // fails before spawning, including one previously stored only here.
+        match latest_launch(data) {
+            Ok(last) if !last.is_null() => attempt["lastLaunch"] = last,
+            Ok(_) => {}
+            Err(error) => ylmcl_storage::diagnostic!("previous server launch evidence: {error}"),
+        }
+        let record = data.join(START_ATTEMPT_FILE);
         crate::service::store(&record, &attempt)?;
         let result =
             self.start_observed(root, java, jar, jvm_options, data, generation, &mut attempt);
-        attempt["pid"] = json!(self.child.as_ref().map(Child::id));
-        attempt["failed"] = json!(result.is_err());
-        // The original failure remains authoritative even if writing diagnostic evidence fails.
-        if let Err(e) = crate::service::store(&record, &attempt) {
-            eprintln!("server start observation: {e}");
+        match &result {
+            Ok(run) => {
+                attempt["stage"] = json!("process_started");
+                attempt["pid"] = json!(run.pid);
+                attempt["failed"] = json!(false);
+                attempt["lastLaunch"] = json!({
+                    "generation": generation.to_string(), "startedAt": run.started_at,
+                    "pid": run.pid, "jar": jar, "java": java.to_string_lossy(),
+                    "heap": crate::duty::heap(jvm_options),
+                    "propertiesSha256": run.properties_sha256, "localPort": run.local_port
+                });
+                // Keep the older on-disk reader working, but this projection
+                // cannot turn a supervised child into a failed start.
+                if let Err(error) =
+                    crate::service::store(&data.join(LAUNCH_EVIDENCE_FILE), &attempt["lastLaunch"])
+                {
+                    ylmcl_storage::diagnostic!("server launch evidence projection: {error}");
+                    attempt["launchProjectionError"] = json!(error);
+                }
+            }
+            Err(_) => {
+                attempt["pid"] = Value::Null;
+                attempt["failed"] = json!(true);
+            }
         }
-        result
+        if let Err(error) = crate::service::store(&record, &attempt) {
+            ylmcl_storage::diagnostic!("server start observation: {error}");
+        }
+        result.map(|_| self.status())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -237,7 +352,7 @@ impl Runtime {
         data: &Path,
         generation: u128,
         attempt: &mut Value,
-    ) -> Result<Value, String> {
+    ) -> Result<SpawnedRun, String> {
         let lineage = crate::service::read_optional(&data.join("clone.json"))?;
         if !lineage.is_null() {
             let values = crate::properties::select(
@@ -313,6 +428,12 @@ impl Runtime {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
+        let run = SpawnedRun {
+            pid: p.id(),
+            started_at: crate::service::now(),
+            local_port: port,
+            properties_sha256: config,
+        };
         self.capture_generation = capture.map(|_| generation);
         self.output = Arc::new(Mutex::new(Output {
             generation,
@@ -334,15 +455,10 @@ impl Runtime {
         );
         self.child = Some(p);
         self.local_port = port;
-        attempt["stage"] = json!("process_started");
-        self.failed = false;
+        self.exit = RunExit::Stopped;
         self.stopping = false;
-        self.recorded = false;
-        crate::service::store(
-            &data.join("launch-evidence.json"),
-            &json!({"generation":generation.to_string(),"startedAt":crate::service::now(), "pid":self.child.as_ref().map(Child::id),"jar":jar,"java":java,"heap":crate::duty::heap(jvm_options),"propertiesSha256":config,"localPort":port}),
-        )?;
-        Ok(self.status())
+        self.baseline = ReadyBaseline::Pending;
+        Ok(run)
     }
     pub(crate) fn permission_query(
         &mut self,
@@ -440,7 +556,7 @@ impl Runtime {
         loop {
             let status = self.status();
             if self.child.is_none() {
-                return if self.failed {
+                return if matches!(self.exit, RunExit::Failed) {
                     Err("停服时进程异常退出".into())
                 } else {
                     Ok(status)
@@ -512,25 +628,42 @@ impl Runtime {
             })
             .unwrap_or_default()
     }
-    pub fn remember_run(&mut self, dir: &Path) -> Result<(), String> {
-        if self.recorded
-            || self.failed
+    pub fn remember_run(&mut self, dir: &Path) {
+        match self.baseline {
+            ReadyBaseline::Saved => return,
+            ReadyBaseline::RetryAfter(when) if Instant::now() < when => return,
+            _ => {}
+        }
+        if !matches!(self.exit, RunExit::Stopped)
             || self.child.is_some()
             || !self.output.lock().is_ok_and(|o| o.ready)
         {
-            return Ok(());
+            return;
         }
-        super::service::store(&dir.join("last-ready.json"), &json!(self.warnings()))?;
-        let attempt = crate::service::read_optional(&dir.join("start-attempt.json"))?;
+        self.baseline = match self.save_ready_baseline(dir) {
+            Ok(()) => ReadyBaseline::Saved,
+            Err(error) => {
+                ylmcl_storage::diagnostic!("server ready baseline not saved: {error}");
+                ReadyBaseline::RetryAfter(Instant::now() + Duration::from_secs(5))
+            }
+        };
+    }
+    fn save_ready_baseline(&self, dir: &Path) -> Result<(), String> {
+        let mut attempt = crate::service::read_optional(&dir.join(START_ATTEMPT_FILE))?;
+        crate::service::store(&dir.join("last-ready.json"), &json!(self.warnings()))?;
         if !attempt.is_null()
             && self
                 .output
                 .lock()
                 .is_ok_and(|o| attempt["generation"] == o.generation.to_string())
         {
+            // The environment baseline need not keep a second full launch
+            // record, which has its own durable owner.
+            if let Some(attempt) = attempt.as_object_mut() {
+                attempt.remove("lastLaunch");
+            }
             crate::service::store(&dir.join("last-ready-environment.json"), &attempt)?;
         }
-        self.recorded = true;
         Ok(())
     }
     pub fn diagnose(&mut self, dir: &Path) -> Result<Value, String> {
@@ -562,7 +695,7 @@ impl Runtime {
         };
         #[cfg(not(windows))]
         let working_set: Option<usize> = None;
-        let attempt = crate::service::read_optional(&dir.join("start-attempt.json"))?;
+        let attempt = crate::service::read_optional(&dir.join(START_ATTEMPT_FILE))?;
         let baseline = crate::service::read_optional(&dir.join("last-ready-environment.json"))?;
         let changed_keys: Vec<_> = attempt["environment"]
             .as_object()
@@ -620,5 +753,162 @@ impl PermissionProbe {
         }
         self.evidence["serverId"] = json!(id);
         self.evidence
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DONE: &str = "[Server/INFO]: Done (0.01s)! For help, type help";
+
+    #[test]
+    fn readiness_disk_write_does_not_hold_the_live_output_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Runtime {
+            output: Arc::new(Mutex::new(Output {
+                log_paths: Some([dir.path().join("out.log"), dir.path().join("err.log")]),
+                generation: 125,
+                ..Output::default()
+            })),
+            ..Runtime::default()
+        };
+        let (entered, started) = crossbeam_channel::bounded(0);
+        let (unblock, blocked) = crossbeam_channel::bounded::<()>(0);
+        let records = aggregate_with(runtime.output.clone(), move |path, _| {
+            assert_eq!(path.file_name().unwrap(), "125-ready.json");
+            entered.send(()).unwrap();
+            blocked.recv().unwrap();
+            Err("injected readiness write error".into())
+        });
+        records.send(output_line(DONE.as_bytes(), false)).unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let available = runtime
+            .output
+            .try_lock()
+            .map(|output| (output.ready, output.lines.len()))
+            .ok();
+        let tail = available.map(|_| runtime.tail(&Value::Null));
+        unblock.send(()).unwrap();
+        drop(records);
+        assert_eq!(available, Some((true, 1)));
+        assert_eq!(tail.unwrap().unwrap()["lines"], json!([DONE]));
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            {
+                let output = runtime.output.lock().unwrap();
+                if output.closed {
+                    assert!(output.ready);
+                    assert!(output.capture_error.as_deref().unwrap().contains("injected"));
+                    break;
+                }
+            }
+            assert!(Instant::now() < until, "log aggregator did not complete");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn reaped_fixture() -> Runtime {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        Runtime {
+            child: Some(child),
+            ..Runtime::default()
+        }
+    }
+
+    #[test]
+    fn a_clean_exit_can_still_have_readiness_waiting_in_the_log_pipeline() {
+        let mut runtime = reaped_fixture();
+        let initial = runtime.status();
+        assert!(initial["pid"].is_null());
+        assert_eq!(initial["state"], "stopping");
+        let records = aggregate(runtime.output.clone());
+        records.send(output_line(DONE.as_bytes(), false)).unwrap();
+        drop(records);
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let state = runtime.status();
+            if state["state"] != "stopping" || Instant::now() >= until {
+                assert_eq!(state["state"], "stopped");
+                assert!(state["pid"].is_null());
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn draining_without_readiness_or_reaching_the_deadline_settles_failed() {
+        let mut closed = reaped_fixture();
+        closed.output.lock().unwrap().closed = true;
+        assert_eq!(closed.status()["state"], "failed");
+
+        let mut lingering = reaped_fixture();
+        assert_eq!(lingering.status()["state"], "stopping");
+        // Simulate the deadline expiring without needing a real pipe holder.
+        lingering.exit = RunExit::AwaitingOutput(Instant::now());
+        let final_status = lingering.status();
+        assert!(final_status["pid"].is_null());
+        assert_eq!(final_status["state"], "failed");
+    }
+
+    #[test]
+    fn a_requested_clean_stop_does_not_wait_for_readiness_or_pipe_eof() {
+        let mut runtime = reaped_fixture();
+        runtime.stopping = true;
+        let status = runtime.status();
+        assert_eq!(status["state"], "stopped");
+        assert!(status["pid"].is_null());
+    }
+
+    #[test]
+    fn an_interrupted_pipe_read_does_not_close_the_observation() {
+        struct InterruptOnce(Option<&'static [u8]>);
+        impl Read for InterruptOnce {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let Some(input) = self.0.as_mut() else {
+                    self.0 = Some(DONE.as_bytes());
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                };
+                input.read(buf)
+            }
+        }
+        let output = Arc::new(Mutex::new(Output::default()));
+        let (records, received) = crossbeam_channel::bounded(1);
+        consume(InterruptOnce(None), None, output.clone(), records);
+        assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap().0, DONE);
+        assert!(output.lock().unwrap().capture_error.is_none());
+    }
+
+    #[test]
+    fn a_failed_ready_baseline_is_retryable_without_changing_the_stopped_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let warnings = dir.path().join("last-ready.json");
+        fs::create_dir(&warnings).unwrap();
+        let mut runtime = Runtime {
+            output: Arc::new(Mutex::new(Output {
+                ready: true,
+                generation: 100,
+                ..Output::default()
+            })),
+            ..Runtime::default()
+        };
+
+        runtime.remember_run(dir.path());
+        assert_eq!(runtime.status()["state"], "stopped");
+        assert!(matches!(runtime.baseline, ReadyBaseline::RetryAfter(at) if at > Instant::now()));
+        fs::remove_dir(&warnings).unwrap();
+        runtime.remember_run(dir.path());
+        assert!(!warnings.exists(), "do not retry a broken destination on every poll");
+
+        runtime.baseline = ReadyBaseline::RetryAfter(Instant::now());
+        runtime.remember_run(dir.path());
+        assert!(matches!(runtime.baseline, ReadyBaseline::Saved));
+        assert_eq!(crate::service::read_optional(&warnings).unwrap(), json!([]));
     }
 }

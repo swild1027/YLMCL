@@ -33,13 +33,41 @@ pub(crate) fn manifest_at(base: &Path, id: &str) -> Result<Manifest, String> {
     if manifest.info["id"] != id {
         return Err("备份清单身份不一致".into());
     }
-    let mut normalized = BTreeMap::new();
-    for (path, digest) in manifest.files {
-        if digest != "directory"
-            && (digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return Err("文件清单含无效校验值".into());
+    manifest.files = normalized_files(manifest.files)?;
+    Ok(manifest)
+}
+
+fn validate_digest(digest: &str) -> Result<(), String> {
+    if digest != "directory"
+        && (digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("文件清单含无效校验值".into());
+    }
+    Ok(())
+}
+
+fn already_normalized(files: &BTreeMap<String, String>) -> Result<bool, String> {
+    for (path, digest) in files {
+        validate_digest(digest)?;
+        let parts = rollback::components(Path::new(path))?;
+        if !parts.into_iter().eq(path.split(std::path::MAIN_SEPARATOR)) {
+            return Ok(false);
         }
+    }
+    Ok(true)
+}
+
+fn normalized_files(files: BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+    // Manifests produced by this runtime already use native separators.
+    // Rescanning a clean inventory must still validate it, but listing a page
+    // doesn't need to allocate and sort a second set of keys.
+    if already_normalized(&files)? {
+        return Ok(files);
+    }
+    // Retain existing compatibility and collision checks for legacy spellings.
+    let mut normalized = BTreeMap::new();
+    for (path, digest) in files {
+        validate_digest(&digest)?;
         let name: PathBuf = rollback::components(Path::new(&path))?.iter().collect();
         if normalized
             .insert(name.to_string_lossy().into_owned(), digest)
@@ -48,8 +76,7 @@ pub(crate) fn manifest_at(base: &Path, id: &str) -> Result<Manifest, String> {
             return Err("备份清单含重复路径".into());
         }
     }
-    manifest.files = normalized;
-    Ok(manifest)
+    Ok(normalized)
 }
 fn member(dir: &Path, req: &Value) -> Result<(PathBuf, String), String> {
     let (root, manifest) = manifest(dir, field(req, "backupId")?)?;
@@ -531,5 +558,33 @@ mod tests {
         )
         .unwrap();
         assert!(manifest_at(&folder, "backup-1").is_err());
+    }
+
+    #[test]
+    fn canonical_manifest_keeps_the_existing_keys() {
+        let name = format!("world{}level.dat", std::path::MAIN_SEPARATOR);
+        let files = BTreeMap::from([(name.clone(), "a".repeat(64))]);
+        let key_bytes = files.first_key_value().unwrap().0.as_ptr();
+        let files = normalized_files(files).unwrap();
+        assert_eq!(files.first_key_value().unwrap().0.as_ptr(), key_bytes);
+        assert_eq!(files.get(&name).unwrap(), &"a".repeat(64));
+    }
+
+    #[test]
+    fn aliases_still_normalize_and_collide_and_digests_are_still_checked() {
+        let canonical = format!("mods{}example.jar", std::path::MAIN_SEPARATOR);
+        let legacy = "mods//example.jar".to_owned();
+        let digest = "b".repeat(64);
+        let files = normalized_files(BTreeMap::from([(legacy.clone(), digest.clone())])).unwrap();
+        assert_eq!(files, BTreeMap::from([(canonical.clone(), digest.clone())]));
+        assert_eq!(
+            normalized_files(BTreeMap::from([
+                (canonical.clone(), digest.clone()),
+                (legacy, digest),
+            ]))
+            .unwrap_err(),
+            "备份清单含重复路径",
+        );
+        assert!(normalized_files(BTreeMap::from([(canonical, "invalid".into())])).is_err());
     }
 }

@@ -1,0 +1,294 @@
+//! The existing monitor is the sole writer until a requested handoff commits.
+use super::{write_session, ProcessObservation, SessionRecord, SessionScope};
+use serde::{Deserialize, Serialize};
+use std::{path::Path, process::Child};
+use tokio::sync::oneshot;
+use ylmcl_contract::{CommandError, ErrorCode};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ReceiptOwner {
+    Detached,
+    Supervisor,
+}
+
+pub struct SessionExit {
+    pub restore: bool,
+    /// True means the live game was handed off. False means it already exited.
+    pub reply: oneshot::Sender<Result<bool, CommandError>>,
+}
+
+pub struct DesktopSessionControl {
+    pub finished: oneshot::Sender<()>,
+    pub exit: Option<oneshot::Receiver<SessionExit>>,
+    pub capture_console: bool,
+}
+
+impl DesktopSessionControl {
+    pub(crate) fn observe(finished: oneshot::Sender<()>) -> Self {
+        Self { finished, exit: None, capture_console: true }
+    }
+
+    pub(super) fn split(self) -> (Option<oneshot::Sender<()>>, Option<oneshot::Receiver<SessionExit>>) {
+        (Some(self.finished), self.exit)
+    }
+}
+
+pub(super) fn child_creation(child: &Child) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: std's Child owns the kernel process handle.
+        unsafe { ylmcl_session::windows::creation_for_handle(child.as_raw_handle()) }.ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        None
+    }
+}
+
+pub(super) fn observe_identity(
+    pid: u32,
+    created: Option<u64>,
+    fallback: &impl Fn(u32) -> ProcessObservation,
+) -> ProcessObservation {
+    #[cfg(windows)]
+    if let Some(created) = created {
+        return match ylmcl_session::windows::Process::open(pid) {
+            Ok(process) => match process.creation() {
+                Ok(actual) if actual != created => ProcessObservation::Exited,
+                Ok(_) => match process.exited(0) {
+                    Ok(true) => ProcessObservation::Exited,
+                    Ok(false) => ProcessObservation::Alive,
+                    Err(_) => ProcessObservation::Unknown,
+                },
+                Err(_) => ProcessObservation::Unknown,
+            },
+            Err(error) if error.raw_os_error() == Some(87) => ProcessObservation::Exited,
+            Err(_) => ProcessObservation::Unknown,
+        };
+    }
+    #[cfg(not(windows))]
+    let _ = created;
+    fallback(pid)
+}
+
+fn failed(error: impl std::fmt::Display) -> CommandError {
+    CommandError::new(ErrorCode::InstallFailed, format!("无法移交游戏会话：{error}"))
+}
+
+pub(super) async fn commit(
+    restore: bool,
+    child: &mut Child,
+    scope: &SessionScope,
+    record: &mut SessionRecord,
+    log: &Path,
+    secrets: &[String],
+    java: Option<&crate::java::JavaRuntimeLease>,
+    data: Option<&Path>,
+) -> Result<bool, CommandError> {
+    // Don't reap here: the original monitor must collect the exit outcome.
+    #[cfg(windows)]
+    if let Some(created) = record.process_created {
+        if !matches!(
+            observe_identity(record.pid, Some(created), &super::observe_process),
+            ProcessObservation::Alive
+        ) {
+            return Ok(false);
+        }
+    }
+    let mut published = record.clone();
+    if !restore {
+        #[cfg(windows)]
+        if record.process_created.is_none() {
+            return Err(failed("无法确认当前 Java 进程身份"));
+        }
+        published.owner_pid = 0;
+        published.owner_created = None;
+        published.handoff = Some(ReceiptOwner::Detached);
+        write_session(scope, &published).await?;
+        *record = published;
+        return Ok(true);
+    }
+
+    #[cfg(windows)]
+    {
+        use ylmcl_session::{windows::identity, ProcessIdentity, Transfer, VERSION};
+        let game = ProcessIdentity {
+            pid: child.id(),
+            created: record.process_created.ok_or_else(|| failed("缺少 Java 进程身份"))?,
+        };
+        let transfer = Transfer {
+            protocol: VERSION,
+            game,
+            launcher: identity(std::process::id()).map_err(failed)?,
+            session_id: record.session_id.clone(),
+            record: super::session_path(scope, &record.session_id),
+            log: log.to_path_buf(),
+            java_lock: java.map(|lease| lease.path.clone()),
+            data: data.ok_or_else(|| failed("缺少启动器资料目录"))?.to_path_buf(),
+            secrets: secrets.to_vec(),
+        };
+        let mut supervisor = match tokio::task::spawn_blocking(move || windows::prepare(transfer))
+            .await
+            .map_err(failed)?
+        {
+            Ok(supervisor) => supervisor,
+            Err(_) if matches!(observe_identity(game.pid, Some(game.created), &super::observe_process), ProcessObservation::Exited) => {
+                return Ok(false)
+            }
+            Err(error) => return Err(failed(error)),
+        };
+
+        if !matches!(
+            observe_identity(game.pid, Some(game.created), &super::observe_process),
+            ProcessObservation::Alive
+        ) {
+            return Ok(false);
+        }
+
+        // The exclusive game lock still belongs to the original monitor. The
+        // durable supervised receipt will block writers until that owner
+        // publishes the terminal outcome, even if Java exits in the meantime.
+        published.owner_pid = supervisor.identity.pid;
+        published.owner_created = Some(supervisor.identity.created);
+        published.handoff = Some(ReceiptOwner::Supervisor);
+        write_session(scope, &published).await?;
+        if let Err(error) = supervisor.commit() {
+            write_session(scope, record).await?;
+            return Err(failed(error));
+        }
+        *record = published;
+        Ok(true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (child, log, secrets, java, data);
+        Err(failed("该平台暂不支持独立会话监控"))
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::{
+        io::{self, Read, Write},
+        os::windows::process::CommandExt,
+        process::{Child, ChildStdin, Command, Stdio},
+        sync::mpsc,
+        time::Duration,
+    };
+    use ylmcl_session::{windows::identity, ProcessIdentity, Transfer, COMMIT, READY};
+
+    pub(super) struct Prepared {
+        child: Child,
+        pipe: Option<ChildStdin>,
+        committed: bool,
+        pub(super) identity: ProcessIdentity,
+    }
+
+    impl Drop for Prepared {
+        fn drop(&mut self) {
+            if !self.committed {
+                // This is the new supervisor child, never the game child.
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
+
+    impl Prepared {
+        pub(super) fn commit(&mut self) -> io::Result<()> {
+            let mut pipe = self.pipe.take().expect("prepared supervisor pipe");
+            // No buffered flush is needed. Success means the commit byte
+            // reached the anonymous pipe; only then may the original owner quit.
+            pipe.write_all(&[COMMIT])?;
+            self.committed = true;
+            Ok(())
+        }
+    }
+
+    pub(super) fn prepare(transfer: Transfer) -> io::Result<Prepared> {
+        let helper = std::env::current_exe()?.with_file_name("ylmcl-session-supervisor.exe");
+        let mut child = Command::new(helper)
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let identity = match identity(child.id()) {
+            Ok(identity) => identity,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        let mut pipe = child.stdin.take().expect("piped stdin");
+        let mut output = child.stdout.take().expect("piped stdout");
+        let mut prepared = Prepared { child, pipe: None, identity, committed: false };
+        let (send, receive) = mpsc::sync_channel(1);
+        std::thread::Builder::new().name("session-handoff".into()).spawn(move || {
+            let result = (|| -> io::Result<ChildStdin> {
+                serde_json::to_writer(&mut pipe, &transfer)?;
+                pipe.write_all(b"\n")?;
+                let mut ready = [0];
+                output.read_exact(&mut ready)?;
+                if ready != [READY] {
+                    return Err(io::Error::other("监控程序未确认会话"));
+                }
+                Ok(pipe)
+            })();
+            let _ = send.send(result);
+        })?;
+        prepared.pipe = Some(receive.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "等待监控程序超时"))??);
+        Ok(prepared)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::runtime::{
+        ensure_previous_session_is_settled, new_coordination, start_recorded_session, BusyOwner,
+        GameWriteGuard,
+    };
+    use std::{fs::File, os::windows::process::CommandExt, process::{Command, Stdio}};
+
+    #[tokio::test]
+    async fn intentional_detach_still_protects_the_running_game_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = SessionScope::for_game_dir(dir.path());
+        let coordination = new_coordination();
+        let id = "s-detach-fixture";
+        let guard = GameWriteGuard::acquire(
+            &coordination,
+            scope.clone(),
+            BusyOwner::Session(id.into()),
+        ).unwrap();
+        let log = dir.path().join("game.log");
+        File::create(&log).unwrap();
+        let mut command = Command::new("powershell.exe");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 15"])
+            .creation_flags(0x08000000)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let session = start_recorded_session(command, guard, id.into(), log).unwrap();
+        struct Fixture(Child);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut game = Fixture(session.child);
+        let mut record = session.record;
+        assert!(commit(false, &mut game.0, &scope, &mut record, &session.log_path, &[], None, None)
+            .await.unwrap());
+        drop(session.guard);
+        assert_eq!(record.handoff, Some(ReceiptOwner::Detached));
+        assert!(ensure_previous_session_is_settled(&new_coordination(), &scope).is_err());
+        drop(game);
+        assert!(ensure_previous_session_is_settled(&new_coordination(), &scope).is_ok());
+    }
+}

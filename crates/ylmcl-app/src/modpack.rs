@@ -579,7 +579,7 @@ struct PopulateStats {
 /// remove its now-unreachable empty directories after the lock handle closes.
 pub(crate) fn remove_import_under_guard(
     instance: &instances::LoadedInstance,
-    guard: crate::runtime::ScopeGuard,
+    guard: crate::runtime::GameWriteGuard,
 ) -> Result<(), CommandError> {
     let scope = crate::runtime::SessionScope::for_instance(instance);
     instances::remove_managed_version_contents(instance, &instance.dir, &scope.lock_path)?;

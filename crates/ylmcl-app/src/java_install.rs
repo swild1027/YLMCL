@@ -218,11 +218,11 @@ impl AppService {
             FileHash::new("sha256", &release.sha256).map_err(error)?,
             Some(release.size),
         );
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = ylmcl_download::download_progress_channel();
         let options = DownloadOptions {
             require_file_response: true,
             cancel: Some(job.cancel.clone()),
-            progress: Some(tx),
+            progress_observer: Some(tx),
             ..Default::default()
         };
         job.set_phase("downloading");

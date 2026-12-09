@@ -66,6 +66,7 @@ mod resource_install;
 mod resource_names;
 mod resource_source;
 mod runtime;
+pub use runtime::{DesktopSessionControl, SessionExit};
 mod server_creation;
 mod session_log;
 mod source;
@@ -99,7 +100,9 @@ pub use resource_source::DEFAULT_MODRINTH_API_URL;
 pub use source::{DEFAULT_FABRIC_META_URL, DEFAULT_FORGE_MAVEN_URL, DEFAULT_NEOFORGE_MAVEN_URL};
 pub use version_service::InstanceCard;
 pub use ylmcl_core::product_version::ProductVersion;
-pub use ylmcl_download::{AdaptiveConfig, CancelToken as ExtensionTransferControl};
+pub use ylmcl_download::{
+    download_progress_channel, AdaptiveConfig, CancelToken as ExtensionTransferControl,
+};
 
 use job::Job;
 
@@ -631,8 +634,26 @@ impl AppService {
         } else {
             java_settings::LaunchJavaMode::Check
         };
-        self.launch_recorded(request, mode, force_java, settled, observe)
+        self.launch_recorded(request, mode, force_java, settled.map(DesktopSessionControl::observe), observe)
             .await
+    }
+
+    pub async fn launch_desktop_session(
+        &self,
+        request: LaunchRequest,
+        download_java: bool,
+        force_java: Option<PathBuf>,
+        control: DesktopSessionControl,
+        observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
+    ) -> Result<LaunchReport, CommandError> {
+        let mode = if force_java.is_some() {
+            java_settings::LaunchJavaMode::Force
+        } else if download_java {
+            java_settings::LaunchJavaMode::ReplaceMissing
+        } else {
+            java_settings::LaunchJavaMode::Check
+        };
+        self.launch_recorded(request, mode, force_java, Some(control), observe).await
     }
 
     async fn launch_recorded(
@@ -640,7 +661,7 @@ impl AppService {
         mut request: LaunchRequest,
         mode: java_settings::LaunchJavaMode,
         force_java: Option<PathBuf>,
-        settled: Option<tokio::sync::oneshot::Sender<()>>,
+        settled: Option<DesktopSessionControl>,
         observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     ) -> Result<LaunchReport, CommandError> {
         let resume = request.resume_missing_java;
@@ -679,7 +700,7 @@ impl AppService {
         &self,
         request: LaunchRequest,
         java_mode: java_settings::LaunchJavaMode,
-        settled: Option<tokio::sync::oneshot::Sender<()>>,
+        settled: Option<DesktopSessionControl>,
         observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
         mut attempt: Option<&mut launch_attempt::Attempt>,
     ) -> Result<LaunchReport, CommandError> {
@@ -923,12 +944,7 @@ impl AppService {
     /// stopped, so a shell that never subscribed, or missed events, can still
     /// answer what happened without replaying the stream.
     pub fn status(&self, job_id: &str) -> Result<JobStatusSnapshot, CommandError> {
-        let job = self.tasks.get(job_id)?;
-        Ok(if job.is_live() {
-            job.status_snapshot()
-        } else {
-            tasks::restored_install_status(job.task_snapshot())
-        })
+        self.tasks.install_status(job_id)
     }
 
     /// Wait for one job's terminal outcome. Returns immediately for a finished
@@ -964,6 +980,48 @@ impl AppService {
         self.download_runtime.finish_maintenance().await;
     }
 
+    /// Wait for existing work without asking any task to stop. Sealing idle
+    /// admission and checking the live jobs use the same gate as start_download.
+    pub async fn wait_for_idle_exit(&self) -> Result<IdleExitPermit, CommandError> {
+        let mut changed = self.subscribe_download_changes();
+        loop {
+            let jobs = {
+                let mut state = self.inner.lock().unwrap();
+                if state.shutting_down {
+                    return Err(CommandError::invalid_argument("启动器正在退出。"));
+                }
+                let mut jobs = self.tasks.active_jobs();
+                if let Some(current) = &state.current {
+                    if !current.is_settled() && !jobs.iter().any(|job| Arc::ptr_eq(job, current)) {
+                        jobs.push(current.clone());
+                    }
+                }
+                if jobs.is_empty() {
+                    state.shutting_down = true;
+                    return Ok(IdleExitPermit { service: self.clone(), committed: false });
+                }
+                jobs
+            };
+            if jobs.iter().any(|job| job.task_summary().state == ylmcl_contract::DownloadTaskState::Paused) {
+                return Err(CommandError::invalid_argument("还有手动暂停的下载，已保留启动器。"));
+            }
+            for job in jobs {
+                tokio::select! {
+                    _ = job.wait() => {}
+                    _ = changed.changed() => break,
+                }
+            }
+        }
+    }
+
+    pub fn background_work_is_running(&self) -> bool {
+        let state = self.inner.lock().unwrap();
+        state.current.as_ref().is_some_and(|job| !job.is_settled())
+            || self.tasks.active_jobs().iter().any(|job| {
+                job.task_summary().state == ylmcl_contract::DownloadTaskState::Running
+            })
+    }
+
     /// The job's cancellation handle, sharing the pre-commit cancellation gate.
     pub fn cancel_handle(&self, job_id: &str) -> Option<CancelHandle> {
         self.tasks.live_job(job_id).map(|job| CancelHandle { job })
@@ -990,6 +1048,26 @@ impl AppService {
             .map(|job| job.assets_dir.clone())
             .unwrap_or_default();
         job::job_event_to_dto(event, &assets_dir)
+    }
+}
+
+/// A reversible seal while the final game owner is being handed off.
+pub struct IdleExitPermit {
+    service: AppService,
+    committed: bool,
+}
+
+impl IdleExitPermit {
+    pub fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for IdleExitPermit {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.service.inner.lock().unwrap().shutting_down = false;
+        }
     }
 }
 

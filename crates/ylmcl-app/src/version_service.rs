@@ -418,12 +418,11 @@ impl AppService {
                 ));
             }
             let scope = runtime::SessionScope::for_instance(instance);
-            let guard = runtime::ScopeGuard::acquire(
+            let guard = runtime::GameWriteGuard::acquire(
                 &self.coordination,
                 scope.clone(),
                 runtime::BusyOwner::Config("delete managed version".into()),
             )?;
-            runtime::ensure_previous_session_is_settled(&self.coordination, &scope)?;
             instances::remove_managed_version_contents(
                 instance,
                 &request.confirmed_path,
@@ -586,8 +585,7 @@ impl AppService {
             if instance.document.settings.isolation_policy != settings.isolation_policy {
                 let scope = runtime::SessionScope::for_instance(&instance);
                 let owner = runtime::BusyOwner::Config("version isolation".into());
-                let game = runtime::ScopeGuard::acquire(&self.coordination, scope.clone(), owner)?;
-                runtime::ensure_previous_session_is_settled(&self.coordination, &scope)?;
+                let game = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
                 let decision = match settings.isolation_policy {
                     Some(policy) => instance.resolve_isolation(policy)?,
                     None if instance.preserves_existing_layout() => {

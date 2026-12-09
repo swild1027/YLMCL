@@ -265,7 +265,7 @@ impl AppService {
         &self,
         choice: &ylmcl_contract::ServerExtensionChoice,
         directory: &std::path::Path,
-        progress: tokio::sync::mpsc::UnboundedSender<ylmcl_download::DownloadProgress>,
+        progress: impl Into<ylmcl_download::DownloadProgressObserver>,
         control: crate::ExtensionTransferControl,
     ) -> Result<(String, PathBuf), CommandError> {
         let (title, path, _) = self
@@ -278,7 +278,7 @@ impl AppService {
         &self,
         choice: &ylmcl_contract::ServerExtensionChoice,
         directory: &std::path::Path,
-        progress: tokio::sync::mpsc::UnboundedSender<ylmcl_download::DownloadProgress>,
+        progress: impl Into<ylmcl_download::DownloadProgressObserver>,
         control: crate::ExtensionTransferControl,
     ) -> Result<(String, PathBuf, Option<String>), CommandError> {
         let category = catalog_loader(&choice.loader)?;
@@ -330,7 +330,8 @@ impl AppService {
         let target = directory.join(filename);
         let spec =
             ylmcl_download::DownloadSpec::new([file.url.as_str()], file.sha1, Some(file.size));
-        let _ = progress.send(ylmcl_download::DownloadProgress {
+        let progress = progress.into();
+        progress.publish(ylmcl_download::DownloadProgress {
             downloaded: 0,
             total: Some(file.size),
         });
@@ -340,7 +341,7 @@ impl AppService {
             &target,
             ylmcl_download::DownloadOptions {
                 max_bytes: Some(file.size),
-                progress: Some(progress),
+                progress_observer: Some(progress),
                 cancel: Some(control),
                 ..Default::default()
             },

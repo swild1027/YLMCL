@@ -45,9 +45,11 @@ pub const BIOMES: [(Biome, &str); 6] = [
 #[serde(rename_all = "snake_case")]
 pub enum LaunchWindow {
     #[default]
-    CloseWhenReady,
-    MinimizeWhenReady,
+    #[serde(alias = "minimize_when_ready")]
     KeepOpen,
+    ExitWhenReady,
+    #[serde(alias = "close_when_ready")]
+    RestoreAfterGame,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -257,9 +259,9 @@ impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = *cx.global::<Preferences>();
         let policies = [
-            LaunchWindow::CloseWhenReady,
-            LaunchWindow::MinimizeWhenReady,
             LaunchWindow::KeepOpen,
+            LaunchWindow::ExitWhenReady,
+            LaunchWindow::RestoreAfterGame,
         ];
         div()
             .flex()
@@ -273,9 +275,9 @@ impl Render for Panel {
             .child(
                 RadioGroup::new("launch-window-policy")
                     .children([
-                        "收起启动器，游戏结束后恢复",
-                        "最小化启动器",
-                        "保持启动器打开",
+                        "保留启动器",
+                        "关闭启动器",
+                        "游戏结束后恢复启动器",
                     ])
                     .selected_index(policies.iter().position(|p| *p == prefs.launch_window))
                     .disabled(self.busy)
@@ -283,6 +285,10 @@ impl Render for Panel {
                         cx.listener(move |s, i, _, cx| s.save(Change::Window(policies[*i]), cx)),
                     ),
             )
+            .child(crate::view::subdued(
+                "启动游戏不会打断正在进行的下载或安装。即使关闭窗口，任务也会继续，完成后再按所选方式处理启动器。",
+                cx,
+            ))
             .children(self.error.as_ref().map(|e| {
                 div()
                     .text_sm()
@@ -352,12 +358,12 @@ mod tests {
         persist(root, Change::Biome(super::Biome::Cherry)).unwrap();
         persist(root, Change::Theme(super::ColorMode::Light)).unwrap();
         assert_eq!(read(root).unwrap().launch_window, LaunchWindow::KeepOpen);
-        persist(root, Change::Window(LaunchWindow::MinimizeWhenReady)).unwrap();
+        persist(root, Change::Window(LaunchWindow::ExitWhenReady)).unwrap();
         persist(root, Change::Motion(true)).unwrap();
         assert_eq!(
             read(root).unwrap(),
             Preferences {
-                launch_window: LaunchWindow::MinimizeWhenReady,
+                launch_window: LaunchWindow::ExitWhenReady,
                 reduce_motion: true,
                 color: super::ColorMode::Light,
                 biome: super::Biome::Cherry,

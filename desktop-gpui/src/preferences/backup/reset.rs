@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(svc.portable_settings().unwrap(), transfers);
 
         let p = apply(ResetGroup::MusicWindowNav);
-        assert_eq!(p.launch_window, LaunchWindow::CloseWhenReady);
+        assert_eq!(p.launch_window, LaunchWindow::KeepOpen);
         assert_eq!(p.catalog, custom.catalog);
         assert_eq!(chrome::load(root).unwrap(), chrome::Config::default());
         assert_eq!(

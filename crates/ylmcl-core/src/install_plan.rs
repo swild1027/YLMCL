@@ -9,7 +9,9 @@ use crate::values::{
     args_array, get_bool, get_java_major, get_str, get_str_opt, has_own_client, legacy_java_major,
     offline_uuid, safe_name,
 };
+use serde::{Deserialize, Deserializer, de};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -1314,7 +1316,7 @@ fn build_plan(
     let logging = build_logging(merged)?;
     let (assets, asset_warnings) = match &assets_index {
         Some(index) => match graph.asset_index(&index.id) {
-            Some(json) => parse_asset_plan(json, &index.id)?,
+            Some(json) => parse_asset_plan(json, &index.id),
             None => (
                 AssetPlan {
                     layout: AssetLayout::Objects,
@@ -1497,12 +1499,38 @@ fn build_asset_index(
 /// This keeps `resolve_install_plan` pure while still allowing a two-phase
 /// install (version plan -> fetch index -> asset plan).
 pub fn apply_asset_index(plan: &mut InstallPlan, index: &Value) -> Result<(), PlanError> {
-    let id = plan
+    let (assets, warnings) = parse_asset_plan(index, asset_index_id(plan));
+    replace_assets(plan, assets, warnings);
+    Ok(())
+}
+
+/// Decode an already verified asset-index blob directly into the installation
+/// plan. The normal wire shape borrows the hashes and moves the path strings.
+/// Older or irregular indexes still use the tolerant Value parser.
+pub fn apply_asset_index_bytes(
+    plan: &mut InstallPlan,
+    bytes: &[u8],
+) -> Result<(), serde_json::Error> {
+    let id = asset_index_id(plan);
+    let (assets, warnings) = match serde_json::from_slice::<ObjectOnly<IndexDocument<'_>>>(bytes) {
+        Ok(ObjectOnly(document)) => document.into_plan(id),
+        Err(_) => {
+            let value = serde_json::from_slice(bytes)?;
+            parse_asset_plan(&value, id)
+        }
+    };
+    replace_assets(plan, assets, warnings);
+    Ok(())
+}
+
+fn asset_index_id(plan: &InstallPlan) -> &str {
+    plan
         .asset_index
         .as_ref()
-        .map(|value| value.id.clone())
-        .unwrap_or_else(|| plan.identity.assets_index.clone());
-    let (assets, warnings) = parse_asset_plan(index, &id)?;
+        .map_or(plan.identity.assets_index.as_str(), |index| index.id.as_str())
+}
+
+fn replace_assets(plan: &mut InstallPlan, assets: AssetPlan, warnings: Vec<PlanWarning>) {
     plan.assets = assets;
     plan.warnings.retain(|warning| {
         !matches!(
@@ -1516,49 +1544,109 @@ pub fn apply_asset_index(plan: &mut InstallPlan, index: &Value) -> Result<(), Pl
     if plan.assets.objects.is_empty() {
         plan.warnings.push(PlanWarning::MissingAssetObjects);
     }
-    Ok(())
 }
 
-fn parse_asset_plan(
-    index: &Value,
-    assets_id: &str,
-) -> Result<(AssetPlan, Vec<PlanWarning>), PlanError> {
-    let mut warnings = Vec::new();
-    let layout = if get_bool(index, "virtual") {
+fn asset_layout(virtual_: bool, map_to_resources: bool, assets_id: &str) -> AssetLayout {
+    if virtual_ {
         AssetLayout::Virtual {
             assets_id: assets_id.to_string(),
         }
-    } else if get_bool(index, "map_to_resources") {
+    } else if map_to_resources {
         AssetLayout::MapToResources
     } else {
         AssetLayout::Objects
-    };
+    }
+}
 
+// Derive alone also interprets JSON arrays as positional structs. On this
+// wire path an object (both the document and each entry) must be a JSON map.
+struct ObjectOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = ObjectOnly<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(ObjectOnly)
+            }
+        }
+        deserializer.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct IndexDocument<'a> {
+    #[serde(rename = "virtual")]
+    virtual_: bool,
+    map_to_resources: bool,
+    #[serde(borrow)]
+    objects: BTreeMap<String, ObjectOnly<IndexRow<'a>>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct IndexRow<'a> {
+    #[serde(borrow)]
+    hash: Cow<'a, str>,
+    size: Option<u64>,
+}
+
+impl IndexDocument<'_> {
+    fn into_plan(self, assets_id: &str) -> (AssetPlan, Vec<PlanWarning>) {
+        let layout = asset_layout(self.virtual_, self.map_to_resources, assets_id);
+        let mut objects = Vec::with_capacity(self.objects.len());
+        let mut warnings = Vec::new();
+        for (path, ObjectOnly(entry)) in self.objects {
+            append_asset(&mut objects, &mut warnings, Cow::Owned(path), &entry.hash, entry.size);
+        }
+        (AssetPlan { layout, objects }, warnings)
+    }
+}
+
+fn parse_asset_plan(index: &Value, assets_id: &str) -> (AssetPlan, Vec<PlanWarning>) {
+    let mut warnings = Vec::new();
+    let layout = asset_layout(get_bool(index, "virtual"), get_bool(index, "map_to_resources"), assets_id);
     let mut objects = Vec::new();
     if let Some(entries) = index.get("objects").and_then(Value::as_object) {
         for (virtual_path, entry) in entries {
             let Some(hash) = entry.get("hash").and_then(Value::as_str) else {
                 continue;
             };
-            if hash.len() < 2 {
-                continue;
-            }
-            let mut sha1 = [0; 20];
-            if hex::decode_to_slice(hash, &mut sha1).is_err() {
-                warnings.push(PlanWarning::InvalidAssetHash {
-                    path: virtual_path.clone(),
-                    hash: hash.to_string(),
-                });
-                continue;
-            }
-            objects.push(AssetObject {
-                sha1,
-                size: entry.get("size").and_then(Value::as_u64),
-                virtual_path: virtual_path.clone(),
-            });
+            append_asset(
+                &mut objects, &mut warnings, Cow::Borrowed(virtual_path), hash,
+                entry.get("size").and_then(Value::as_u64),
+            );
         }
     }
-    Ok((AssetPlan { layout, objects }, warnings))
+    (AssetPlan { layout, objects }, warnings)
+}
+
+fn append_asset(
+    objects: &mut Vec<AssetObject>,
+    warnings: &mut Vec<PlanWarning>,
+    virtual_path: Cow<'_, str>,
+    hash: &str,
+    size: Option<u64>,
+) {
+    if hash.len() < 2 {
+        return;
+    }
+    let mut sha1 = [0; 20];
+    if hex::decode_to_slice(hash, &mut sha1).is_err() {
+        warnings.push(PlanWarning::InvalidAssetHash {
+            path: virtual_path.into_owned(),
+            hash: hash.to_owned(),
+        });
+    } else {
+        objects.push(AssetObject { sha1, size, virtual_path: virtual_path.into_owned() });
+    }
 }
 fn build_logging(merged: &MergedVersion) -> Result<Option<LoggingPlan>, PlanError> {
     let Some(logging) = &merged.logging else {

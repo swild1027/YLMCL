@@ -7,17 +7,15 @@
 //! launcher reports `lost` instead of pretending it still owns the process.
 //!
 //! Exclusion is both in-process and on disk: a coordination map rejects a
-//! second owner inside this process, and a share-mode-zero lock file rejects
-//! another launcher process. A previous session whose process may still be
+//! second owner inside this process, and a kernel file lease rejects another
+//! launcher process. A previous session whose process may still be
 //! running also blocks new work on the same instance.
 
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-#[cfg(test)]
-use std::process::Command;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,7 +26,7 @@ use ylmcl_contract::{
     CommandError, ErrorCode, InstanceIssue, LaunchReport, LaunchRequest, LaunchState,
     ListSessionsResponse, SessionEndReason, SessionReport, SessionState,
 };
-use ylmcl_storage::write_atomic;
+use ylmcl_storage::{write_atomic, write_atomic_blocking, FileLease};
 
 use crate::auth_service::LaunchIdentity;
 use crate::instances::{self, LoadedInstance};
@@ -36,6 +34,9 @@ use crate::launch::{self, LaunchSpec};
 use crate::launch_settings;
 use crate::session_log::SessionLog;
 use crate::AppConfig;
+
+mod handoff;
+pub use handoff::{DesktopSessionControl, SessionExit};
 
 const SESSION_SCHEMA_VERSION: u32 = 1;
 const SESSION_FILE_SUFFIX: &str = ".json";
@@ -162,7 +163,7 @@ impl BusyOwner {
 
 struct BusyEntry {
     owner: BusyOwner,
-    _lock: ScopeLock,
+    _lock: FileLease,
 }
 
 #[derive(Default)]
@@ -187,7 +188,7 @@ fn conflict(scope: &SessionScope, busy: &BusyOwner) -> CommandError {
     )
 }
 
-pub(crate) fn acquire_scope(
+fn acquire_scope(
     coordination: &SharedCoordination,
     scope: &SessionScope,
     owner: BusyOwner,
@@ -196,7 +197,7 @@ pub(crate) fn acquire_scope(
     if let Some(entry) = state.busy.get(&scope.key) {
         return Err(conflict(scope, &entry.owner));
     }
-    let lock = ScopeLock::acquire(scope, &owner)?;
+    let lock = acquire_scope_lease(scope)?;
     state
         .busy
         .insert(scope.key.clone(), BusyEntry { owner, _lock: lock });
@@ -205,7 +206,7 @@ pub(crate) fn acquire_scope(
 
 /// Release only when the caller is still the recorded owner. A stale session
 /// monitor cannot release a newer install or session.
-pub(crate) fn release_scope(
+fn release_scope(
     coordination: &SharedCoordination,
     scope: &SessionScope,
     expected: &BusyOwner,
@@ -221,8 +222,8 @@ pub(crate) fn release_scope(
     }
 }
 
-/// Lexical ownership for short operations, including an async operation dropped
-/// while waiting for the network. Long-lived jobs keep their existing owner.
+/// Lexical ownership for metadata operations. A lock alone does not prove
+/// the game process died when its launcher lost ownership.
 pub(crate) struct ScopeGuard {
     coordination: SharedCoordination,
     scope: SessionScope,
@@ -230,21 +231,51 @@ pub(crate) struct ScopeGuard {
 }
 
 impl ScopeGuard {
-    pub(crate) fn owns(&self, scope: &SessionScope) -> bool {
-        self.scope.key == scope.key
-    }
     pub(crate) fn acquire(
         coordination: &SharedCoordination,
         scope: SessionScope,
         owner: BusyOwner,
     ) -> Result<Self, CommandError> {
         acquire_scope(coordination, &scope, owner.clone())?;
-        Ok(Self {
+        Ok(Self::acquired(coordination, scope, owner))
+    }
+
+    fn acquired(coordination: &SharedCoordination, scope: SessionScope, owner: BusyOwner) -> Self {
+        Self {
             coordination: Arc::clone(coordination),
             scope,
             owner,
-        })
+        }
     }
+}
+
+/// Permission to mutate the game tree. Only acquired after both local
+/// ownership and the preceding sessions have been checked in that order.
+pub(crate) struct GameWriteGuard(ScopeGuard);
+
+impl GameWriteGuard {
+    pub(crate) fn acquire(
+        coordination: &SharedCoordination,
+        scope: SessionScope,
+        owner: BusyOwner,
+    ) -> Result<Self, CommandError> {
+        acquire_game_scope(coordination, &scope, &owner)?;
+        Ok(Self(ScopeGuard::acquired(coordination, scope, owner)))
+    }
+
+    pub(crate) fn owns(&self, scope: &SessionScope) -> bool {
+        self.0.scope.key == scope.key
+    }
+}
+
+fn acquire_game_scope(
+    coordination: &SharedCoordination,
+    scope: &SessionScope,
+    owner: &BusyOwner,
+) -> Result<(), CommandError> {
+    acquire_scope(coordination, scope, owner.clone())?;
+    ensure_previous_session_is_settled(coordination, scope)
+        .inspect_err(|_| release_scope(coordination, scope, owner))
 }
 
 impl Drop for ScopeGuard {
@@ -265,97 +296,29 @@ fn active_session_ids(coordination: &SharedCoordination) -> std::collections::Ha
         .collect()
 }
 
-#[derive(Debug)]
-struct ScopeLock {
-    _file: File,
-}
-
-impl ScopeLock {
-    fn acquire(scope: &SessionScope, owner: &BusyOwner) -> Result<Self, CommandError> {
-        let path = scope.lock_path.clone();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                io_error("create the scope lock directory", parent, error.to_string())
-            })?;
-        }
-        let mut file = match open_exclusive(&path) {
-            Ok(file) => file,
-            Err(error) if is_busy_error(&error) => {
-                return Err(CommandError::new(
-                    ErrorCode::InvalidArgument,
-                    format!(
-                        "instance scope {} is locked by another launcher process; installs and runs on one instance cannot overlap",
-                        scope.label()
-                    ),
-                ))
-            }
-            Err(error) => {
-                return Err(io_error("open the scope lock", &path, error.to_string()));
-            }
-        };
-        let info = serde_json::json!({
-            "pid": std::process::id(),
-            "owner": owner.describe(),
-            "started_unix_ms": now_unix_ms(),
-        });
-        if let Err(error) = file
-            .set_len(0)
-            .and_then(|_| file.write_all(info.to_string().as_bytes()))
-            .and_then(|_| file.flush())
+fn acquire_scope_lease(scope: &SessionScope) -> Result<FileLease, CommandError> {
+    let lease = match FileLease::try_acquire(&scope.lock_path, false) {
+        Ok(lease) => lease,
+        // A previously released Windows launcher can still hold this name
+        // with share mode zero, refusing even the attempt to open a handle.
+        Err(error)
+            if cfg!(windows) && matches!(error.raw_os_error(), Some(32) | Some(33)) =>
         {
-            return Err(io_error("write the scope lock", &path, error.to_string()));
+            None
         }
-        Ok(Self { _file: file })
-    }
-}
-
-#[cfg(windows)]
-fn open_exclusive(path: &Path) -> std::io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .share_mode(0)
-        .open(path)
-}
-
-#[cfg(unix)]
-fn open_exclusive(path: &Path) -> std::io::Result<File> {
-    use std::os::fd::AsRawFd;
-
-    const LOCK_EX: i32 = 2;
-    const LOCK_NB: i32 = 4;
-    extern "C" {
-        fn flock(fd: i32, operation: i32) -> i32;
-    }
-
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    // The kernel releases this advisory lock when the handle closes, so a
-    // crashed launcher cannot leave a lock that another process has to guess
-    // about (and two reclaimers cannot delete each other's fresh lock).
-    let result = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
-    if result == 0 {
-        Ok(file)
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-fn is_busy_error(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
-    ) || matches!(
-        error.raw_os_error(),
-        Some(32) | Some(33) | Some(11) | Some(35)
-    )
+        Err(error) => {
+            return Err(io_error("acquire the scope lock", &scope.lock_path, error.to_string()));
+        }
+    };
+    lease.ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "instance scope {} is locked by another launcher process; installs and runs on one instance cannot overlap",
+                scope.label()
+            ),
+        )
+    })
 }
 
 fn io_error(action: &str, path: &Path, detail: String) -> CommandError {
@@ -455,6 +418,12 @@ struct SessionRecord {
     instance_id: Option<String>,
     pid: u32,
     owner_pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    process_created: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_created: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<handoff::ReceiptOwner>,
     state: SessionState,
     started_unix_ms: u64,
     #[serde(default)]
@@ -515,16 +484,20 @@ async fn write_session(scope: &SessionScope, record: &SessionRecord) -> Result<(
                 error.to_string(),
             )
         })?;
-    let bytes = serde_json::to_vec_pretty(record).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot encode session {}: {error}", record.session_id),
-        )
-    })?;
+    let bytes = session_bytes(record)?;
     let path = session_path(scope, &record.session_id);
     write_atomic(&path, &bytes)
         .await
         .map_err(|error| io_error("write the session record", &path, error.to_string()))
+}
+
+fn session_bytes(record: &SessionRecord) -> Result<Vec<u8>, CommandError> {
+    serde_json::to_vec_pretty(record).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot encode session {}: {error}", record.session_id),
+        )
+    })
 }
 
 fn read_session_records(
@@ -627,11 +600,12 @@ fn session_report_with_probe(
     let owned = active.contains(&record.session_id);
     let mut state = record.state;
     let mut reason = record.reason;
+    let probe_game = || handoff::observe_identity(record.pid, record.process_created, &probe);
     let mut process_alive = match record.state {
-        SessionState::Started if owned => process_alive_value(probe(record.pid)),
+        SessionState::Started if owned => process_alive_value(probe_game()),
         SessionState::Started => None,
         SessionState::Exited | SessionState::Terminated => Some(false),
-        SessionState::Lost => process_alive_value(probe(record.pid)),
+        SessionState::Lost => process_alive_value(probe_game()),
     };
     if record.state == SessionState::Started && !owned {
         // A record left behind by a previous launcher is not a live handle.
@@ -640,20 +614,25 @@ fn session_report_with_probe(
         let owner = if record.owner_pid == std::process::id() {
             ProcessObservation::Exited
         } else {
-            probe(record.owner_pid)
+            handoff::observe_identity(record.owner_pid, record.owner_created, &probe)
         };
+        if record.handoff == Some(handoff::ReceiptOwner::Detached) {
+            process_alive = process_alive_value(probe_game());
+        } else {
         match owner {
             ProcessObservation::Alive => {
-                process_alive = process_alive_value(probe(record.pid));
+                process_alive = process_alive_value(probe_game());
             }
             ProcessObservation::Exited | ProcessObservation::Unknown => {
                 state = SessionState::Lost;
                 reason = Some(SessionEndReason::LauncherLost);
-                process_alive = process_alive_value(probe(record.pid));
+                process_alive = process_alive_value(probe_game());
             }
         }
+        }
     }
-    if state == SessionState::Started && process_alive == Some(false) {
+    if state == SessionState::Started && process_alive == Some(false)
+        && record.handoff != Some(handoff::ReceiptOwner::Supervisor) {
         // The monitor has not published its receipt yet. We can report that
         // the process ended, but cannot invent its exit code, time or reason.
         state = SessionState::Exited;
@@ -704,7 +683,7 @@ pub(crate) fn list_sessions(
     })
 }
 
-pub(crate) fn ensure_previous_session_is_settled(
+fn ensure_previous_session_is_settled(
     coordination: &SharedCoordination,
     scope: &SessionScope,
 ) -> Result<(), CommandError> {
@@ -721,13 +700,19 @@ pub(crate) fn ensure_previous_session_is_settled(
             ),
         ));
     }
-    let Some(latest) = records
+    for record in records
         .iter()
-        .find(|record| matches!(record.state, SessionState::Started | SessionState::Lost))
-    else {
-        return Ok(());
-    };
-    let report = derive_report(scope, latest, &active);
+        .filter(|record| matches!(record.state, SessionState::Started | SessionState::Lost))
+    {
+        ensure_session_is_settled(scope, &derive_report(scope, record, &active))?;
+    }
+    Ok(())
+}
+
+fn ensure_session_is_settled(
+    scope: &SessionScope,
+    report: &SessionReport,
+) -> Result<(), CommandError> {
     match report.state {
         SessionState::Started if !report.owned_by_this_process => Err(CommandError::new(
             ErrorCode::InvalidArgument,
@@ -951,7 +936,7 @@ pub(crate) async fn launch(
     identity: Option<&LaunchIdentity>,
     instance: Option<LoadedInstance>,
     java_mode: crate::java_settings::LaunchJavaMode,
-    settled: Option<oneshot::Sender<()>>,
+    settled: Option<DesktopSessionControl>,
     observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     attempt: Option<&mut crate::launch_attempt::Attempt>,
 ) -> Result<LaunchReport, CommandError> {
@@ -975,38 +960,38 @@ pub(crate) async fn launch(
     let started = Instant::now();
     let session_id = new_session_id(&scope);
     let owner = BusyOwner::Session(session_id.clone());
-    acquire_scope(coordination, &scope, owner.clone())?;
-    let result = async {
-        let target = if let Some(mut game) = instance {
+    let guard = GameWriteGuard::acquire(coordination, scope, owner)?;
+    let (guard, target) = if let Some(mut game) = instance {
+        // Recovery may already be restoring files on disk. Keep the claim
+        // with that work if the caller stops before launch preparation.
+        let (guard, game) = tokio::spawn(async move {
             crate::instances::reconcile_install(&mut game).await?;
-            resolve_target(&request, identity, Some(game))?
-        } else {
-            directory_target.expect("validated ad-hoc directory")
-        };
-        launch_owned(
-            service,
-            coordination,
-            target,
-            session_id,
-            owner.clone(),
-            started,
-            request.wait,
-            request.timeout_ms,
-            java_mode,
-            settled,
-            observe,
-            attempt,
-        )
+            Ok::<_, CommandError>((guard, game))
+        })
         .await
+        .map_err(crate::java::error)??;
+        (guard, resolve_target(&request, identity, Some(game))?)
+    } else {
+        (guard, directory_target.expect("validated ad-hoc directory"))
+    };
+    if !guard.owns(&target.scope) {
+        return Err(CommandError::invalid_argument("启动目标目录已改变，请刷新后重试。"));
     }
-    .await;
-    match result {
-        Ok(report) => Ok(report),
-        Err(error) => {
-            release_scope(coordination, &scope, &owner);
-            Err(error)
-        }
-    }
+    launch_owned(
+        service,
+        coordination,
+        target,
+        session_id,
+        guard,
+        started,
+        request.wait,
+        request.timeout_ms,
+        java_mode,
+        settled,
+        observe,
+        attempt,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1015,12 +1000,12 @@ async fn launch_owned(
     coordination: &SharedCoordination,
     mut target: LaunchTarget,
     session_id: String,
-    owner: BusyOwner,
+    guard: GameWriteGuard,
     started: Instant,
     wait: bool,
     timeout_ms: Option<u64>,
     java_mode: crate::java_settings::LaunchJavaMode,
-    settled: Option<oneshot::Sender<()>>,
+    settled: Option<DesktopSessionControl>,
     observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     mut attempt: Option<&mut crate::launch_attempt::Attempt>,
 ) -> Result<LaunchReport, CommandError> {
@@ -1052,7 +1037,6 @@ async fn launch_owned(
     }
     observe(LaunchStage::ResolvingVersion);
     let config = &service.config;
-    ensure_previous_session_is_settled(coordination, &target.scope)?;
     prune_terminal_sessions(&target.scope);
     if let Some(instance) = &target.instance {
         let isolation = instance.isolation_override()?;
@@ -1174,24 +1158,29 @@ async fn launch_owned(
     };
     let c = config.clone();
     let spec = target.spec.clone();
-    let prepared =
-        tokio::task::spawn_blocking(move || launch::prepare_from_plan(&c, &spec, plan, selected))
-            .await
-            .map_err(crate::java::error)??;
-    if let Some(a) = attempt.as_deref_mut() {
-        a.environment("Java 主版本", prepared.java_major.to_string());
-        a.environment("Java 来源", prepared.java_source.clone());
-    }
-    if target.instance.is_some() {
-        tokio::fs::create_dir_all(&prepared.game_dir)
-            .await
-            .map_err(|error| {
+    let create_game_dir = target.instance.is_some();
+    let (mut guard, java_lease, prepared) = tokio::task::spawn_blocking(move || {
+        // Native extraction may continue if the caller stops waiting.
+        // Keep ownership and the Java lease with that filesystem work.
+        let guard = guard;
+        let java_lease = java_lease;
+        let prepared = launch::prepare_from_plan(&c, &spec, plan, selected)?;
+        if create_game_dir {
+            std::fs::create_dir_all(&prepared.game_dir).map_err(|error| {
                 io_error(
                     "create the game working directory",
                     &prepared.game_dir,
                     error.to_string(),
                 )
             })?;
+        }
+        Ok::<_, CommandError>((guard, java_lease, prepared))
+    })
+    .await
+    .map_err(crate::java::error)??;
+    if let Some(a) = attempt.as_deref_mut() {
+        a.environment("Java 主版本", prepared.java_major.to_string());
+        a.environment("Java 来源", prepared.java_source.clone());
     }
     let log_path = prepare_log(&target.scope, &session_id, &prepared)?;
     let log_file = OpenOptions::new()
@@ -1219,19 +1208,23 @@ async fn launch_owned(
             a.observe(LaunchStage::RunningPreLaunchCommand);
         }
         observe(LaunchStage::RunningPreLaunchCommand);
-        launch::run_pre_launch_command(
+        let child = launch::spawn_pre_launch_command(
             script,
             &prepared.game_dir,
-            &log_path,
             &stdout,
             &stderr,
             wait_for_exit,
         )
-        .await
-        .map_err(|mut error| {
-            error.message = format!("{scope} pre-launch: {}", error.message);
-            error
-        })?;
+        .map_err(|error| pre_launch_error(scope, error.message))?;
+        if wait_for_exit {
+            guard = wait_for_pre_launch(child, guard, scope, &log_path).await?;
+        } else {
+            // A no-wait script was explicitly allowed to outlive startup.
+            tokio::spawn(async move {
+                let mut child = child;
+                let _ = child.wait().await;
+            });
+        }
     }
     if let Some(a) = attempt.as_deref_mut() {
         a.observe(LaunchStage::StartingProcess);
@@ -1241,42 +1234,12 @@ async fn launch_owned(
     command.args(&prepared.args);
     command.current_dir(&prepared.game_dir);
     command.stdin(Stdio::null());
-    command.stdout(Stdio::from(stdout));
-    command.stderr(Stdio::from(stderr));
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            return Err(CommandError::new(
-                ErrorCode::InstallFailed,
-                format!("cannot start {}: {error}", prepared.program.display()),
-            ))
-        }
-    };
-    let pid = child.id();
-    let record = SessionRecord {
-        schema_version: SESSION_SCHEMA_VERSION,
-        session_id: session_id.clone(),
-        instance_id: target.scope.instance_id.clone(),
-        pid,
-        owner_pid: std::process::id(),
-        state: SessionState::Started,
-        started_unix_ms: now_unix_ms(),
-        ended_unix_ms: None,
-        exit_code: None,
-        reason: None,
-        log_path: log_path
-            .strip_prefix(&target.scope.root)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|_| PathBuf::from("logs").join(format!("{session_id}.log"))),
-    };
-    if let Err(error) = write_session(&target.scope, &record).await {
-        let mut child = child;
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
-    if let Some(attempt) = attempt {
-        attempt.session(&session_id).await;
+    if settled.as_ref().is_some_and(|control| !control.capture_console) {
+        // No resident log writer remains after an intentional detached launch.
+        // Keep startup diagnostics, but don't persist unbounded raw JVM output.
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+    } else {
+        command.stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
     }
     drop(log_file);
 
@@ -1286,11 +1249,7 @@ async fn launch_owned(
     } else {
         (None, None)
     };
-    let monitor_scope = target.scope.clone();
-    let monitor_coordination = Arc::clone(coordination);
-    let monitor_owner = owner.clone();
-    let monitor_record = record.clone();
-    let monitor_log = log_path.clone();
+    let monitor_id = session_id.clone();
     let monitor_secrets = launch_secrets(&prepared.args);
     #[cfg(windows)]
     let maximize = target.spec.settings.window == Some(ylmcl_contract::GameWindow::Maximized);
@@ -1301,28 +1260,40 @@ async fn launch_owned(
             .chain(std::iter::once(0))
             .collect::<Vec<_>>()
     });
-    tokio::spawn(async move {
-        let _java_lease = java_lease;
-        monitor_session(
-            child,
-            monitor_scope,
-            monitor_record,
-            monitor_coordination,
-            monitor_owner,
-            monitor_log,
-            monitor_secrets,
-            #[cfg(windows)]
-            window_title,
-            #[cfg(windows)]
-            maximize,
-            if wait { timeout_ms } else { None },
-            sender,
-        )
-        .await;
-        if let Some(settled) = settled {
-            let _ = settled.send(());
-        }
-    });
+    let runtime = tokio::runtime::Handle::current();
+    let data = config.data_dir.clone();
+    // Once submitted, creating the process, writing its initial receipt and
+    // handing it to the monitor belong to the worker, not the launch waiter.
+    let record = tokio::task::spawn_blocking(move || {
+        let session = start_recorded_session(command, guard, monitor_id, log_path)?;
+        let record = session.record.clone();
+        runtime.spawn(async move {
+            let (settled, exit) = settled.map(DesktopSessionControl::split).unwrap_or_default();
+            monitor_session(
+                session,
+                monitor_secrets,
+                exit,
+                java_lease,
+                data,
+                #[cfg(windows)]
+                window_title,
+                #[cfg(windows)]
+                maximize,
+                if wait { timeout_ms } else { None },
+                sender,
+            )
+            .await;
+            if let Some(settled) = settled {
+                let _ = settled.send(());
+            }
+        });
+        Ok::<_, CommandError>(record)
+    })
+    .await
+    .map_err(crate::java::error)??;
+    if let Some(attempt) = attempt {
+        attempt.session(&session_id).await;
+    }
 
     let awaiting = match receiver {
         Some(receiver) => match receiver.await {
@@ -1362,6 +1333,108 @@ async fn launch_owned(
     ))
 }
 
+fn pre_launch_error(scope: &str, message: impl std::fmt::Display) -> CommandError {
+    CommandError::new(
+        ErrorCode::InstallFailed,
+        format!("{scope} pre-launch: {message}"),
+    )
+}
+
+async fn wait_for_pre_launch(
+    mut child: tokio::process::Child,
+    guard: GameWriteGuard,
+    scope: &str,
+    log_path: &Path,
+) -> Result<GameWriteGuard, CommandError> {
+    let (mut complete, result) = oneshot::channel();
+    tokio::spawn(async move {
+        let status = tokio::select! {
+            status = child.wait() => status,
+            _ = complete.closed() => {
+                // Losing the waiter still stops a waited script. Keep the
+                // game lock until that direct child has been reaped.
+                if let Err(error) = child.kill().await {
+                    ylmcl_storage::diagnostic!("could not stop the abandoned pre-launch command: {error}");
+                    let _ = child.wait().await;
+                }
+                return;
+            }
+        };
+        let _ = complete.send((guard, status));
+    });
+    let (guard, status) = result
+        .await
+        .map_err(|_| pre_launch_error(scope, "command monitor ended without an exit status"))?;
+    let status = status.map_err(|error| pre_launch_error(scope, error))?;
+    if !status.success() {
+        return Err(pre_launch_error(
+            scope,
+            format!("pre-launch command failed ({status}); see {}", log_path.display()),
+        ));
+    }
+    Ok(guard)
+}
+
+/// A live child with its recorded identity and the authority over its directory.
+struct StartedSession {
+    child: Child,
+    guard: GameWriteGuard,
+    record: SessionRecord,
+    log_path: PathBuf,
+}
+
+fn start_recorded_session(
+    mut command: Command,
+    guard: GameWriteGuard,
+    session_id: String,
+    log_path: PathBuf,
+) -> Result<StartedSession, CommandError> {
+    let scope = &guard.0.scope;
+    std::fs::create_dir_all(&scope.sessions_dir).map_err(|error| {
+        io_error("create the session directory", &scope.sessions_dir, error.to_string())
+    })?;
+    let mut child = command.spawn().map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot start {}: {error}", Path::new(command.get_program()).display()),
+        )
+    })?;
+    let record = SessionRecord {
+        schema_version: SESSION_SCHEMA_VERSION,
+        instance_id: scope.instance_id.clone(),
+        pid: child.id(),
+        owner_pid: std::process::id(),
+        process_created: handoff::child_creation(&child),
+        owner_created: None,
+        handoff: None,
+        state: SessionState::Started,
+        started_unix_ms: now_unix_ms(),
+        ended_unix_ms: None,
+        exit_code: None,
+        reason: None,
+        log_path: log_path
+            .strip_prefix(&scope.root)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| PathBuf::from("logs").join(format!("{session_id}.log"))),
+        session_id,
+    };
+    let path = session_path(scope, &record.session_id);
+    if let Err(error) = session_bytes(&record).and_then(|bytes| {
+        write_atomic_blocking(&path, &bytes)
+            .map_err(|error| io_error("write the session record", &path, error.to_string()))
+    }) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(StartedSession {
+        child,
+        guard,
+        record,
+        log_path,
+    })
+}
+
 fn prepare_log(
     scope: &SessionScope,
     session_id: &str,
@@ -1395,20 +1468,26 @@ fn prepare_log(
 
 #[allow(clippy::too_many_arguments)]
 async fn monitor_session(
-    mut child: Child,
-    scope: SessionScope,
-    mut record: SessionRecord,
-    coordination: SharedCoordination,
-    owner: BusyOwner,
-    log_path: PathBuf,
+    session: StartedSession,
     secrets: Vec<String>,
+    mut handoff: Option<oneshot::Receiver<SessionExit>>,
+    java_lease: Option<crate::java::JavaRuntimeLease>,
+    data: Option<PathBuf>,
     #[cfg(windows)] window_title: Option<Vec<u16>>,
     #[cfg(windows)] mut maximize: bool,
     timeout_ms: Option<u64>,
     sender: Option<oneshot::Sender<SessionReport>>,
 ) {
-    let log = Arc::new(Mutex::new(SessionLog::new(log_path.clone(), secrets)));
-    let outcome = {
+    let StartedSession {
+        mut child,
+        guard,
+        mut record,
+        log_path,
+    } = session;
+    let scope = &guard.0.scope;
+    let log = Arc::new(Mutex::new(SessionLog::new(log_path.clone(), secrets.clone())));
+    let outcome = loop {
+        let decision = {
         let waiting = launch::wait_for_exit(&mut child, timeout_ms);
         tokio::pin!(waiting);
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
@@ -1421,7 +1500,8 @@ async fn monitor_session(
         let maximize = false;
         loop {
             tokio::select! {
-                result = &mut waiting => break result,
+                result = &mut waiting => break Ok(result),
+                exit = async { handoff.as_mut().expect("request receiver").await }, if handoff.is_some() => break Err(exit),
                 _ = title_tick.tick(), if window_title.is_some() || maximize => {
                     #[cfg(windows)]
                     if launch::apply_window_preferences(record.pid, window_title.as_deref(), maximize) { maximize=false; }
@@ -1429,6 +1509,25 @@ async fn monitor_session(
                 _ = ticker.tick() => {
                     maintain_session_log(&log).await;
                 },
+            }
+        }
+        };
+        match decision {
+            Ok(result) => break result,
+            Err(Err(_)) => handoff = None,
+            Err(Ok(exit)) => {
+                handoff = None;
+                maintain_session_log(&log).await;
+                let outcome = handoff::commit(exit.restore, &mut child, scope, &mut record, &log_path,
+                    &secrets, java_lease.as_ref(), data.as_deref()).await;
+                let success = matches!(outcome, Ok(true));
+                // Report only after the process owner's guard has been retired.
+                if success {
+                    drop(guard);
+                    let _ = exit.reply.send(outcome);
+                    return;
+                }
+                let _ = exit.reply.send(outcome);
             }
         }
     };
@@ -1467,7 +1566,7 @@ async fn monitor_session(
     record.reason = reason;
     record.exit_code = exit_code;
     record.ended_unix_ms = Some(now_unix_ms());
-    if let Err(error) = write_session(&scope, &record).await {
+    if let Err(error) = write_session(scope, &record).await {
         ylmcl_storage::diagnostic!(
             "session {} could not persist its terminal state: {error}",
             record.session_id
@@ -1475,10 +1574,9 @@ async fn monitor_session(
     }
     maintain_session_log(&log).await;
     append_log_footer(&log_path, &record, process_alive);
-    prune_terminal_sessions(&scope);
-    release_scope(&coordination, &scope, &owner);
-    let active = active_session_ids(&coordination);
-    let report = derive_report(&scope, &record, &active);
+    prune_terminal_sessions(scope);
+    let report = derive_report(scope, &record, &Default::default());
+    drop(guard);
     if let Some(sender) = sender {
         let _ = sender.send(report);
     }
@@ -1655,6 +1753,9 @@ mod tests {
             instance_id: None,
             pid: 3,
             owner_pid,
+            process_created: None,
+            owner_created: None,
+            handoff: None,
             state: SessionState::Started,
             started_unix_ms: 1,
             ended_unix_ms: None,
@@ -1719,6 +1820,138 @@ mod tests {
     }
 
     #[test]
+    fn dropping_startup_before_a_process_is_created_releases_the_game_scope() {
+        use std::{
+            future::{poll_fn, Future},
+            task::Poll,
+        };
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let data = temp_dir("dropped-launch-before-spawn");
+            let service = crate::AppService::new(AppConfig::default()).unwrap();
+            let scope = SessionScope::for_game_dir(data.path());
+            let request = LaunchRequest::new("1.20.1", data.path().to_owned());
+            let (ready, started) = oneshot::channel();
+            let (release, hold) = oneshot::channel::<()>();
+            let worker = tokio::task::spawn_blocking(move || {
+                ready.send(()).unwrap();
+                let _ = hold.blocking_recv();
+            });
+            started.await.unwrap();
+            {
+                let launching = launch(
+                    &service,
+                    &service.coordination,
+                    request,
+                    None,
+                    None,
+                    crate::java_settings::LaunchJavaMode::Check,
+                    None,
+                    &|_| {},
+                    None,
+                );
+                tokio::pin!(launching);
+                // Planning is queued behind the only blocking worker, after
+                // admission but before any process can be created.
+                assert!(poll_fn(|cx| Poll::Ready(launching.as_mut().poll(cx)))
+                    .await
+                    .is_pending());
+                assert!(GameWriteGuard::acquire(
+                    &service.coordination,
+                    scope.clone(),
+                    BusyOwner::Config("during launch".into())
+                ).is_err());
+            }
+            release.send(()).unwrap();
+            worker.await.unwrap();
+            GameWriteGuard::acquire(
+                &service.coordination,
+                scope,
+                BusyOwner::Config("after dropped launch".into()),
+            )
+            .expect("a dropped startup must not leave the game directory busy");
+        });
+    }
+
+    #[test]
+    fn a_submitted_process_start_retains_ownership_without_its_waiter() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let data = temp_dir("dropped-launch-at-handoff");
+            let scope = SessionScope::for_game_dir(data.path());
+            let version = data.path().join("versions/1.20.1");
+            std::fs::create_dir_all(&version).unwrap();
+            std::fs::write(
+                version.join("1.20.1.json"),
+                br#"{"id":"1.20.1","mainClass":"net.minecraft.client.main.Main","assets":"legacy","type":"release"}"#,
+            ).unwrap();
+            std::fs::write(version.join("1.20.1.jar"), b"fixture").unwrap();
+            let (program, args) = if cfg!(windows) {
+                (
+                    PathBuf::from(std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into())),
+                    vec!["/d".into(), "/c".into(), "exit".into(), "0".into()],
+                )
+            } else {
+                (PathBuf::from("/bin/sh"), vec!["-c".into(), "exit 0".into()])
+            };
+            let service = crate::AppService::new(AppConfig {
+                launch_test_hook: Some(crate::LaunchTestHook { program, args }),
+                ..AppConfig::default()
+            }).unwrap();
+            let reached = tokio::sync::Notify::new();
+            let (release, hold) = oneshot::channel::<()>();
+            let hold = Mutex::new(Some(hold));
+            let observe = |stage| {
+                if stage == ylmcl_contract::LaunchStage::StartingProcess {
+                    let hold = hold.lock().unwrap().take().unwrap();
+                    let (ready, started) = std::sync::mpsc::channel();
+                    tokio::task::spawn_blocking(move || {
+                        ready.send(()).unwrap();
+                        let _ = hold.blocking_recv();
+                    });
+                    // Queue the start transaction behind a known hold, not
+                    // behind a sleep or a race with the child executable.
+                    started.recv_timeout(Duration::from_secs(5)).unwrap();
+                    reached.notify_one();
+                }
+            };
+            let (settled, finished) = oneshot::channel();
+            {
+                let launching = launch(
+                    &service, &service.coordination,
+                    LaunchRequest::new("1.20.1", data.path().to_owned()), None, None,
+                    crate::java_settings::LaunchJavaMode::Check, Some(DesktopSessionControl::observe(settled)), &observe, None,
+                );
+                tokio::pin!(launching);
+                tokio::select! {
+                    result = &mut launching => panic!("start was not held: {result:?}"),
+                    result = tokio::time::timeout(Duration::from_secs(5), reached.notified()) => {
+                        result.unwrap();
+                    }
+                }
+            }
+            let owner = BusyOwner::Config("probe dropped waiter".into());
+            assert!(GameWriteGuard::acquire(&service.coordination, scope.clone(), owner.clone()).is_err());
+            release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(6), finished).await.unwrap().unwrap();
+            let response = list_sessions(&service.coordination, &scope).unwrap();
+            assert_eq!(response.sessions.len(), 1);
+            assert_eq!(response.sessions[0].state, SessionState::Exited);
+            assert_eq!(response.sessions[0].exit_code, Some(0));
+            GameWriteGuard::acquire(&service.coordination, scope, owner).unwrap();
+        });
+    }
+
+    #[test]
     fn one_scope_has_at_most_one_owner() {
         let dir = temp_dir("scope");
         let scope = SessionScope::for_game_dir(dir.path());
@@ -1745,11 +1978,32 @@ mod tests {
     fn the_scope_lock_rejects_a_second_file_owner() {
         let dir = temp_dir("file-lock");
         let scope = SessionScope::for_game_dir(dir.path());
-        let first = ScopeLock::acquire(&scope, &BusyOwner::Install("j-1".to_string())).unwrap();
-        let error = ScopeLock::acquire(&scope, &BusyOwner::Session("s-1".to_string())).unwrap_err();
+        let first = acquire_scope_lease(&scope).unwrap();
+        let error = acquire_scope_lease(&scope).unwrap_err();
         assert!(error.message.contains("locked"), "{}", error.message);
         drop(first);
-        ScopeLock::acquire(&scope, &BusyOwner::Session("s-2".to_string())).unwrap();
+        acquire_scope_lease(&scope).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_new_scope_lease_and_older_windows_share_mode_are_mutually_exclusive() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = temp_dir("scope-compatibility");
+        let scope = SessionScope::for_game_dir(dir.path());
+        let open_legacy = || {
+            OpenOptions::new().read(true).write(true).create(true)
+                .truncate(true).share_mode(0).open(&scope.lock_path)
+        };
+        let modern = acquire_scope_lease(&scope).unwrap();
+        assert_eq!(open_legacy().unwrap_err().raw_os_error(), Some(32));
+        drop(modern);
+        let legacy = open_legacy().unwrap();
+        let error = acquire_scope_lease(&scope).unwrap_err();
+        assert!(error.message.contains("locked by another launcher process"), "{error}");
+        drop(legacy);
+        acquire_scope_lease(&scope).unwrap();
     }
 
     #[test]
@@ -1764,6 +2018,9 @@ mod tests {
             instance_id: Some("i-test".to_string()),
             pid,
             owner_pid: pid,
+            process_created: None,
+            owner_created: None,
+            handoff: None,
             state: SessionState::Started,
             started_unix_ms: 1,
             ended_unix_ms: None,
@@ -1811,5 +2068,44 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_newer_dead_session_cannot_hide_an_older_running_process() {
+        let dir = temp_dir("overlapping-history");
+        let scope = SessionScope::for_game_dir(dir.path());
+        std::fs::create_dir_all(&scope.sessions_dir).unwrap();
+        let mut dead = Command::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()))
+            .args(["/d", "/c", "exit", "0"])
+            .spawn()
+            .unwrap();
+        dead.wait().unwrap();
+        // Retain the exited handle to make this fixture independent of PID reuse.
+        for (session_id, pid, started_unix_ms) in [
+            ("s-newer-dead", dead.id(), 2),
+            ("s-older-live", std::process::id(), 1),
+        ] {
+            let record = SessionRecord {
+                schema_version: SESSION_SCHEMA_VERSION,
+                session_id: session_id.into(),
+                instance_id: None,
+                pid,
+                owner_pid: std::process::id(),
+                process_created: None,
+                owner_created: None,
+                handoff: None,
+                state: SessionState::Started,
+                started_unix_ms,
+                ended_unix_ms: None,
+                exit_code: None,
+                reason: None,
+                log_path: PathBuf::from(format!("logs/{session_id}.log")),
+            };
+            std::fs::write(session_path(&scope, session_id), serde_json::to_vec(&record).unwrap())
+                .unwrap();
+        }
+        let error = ensure_previous_session_is_settled(&new_coordination(), &scope).unwrap_err();
+        assert!(error.message.contains("s-older-live"), "{error}");
     }
 }

@@ -270,11 +270,11 @@ impl AppService {
             .map_err(|e| file_error(&request.directory, e))?;
         let staging = scratch.path().join("payload");
         let manager = self.file_downloader(Some(job))?;
-        let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, mut progress) = ylmcl_download::download_progress_channel();
         let options = DownloadOptions {
             require_file_response: true,
             cancel: Some(job.cancel.clone()),
-            progress: Some(sender),
+            progress_observer: Some(sender),
             ..Default::default()
         };
         let transfer = async {

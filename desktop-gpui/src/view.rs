@@ -69,7 +69,7 @@ fn brand_glyph(ink: Hsla) -> impl IntoElement {
     )
     .size(px(21.))
 }
-fn subdued(s: impl Into<SharedString>, cx: &App) -> Div {
+pub(crate) fn subdued(s: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_size(px(13.))
         .text_color(cx.theme().muted_foreground)

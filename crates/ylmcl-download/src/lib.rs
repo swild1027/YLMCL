@@ -21,12 +21,13 @@ pub mod lock;
 pub mod manager;
 pub mod materials;
 pub mod mirror;
+mod progress;
 mod rate;
 
 pub use adaptive::{
     AdaptiveConfig, ConcurrencyAction, ConcurrencyDecision, ConcurrencyReport, WindowMetrics,
 };
-pub use cache::{hold_cache_use, is_download_cache};
+pub use cache::{hold_cache_use, is_download_cache, CacheUse, CachedArtifact};
 pub use error::DownloadError;
 pub use gc::{gc_download_cache, CacheGcPolicy, GcReport};
 pub use health::{host_of, CoolingHost, SourceHealth, SourceHealthConfig};
@@ -36,3 +37,6 @@ pub use manager::{
     PART_META_SUFFIX, PART_SUFFIX,
 };
 pub use mirror::{expand_sources, mirror_url, DownloadSourceMode, BMCLAPI_BASE};
+pub use progress::{
+    download_progress_channel, DownloadProgressObserver, DownloadProgressReceiver,
+};

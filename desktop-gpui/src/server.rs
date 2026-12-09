@@ -12,6 +12,7 @@ use ylmcl_desktop_host::suite::request;
 mod clients;
 mod duty;
 mod intake;
+pub(crate) mod launch_choice;
 mod players;
 mod remote;
 mod terminal;

@@ -39,6 +39,9 @@ enum Action {
         limit: Option<usize>,
     },
     Screenshot,
+    PreviewBackgroundNotice,
+    PreviewServerLaunchChoice,
+    ServerLaunchChoiceResult,
     Resize {
         width: u32,
         height: u32,
@@ -230,6 +233,7 @@ struct Input {
     tainted: bool,
     position: Option<Point<Pixels>>,
     images: u32,
+    server_launch_choice: Option<tokio::sync::oneshot::Receiver<Option<crate::LaunchWindow>>>,
 }
 
 fn pointer(window: &Window, input: &Input) -> Result<Point<Pixels>> {
@@ -548,6 +552,24 @@ impl Driver {
                 Ok(json!({}))
             }
             Action::Describe => Ok(describe()),
+            Action::PreviewBackgroundNotice => self.update(cx, |w, cx| {
+                crate::session_window::notify_background_work(w, cx);
+                Ok(json!({}))
+            }),
+            Action::PreviewServerLaunchChoice => {
+                let (choice, received) = crate::server::launch_choice::Choice::replay();
+                self.update(cx, |w, cx| { choice.show(w, cx); Ok(()) })?;
+                input.server_launch_choice = Some(received);
+                Ok(json!({}))
+            }
+            Action::ServerLaunchChoiceResult => {
+                let receiver = input.server_launch_choice.as_mut().ok_or_else(|| issue("No server choice preview"))?;
+                match receiver.try_recv() {
+                    Ok(value) => Ok(json!({"choice":value})),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => Ok(json!({"pending":true})),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => Ok(json!({"choice":null})),
+                }
+            }
             Action::Timeline { events, lateness_ms } => self.timeline(cx, input, events, lateness_ms).await,
             Action::WaitFor { target, absent, state, timeout_ms } => {
                 if timeout_ms > 5_000 || matches!(target, Target::Point { .. }) || (absent && state.is_some()) {

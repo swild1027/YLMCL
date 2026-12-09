@@ -130,14 +130,13 @@ pub(crate) fn apply_window_preferences(pid: u32, title: Option<&[u16]>, maximize
     target.found
 }
 
-pub(crate) async fn run_pre_launch_command(
+pub(crate) fn spawn_pre_launch_command(
     script: &str,
     game_dir: &Path,
-    log_path: &Path,
     stdout: &File,
     stderr: &File,
     wait: bool,
-) -> Result<(), CommandError> {
+) -> Result<tokio::process::Child, CommandError> {
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -167,27 +166,10 @@ pub(crate) async fn run_pre_launch_command(
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout.try_clone().map_err(failed)?))
         .stderr(Stdio::from(stderr.try_clone().map_err(failed)?));
-    let mut child = tokio::process::Command::from(command)
+    tokio::process::Command::from(command)
         .kill_on_drop(wait)
         .spawn()
-        .map_err(failed)?;
-    if !wait {
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-        });
-        return Ok(());
-    }
-    let status = child.wait().await.map_err(failed)?;
-    if !status.success() {
-        return Err(CommandError::new(
-            ErrorCode::InstallFailed,
-            format!(
-                "pre-launch command failed ({status}); see {}",
-                log_path.display()
-            ),
-        ));
-    }
-    Ok(())
+        .map_err(failed)
 }
 
 /// Everything the caller decided about one launch before Java or the plan is

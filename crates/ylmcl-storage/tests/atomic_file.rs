@@ -5,7 +5,7 @@ use tokio::fs;
 use ylmcl_storage::atomic::AtomicFile;
 use ylmcl_storage::checksum::{sha1_hex, ExpectedSha1};
 use ylmcl_storage::error::StorageError;
-use ylmcl_storage::Integrity;
+use ylmcl_storage::{write_json_atomic_blocking, Integrity};
 
 fn test_dir() -> TempDir {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
@@ -29,6 +29,92 @@ fn tmp_files(dir: &Path) -> Vec<PathBuf> {
             }
         })
         .collect()
+}
+
+#[test]
+fn a_json_encoder_that_fails_after_writing_does_not_publish_a_prefix() {
+    use serde::ser::{Error, SerializeMap};
+
+    struct FailsAfterPrefix;
+    impl serde::Serialize for FailsAfterPrefix {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut map = serializer.serialize_map(Some(2))?;
+            map.serialize_entry("already_written", &"x".repeat(32 * 1024))?;
+            Err(S::Error::custom("controlled encoder failure"))
+        }
+    }
+
+    let dir = test_dir();
+    let target = std::path::absolute(dir.path()).unwrap().join("settings.json");
+    let old = br#"{"previous":true}"#;
+    std::fs::write(&target, old).unwrap();
+    assert!(matches!(
+        write_json_atomic_blocking(&target, &FailsAfterPrefix),
+        Err(StorageError::Json { path, .. }) if path == target
+    ));
+    assert_eq!(std::fs::read(&target).unwrap(), old);
+    assert!(tmp_files(dir.path()).is_empty());
+}
+
+#[test]
+fn json_writing_does_not_recreate_a_missing_parent() {
+    let dir = test_dir();
+    let missing = dir.path().join("removed-registration");
+    assert!(write_json_atomic_blocking(missing.join("settings.json"), &true).is_err());
+    assert!(!missing.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_private_json_does_not_grant_group_or_other_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = test_dir();
+    let target = dir.path().join("settings.json");
+    std::fs::write(&target, b"false").unwrap();
+    write_json_atomic_blocking(&target, &true).unwrap();
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_locked_json_target_keeps_its_previous_document() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = test_dir();
+    let target = std::path::absolute(dir.path()).unwrap().join("settings.json");
+    write_json_atomic_blocking(&target, &false).unwrap();
+    let hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(&target).unwrap();
+    assert!(matches!(
+        write_json_atomic_blocking(&target, &true),
+        Err(StorageError::AtomicReplace { target: path, .. }) if path == target
+    ));
+    drop(hold);
+    assert_eq!(std::fs::read(&target).unwrap(), b"false");
+    assert!(tmp_files(dir.path()).is_empty());
+    write_json_atomic_blocking(&target, &true).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"true");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn both_write_paths_keep_supporting_long_windows_paths() {
+    use std::os::windows::ffi::OsStrExt;
+
+    let dir = test_dir();
+    let folder = std::path::absolute(dir.path())
+        .unwrap()
+        .join("a".repeat(110))
+        .join("b".repeat(110))
+        .join("c".repeat(110));
+    std::fs::create_dir_all(&folder).unwrap();
+    let target = folder.join("settings.json");
+    assert!(target.as_os_str().encode_wide().count() > 260);
+    write_json_atomic_blocking(&target, &false).unwrap();
+    ylmcl_storage::write_atomic(&target, b"true").await.unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"true");
+    assert!(tmp_files(&folder).is_empty());
 }
 
 #[tokio::test]

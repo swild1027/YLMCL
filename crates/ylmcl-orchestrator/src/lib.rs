@@ -33,13 +33,14 @@ use std::time::{Duration, Instant};
 
 use tokio::task::JoinSet;
 
+use ylmcl_core::install_plan::apply_asset_index_bytes;
 use ylmcl_core::{
-    apply_asset_index, AssetLayout, ChecksumRef, FileRole, InstallPlan, InstallPlanError,
-    InstanceDocument, PlannedFile, SafeRelativePath,
+    AssetLayout, ChecksumRef, FileRole, InstallPlan, InstallPlanError, InstanceDocument,
+    PlannedFile, SafeRelativePath,
 };
 use ylmcl_download::{
-    AbortHandle, CacheGcPolicy, CancelToken, DownloadConfig, DownloadError, DownloadManager,
-    DownloadSpec,
+    AbortHandle, CacheGcPolicy, CacheUse, CachedArtifact, CancelToken, DownloadConfig,
+    DownloadError, DownloadManager, DownloadSpec,
 };
 use ylmcl_storage::install::transaction_dirs;
 use ylmcl_storage::{sha1_file_blocking, Integrity, RecoveryReport, StorageError};
@@ -694,10 +695,13 @@ pub enum SkipReason {
 
 type PublicationCheckpoint =
     dyn Fn(&ylmcl_storage::revision::RevisionHead) -> Result<(), String> + Send + Sync;
+type CommitAdmission =
+    dyn Fn() -> futures_util::future::BoxFuture<'static, Result<(), OrchestratorError>> + Send + Sync;
 
 #[derive(Clone)]
 pub struct InstallOrchestrator {
     before_managed_publication: Option<Arc<PublicationCheckpoint>>,
+    commit_admission: Option<Arc<CommitAdmission>>,
     download: DownloadManager,
     sidecars: Arc<dyn SidecarResolver>,
     config: OrchestratorConfig,
@@ -718,6 +722,7 @@ impl InstallOrchestrator {
             installer_artifacts: Arc::default(),
             processor_products: None,
             before_managed_publication: None,
+            commit_admission: None,
         }
     }
 
@@ -731,6 +736,17 @@ impl InstallOrchestrator {
             + 'static,
     ) {
         self.before_managed_publication = Some(Arc::new(checkpoint));
+    }
+
+    /// Ask a host to close its pause/cancel gate before the first live swap
+    /// or transaction commit. This is separate from durable backup intent
+    /// and from reporting `Committing` to observers.
+    pub fn before_commit<F, Fut>(&mut self, admit: F)
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<(), OrchestratorError>> + Send + 'static,
+    {
+        self.commit_admission = Some(Arc::new(move || Box::pin(admit())));
     }
 
     /// These files live in the private processor workspace through both install attempts.
@@ -939,13 +955,11 @@ impl InstallOrchestrator {
                 &timing,
             )
             .await;
-        let unclaimed_bytes = match preparation {
-            Some(p) => p.settle().await,
-            None => 0,
-        };
+        if let Some(pending) = preparation {
+            pending.settle().await;
+        }
         match result {
-            Ok((mut outcome, keep_sha1, cache)) => {
-                outcome.bytes_downloaded += unclaimed_bytes;
+            Ok((outcome, keep_sha1, cache)) => {
                 self.emit(
                     &options,
                     InstallEvent::StateChanged(InstallState::Committing),
@@ -1226,7 +1240,7 @@ impl InstallOrchestrator {
 
         // Readers share one cache-use lease; GC must own it exclusively.
         // Keep it through all copies and native extraction, not only download.
-        let _cache_reader = ylmcl_download::hold_cache_use(&cache, &options.cancel)
+        let cache_reader = ylmcl_download::hold_cache_use(&cache, &options.cancel)
             .await
             .map_err(|error| match error {
                 DownloadError::Cancelled { .. } => OrchestratorError::Cancelled,
@@ -1237,7 +1251,7 @@ impl InstallOrchestrator {
             window.handoff();
         }
         if preparation.is_none() {
-            *preparation = self.start_cache_preparation(&input.plan, &cache, options);
+            *preparation = self.start_cache_preparation(&input.plan, &cache_reader, options);
         }
         self.emit(
             options,
@@ -1275,10 +1289,10 @@ impl InstallOrchestrator {
             let blob = if let Some(early) = preparation.as_mut().and_then(|p| p.take(&entry.sha)) {
                 let fetched = early.await.map_err(|_| OrchestratorError::Cancelled)??;
                 bytes_downloaded += fetched.downloaded_bytes;
-                fetched.blob
+                fetched.input
             } else {
-                self.ensure_blob(
-                    &cache,
+                let (blob, _) = self.ensure_blob(
+                    &cache_reader,
                     BlobRequest {
                         asset_object: false,
                         critical_metadata: true,
@@ -1291,17 +1305,17 @@ impl InstallOrchestrator {
                     options,
                     &mut bytes_downloaded,
                 )
-                .await?
-                .0
+                .await?;
+                StagingInput::Cache(blob)
             };
             if timing.is_some() {
                 hydrate_started = Some(Instant::now());
             }
-            let index_bytes = tokio::fs::read(&blob)
+            let index_bytes = tokio::fs::read(blob.path())
                 .await
                 .map_err(|source| StorageError::Io {
                     op: "read_asset_index",
-                    path: blob.clone(),
+                    path: blob.path().to_owned(),
                     source,
                 })?;
             // The blob lock ends with ensure_blob; rehash the bytes actually
@@ -1313,8 +1327,7 @@ impl InstallOrchestrator {
                     reason,
                 }
             })?;
-            let value: serde_json::Value =
-                serde_json::from_slice(&index_bytes).map_err(|source| {
+            apply_asset_index_bytes(&mut plan, &index_bytes).map_err(|source| {
                     OrchestratorError::AssetIndex {
                         url: entry.sources.first().cloned().unwrap_or_default(),
                         reason: source.to_string(),
@@ -1324,7 +1337,7 @@ impl InstallOrchestrator {
                 options,
                 InstallEvent::StateChanged(InstallState::HydratingAssets),
             );
-            self.hydrate_assets(&mut plan, &value)?;
+            Self::validate_asset_paths(&plan)?;
             index_entry = Some(entry);
         }
         if let (Some(timing), Some(started)) = (&timing, hydrate_started) {
@@ -1350,7 +1363,7 @@ impl InstallOrchestrator {
                 index_entry,
                 sidecars,
                 options,
-                &cache,
+                &cache_reader,
                 preparation,
             )
             .await?;
@@ -1497,7 +1510,7 @@ impl InstallOrchestrator {
                     )
                 }),
                 transaction_slot,
-                &cache,
+                &cache_reader,
                 options,
                 &flights,
                 StageContext {
@@ -1588,7 +1601,7 @@ impl InstallOrchestrator {
                 .collect::<Vec<_>>();
             let (blob, _) = self
                 .ensure_blob(
-                    &cache,
+                    &cache_reader,
                     BlobRequest {
                         asset_object: false,
                         critical_metadata: false,
@@ -1606,7 +1619,7 @@ impl InstallOrchestrator {
                 )
                 .await?;
             let files = match zip::extract_file(
-                &blob,
+                blob.path(),
                 &natives_staged,
                 &native.excludes,
                 Some(sha.as_str()),
@@ -1627,7 +1640,7 @@ impl InstallOrchestrator {
                             source,
                         })?;
                     return Err(OrchestratorError::Natives {
-                        archive: blob.clone(),
+                        archive: blob.path().to_owned(),
                         reason,
                     });
                 }
@@ -1676,7 +1689,9 @@ impl InstallOrchestrator {
             .await?;
         let marker = root.join(input.instance.relative.as_str());
         let transaction_id = transaction.id().to_string();
-        if !plan.natives.is_empty() {
+        let pending_natives = if plan.natives.is_empty() {
+            None
+        } else {
             let marker_bytes =
                 serde_json::to_vec_pretty(&input.instance.json).map_err(|source| {
                     OrchestratorError::Storage(StorageError::Json {
@@ -1684,7 +1699,7 @@ impl InstallOrchestrator {
                         source,
                     })
                 })?;
-            let record = natives::NativesRecord {
+            Some(natives::NativesRecord {
                 transaction_id: transaction_id.clone(),
                 destination: natives_final.clone(),
                 staged: natives_staged.clone(),
@@ -1692,17 +1707,37 @@ impl InstallOrchestrator {
                 had_destination: false,
                 marker: marker.clone(),
                 marker_sha1: ylmcl_storage::sha1_hex(&marker_bytes),
-            };
-            // Last durable step before the caller can commit: from here on the
-            // swap is recoverable either way.
-            *natives_slot = Some(natives::NativesJournal::publish(&state_dir, record)?);
-        }
+            })
+        };
         let mut keep_sha1: Vec<String> = inventory
             .iter()
             .map(|item| item.entry.hash(&plan.assets.objects))
             .collect();
         keep_sha1.sort();
         keep_sha1.dedup();
+
+        // Stop unused prefetch lanes before an accepted pause can hold the
+        // installer here. Only the owning transaction crosses this gate.
+        if let Some(pending) = preparation.take() {
+            bytes_downloaded += pending.settle().await;
+        }
+        if let Err(error) = self.admit_commit(options).await {
+            if pending_natives.is_some() {
+                if let Err(cleanup) = tokio::fs::remove_dir_all(&natives_staged).await {
+                    if cleanup.kind() != std::io::ErrorKind::NotFound {
+                        ylmcl_storage::diagnostic!(
+                            "warning: clearing unpublished natives failed: {cleanup}"
+                        );
+                    }
+                }
+            }
+            return Err(error);
+        }
+        if let Some(record) = pending_natives {
+            // Last durable step before the caller can commit: from here on the
+            // swap is recoverable either way.
+            *natives_slot = Some(natives::NativesJournal::publish(&state_dir, record)?);
+        }
         Ok((
             InstallOutcome {
                 transaction_id,
@@ -1723,12 +1758,17 @@ impl InstallOrchestrator {
         ))
     }
 
-    fn hydrate_assets(
-        &self,
-        plan: &mut InstallPlan,
-        value: &serde_json::Value,
-    ) -> Result<(), OrchestratorError> {
-        apply_asset_index(plan, value)?;
+    async fn admit_commit(&self, options: &InstallOptions) -> Result<(), OrchestratorError> {
+        if !options.cancel.ready().await {
+            return Err(OrchestratorError::Cancelled);
+        }
+        if let Some(admit) = &self.commit_admission {
+            admit().await?;
+        }
+        check_cancelled(options)
+    }
+
+    fn validate_asset_paths(plan: &InstallPlan) -> Result<(), OrchestratorError> {
         if let AssetLayout::Objects = plan.assets.layout {
         } else {
             for object in &plan.assets.objects {
@@ -1821,7 +1861,7 @@ impl InstallOrchestrator {
         index_entry: Option<Entry>,
         sidecars: HashMap<String, Sha1Hex>,
         options: &InstallOptions,
-        cache: &Path,
+        cache: &CacheUse,
         preparation: &mut Option<CachePreparation>,
     ) -> Result<(InstallPlan, HashMap<String, Sha1Hex>, Vec<InventoryItem>), OrchestratorError>
     {
@@ -2070,7 +2110,7 @@ impl InstallOrchestrator {
     /// touches the transaction, so several entries can run it at once.
     async fn fetch_into_cache(
         &self,
-        cache: &Path,
+        cache: &CacheUse,
         entry: &Entry,
         options: &InstallOptions,
         flights: &FlightTracker,
@@ -2105,7 +2145,7 @@ impl InstallOrchestrator {
             InstallTiming::add(&timing.fetch_nanos, started);
         }
         Ok(Fetched {
-            blob,
+            input: StagingInput::Cache(blob),
             downloaded_bytes: downloaded,
             source: report,
         })
@@ -2116,30 +2156,52 @@ impl InstallOrchestrator {
     async fn stage_from_cache(
         &self,
         transaction: &mut ylmcl_storage::InstallTransaction,
-        cache: &Path,
         fetched: &Fetched,
         entry: &Entry,
         options: &InstallOptions,
     ) -> Result<(), OrchestratorError> {
-        self.stage_cached_blob(
-            transaction,
-            cache,
-            &fetched.blob,
-            &entry.sha,
-            entry.size,
-            &entry.relative,
-            entry.id,
-            &entry.target,
+        // A cache path is not proof of immutable content. Create an independent
+        // copy on the staging volume, then verify that copy before staging it.
+        let scratch = transaction.scratch_dir();
+        tokio::fs::create_dir_all(&scratch)
+            .await
+            .map_err(|source| StorageError::Io {
+                op: "create_scratch",
+                path: scratch.clone(),
+                source,
+            })?;
+        let incoming = scratch.join(format!("{}-{}.blob", entry.sha, entry.id));
+        let _ = tokio::fs::remove_file(&incoming).await;
+        match &fetched.input {
+            StagingInput::Cache(artifact) => artifact.copy_to(&incoming).await,
+            StagingInput::Local(path) => tokio::fs::copy(path, &incoming).await,
+        }.map_err(|source| StorageError::Io {
+                op: "copy_into_scratch",
+                path: incoming.clone(),
+                source,
+            })?;
+        transaction
+            .stage_part(
+                &entry.relative,
+                &incoming,
+                Integrity::sha1(entry.sha.as_str(), entry.size)?,
+            )
+            .await?;
+        self.emit(
             options,
-        )
-        .await
+            InstallEvent::FileStaged {
+                id: entry.id,
+                target: entry.target.clone(),
+            },
+        );
+        Ok(())
     }
 
     async fn stage_entries_concurrently(
         &self,
         entries: impl Iterator<Item = Entry> + Send,
         transaction_slot: &mut Option<ylmcl_storage::InstallTransaction>,
-        cache: &Path,
+        cache: &CacheUse,
         options: &InstallOptions,
         flights: &Arc<FlightTracker>,
         mut control: StageContext<'_>,
@@ -2182,7 +2244,7 @@ impl InstallOrchestrator {
                 );
                 let fetched = if let Some(blob) = local {
                     Ok(Fetched {
-                        blob,
+                        input: StagingInput::Local(blob),
                         downloaded_bytes: 0,
                         source: None,
                     })
@@ -2271,7 +2333,6 @@ impl InstallOrchestrator {
                         let start = timing.as_ref().map(|_| Instant::now());
                         self.stage_from_cache(
                             transaction_slot.as_mut().expect("transaction open"),
-                            cache,
                             &fetched,
                             &entry,
                             options,
@@ -2297,7 +2358,6 @@ impl InstallOrchestrator {
                             );
                             self.stage_from_cache(
                                 transaction_slot.as_mut().expect("transaction open"),
-                                cache,
                                 &fetched,
                                 &copy,
                                 options,
@@ -2368,64 +2428,13 @@ impl InstallOrchestrator {
         Ok((installed, bytes_downloaded, report, failures))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn stage_cached_blob(
-        &self,
-        transaction: &mut ylmcl_storage::InstallTransaction,
-        _cache: &Path,
-        blob: &Path,
-        sha: &Sha1Hex,
-        size: Option<u64>,
-        relative: &Path,
-        id: usize,
-        target: &Path,
-        options: &InstallOptions,
-    ) -> Result<(), OrchestratorError> {
-        // Copy into the transaction's scratch area, which lives on the same
-        // volume as its staging tree. A hard link into the cache would share
-        // the inode with the blob, and publishing a rename across volumes
-        // fails, so copy once and let the transaction publish it atomically.
-        let scratch = transaction.scratch_dir();
-        tokio::fs::create_dir_all(&scratch)
-            .await
-            .map_err(|source| StorageError::Io {
-                op: "create_scratch",
-                path: scratch.clone(),
-                source,
-            })?;
-        let incoming = scratch.join(format!("{sha}-{id}.blob"));
-        let _ = tokio::fs::remove_file(&incoming).await;
-        tokio::fs::copy(blob, &incoming)
-            .await
-            .map_err(|source| StorageError::Io {
-                op: "copy_into_scratch",
-                path: incoming.clone(),
-                source,
-            })?;
-        // The download layer verified the blob, but this private copy is what
-        // the transaction publishes. stage_part_verified rehashes it, so a
-        // same-size replacement between verification and the copy cannot reach
-        // the target.
-        transaction
-            .stage_part_verified(relative, &incoming, Integrity::sha1(sha.as_str(), size)?)
-            .await?;
-        self.emit(
-            options,
-            InstallEvent::FileStaged {
-                id,
-                target: target.to_path_buf(),
-            },
-        );
-        Ok(())
-    }
-
     async fn ensure_blob(
         &self,
-        cache: &Path,
+        cache: &CacheUse,
         request: BlobRequest<'_>,
         options: &InstallOptions,
         downloaded: &mut u64,
-    ) -> Result<(PathBuf, Option<ylmcl_download::DownloadReport>), OrchestratorError> {
+    ) -> Result<(CachedArtifact, Option<ylmcl_download::DownloadReport>), OrchestratorError> {
         let BlobRequest {
             asset_object,
             critical_metadata,
@@ -2555,9 +2564,23 @@ impl FlightTracker {
 }
 
 struct Fetched {
-    blob: PathBuf,
+    input: StagingInput,
     downloaded_bytes: u64,
     source: Option<ylmcl_download::DownloadReport>,
+}
+
+enum StagingInput {
+    Cache(CachedArtifact),
+    Local(PathBuf),
+}
+
+impl StagingInput {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Cache(artifact) => artifact.path(),
+            Self::Local(path) => path,
+        }
+    }
 }
 
 fn check_cancelled(options: &InstallOptions) -> Result<(), OrchestratorError> {

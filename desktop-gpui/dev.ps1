@@ -15,6 +15,18 @@ if (!(Get-Command cmake -ErrorAction SilentlyContinue)) {
 }
 Push-Location -LiteralPath $PSScriptRoot
 try {
+    if ($Action -in 'build','run') {
+        # Match the desktop workspace's actual Cargo output directory, even
+        # when the developer environment relocates it.
+        $metadata = & cargo metadata --format-version 1 --no-deps --locked
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot determine desktop build directory.' }
+        $targetDir = ($metadata | ConvertFrom-Json).target_directory
+        $helper = @('+1.100.0', 'build', '--locked', '--manifest-path', '../Cargo.toml',
+                    '--target-dir', $targetDir, '-p', 'ylmcl-session', '--bin', 'ylmcl-session-supervisor')
+        if ($Release) { $helper += '--release' }
+        & cargo @helper
+        if ($LASTEXITCODE -ne 0) { throw 'Session supervisor build failed.' }
+    }
     $arguments = @($Action, '--locked')
     if ($Action -eq 'clippy') { $arguments += '--all-targets' }
     if ($Release) { $arguments += '--release' }

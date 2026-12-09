@@ -3956,6 +3956,7 @@ dependencies = [
  "ylmcl-core",
  "ylmcl-download",
  "ylmcl-orchestrator",
+ "ylmcl-session",
  "ylmcl-storage",
  "zip",
 ]
@@ -4087,6 +4088,17 @@ dependencies = [
  "ylmcl-storage",
  "ylmcl-suite-ipc",
  "zip",
+]
+
+[[package]]
+name = "ylmcl-session"
+version = "0.1.0"
+dependencies = [
+ "same-file",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

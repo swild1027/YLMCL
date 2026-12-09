@@ -14,6 +14,16 @@ Windows x64，Visual Studio C++ / CMake，Rust 1.100.0（独立桌面工具链�
 ./desktop-gpui/dev.ps1 -Action test
 ```
 
+用于试用或分发的 Windows 候选请构建成对的文件：
+
+```powershell
+./scripts/gpui/build-windows-release.ps1 -Output 'D:\独立验收\启动器候选'
+```
+
+将 `ylmcl-gpui.exe` 和 `ylmcl-session-supervisor.exe` 保持在同一目录。恢复模式不能仅复制启动器 exe。签名服主套件仍使用同一构建环境的发布公钥。详见[游戏期间的启动器生命周期](GPUI-GAME-LIFECYCLE.md)。
+
+如果是交给用户双击的隔离试用包，在构建命令末尾加 `-Preview`，并分发整个输出目录。这个包带有预览标记；无参数双击只使用同目录的 `preview-data`，不自动发现已有游戏目录。普通构建和脚本入口仍需明确指定资料目录。
+
 目录只是示例。原生候选不会隐式选择用户当前资料；指定的路径是真正可写的业务目录，不是沙箱。**复制资料时也要检查外部版本池和服务器登记路径**；复制一个仍指向原服务器的登记文件并不会复制服务器。不要让两个宿主并发管理同一份验收资料，不导入真实凭据。服主端只信任构建时 `YLMCL_SUITE_PUBLIC_KEY` 对应的套件，未配公钥不降级。签名测试包和私钥不进仓。
 
 ## 双端样板的门槛

@@ -104,6 +104,13 @@ pub struct FileHashes {
     pub sha1: String,
 }
 
+struct ReadHashes {
+    value: String,
+    /// Only distinct from `value` when the requested algorithm is not SHA-1.
+    alternate_sha1: Option<String>,
+    size: u64,
+}
+
 enum Hasher {
     Sha1(Sha1),
     Sha256(Sha256),
@@ -164,6 +171,22 @@ pub fn md5_batch(inputs: &[&[u8]], outputs: &mut [[u8; 16]]) {
 /// SHA-1 for cache/report identity and the source-declared hash share one pass.
 /// Murmur2 alone needs a length pass because its seed includes filtered length.
 pub async fn hash_file(path: &Path, algorithm: HashAlgorithm) -> Result<FileHashes, StorageError> {
+    let ReadHashes { value, alternate_sha1, .. } = hash_on_worker(path, algorithm).await?;
+    let sha1 = alternate_sha1.unwrap_or_else(|| value.clone());
+    Ok(FileHashes { value, sha1 })
+}
+
+/// The length counts the bytes actually hashed, not a separate path stat.
+pub(crate) async fn sha1_file_and_size(path: &Path) -> Result<(String, u64), StorageError> {
+    let hashes = hash_on_worker(path, HashAlgorithm::Sha1).await?;
+    Ok((hashes.value, hashes.size))
+}
+
+pub(crate) fn sha1_on_disk(path: &Path) -> Result<String, StorageError> {
+    read_hashes(path, HashAlgorithm::Sha1, || false).map(|hashes| hashes.value)
+}
+
+async fn hash_on_worker(path: &Path, algorithm: HashAlgorithm) -> Result<ReadHashes, StorageError> {
     // One blocking job owns the file and buffer from open through verification.
     // Cap simultaneous disk reads across download managers and cache consumers.
     static READERS: LazyLock<Semaphore> = LazyLock::new(|| {
@@ -198,7 +221,7 @@ fn read_hashes(
     path: &Path,
     algorithm: HashAlgorithm,
     cancelled: impl Fn() -> bool,
-) -> Result<FileHashes, StorageError> {
+) -> Result<ReadHashes, StorageError> {
     let io_error = |source| StorageError::Io {
         op: "hash_file",
         path: path.to_path_buf(),
@@ -234,24 +257,24 @@ fn read_hashes(
         file.rewind().map_err(io_error)?;
     }
     let mut hasher = Hasher::new(algorithm, length);
-    let mut sha1 = Sha1::new();
+    let mut sha1 = (algorithm != HashAlgorithm::Sha1).then(Sha1::new);
+    let mut size = 0;
     loop {
         let read = read_block(&mut file, &mut buffer)?;
         if read == 0 {
             break;
         }
+        size += read as u64;
         hasher.update(&buffer[..read]);
-        if algorithm != HashAlgorithm::Sha1 {
+        if let Some(sha1) = &mut sha1 {
             sha1.update(&buffer[..read]);
         }
     }
-    let value = hasher.finish();
-    let sha1 = if algorithm == HashAlgorithm::Sha1 {
-        value.clone()
-    } else {
-        hex::encode(sha1.finalize())
-    };
-    Ok(FileHashes { value, sha1 })
+    Ok(ReadHashes {
+        value: hasher.finish(),
+        alternate_sha1: sha1.map(|sha1| hex::encode(sha1.finalize())),
+        size,
+    })
 }
 
 struct Murmur2 {
@@ -317,6 +340,23 @@ mod tests {
     fn curseforge_murmur_matches_an_upstream_ftb_fingerprint() {
         let bytes = include_bytes!("../../../fixtures/pack-auth/ftb-additions-client.toml");
         assert_eq!(hash_bytes(bytes, HashAlgorithm::Murmur2), "3334605560");
+    }
+
+    #[tokio::test]
+    async fn sha1_length_and_digest_cover_the_same_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("payload");
+        for size in [0, 64 * 1024, 2 * 64 * 1024 + 17] {
+            let data: Vec<_> = (0..size).map(|index| (index % 251) as u8).collect();
+            tokio::fs::write(&path, &data).await.unwrap();
+            let expected = crate::sha1_hex(&data);
+            assert_eq!(
+                sha1_file_and_size(&path).await.unwrap(),
+                (expected.clone(), data.len() as u64)
+            );
+            assert_eq!(crate::sha1_file(&path).await.unwrap(), expected);
+            assert_eq!(crate::sha1_file_blocking(&path).unwrap(), expected);
+        }
     }
 
     #[tokio::test]

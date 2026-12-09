@@ -756,26 +756,28 @@ impl WindowsWindowInner {
         if ime_enabled == self.state.ime_enabled.get() {
             return;
         }
-        self.state.ime_enabled.set(ime_enabled);
-        unsafe {
-            if ime_enabled {
-                ImmAssociateContextEx(handle, HIMC::default(), IACE_DEFAULT)
-                    .ok()
-                    .log_err();
-            } else {
-                // The IME context is per-thread, so without this check a change in this
-                // window's text input state could commit an IME composition happening in another window.
-                if GetFocus() == handle
-                    && let Some(ctx) = ImeContext::get(handle)
-                {
-                    ImmNotifyIME(*ctx, NI_COMPOSITIONSTR, CPS_COMPLETE, 0)
-                        .ok()
-                        .log_err();
-                }
-                ImmAssociateContextEx(handle, HIMC::default(), 0)
+        // The IME context is per-thread. Only complete an existing composition
+        // when leaving text input in the focused window.
+        if !ime_enabled && unsafe { GetFocus() } == handle
+            && let Some(ctx) = ImeContext::get(handle)
+        {
+            unsafe {
+                ImmNotifyIME(*ctx, NI_COMPOSITIONSTR, CPS_COMPLETE, 0)
                     .ok()
                     .log_err();
             }
+        }
+        self.set_ime_association(handle, ime_enabled);
+    }
+
+    pub(crate) fn set_ime_association(&self, handle: HWND, enabled: bool) {
+        let flags = if enabled { IACE_DEFAULT } else { 0 };
+        if unsafe { ImmAssociateContextEx(handle, HIMC::default(), flags) }
+            .ok()
+            .log_err()
+            .is_some()
+        {
+            self.state.ime_enabled.set(enabled);
         }
     }
 
@@ -1403,13 +1405,15 @@ impl WindowsWindowInner {
         if lparam.0 == 0 {
             return None;
         }
-        let devices = lparam.0 as *const DirectXDevices;
-        let devices = unsafe { &*devices };
+        let recovery = unsafe { (lparam.0 as *const GpuRecovery<'_>).as_ref()? };
+        if recovery.stopping.load(Ordering::Acquire) {
+            return Some(0);
+        }
         if let Err(err) = self
             .state
             .renderer
             .borrow_mut()
-            .handle_device_lost(&devices)
+            .handle_device_lost(recovery.devices)
         {
             panic!("Device lost: {err}");
         }

@@ -135,15 +135,12 @@ impl AppService {
             .join(ylmcl_storage::sha1_hex(instance.as_bytes()))
             .join(section))
     }
-    fn stopped(&self, instance: &instances::LoadedInstance) -> Result<runtime::ScopeGuard> {
-        let scope = runtime::SessionScope::for_instance(instance);
-        let guard = runtime::ScopeGuard::acquire(
+    fn stopped(&self, instance: &instances::LoadedInstance) -> Result<runtime::GameWriteGuard> {
+        runtime::GameWriteGuard::acquire(
             &self.coordination,
-            scope.clone(),
+            runtime::SessionScope::for_instance(instance),
             runtime::BusyOwner::Config("player-workbench".into()),
-        )?;
-        runtime::ensure_previous_session_is_settled(&self.coordination, &scope)?;
-        Ok(guard)
+        )
     }
     pub async fn player_tool(&self, request: PlayerRequest) -> Result<PlayerResult> {
         use PlayerRequest as Q;

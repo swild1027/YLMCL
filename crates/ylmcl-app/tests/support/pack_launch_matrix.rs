@@ -107,9 +107,10 @@ async fn all_distribution_adapters_start_a_real_jvm() {
     server.set("/configs.zip", component.clone());
     let cache = temp.path().join("cache");
     let downloads = ylmcl_download::DownloadManager::new(Default::default()).unwrap();
+    let cache_use = ylmcl_download::hold_cache_use(&cache, &Default::default()).await.unwrap();
     downloads
         .cache_artifact(
-            &cache,
+            &cache_use,
             &ylmcl_download::DownloadSpec::new(
                 [server.url("/configs.zip")],
                 ylmcl_storage::sha1_hex(&component),
@@ -121,6 +122,7 @@ async fn all_distribution_adapters_start_a_real_jvm() {
         )
         .await
         .unwrap();
+    drop(cache_use);
     let mut cfg = config(&server);
     cfg.cache = Some(cache);
     cfg.data_dir = Some(temp.path().join("data"));

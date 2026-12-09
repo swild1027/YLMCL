@@ -35,12 +35,17 @@ ylmcl-contract = { path = "../crates/ylmcl-contract" }
 ylmcl-desktop-host = { path = "../crates/ylmcl-desktop-host" }
 
 [target.'cfg(windows)'.dependencies]
+anyhow = "1"
+ylmcl-session = { path = "../crates/ylmcl-session" }
 raw-window-handle = "0.6"
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 
 [[example]]
 name = "ui-replay"
 required-features = ["headless-ui"]
 
 [patch.crates-io]
+# Pinned upstream core with a typed Windows surface primitive.
+gpui-pre = { path = "vendor/gpui-pre" }
 # Keep the Windows presentation fix scoped to the already locked platform crate.
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }

@@ -154,7 +154,8 @@ pub(super) struct Photo {
     // The render frame also owns the unmodified pixels used by the editor.
     original: Arc<RenderImage>,
     // Only a not-yet-imported photo retains the source bytes in memory.
-    source: Option<Arc<[u8]>>,
+    // Share the existing file buffer rather than copying it into an Arc slice.
+    source: Option<Arc<Vec<u8>>>,
 }
 
 impl Photo {
@@ -246,7 +247,9 @@ fn raster(path: &Path) -> Result<Vec<u8>, String> {
     if !meta.is_file() || meta.len() > BYTES {
         return Err("请选择不超过 24 MiB 的图片文件。".into());
     }
-    let mut bytes = Vec::new();
+    // The length is for capacity only. The handle may change after metadata
+    // was read, so still limit the read and validate its actual length.
+    let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
     file.take(BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
@@ -254,6 +257,43 @@ fn raster(path: &Path) -> Result<Vec<u8>, String> {
         return Err("请选择不超过 24 MiB 的图片文件。".into());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod source_buffer_tests {
+    use super::{Framing, import_bytes, photo_path, raster, read, select};
+    use std::{fs, sync::Arc};
+
+    #[test]
+    fn import_adopts_the_bounded_read_and_saves_the_original_encoding() {
+        use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
+
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("source.png");
+        let profile = temp.path().join("profile");
+        fs::create_dir(&profile).unwrap();
+        let rgba = RgbaImage::from_pixel(24, 16, Rgba([26, 119, 223, 171]));
+        let mut encoded = Vec::new();
+        PngEncoder::new(&mut encoded)
+            .write_image(rgba.as_raw(), 24, 16, ExtendedColorType::Rgba8)
+            .unwrap();
+        fs::write(&input, &encoded).unwrap();
+
+        let bytes = raster(&input).unwrap();
+        assert!(bytes.capacity() <= bytes.len() + 1);
+        let original = bytes.as_ptr();
+        let photo = import_bytes("source.png".into(), bytes).unwrap();
+        assert_eq!(photo.source.as_ref().unwrap().as_ptr(), original);
+        assert!(Arc::ptr_eq(
+            photo.source.as_ref().unwrap(),
+            photo.clone().source.as_ref().unwrap(),
+        ));
+        let before = read(&profile).unwrap();
+        let saved = select(&profile, before, Some(&photo), Framing::default()).unwrap();
+        let asset = saved.selected().unwrap();
+        assert_eq!(fs::read(photo_path(&profile, &asset.id)).unwrap(), encoded);
+        assert!(photo.saved().source.is_none());
+    }
 }
 
 fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
@@ -297,7 +337,7 @@ fn decode_raster(
     Ok(image.into_rgba8())
 }
 
-fn prepared(asset: Asset, pixels: RgbaImage, source: Option<Arc<[u8]>>) -> Photo {
+fn prepared(asset: Asset, pixels: RgbaImage, source: Option<Arc<Vec<u8>>>) -> Photo {
     Photo {
         picture: Picture::Gallery(asset),
         original: texture_from_rgba(pixels),
@@ -331,11 +371,16 @@ pub(super) fn open_preset(preset: Preset) -> Result<Photo, String> {
 
 fn photo(asset: Asset, bytes: Vec<u8>, is_new: bool) -> Result<Photo, String> {
     let pixels = decode(&bytes)?;
-    Ok(prepared(
-        asset,
-        pixels,
-        is_new.then(|| Arc::<[u8]>::from(bytes)),
-    ))
+    let source = is_new.then(|| {
+        let mut bytes = bytes;
+        // A file that changed during the read, or another caller's Vec, may
+        // have spare capacity that would otherwise outlive the decode.
+        if bytes.capacity() > bytes.len() + 1 {
+            bytes.shrink_to_fit();
+        }
+        Arc::new(bytes)
+    });
+    Ok(prepared(asset, pixels, source))
 }
 
 pub(super) fn import(path: &Path) -> Result<Photo, String> {
@@ -418,7 +463,7 @@ pub(super) fn select(
             let parent = path.parent().expect("profile-owned image folder");
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-            temp.write_all(bytes)
+            temp.write_all(bytes.as_slice())
                 .and_then(|()| temp.as_file().sync_all())
                 .map_err(|e| e.to_string())?;
             temp.persist_noclobber(&path).map_err(|e| e.to_string())?;

@@ -355,9 +355,10 @@ async fn desktop_downloads_missing_java_then_launches_and_selects_offline_after_
         FileHash::new("sha256", &fixture.sha256).unwrap(),
         Some(fixture.size),
     );
+    let cache_use = ylmcl_download::hold_cache_use(&cache, &Default::default()).await.unwrap();
     manager
         .cache_artifact(
-            &cache,
+            &cache_use,
             &spec,
             Default::default(),
             std::time::Duration::from_secs(2),
@@ -365,6 +366,7 @@ async fn desktop_downloads_missing_java_then_launches_and_selects_offline_after_
         )
         .await
         .unwrap();
+    drop(cache_use);
     let metadata = serde_json::json!([{"release_type":"ga","timestamp":"2026-01-01T00:00:00Z","version_data":{"major":99,"openjdk_version":"99.0.1"},"binaries":[{"architecture":"x64","os":"windows","image_type":"jre","jvm_impl":"hotspot","package":{"name":"fixture.zip","checksum":fixture.sha256,"size":fixture.size,"link":"https://github.com/adoptium/fixture-not-an-online-package.zip"}}]}]);
     let api = serve(serde_json::to_vec(&metadata).unwrap()).await;
     let api = api.rsplit_once('/').unwrap().0.to_string();

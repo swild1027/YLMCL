@@ -42,6 +42,7 @@ pub(super) struct Missing {
 }
 pub(super) enum Finish {
     Ended(String),
+    Quit,
     Missing(Box<Missing>),
 }
 impl Desktop {
@@ -135,10 +136,12 @@ impl Desktop {
         self.launching = true;
         self.launch_message = "正在准备启动…".into();
         let svc = self.service.clone();
+        let data = self.data.clone();
         let send = self.send.clone();
         self.runtime.spawn(async move {
-            let e = match crate::run_game(svc, intent, mode, &send).await {
+            let e = match crate::run_game(svc, data, intent, mode, &send).await {
                 Ok(Finish::Ended(text)) => crate::Event::GameDone(Ok(text)),
+                Ok(Finish::Quit) => crate::Event::ExitAfterLaunch,
                 Ok(Finish::Missing(m)) => crate::Event::MissingJava(m),
                 Err(e) => crate::Event::GameDone(Err(e)),
             };

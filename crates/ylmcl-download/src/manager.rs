@@ -294,14 +294,18 @@ pub struct DownloadOptions {
     /// Reject web pages when the caller is saving a user-selected artifact.
     pub require_file_response: bool,
     pub cancel: Option<CancelToken>,
+    /// Legacy per-sample delivery. UI status should use `progress_observer`.
     pub progress: Option<mpsc::UnboundedSender<DownloadProgress>>,
+    /// Replaceable observations from `download_progress_channel`. If set,
+    /// this takes precedence over the per-sample sender.
+    pub progress_observer: Option<crate::DownloadProgressObserver>,
     /// Per-request override for how long a cooling source may be waited out
     /// before the file is reported as cooling. The retry round raises this to
     /// its own last-ditch budget without changing the first round.
     pub cooldown_wait_limit: Option<Duration>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DownloadProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
@@ -780,7 +784,7 @@ impl DownloadManager {
         options: DownloadOptions,
     ) -> Result<DownloadReport, DownloadError> {
         let maximum = options.max_bytes;
-        self.download_inner(spec, destination.as_ref(), options, maximum)
+        self.download_inner(spec, destination.as_ref(), options, maximum, None)
             .await
     }
 
@@ -793,7 +797,22 @@ impl DownloadManager {
         options: DownloadOptions,
         max_bytes: u64,
     ) -> Result<DownloadReport, DownloadError> {
-        self.download_inner(spec, destination.as_ref(), options, Some(max_bytes))
+        self.download_inner(spec, destination.as_ref(), options, Some(max_bytes), None)
+            .await
+    }
+
+    /// Complete the download into a caller-owned private file while keeping
+    /// the existing verified resume prefix and validator for its logical
+    /// destination. Both names must be in the same directory.
+    pub async fn download_to_stage(
+        &self,
+        spec: &DownloadSpec,
+        stage: &Path,
+        resume_for: &Path,
+        options: DownloadOptions,
+    ) -> Result<DownloadReport, DownloadError> {
+        let maximum = options.max_bytes;
+        self.download_inner(spec, stage, options, maximum, Some(resume_for.to_owned()))
             .await
     }
 
@@ -803,6 +822,7 @@ impl DownloadManager {
         destination: &Path,
         options: DownloadOptions,
         max_bytes: Option<u64>,
+        resume_for: Option<PathBuf>,
     ) -> Result<DownloadReport, DownloadError> {
         self.transfer(
             TransferSpec {
@@ -815,6 +835,7 @@ impl DownloadManager {
                 checksum: Some(spec.checksum.normalized()?),
                 size: spec.size,
                 link: options.require_file_response,
+                resume_for,
             },
             destination,
             options,
@@ -843,6 +864,7 @@ impl DownloadManager {
                     checksum: checksum.map(|hash| hash.normalized()).transpose()?,
                     size,
                     link: true,
+                    resume_for: None,
                 },
                 destination,
                 options,
@@ -877,6 +899,28 @@ impl DownloadManager {
                 reason: "download destination has no parent directory",
             })
         })?;
+        let resume_for = match &spec.resume_for {
+            Some(path) => {
+                let path = std::path::absolute(path).map_err(|source| StorageError::Io {
+                    op: "absolute_resume_path",
+                    path: path.clone(),
+                    source,
+                })?;
+                if path.parent() != Some(parent)
+                    || path == destination
+                    || part_path(&path) == destination
+                    || part_meta_path(&path) == destination
+                {
+                    return Err(StorageError::InvalidPath {
+                        path,
+                        reason: "the resume base must be a distinct sibling of the staged file",
+                    }
+                    .into());
+                }
+                path
+            }
+            None => destination.clone(),
+        };
         fs::create_dir_all(parent).await.map_err(|source| {
             DownloadError::Storage(StorageError::Io {
                 op: "create_download_parent",
@@ -954,8 +998,8 @@ impl DownloadManager {
             .unwrap_or(self.config.cooldown_wait_limit);
         let mut state = PartState {
             destination: destination.clone(),
-            part: part_path(&destination),
-            meta: part_meta_path(&destination),
+            part: part_path(&resume_for),
+            meta: part_meta_path(&resume_for),
             size: spec.size,
             expected: spec.checksum,
             link: spec.link,
@@ -1726,6 +1770,7 @@ impl DownloadManager {
 }
 
 struct TransferSpec {
+    resume_for: Option<PathBuf>,
     allow_donors: bool,
     sources: Vec<String>,
     checksum: Option<FileHash>,
@@ -2008,7 +2053,7 @@ impl PartState {
                 .into());
             }
         }
-        ylmcl_storage::atomic::atomic_replace(&temp, &self.destination).await?;
+        ylmcl_storage::atomic::publish_staged(temp, &self.destination).await?;
         self.cleanup_published().await;
         Ok(sha1)
     }
@@ -2122,7 +2167,9 @@ impl PartState {
     }
 
     fn emit_progress(&self, downloaded: u64, total: Option<u64>) {
-        if let Some(sender) = &self.options.progress {
+        if let Some(observer) = &self.options.progress_observer {
+            observer.publish(DownloadProgress { downloaded, total });
+        } else if let Some(sender) = &self.options.progress {
             let _ = sender.send(DownloadProgress { downloaded, total });
         }
     }

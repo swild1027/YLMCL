@@ -1,11 +1,23 @@
 //! Window resources can be released without owning (or ending) the game.
 use super::Desktop;
-use gpui_kit::*;
+use gpui_kit::{component::{ActiveTheme as _, Icon, WindowExt as _}, *};
+
+pub(super) fn notify_background_work(window: &mut Window, cx: &mut App) {
+    window.push_notification(
+        component::notification::Notification::new()
+            .title("下载和安装不会中断")
+            .message("窗口关闭后，任务仍会在后台继续。")
+            .icon(Icon::new(assets::IconName::Download).text_color(cx.theme().primary)),
+        cx,
+    );
+}
 
 #[derive(Default)]
 pub struct Parked(
     Option<(Entity<Desktop>, WindowBounds)>,
-    Option<AnyWindowHandle>,
+    Option<tokio::sync::oneshot::Sender<()>>,
+    bool,
+    bool,
 );
 impl Global for Parked {}
 
@@ -30,32 +42,27 @@ pub fn init(cx: &mut App) {
 }
 
 #[cfg(windows)]
-fn minimized(window: &Window) -> bool {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    HasWindowHandle::window_handle(window).is_ok_and(|h|matches!(h.as_raw(),RawWindowHandle::Win32(h) if ylmcl_desktop_host::pointer::is_minimized(h.hwnd.get())))
-}
-#[cfg(windows)]
 pub fn on_game_window(
     pid: u32,
-    policy: super::LaunchWindow,
     view: Entity<Desktop>,
     handle: AnyWindowHandle,
+    reopen: tokio::sync::oneshot::Sender<()>,
     cx: &mut App,
-) {
+) -> bool {
     if !ylmcl_desktop_host::game_window_visible(pid) {
-        return;
+        return false;
     }
-    if matches!(policy, super::LaunchWindow::KeepOpen) {
-        return;
-    }
-    if let Err(e) = handle.update(cx, |_, window, cx| {
-        if matches!(policy, super::LaunchWindow::MinimizeWhenReady) {
-            if !minimized(window) {
-                window.minimize_window();
-                cx.global_mut::<Parked>().1 = Some(handle);
-            }
-            return;
+    let has_background_work = view.read(cx).service.background_work_is_running();
+    let native = handle.update(cx, |_, window, _| {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let raw = HasWindowHandle::window_handle(window).ok()?;
+        match raw.as_raw() {
+            RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
+            _ => None,
         }
+    }).ok().flatten();
+    let parked_view = view.clone();
+    let parked = match handle.update(cx, |_, window, cx| {
         view.update(cx, |v, cx| {
             if let Some(op) = &v.operator {
                 op.update(cx, |s, cx| s.leave(cx));
@@ -71,24 +78,81 @@ pub fn on_game_window(
             });
         });
         cx.global_mut::<Parked>().0 = Some((view, window.window_bounds()));
+        cx.global_mut::<Parked>().1 = Some(reopen);
+        cx.global_mut::<Parked>().3 = false;
         window.remove_window();
     }) {
-        ylmcl_storage::diagnostic!("无法收起启动器：{e}");
+        Ok(()) => true,
+        Err(e) => {
+            ylmcl_storage::diagnostic!("无法关闭启动器窗口：{e}");
+            false
+        }
+    };
+    if parked && has_background_work {
+        if let Some(native) = native {
+            park_graphics_after_destroy(cx, parked_view, native);
+        }
     }
+    parked
 }
-pub fn restore(cx: &mut App) {
-    if let Some(handle) = cx.global_mut::<Parked>().1.take() {
-        let _ = handle.update(cx, |_, window, _| {
-            #[cfg(windows)]
-            if minimized(window) {
-                window.activate_window()
+
+#[cfg(windows)]
+fn park_graphics_after_destroy(cx: &mut App, view: Entity<Desktop>, native: isize) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsWindow(window: isize) -> i32;
+    }
+    cx.spawn(async move |cx| {
+        // GPUI removes the logical window before Win32 asynchronously
+        // destroys the HWND (dialogs can still be winding down).
+        for _ in 0..80 {
+            let waiting = cx.update(|cx| {
+                let parked = cx.global::<Parked>();
+                !parked.2 && parked.0.as_ref().is_some_and(|(v, _)| v.entity_id() == view.entity_id())
+            });
+            if !waiting { return; }
+            if unsafe { IsWindow(native) } == 0 {
+                let transition = cx.update(|cx| cx.request_windowing(WindowingRequest::Headless));
+                if let Err(error) = transition.await {
+                    ylmcl_storage::diagnostic!("暂不能释放后台图形设备：{error}");
+                }
+                return;
             }
-        });
+            cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+        }
+    }).detach();
+}
+
+pub fn restore(cx: &mut App) {
+    cx.global_mut::<Parked>().1.take();
+    #[cfg(windows)]
+    if cx.graphical_environment().is_none() && cx.global::<Parked>().0.is_some() {
+        if cx.global::<Parked>().2 { return; }
+        cx.global_mut::<Parked>().2 = true;
+        let transition = cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()));
+        cx.spawn(async move |cx| {
+            let outcome = transition.await;
+            cx.update(|cx| {
+                cx.global_mut::<Parked>().2 = false;
+                match outcome {
+                    Ok(()) => open_saved_window(cx),
+                    Err(error) => {
+                        cx.global_mut::<Parked>().3 = true;
+                        ylmcl_storage::diagnostic!("无法恢复图形设备：{error}");
+                    }
+                }
+            });
+        }).detach();
         return;
     }
+    open_saved_window(cx);
+}
+
+fn open_saved_window(cx: &mut App) {
     let Some((view, bounds)) = cx.global_mut::<Parked>().0.take() else {
         return;
     };
+    let retained_view = view.clone();
     match open_window(options(bounds), cx, move |window, cx| {
         view.update(cx, |v, cx| {
             v.window = window.window_handle();
@@ -133,10 +197,49 @@ pub fn restore(cx: &mut App) {
         });
         view
     }) {
-        Ok(_) => cx.activate(true),
+        Ok(_) => {
+            cx.global_mut::<Parked>().3 = false;
+            cx.activate(true);
+        }
         Err(e) => {
             ylmcl_storage::diagnostic!("无法重建启动器窗口：{e}");
-            cx.quit();
+            let parked = cx.global_mut::<Parked>();
+            parked.0 = Some((retained_view, bounds));
+            parked.3 = true;
         }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn request_open(cx: &mut App) {
+    let parked = cx.global_mut::<Parked>().1.take();
+    if parked.is_some_and(|notice| notice.send(()).is_ok()) {
+        restore(cx);
+    } else if cx.global::<Parked>().3 {
+        // Retry a failed native reattachment without discarding saved state.
+        restore(cx);
+    } else if let Some(handle) = cx.windows().into_iter().next() {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+#[cfg(windows)]
+struct WorkbenchWake {
+    _listener: ylmcl_session::WakeListener,
+}
+#[cfg(windows)]
+impl Global for WorkbenchWake {}
+
+#[cfg(windows)]
+pub(crate) fn listen_for_open(
+    cx: &mut App,
+    wake: ylmcl_session::ProfileWake,
+    send: tokio::sync::mpsc::UnboundedSender<crate::Event>,
+) {
+    match wake.listen(move || {
+        let _ = send.send(crate::Event::OpenWorkbench);
+    }) {
+        Ok(listener) => cx.set_global(WorkbenchWake { _listener: listener }),
+        Err(error) => ylmcl_storage::diagnostic!("无法接收启动器激活请求：{error}"),
     }
 }

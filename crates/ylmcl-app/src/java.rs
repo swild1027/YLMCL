@@ -709,19 +709,25 @@ pub(crate) fn matches(r: &JavaRuntime, major: i32, compatible: &[i32], force: bo
         && (!r.early_access || r.source == "explicit --java")
 }
 
+pub(crate) struct JavaRuntimeLease {
+    pub(crate) path: PathBuf,
+    _lease: FileLease,
+}
+
 pub(crate) fn runtime_lease(
     data: Option<&Path>,
     path: &Path,
-) -> Result<Option<FileLease>, CommandError> {
+) -> Result<Option<JavaRuntimeLease>, CommandError> {
     let Some(data) = data else { return Ok(None) };
     let managed_root = key(&root(data).join("runtimes"));
     let resolved = key(path);
     let Ok(relative) = resolved.strip_prefix(&managed_root) else {
-        let lease = external_lease(data, &resolved, true)?;
+        let lock_path = external_lease_path(data, &resolved);
+        let lease = acquire_external_lease(&lock_path, true)?;
         if !path.is_file() {
             return Err(error("Java 可执行文件已被移除，请重新选择。"));
         }
-        return Ok(Some(lease));
+        return Ok(Some(JavaRuntimeLease { path: lock_path, _lease: lease }));
     };
     let id = relative
         .components()
@@ -729,13 +735,14 @@ pub(crate) fn runtime_lease(
         .and_then(|c| c.as_os_str().to_str())
         .ok_or_else(|| error("无效受管路径"))?;
     crate::java_install::validate_id(id)?;
-    let lease = FileLease::try_acquire(&crate::java_install::lease_path(data, id), true)
+    let lock_path = crate::java_install::lease_path(data, id);
+    let lease = FileLease::try_acquire(&lock_path, true)
         .map_err(error)?
         .ok_or_else(|| CommandError::invalid_argument("该 Java 正在安装或卸载，请重试。"))?;
     if !path.is_file() {
         return Err(error("Java 可执行文件已被移除，请重新选择。"));
     }
-    Ok(Some(lease))
+    Ok(Some(JavaRuntimeLease { path: lock_path, _lease: lease }))
 }
 
 pub(crate) fn external_lease(
@@ -743,17 +750,20 @@ pub(crate) fn external_lease(
     executable: &Path,
     shared: bool,
 ) -> Result<FileLease, CommandError> {
+    acquire_external_lease(&external_lease_path(data, executable), shared)
+}
+
+fn external_lease_path(data: &Path, executable: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     let resolved = key(executable);
     let id = Sha256::digest(resolved.as_os_str().as_encoded_bytes());
-    FileLease::try_acquire(
-        &root(data)
-            .join("leases")
-            .join(format!("external-{id:x}.lease")),
-        shared,
-    )
-    .map_err(error)?
-    .ok_or_else(|| CommandError::invalid_argument("该 Java 正在使用或删除，请稍后重试。"))
+    root(data).join("leases").join(format!("external-{id:x}.lease"))
+}
+
+fn acquire_external_lease(path: &Path, shared: bool) -> Result<FileLease, CommandError> {
+    FileLease::try_acquire(path, shared)
+        .map_err(error)?
+        .ok_or_else(|| CommandError::invalid_argument("该 Java 正在使用或删除，请稍后重试。"))
 }
 
 pub(crate) fn known_runtime(data: &Path, path: &Path) -> Result<JavaRuntime, CommandError> {

@@ -28,11 +28,15 @@ mod workbench_pref_tests;
 #[cfg(test)]
 #[path = "detach_tests.rs"]
 mod detach_tests;
+#[cfg(test)]
+#[path = "registry_lookup_tests.rs"]
+mod registry_lookup_tests;
 use ylmcl_suite_ipc::creation::{Journal, Phase};
 
 pub struct Service {
     data: PathBuf,
     registry: Mutex<()>,
+    routes: registry::Lookup,
     disk: tokio::sync::Semaphore,
     schedule: Mutex<()>,
     pub(crate) plan_changed: tokio::sync::Notify,
@@ -132,6 +136,7 @@ fn world_locks(root: &Path) -> Result<Vec<fs::File>, String> {
 impl Service {
     pub fn new(data: PathBuf) -> Self {
         Self {
+            routes: registry::Lookup::new(&data),
             data,
             registry: Mutex::new(()),
             disk: tokio::sync::Semaphore::new(2),
@@ -363,7 +368,7 @@ impl Service {
                 Some("createWorldPoint" | "createOnlinePoint")
             ) {
                 let id = field(&req, "id")?;
-                registry::resolve(&svc.data, id)?;
+                svc.routes.resolve(id)?;
                 let dir = svc.data.join("servers").join(id);
                 return crate::worldpoints::activity::track(&dir, &req, || {
                     svc.dispatch(req.clone())
@@ -469,7 +474,7 @@ impl Service {
             _ => (),
         }
         let id = field(&req, "id")?;
-        let root = registry::resolve(&self.data, id)?;
+        let root = self.routes.resolve(id)?;
         let dir = self.data.join("servers").join(id);
         let vault = dir.join("backups");
         let draft = dir.join("maintenance");
@@ -478,7 +483,7 @@ impl Service {
             let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
                 .map_err(|e| e.to_string())?
                 .ok_or("这台服正在解除管理")?;
-            registry::resolve(&self.data, id)?;
+            self.routes.recheck(id, &root)?;
             if op == "forgeCaptureSession" {
                 return Ok(json!({"session":crate::worldpoints::forge_preview::session(&dir)?}));
             }
@@ -525,7 +530,7 @@ impl Service {
             let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
                 .map_err(|e| e.to_string())?
                 .ok_or("这台服正在解除管理")?;
-            registry::resolve(&self.data, id)?;
+            self.routes.recheck(id, &root)?;
             return with_receipt(&dir, &req, || {
                 if op == "forgetWorldPoint" {
                     return crate::worldpoints::forget(&dir, &req);
@@ -596,7 +601,7 @@ impl Service {
             .or_default()
             .clone();
         let mut server = server.lock().map_err(|e| e.to_string())?;
-        registry::resolve(&self.data, id)?;
+        self.routes.recheck(id, &root)?;
         let _directory = if matches!(
             op,
             "start"
@@ -633,7 +638,7 @@ impl Service {
         let status = server.runtime.status();
         let stopped = matches!(status["state"].as_str(), Some("stopped" | "failed"));
         if stopped {
-            server.runtime.remember_run(&dir)?;
+            server.runtime.remember_run(&dir);
             server.lease = None
         }
         match op {
@@ -1129,7 +1134,7 @@ impl Service {
                     if clone == id {
                         return Err("请选择不同的测试副本和正式服。".into());
                     }
-                    let src = registry::resolve(&self.data, clone)?;
+                    let src = self.routes.resolve(clone)?;
                     let _source_guard = registry::guard(&self.data, clone, &src)?;
                     let origin =
                         read_optional(&self.data.join("servers").join(clone).join("clone.json"))?;
@@ -1217,7 +1222,7 @@ impl Service {
                         server.runtime.command("say 服务端即将停服维护。")?;
                         steps.done("notified", Value::Null)?;
                         server.runtime.stop()?;
-                        server.runtime.remember_run(&dir)?;
+                        server.runtime.remember_run(&dir);
                     }
                     steps.done("stopped", Value::Null)?;
                     let guards = world_locks(&root)?;
@@ -1243,7 +1248,7 @@ impl Service {
                 server.runtime.status()["state"].as_str(),
                 Some("stopped" | "failed")
             ) {
-                server.runtime.remember_run(&dir)?;
+                server.runtime.remember_run(&dir);
                 server.lease = None
             }
             result
@@ -1282,21 +1287,24 @@ fn with_receipt(
         Ok(v) => json!({"request":req,"value":v}),
         Err(e) => json!({"request":req,"error":e}),
     };
-    store(&file, &entry)?;
-    journal(
+    store(&file, &entry).map_err(|error| {
+        format!("操作回执未能保存，请先核对实际状态，不要重复提交：{error}")
+    })?;
+    // The action's response is already durable and is what replay returns.
+    // The activity feed cannot undo that receipt or report a different result.
+    if let Err(error) = journal(
         dir,
         &json!({"time":now(),"op":req["op"],"requestId":token,"success":result.is_ok(),"error":result.as_ref().err()}),
-    )?;
+    ) {
+        ylmcl_storage::diagnostic!(
+            "server receipt {token} was saved; history append failed: {error}"
+        );
+    }
     result
 }
 
 pub(crate) fn store(path: &Path, record: &Value) -> Result<(), String> {
-    let mut tmp =
-        tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut tmp, record).map_err(|e| e.to_string())?;
-    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-    tmp.persist(path).map_err(|e| e.to_string())?;
-    Ok(())
+    ylmcl_storage::write_json_atomic_blocking(path, record).map_err(|e| e.to_string())
 }
 
 pub(crate) fn read_optional(path: &Path) -> Result<Value, String> {

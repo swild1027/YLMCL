@@ -636,20 +636,34 @@ fn current_row(
 ) -> Result<LocalModRow, CommandError> {
     let dirs = resource_install::resource_root(data_dir, instance_id)?;
     let found = resolve_row(&dirs.root, &dirs.writable, &row_id(relative_path))?;
+    let receipt =
+        mod_receipts(data_dir, instance_id, &dirs.root).remove(&relative_path.to_ascii_lowercase());
+    Ok(describe_resolved_row(
+        data_dir,
+        relative_path,
+        found,
+        receipt.as_ref(),
+    ))
+}
+
+fn describe_resolved_row(
+    data_dir: &Path,
+    relative_path: &str,
+    found: ResolvedRow,
+    receipt: Option<&ResourceReceipt>,
+) -> LocalModRow {
     let active = found.disk.active.as_deref();
     let path = active
         .or(found.disk.disabled.as_deref())
         .expect("found row has a file");
-    let receipt =
-        mod_receipts(data_dir, instance_id, &dirs.root).remove(&relative_path.to_ascii_lowercase());
-    Ok(describe_row(
+    describe_row(
         data_dir,
         relative_path.to_owned(),
         found.base,
         path,
         active.is_some(),
-        receipt.as_ref(),
-    ))
+        receipt,
+    )
 }
 
 fn mod_receipts(
@@ -709,7 +723,7 @@ impl AppService {
     ) -> Result<LocalModRow, CommandError> {
         let instance = self.instance(&request.instance_id)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
-        let guard = runtime::ScopeGuard::acquire(
+        let guard = runtime::GameWriteGuard::acquire(
             &self.coordination,
             scope,
             runtime::BusyOwner::Config("mod-toggle".into()),
@@ -719,15 +733,10 @@ impl AppService {
     pub(crate) fn set_local_mod_enabled_locked(
         &self,
         request: SetLocalModEnabledRequest,
-        guard: &runtime::ScopeGuard,
+        guard: &runtime::GameWriteGuard,
     ) -> Result<LocalModRow, CommandError> {
         let data_dir = self.require_data_dir()?;
-        let instance = self.instance(&request.instance_id)?;
-        if !guard.owns(&runtime::SessionScope::for_game_dir(&instance.game_dir)) {
-            return Err(invalid_argument("目标实例的写入租约不匹配。"));
-        }
-        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
-        resource_install::ensure_writable(&dirs)?;
+        let dirs = resource_install::writable_resource_root(data_dir, &request.instance_id, guard)?;
         let root = dirs.root;
         let writable = dirs.writable;
         let resolved = resolve_row(&root, &writable, &request.row_id)?;
@@ -738,7 +747,7 @@ impl AppService {
             .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative));
 
         if let Some(receipt) = receipt {
-            self.set_resource_enabled_locked(
+            let updated = self.set_resource_enabled_locked(
                 ResourceSetEnabledRequest {
                     instance_id: request.instance_id.clone(),
                     receipt_id: receipt.receipt_id,
@@ -746,8 +755,21 @@ impl AppService {
                 },
                 guard,
             )?;
-            let relative_path = relative_path(&root, &writable, &resolved.base);
-            return current_row(data_dir, &request.instance_id, &relative_path);
+            // The writer already returns the settled receipt. Observe the
+            // new disk location, but do not scan other instances again to
+            // rediscover the receipt we just persisted under this guard.
+            if is_mod_receipt(&updated) && updated.relative_path.eq_ignore_ascii_case(&relative) {
+                let found = resolve_row(&root, &writable, &request.row_id)?;
+                return Ok(describe_resolved_row(
+                    data_dir,
+                    &relative,
+                    found,
+                    Some(&updated),
+                ));
+            }
+            // The directly read receipt can disagree with the row selected
+            // earlier. Keep the existing conservative re-resolution in that case.
+            return current_row(data_dir, &request.instance_id, &relative);
         }
 
         let active = writable.join("mods").join(&resolved.base);
@@ -799,8 +821,10 @@ impl AppService {
     ) -> Result<RemoveLocalModResponse, CommandError> {
         let data_dir = self.require_data_dir()?;
         let instance = self.instance(&request.instance_id)?;
-        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
-        resource_install::ensure_writable(&dirs)?;
+        let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
+        let owner = runtime::BusyOwner::Config("mod-remove".to_string());
+        let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
+        let dirs = resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
         let root = dirs.root;
         let writable = dirs.writable;
         let resolved = resolve_row(&root, &writable, &request.row_id)?;
@@ -810,10 +834,13 @@ impl AppService {
             .filter(is_mod_receipt)
             .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative_path));
         if let Some(receipt) = receipt {
-            self.remove_resource(ResourceHandleRequest {
-                instance_id: request.instance_id.clone(),
-                receipt_id: receipt.receipt_id,
-            })?;
+            self.remove_resource_locked(
+                &ResourceHandleRequest {
+                    instance_id: request.instance_id.clone(),
+                    receipt_id: receipt.receipt_id,
+                },
+                &guard,
+            )?;
             return Ok(RemoveLocalModResponse {
                 instance_id: request.instance_id,
                 row_id: request.row_id,
@@ -822,9 +849,6 @@ impl AppService {
             });
         }
 
-        let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
-        let owner = runtime::BusyOwner::Config("mod-remove".to_string());
-        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
         let path = resolved
             .disk
             .active
@@ -869,9 +893,8 @@ impl AppService {
         let file_name = resource_source::safe_file_name(source_name)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("mod-install".to_string());
-        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
-        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
-        resource_install::ensure_writable(&dirs)?;
+        let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
+        let dirs = resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
         let root = dirs.root;
         let writable = dirs.writable;
         let mods_dir = writable.join("mods");
@@ -1028,12 +1051,10 @@ impl AppService {
             .expect("instance found in registry");
         let scope = runtime::SessionScope::for_instance(instance);
         let owner = runtime::BusyOwner::Config("mod-update".into());
-        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope.clone(), owner)?;
-        runtime::ensure_previous_session_is_settled(&self.coordination, &scope)?;
+        let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
         ensure_mod_updates_allowed(data_dir, &request.instance_id)?;
 
-        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
-        resource_install::ensure_writable(&dirs)?;
+        let dirs = resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
         let row = resolve_row(&dirs.root, &dirs.writable, &request.row_id)?;
         let (installed, enabled) = match (row.disk.active, row.disk.disabled) {
             (Some(path), None) => (path, true),
@@ -1067,6 +1088,7 @@ impl AppService {
                 ));
             }
             ensure_managed_bytes(&installed, old).await?;
+            resource_install::compact_recovered_receipt(data_dir, old);
             return Ok(ModUpdateApplyResponse {
                 row: describe_row(data_dir, relative, row.base, &installed, enabled, Some(old)),
                 instance_id: request.instance_id,
@@ -1151,9 +1173,9 @@ impl AppService {
             }
         }
 
-        let staged =
+        let resume_for =
             installed.with_file_name(format!(".ylmcl-update-{}.staged", row_id(&relative)));
-        self.download_resource_file(job, &file, &staged).await?;
+        let staged = self.stage_resource_file(job, &file, &resume_for).await?;
         let next = ResourceReceipt {
             version_id: file.version_id,
             file_id: candidate_request.file_id,
@@ -1166,15 +1188,16 @@ impl AppService {
             installed_unix_ms: resource_install::now_ms(),
             ..old.clone()
         };
-        let result = async {
-            ensure_managed_bytes(&installed, old).await?;
-            resource_install::publish_mod_update(data_dir, old, &next, &staged, &installed)
-        }
-        .await;
-        if let Err(error) = result {
-            let _ = std::fs::remove_file(&staged);
-            return Err(error);
-        }
+        next.validate()?;
+        job.admit_publication().await?;
+        ensure_managed_bytes(&installed, old).await?;
+        resource_install::publish_resource(
+            data_dir,
+            &dirs.root,
+            resource_install::Placement::Replace(old),
+            &next,
+            staged,
+        )?;
         Ok(ModUpdateApplyResponse {
             row: describe_row(
                 data_dir,

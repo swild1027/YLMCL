@@ -12,7 +12,7 @@ use ylmcl_contract::{
     JobEventDto, JobOutcomeDto, JobProgress,
 };
 use ylmcl_download::CancelToken;
-use ylmcl_orchestrator::{InstallEvent, InstallOutcome, InstallState};
+use ylmcl_orchestrator::{InstallEvent, InstallOutcome};
 
 /// The one terminal state of a job. Every job records exactly one, once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,8 +69,6 @@ pub(crate) struct Job {
     pub(crate) cancel: CancelToken,
     pub(crate) task_record: Mutex<Option<crate::tasks::TaskRecord>>,
     pub(crate) stages: Mutex<Vec<ylmcl_contract::DownloadStage>>,
-    pub(crate) exiting: AtomicBool,
-    pub(crate) cancel_requested: AtomicBool,
     pub(crate) persistence_error: Mutex<Option<String>>,
     pub(crate) saving: Mutex<()>,
     pub(crate) task_observers: Mutex<std::sync::Weak<crate::tasks::ActiveTasks>>,
@@ -89,9 +87,56 @@ pub(crate) struct Job {
     finished: AtomicBool,
     pub(crate) delivery: Mutex<()>,
     pub(crate) task_lease: Mutex<Option<ylmcl_storage::FileLease>>,
-    pub(crate) scope_guard: Mutex<Option<crate::runtime::ScopeGuard>>,
-    cancel_phase: AtomicU8,
-    terminal: watch::Sender<Option<JobOutcome>>,
+    pub(crate) scope_guard: Mutex<Option<crate::runtime::GameWriteGuard>>,
+    control: AtomicU8,
+    terminal: watch::Sender<Option<Terminal>>,
+}
+
+/// Writes are serialized by `Job::delivery`. Readers such as the task
+/// checkpoint can observe the decision without acquiring that lock again.
+/// The cancellation token carries the wakeup, not the reason or permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum ControlMode {
+    Open,
+    Publishing,
+    StoppingForShutdown,
+    StoppingByUser,
+}
+
+impl ControlMode {
+    pub(crate) fn stop_requested(self) -> bool {
+        matches!(self, Self::StoppingForShutdown | Self::StoppingByUser)
+    }
+}
+
+fn allows_pause(phase: &str) -> bool {
+    matches!(
+        phase,
+        "preparing"
+            | "planning"
+            | "resolving_sidecars"
+            | "downloading"
+            | "staging"
+            | "retrying"
+            | "waiting_for_install"
+            | "resolving_source"
+            | "reading_manifest"
+            | "resolving_dependencies"
+            | "downloading_archive"
+            | "extracting_overrides"
+            | "processing_files"
+            | "downloading_components"
+            | "extracting_components"
+            | "extracting_java"
+    )
+}
+
+/// An outcome may be observed while its owner is still saving the record and
+/// releasing the task's resources. Awaiters must cross the latter boundary.
+struct Terminal {
+    outcome: JobOutcome,
+    settled: bool,
 }
 
 struct ActiveFile {
@@ -127,8 +172,6 @@ impl Job {
             cancel: CancelToken::default(),
             task_record: Mutex::new(None),
             stages: Mutex::new(Vec::new()),
-            exiting: AtomicBool::new(false),
-            cancel_requested: AtomicBool::new(false),
             persistence_error: Mutex::new(None),
             saving: Mutex::new(()),
             task_observers: Mutex::new(std::sync::Weak::new()),
@@ -148,7 +191,7 @@ impl Job {
             delivery: Mutex::new(()),
             task_lease: Mutex::new(None),
             scope_guard: Mutex::new(None),
-            cancel_phase: AtomicU8::new(0),
+            control: AtomicU8::new(ControlMode::Open as u8),
             terminal,
         }
     }
@@ -192,25 +235,7 @@ impl Job {
         let activity = self.activity.lock().unwrap();
         InstallActivity {
             paused: self.cancel.is_paused(),
-            can_pause: matches!(
-                activity.phase,
-                "preparing"
-                    | "planning"
-                    | "resolving_sidecars"
-                    | "downloading"
-                    | "staging"
-                    | "retrying"
-                    | "waiting_for_install"
-                    | "resolving_source"
-                    | "reading_manifest"
-                    | "resolving_dependencies"
-                    | "downloading_archive"
-                    | "extracting_overrides"
-                    | "processing_files"
-                    | "downloading_components"
-                    | "extracting_components"
-                    | "extracting_java"
-            ),
+            can_pause: self.control_mode() == ControlMode::Open && allows_pause(activity.phase),
             title: self.title.clone(),
             phase: activity.phase.into(),
             reached_phases: activity
@@ -329,15 +354,6 @@ impl Job {
             }
         }
         match event {
-            InstallEvent::StateChanged(InstallState::Committing) => {
-                if self
-                    .cancel_phase
-                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                    == Err(2)
-                {
-                    self.cancel.cancel();
-                }
-            }
             InstallEvent::Planned { files, .. } => {
                 *self.progress.lock().unwrap() = Some(JobProgress {
                     completed: 0,
@@ -381,22 +397,42 @@ impl Job {
     }
 
     pub(crate) async fn begin_file_commit(&self) -> Result<(), CommandError> {
+        self.admit_publication().await?;
+        self.set_phase("committing");
+        Ok(())
+    }
+
+    pub(crate) fn control_mode(&self) -> ControlMode {
+        match self.control.load(Ordering::Acquire) {
+            value if value == ControlMode::Open as u8 => ControlMode::Open,
+            value if value == ControlMode::Publishing as u8 => ControlMode::Publishing,
+            value if value == ControlMode::StoppingForShutdown as u8 => {
+                ControlMode::StoppingForShutdown
+            }
+            value if value == ControlMode::StoppingByUser as u8 => ControlMode::StoppingByUser,
+            _ => unreachable!("Job only stores ControlMode"),
+        }
+    }
+
+    /// The same check-then-close transition is used by staged files and game
+    /// installs. No progress observer grants permission to publish.
+    pub(crate) async fn admit_publication(&self) -> Result<(), CommandError> {
         loop {
             self.checkpoint().await?;
             let _delivery = self.delivery.lock().unwrap();
             if self.cancel.is_paused() {
                 continue;
             }
-            if self
-                .cancel_phase
-                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
+            if self.finished.load(Ordering::Acquire)
+                || self.control_mode() != ControlMode::Open
+                || self.cancel.is_cancelled()
             {
                 return Err(crate::source::cancellation_error(
                     "transfer cancelled before publish",
                 ));
             }
-            self.set_phase("committing");
+            self.control
+                .store(ControlMode::Publishing as u8, Ordering::Release);
             return Ok(());
         }
     }
@@ -418,10 +454,10 @@ impl Job {
 
     pub(crate) fn set_paused(&self, paused: bool) -> bool {
         let _delivery = self.delivery.lock().unwrap();
-        if self.finished.load(Ordering::Acquire) || self.cancel_phase.load(Ordering::Acquire) != 0 {
+        if self.finished.load(Ordering::Acquire) || self.control_mode() != ControlMode::Open {
             return false;
         }
-        if paused && !self.activity().can_pause {
+        if paused && !allows_pause(self.phase()) {
             return false;
         }
         self.cancel.set_paused(paused);
@@ -431,33 +467,30 @@ impl Job {
 
     pub(crate) fn request_cancel(&self) -> bool {
         let _delivery = self.delivery.lock().unwrap();
-        if self.finished.load(Ordering::Acquire) {
+        if self.finished.load(Ordering::Acquire) || self.control_mode() == ControlMode::Publishing {
             return false;
         }
-        match self
-            .cancel_phase
-            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
-        {
-            Ok(_) | Err(2) => {
-                self.cancel_requested.store(true, Ordering::Release);
-                self.cancel.cancel();
-                self.persist();
-                true
-            }
-            _ => false,
-        }
+        self.control
+            .store(ControlMode::StoppingByUser as u8, Ordering::Release);
+        self.cancel.cancel();
+        self.persist();
+        true
     }
 
-    pub(crate) fn interrupt_writer(&self) {
-        let _delivery = self.delivery.lock().unwrap();
-        if !self.finished.load(Ordering::Acquire)
-            && self
-                .cancel_phase
-                .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            self.cancel.cancel();
+    pub(crate) fn interrupt(&self) {
+        // Shutdown can already await a terminal writer asynchronously; do not
+        // stop that executor behind the writer's checkpoint lock first.
+        if self.is_finished() || self.control_mode() != ControlMode::Open {
+            return;
         }
+        let _delivery = self.delivery.lock().unwrap();
+        if self.finished.load(Ordering::Acquire) || self.control_mode() != ControlMode::Open {
+            return;
+        }
+        self.control
+            .store(ControlMode::StoppingForShutdown as u8, Ordering::Release);
+        self.cancel.cancel();
+        self.persist();
     }
 
     pub(crate) fn progress(&self) -> Option<JobProgress> {
@@ -491,21 +524,30 @@ impl Job {
     }
 
     pub(crate) fn outcome(&self) -> Option<JobOutcome> {
-        self.terminal.borrow().clone()
+        self.terminal
+            .borrow()
+            .as_ref()
+            .map(|terminal| terminal.outcome.clone())
     }
 
     pub(crate) fn is_finished(&self) -> bool {
         self.terminal.borrow().is_some()
     }
 
+    pub(crate) fn is_settled(&self) -> bool {
+        self.terminal.borrow().as_ref().is_some_and(|terminal| terminal.settled)
+    }
+
     pub(crate) fn restore_completed_result(&self, result: Arc<serde_json::Value>) {
         self.finished.store(true, Ordering::Release);
-        self.terminal
-            .send_replace(Some(JobOutcome::Completed(result)));
+        self.terminal.send_replace(Some(Terminal {
+            outcome: JobOutcome::Completed(result),
+            settled: true,
+        }));
     }
 
     pub(crate) fn finish(&self, outcome: JobOutcome) {
-        let _delivery = self.delivery.lock().unwrap();
+        let delivery = self.delivery.lock().unwrap();
         // One terminal write per job: the first caller wins, everyone after it
         // is a no-op, so a cancel racing a failure cannot rewrite the answer a
         // subscriber or a snapshot already read.
@@ -527,15 +569,20 @@ impl Job {
             JobOutcome::Failed(error) => Some(error.message.clone()),
         };
         *self.reason.lock().unwrap() = reason;
-        // send_replace stores the outcome even before anyone subscribes, so a
-        // job that finishes before `wait` is called still answers immediately.
-        self.terminal.send_replace(Some(outcome));
+        self.terminal.send_replace(Some(Terminal {
+            outcome,
+            settled: false,
+        }));
         self.persist();
         self.task_lease.lock().unwrap().take();
         self.scope_guard.lock().unwrap().take();
         if let Some(tasks) = self.task_observers.lock().unwrap().upgrade() {
             tasks.settled(self);
         }
+        drop(delivery);
+        self.terminal.send_modify(|terminal| {
+            terminal.as_mut().expect("published terminal outcome").settled = true;
+        });
     }
 
     /// A detached forwarder may outlive a panicking pipeline. Serialize its
@@ -554,8 +601,15 @@ impl Job {
     pub(crate) async fn wait(&self) -> JobOutcome {
         let mut receiver = self.terminal.subscribe();
         loop {
-            if let Some(outcome) = receiver.borrow().clone() {
-                let _delivery = self.delivery.lock().unwrap();
+            // Don't synchronously wait behind the writer's delivery lock;
+            // it can be held through a disk checkpoint. Copy out only when
+            // settled and release the watch borrow before waiting again.
+            let settled = receiver
+                .borrow_and_update()
+                .as_ref()
+                .filter(|terminal| terminal.settled)
+                .map(|terminal| terminal.outcome.clone());
+            if let Some(outcome) = settled {
                 return outcome;
             }
             if receiver.changed().await.is_err() {

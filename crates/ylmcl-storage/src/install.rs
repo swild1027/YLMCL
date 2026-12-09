@@ -3,13 +3,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use sha1::{Digest, Sha1};
 use tokio::fs;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::AsyncRead;
 
 use crate::atomic::{absolute_path, atomic_replace, io_error, write_atomic, AtomicFile};
-use crate::checksum::Integrity;
+use crate::checksum::{sha1_file, ExpectedSha1, Integrity};
 use crate::error::StorageError;
+use crate::file_hash::sha1_file_and_size;
 
 /// File name of the transaction manifest inside a staging directory.
 pub const MANIFEST_FILE_NAME: &str = "manifest.json";
@@ -22,8 +22,8 @@ pub const STAGED_FILES_DIR_NAME: &str = "files";
 /// Directory holding pre-replacement backups inside a staging directory.
 pub const BACKUP_DIR_NAME: &str = "backup";
 const MANIFEST_VERSION: u32 = 1;
-const COPY_BUFFER: usize = 64 * 1024;
 static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
+static RELOCATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 static MANIFEST_NANOS: AtomicU64 = AtomicU64::new(0);
 static MANIFEST_WRITES: AtomicU64 = AtomicU64::new(0);
 static MANIFEST_TIMING: AtomicBool = AtomicBool::new(false);
@@ -330,7 +330,7 @@ impl InstallTransaction {
     ///
     /// Callers that must materialise intermediate files (for example unpacking
     /// a native archive) do it here, then publish each file through
-    /// `stage_file`/`stage_part_verified`. The whole staging directory is
+    /// `stage_file`/`stage_part`. The whole staging directory is
     /// discarded on abort or rollback, so nothing here can leak.
     pub fn scratch_dir(&self) -> PathBuf {
         self.staging_root.join("scratch")
@@ -372,13 +372,12 @@ impl InstallTransaction {
         Ok(())
     }
 
-    /// Publish an already downloaded part file into the transaction by renaming
-    /// it into the staging tree. The part file is hashed in place first, so a
-    /// checksum or size mismatch discards it and leaves the target untouched.
+    /// Verify and move a completed, exclusively owned part into the transaction.
     ///
-    /// This never copies the payload: the part file must be on the same volume
-    /// as the staging directory, otherwise the rename fails with an atomic
-    /// replace error.
+    /// Use transaction scratch or another private file with no writers or
+    /// mutable aliases. An earlier validation of a shared cache path is not
+    /// enough. A checksum or size mismatch discards the part. Moving across
+    /// volumes requires an independent copy, which is verified before staging.
     pub async fn stage_part(
         &mut self,
         relative: impl AsRef<Path>,
@@ -396,25 +395,15 @@ impl InstallTransaction {
         };
         let part = absolute_path(part.as_ref())?;
 
-        let (actual, size) = hash_file_and_size(&part).await?;
-        if let Some(expected_size) = expected.size() {
-            if size != expected_size {
+        let target = self.target_root.join(relative);
+        let size = match verify_part(&part, &target, &expected).await {
+            Ok(size) => size,
+            Err(error @ (StorageError::SizeMismatch { .. } | StorageError::ChecksumMismatch { .. })) => {
                 let _ = fs::remove_file(&part).await;
-                return Err(StorageError::SizeMismatch {
-                    target: self.target_root.join(relative),
-                    expected: expected_size,
-                    actual: size,
-                });
+                return Err(error);
             }
-        }
-        if actual != expected.hex() {
-            let _ = fs::remove_file(&part).await;
-            return Err(StorageError::ChecksumMismatch {
-                target: self.target_root.join(relative),
-                expected: expected.hex().to_string(),
-                actual,
-            });
-        }
+            Err(error) => return Err(error),
+        };
 
         let staged = self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative);
         if let Some(parent) = staged.parent() {
@@ -422,7 +411,7 @@ impl InstallTransaction {
                 .await
                 .map_err(|source| io_error("create_staging", parent, source))?;
         }
-        publish_part(&part, &staged).await?;
+        publish_part(&part, &staged, &target, &expected, &self.scratch_dir()).await?;
 
         self.entries.push(Entry {
             relative: relative.to_path_buf(),
@@ -433,11 +422,8 @@ impl InstallTransaction {
         Ok(())
     }
 
-    /// Publish a part file whose bytes the caller has already verified.
-    ///
-    /// Use this only for payloads produced by the download layer, which hashes
-    /// every byte it accepts. The transaction still checks the size and still
-    /// renames atomically, but it does not read the payload a second time.
+    /// Compatibility alias for [Self::stage_part]. Always verifies the private
+    /// part itself, even if the source was validated earlier.
     pub async fn stage_part_verified(
         &mut self,
         relative: impl AsRef<Path>,
@@ -696,7 +682,7 @@ impl InstallTransaction {
         };
         if let Some(expected) = self.expected.get(&entry.relative) {
             let live = if existed {
-                Some(hash_file(&target).await?)
+                Some(sha1_file(&target).await?)
             } else {
                 None
             };
@@ -1143,7 +1129,7 @@ async fn rollback_entry(
     if let Some(parent) = target.parent() {
         ensure_within_root(target_root, parent).await?;
     }
-    let actual = hash_file(&target).await?;
+    let actual = sha1_file(&target).await?;
     if actual != marker.sha1 {
         return Ok(false);
     }
@@ -1161,7 +1147,21 @@ async fn rollback_entry(
 /// another drive, copy the bytes into a temporary file on the staging volume
 /// first and rename that within the volume. The original part is removed only
 /// after the staged copy is durable.
-async fn publish_part(part: &Path, staged: &Path) -> Result<(), StorageError> {
+async fn publish_part(
+    part: &Path,
+    staged: &Path,
+    target: &Path,
+    expected: &ExpectedSha1,
+    scratch: &Path,
+) -> Result<(), StorageError> {
+    sync_part(part).await?;
+    match atomic_replace(part, staged).await {
+        Ok(()) => Ok(()),
+        Err(_) => copy_part_for_publish(part, staged, target, expected, scratch).await,
+    }
+}
+
+async fn sync_part(part: &Path) -> Result<(), StorageError> {
     fs::OpenOptions::new()
         .write(true)
         .open(part)
@@ -1169,38 +1169,40 @@ async fn publish_part(part: &Path, staged: &Path) -> Result<(), StorageError> {
         .map_err(|source| io_error("open_staged_for_sync", part, source))?
         .sync_all()
         .await
-        .map_err(|source| io_error("sync_staged", part, source))?;
-    match atomic_replace(part, staged).await {
-        Ok(()) => Ok(()),
-        Err(_first) => {
-            let parent = staged.parent().ok_or_else(|| StorageError::InvalidPath {
-                path: staged.to_path_buf(),
-                reason: "staging target has no parent directory",
-            })?;
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|source| io_error("create_staging", parent, source))?;
-            let name = staged
-                .file_name()
-                .map(|value| value.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "payload".to_string());
-            let incoming = parent.join(format!(".{name}.incoming-{}", std::process::id()));
-            fs::copy(part, &incoming)
-                .await
-                .map_err(|source| io_error("copy_from_other_volume", &incoming, source))?;
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&incoming)
-                .await
-                .map_err(|source| io_error("open_copy_for_sync", &incoming, source))?
-                .sync_all()
-                .await
-                .map_err(|source| io_error("sync_copy", &incoming, source))?;
-            atomic_replace(&incoming, staged).await?;
-            let _ = fs::remove_file(part).await;
-            Ok(())
-        }
+        .map_err(|source| io_error("sync_staged", part, source))
+}
+
+async fn copy_part_for_publish(
+    part: &Path,
+    staged: &Path,
+    target: &Path,
+    expected: &ExpectedSha1,
+    scratch: &Path,
+) -> Result<(), StorageError> {
+    fs::create_dir_all(scratch)
+        .await
+        .map_err(|source| io_error("create_scratch", scratch, source))?;
+    let id = RELOCATION_COUNTER.fetch_add(1, Ordering::Relaxed);
+    // Scratch is separate from the staged namespace: no legal install path
+    // can collide with a temporary copy.
+    let incoming = scratch.join(format!("relocated-{id}"));
+    let result = async {
+        fs::copy(part, &incoming)
+            .await
+            .map_err(|source| io_error("copy_from_other_volume", &incoming, source))?;
+        // Copying opens a new source handle. The earlier verification belongs
+        // to the part, not the destination of this copy.
+        verify_part(&incoming, target, expected).await?;
+        sync_part(&incoming).await?;
+        atomic_replace(&incoming, staged).await
     }
+    .await;
+    if result.is_ok() {
+        let _ = fs::remove_file(part).await;
+    } else {
+        let _ = fs::remove_file(&incoming).await;
+    }
+    result
 }
 
 /// Reject a target parent that resolves outside the target root.
@@ -1225,44 +1227,29 @@ async fn ensure_within_root(root: &Path, path: &Path) -> Result<(), StorageError
     Ok(())
 }
 
-async fn hash_file_and_size(path: &Path) -> Result<(String, u64), StorageError> {
-    let mut file = fs::File::open(path)
-        .await
-        .map_err(|source| io_error("open_part_for_hash", path, source))?;
-    let mut hasher = Sha1::new();
-    let mut buffer = vec![0_u8; COPY_BUFFER];
-    let mut size = 0_u64;
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .await
-            .map_err(|source| io_error("read_part_for_hash", path, source))?;
-        if read == 0 {
-            break;
+async fn verify_part(
+    path: &Path,
+    target: &Path,
+    expected: &ExpectedSha1,
+) -> Result<u64, StorageError> {
+    let (actual, size) = sha1_file_and_size(path).await?;
+    if let Some(expected_size) = expected.size() {
+        if size != expected_size {
+            return Err(StorageError::SizeMismatch {
+                target: target.to_owned(),
+                expected: expected_size,
+                actual: size,
+            });
         }
-        size += read as u64;
-        hasher.update(&buffer[..read]);
     }
-    Ok((hex::encode(hasher.finalize()), size))
-}
-
-async fn hash_file(path: &Path) -> Result<String, StorageError> {
-    let mut file = fs::File::open(path)
-        .await
-        .map_err(|source| io_error("open_for_hash", path, source))?;
-    let mut hasher = Sha1::new();
-    let mut buffer = vec![0_u8; COPY_BUFFER];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .await
-            .map_err(|source| io_error("read_for_hash", path, source))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
+    if actual != expected.hex() {
+        return Err(StorageError::ChecksumMismatch {
+            target: target.to_owned(),
+            expected: expected.hex().to_owned(),
+            actual,
+        });
     }
-    Ok(hex::encode(hasher.finalize()))
+    Ok(size)
 }
 
 #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
@@ -1288,6 +1275,38 @@ mod tests {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
         fs::create_dir_all(&base).unwrap();
         tempdir_in(base).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_relocated_part_is_verified_before_it_can_replace_staged_bytes() {
+        let dir = test_dir();
+        let part = dir.path().join("part");
+        let target = dir.path().join("live");
+        let staged = dir.path().join("staged");
+        let scratch = dir.path().join("scratch");
+        fs::write(&target, b"live").unwrap();
+        fs::write(&staged, b"prior").unwrap();
+        let expected = ExpectedSha1::of_bytes(b"data");
+
+        // Model the bytes returned by a fresh copy operation independently
+        // of what the initial part verification observed.
+        fs::write(&part, b"edit").unwrap();
+        let error = copy_part_for_publish(&part, &staged, &target, &expected, &scratch)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, StorageError::ChecksumMismatch { target: path, .. } if path == target));
+        assert_eq!(fs::read(&staged).unwrap(), b"prior");
+        assert_eq!(fs::read(&part).unwrap(), b"edit");
+        assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+
+        fs::write(&part, b"data").unwrap();
+        copy_part_for_publish(&part, &staged, &target, &expected, &scratch)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"data");
+        assert_eq!(fs::read(&target).unwrap(), b"live");
+        assert!(!part.exists());
+        assert!(fs::read_dir(&scratch).unwrap().next().is_none());
     }
 
     #[tokio::test]

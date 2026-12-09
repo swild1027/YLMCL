@@ -115,8 +115,7 @@ impl AppService {
                     }
                 }
                 if let Some(bytes) = bytes {
-                    let value = serde_json::from_slice(&bytes).map_err(error)?;
-                    ylmcl_core::install_plan::apply_asset_index(&mut plan, &value)
+                    ylmcl_core::install_plan::apply_asset_index_bytes(&mut plan, &bytes)
                         .map_err(error)?;
                 } else {
                     unresolved.push("资源索引未能核验，对象不计入已知字节。".into());

@@ -3,7 +3,7 @@
 use std::path::Path;
 use serde_json::Value;
 use ylmcl_contract::{CommandError, ErrorCode, HangarPluginRelease, HangarPluginSelection, HangarSavedExtension};
-use ylmcl_download::{DownloadOptions, DownloadProgress, DownloadSpec};
+use ylmcl_download::{DownloadOptions, DownloadProgressObserver, DownloadSpec};
 use ylmcl_storage::{FileHash, HashAlgorithm, hash_file};
 use crate::{AppService, ExtensionTransferControl, catalog_provider::{endpoint, get, hangar_file, identifier}};
 
@@ -40,7 +40,7 @@ impl AppService {
         &self,
         selection: &HangarPluginSelection,
         directory: &Path,
-        progress: tokio::sync::mpsc::UnboundedSender<DownloadProgress>,
+        progress: impl Into<DownloadProgressObserver>,
         control: ExtensionTransferControl,
     ) -> Result<HangarSavedExtension, CommandError> {
         if !identifier(&selection.project_id) || !identifier(&selection.version) {
@@ -65,7 +65,7 @@ impl AppService {
             algorithm: HashAlgorithm::Sha256, value: file.sha256.clone(),
         }, Some(file.size));
         self.transfer_sha1_file(None, &spec, &path, DownloadOptions {
-            max_bytes: Some(file.size), progress: Some(progress), cancel: Some(control), ..Default::default()
+            max_bytes: Some(file.size), progress_observer: Some(progress.into()), cancel: Some(control), ..Default::default()
         }).await?;
         let digest = hash_file(&path, HashAlgorithm::Sha256).await
             .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;

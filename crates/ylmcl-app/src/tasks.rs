@@ -1,7 +1,7 @@
 //! The existing Job is the execution and terminal owner. This module stores
 //! recipes and projects Jobs for reconnect/restart. It never commits an install.
 use crate::{
-    job::{Job, JobOutcome},
+    job::{ControlMode, Job, JobOutcome},
     AppService,
 };
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc, Mutex, Weak},
+    sync::{Arc, Mutex, Weak},
 };
 use ylmcl_contract::{
     CommandError, DownloadAttempt, DownloadExecutionDetails, DownloadRecipe, DownloadStage,
@@ -239,23 +239,11 @@ impl TaskEntry {
         let record = match self {
             Self::Live(job) => return Ok(Arc::clone(job)),
             Self::Stored(record) => (**record).clone(),
-            Self::Succeeded { summary, path, .. } => {
-                let bytes = std::fs::read(path).map_err(|e| {
-                    error(format!("cannot read task record {}: {e}", path.display()))
-                })?;
-                let mut record = decode_record(&bytes).map_err(|e| {
-                    error(format!("cannot read task record {}: {e}", path.display()))
-                })?;
-                record.path = Some(path.clone());
-                restore_record(&mut record)?;
-                if record.facts.task_id != summary.task_id
-                    || record.facts.execution_id != summary.execution_id
-                    || record.facts.state != State::Succeeded
-                {
-                    return Err(error("下载历史记录已更改，请重新打开启动器。"));
-                }
-                record
-            }
+            Self::Succeeded {
+                summary,
+                path,
+                completed_here,
+            } => read_completed_record(summary, path, *completed_here)?,
         };
         let job = Arc::new(Job::new(
             record.facts.task_id.clone(),
@@ -269,15 +257,30 @@ impl TaskEntry {
                 ..
             }
         ) {
-            let result = record
-                .facts
-                .result
-                .as_ref()
-                .ok_or_else(|| error("下载任务缺少已保存的结果。"))?;
+            let result = record.facts.result.as_ref().expect("validated local completion");
             job.restore_completed_result(Arc::clone(result));
         }
         *job.task_record.lock().unwrap() = Some(record);
         Ok(job)
+    }
+
+    fn snapshot(&self) -> Result<DownloadTaskSnapshot, CommandError> {
+        match self {
+            Self::Live(job) => Ok(job.task_snapshot()),
+            Self::Stored(_) => Ok(self.job()?.task_snapshot()),
+            Self::Succeeded {
+                summary,
+                path,
+                completed_here,
+            } => {
+                // A successful history row has no live controls. Transfer the
+                // owned receipt into the DTO, rather than giving it to a Job
+                // and then cloning it back out.
+                Ok(read_completed_record(summary, path, *completed_here)?
+                    .facts
+                    .into_snapshot())
+            }
+        }
     }
 
     fn summary(&self) -> DownloadTaskSummary {
@@ -502,6 +505,30 @@ fn decode_record(bytes: &[u8]) -> Result<TaskRecord, CommandError> {
     decode_typed_record(bytes)
 }
 
+fn read_completed_record(
+    summary: &DownloadTaskSummary,
+    path: &Path,
+    completed_here: bool,
+) -> Result<TaskRecord, CommandError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| error(format!("cannot read task record {}: {e}", path.display())))?;
+    let mut record = decode_record(&bytes)
+        .map_err(|e| error(format!("cannot read task record {}: {e}", path.display())))?;
+    if record.facts.task_id != summary.task_id
+        || record.facts.execution_id != summary.execution_id
+        || record.facts.state != State::Succeeded
+    {
+        // A compacted receipt lookup may observe a replaced file. It isn't
+        // an authority to recover or rewrite a different execution.
+        return Err(error("下载历史记录已更改，请重新打开启动器。"));
+    }
+    if completed_here && record.facts.result.is_none() {
+        return Err(error("下载任务缺少已保存的结果。"));
+    }
+    record.path = Some(path.to_owned());
+    Ok(record)
+}
+
 fn decode_typed_record<R: serde::de::DeserializeOwned>(
     bytes: &[u8],
 ) -> Result<TaskRecord<R>, CommandError> {
@@ -666,14 +693,29 @@ impl Tasks {
     }
 
     pub(crate) fn get(&self, id: &str) -> Result<Arc<Job>, CommandError> {
-        let entry = self
-            .jobs
+        self.entry(id)?.job()
+    }
+
+    fn entry(&self, id: &str) -> Result<TaskEntry, CommandError> {
+        self.jobs
             .lock()
             .unwrap()
             .get(id)
             .cloned()
-            .ok_or_else(|| crate::unknown_job(id))?;
-        entry.job()
+            .ok_or_else(|| crate::unknown_job(id))
+    }
+
+    pub(crate) fn install_status(
+        &self,
+        id: &str,
+    ) -> Result<ylmcl_contract::JobStatusSnapshot, CommandError> {
+        let entry = self.entry(id)?;
+        if let TaskEntry::Live(job) = &entry {
+            if job.is_live() {
+                return Ok(job.status_snapshot());
+            }
+        }
+        Ok(restored_install_status(entry.snapshot()?))
     }
     fn release_completed_result(&self, job: &Arc<Job>) {
         let mut jobs = self.jobs.lock().unwrap();
@@ -849,6 +891,10 @@ impl Tasks {
         }
     }
 
+    pub(crate) fn active_jobs(&self) -> Vec<Arc<Job>> {
+        self.active.jobs()
+    }
+
     fn dismiss(
         &self,
         id: &str,
@@ -1006,12 +1052,11 @@ impl Job {
                 Err(CommandError::invalid_argument("任务目标目录已改变。"))
             };
         }
-        let guard = crate::runtime::ScopeGuard::acquire(
+        let guard = crate::runtime::GameWriteGuard::acquire(
             coordination,
-            scope.clone(),
+            scope,
             crate::runtime::BusyOwner::Install(self.id.clone()),
         )?;
-        crate::runtime::ensure_previous_session_is_settled(coordination, &scope)?;
         *reservation = Some(guard);
         Ok(())
     }
@@ -1064,8 +1109,7 @@ impl Job {
         self.persist();
     }
     pub(crate) fn preserve_for_exit(&self) -> bool {
-        self.exiting.load(Ordering::Acquire)
-            && !self.cancel_requested.load(Ordering::Acquire)
+        self.control_mode() == ControlMode::StoppingForShutdown
             && self.task_record.lock().unwrap().as_ref().is_some()
     }
     pub(crate) fn cleanup_owned_instance(
@@ -1107,16 +1151,6 @@ impl Job {
             .as_ref()
             .is_some_and(|record| record.live)
     }
-    pub(crate) fn interrupt(&self) {
-        if self.is_finished() {
-            return;
-        }
-        self.exiting.store(true, Ordering::Release);
-        // Exit interrupts the writer, preserving an explicit user's cancellation.
-        self.interrupt_writer();
-        self.persist();
-    }
-
     fn project(&self, record: &TaskRecord) -> TaskFacts {
         let mut facts = record.facts.clone();
         if !record.live || (self.is_finished() && !is_active(facts.state)) {
@@ -1169,8 +1203,7 @@ impl Job {
             Some(JobOutcome::Succeeded(_) | JobOutcome::Completed(_)) => State::Succeeded,
             Some(JobOutcome::Failed(_)) => State::Failed,
             Some(JobOutcome::Cancelled)
-                if self.exiting.load(Ordering::Acquire)
-                    && !self.cancel_requested.load(Ordering::Acquire) =>
+                if self.control_mode() == ControlMode::StoppingForShutdown =>
             {
                 State::RequiresResume
             }
@@ -1181,7 +1214,7 @@ impl Job {
         }
     }
 
-    fn task_summary(&self) -> DownloadTaskSummary {
+    pub(crate) fn task_summary(&self) -> DownloadTaskSummary {
         let record = self.task_record.lock().unwrap();
         let record = record.as_ref().expect("registered task");
         let mut summary = record.facts.summary();
@@ -1235,20 +1268,21 @@ impl Job {
         let mut snapshot = self.project(record).into_snapshot();
         snapshot.persistence_error = self.persistence_error.lock().unwrap().clone();
         let active = record.live && matches!(snapshot.state, State::Running | State::Paused);
+        let control = self.control_mode();
+        let controllable = active && control == ControlMode::Open;
         let can_pause = snapshot
             .execution
             .activity
             .as_ref()
             .is_some_and(|a| a.can_pause);
-        snapshot.can_pause = active && can_pause && snapshot.state == State::Running;
-        snapshot.can_resume = active && snapshot.state == State::Paused;
-        snapshot.can_cancel =
-            active && !matches!(snapshot.phase.as_str(), "committing" | "succeeded");
+        snapshot.can_pause = controllable && can_pause && snapshot.state == State::Running;
+        snapshot.can_resume = controllable && snapshot.state == State::Paused;
+        snapshot.can_cancel = controllable;
         let has_source = crate::url_download::retry_has_source(&record.recipe);
         snapshot.can_retry = !record.foreign
             && has_source
             && !record.cancel_requested
-            && !self.cancel_requested.load(Ordering::Acquire)
+            && control != ControlMode::StoppingByUser
             && matches!(snapshot.state, State::Failed | State::RequiresResume);
         snapshot.control_reason = record.foreign_reason.clone().or_else(|| {
             if snapshot.state == State::RequiresResume {
@@ -1300,7 +1334,7 @@ impl Job {
                 record.prepared_result = None;
                 record.publication_intent = None;
             }
-            record.cancel_requested = self.cancel_requested.load(Ordering::Acquire);
+            record.cancel_requested = self.control_mode() == ControlMode::StoppingByUser;
             if let Some(path) = record.path.clone() {
                 let bytes = serde_json::to_vec(record).map_err(|e| error(e.to_string()))?;
                 Some((path, bytes))
@@ -1767,8 +1801,8 @@ impl AppService {
         let mut tasks = Vec::with_capacity(entries.len());
         let mut issues = self.tasks.issues.clone();
         for entry in entries {
-            match entry.job() {
-                Ok(job) => tasks.push(job.task_snapshot()),
+            match entry.snapshot() {
+                Ok(snapshot) => tasks.push(snapshot),
                 Err(error) => issues.push(error),
             }
         }
@@ -1776,14 +1810,16 @@ impl AppService {
         ylmcl_contract::DownloadTaskList { tasks, issues }
     }
     pub fn download_status(&self, id: &str) -> Result<DownloadTaskSnapshot, CommandError> {
-        self.tasks.get(id).map(|job| job.task_snapshot())
+        self.tasks.entry(id)?.snapshot()
     }
     pub async fn wait_download(&self, id: &str) -> Result<DownloadTaskSnapshot, CommandError> {
-        let job = self.tasks.get(id)?;
-        if job.is_live() {
-            job.wait().await;
+        let entry = self.tasks.entry(id)?;
+        if let TaskEntry::Live(job) = &entry {
+            if job.is_live() {
+                job.wait().await;
+            }
         }
-        Ok(job.task_snapshot())
+        entry.snapshot()
     }
     pub fn dismiss_download(&self, id: &str) -> Result<(), CommandError> {
         self.tasks.dismiss(id, &self.config, &self.coordination)
@@ -1916,9 +1952,7 @@ impl AppService {
             let outcome = match pipeline.await {
                 Ok(Ok(outcome)) => outcome,
                 Ok(Err(e))
-                    if e.code == ErrorCode::Cancelled
-                        || job.cancel_requested.load(Ordering::Acquire)
-                        || job.exiting.load(Ordering::Acquire) =>
+                    if e.code == ErrorCode::Cancelled || job.control_mode().stop_requested() =>
                 {
                     JobOutcome::Cancelled
                 }
@@ -2117,6 +2151,10 @@ mod tests {
             serde_json::to_value(service.wait_download(&id).await.unwrap()).unwrap(),
             expected
         );
+        assert_eq!(
+            serde_json::to_value(service.list_downloads().tasks.remove(0)).unwrap(),
+            expected
+        );
         assert_eq!(service.status(&id).unwrap(), status);
         let reopened = AppService::new(config).unwrap();
         assert_eq!(
@@ -2134,6 +2172,83 @@ mod tests {
         assert_eq!(service.list_downloads().issues.len(), 1);
         service.dismiss_download(&id).unwrap();
         assert!(service.download_history(0, 1).tasks.is_empty());
+    }
+
+    #[test]
+    fn a_compacted_history_observation_rejects_replacement_without_recovering_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Tasks::default();
+        let job = register(dir.path(), &tasks);
+        job.finish(completed(json!({"fixture":"prior result"})).unwrap());
+        tasks.release_completed_result(&job);
+        let mut replacement = job.task_record.lock().unwrap().as_ref().unwrap().clone();
+        let path = replacement.path.clone().unwrap();
+        let entry = tasks.entry(&job.id).unwrap();
+        let previous_execution = replacement.facts.execution_id.clone();
+
+        replacement.facts.execution_id = "another-execution".into();
+        let bytes = serde_json::to_vec(&replacement).unwrap();
+        ylmcl_storage::write_atomic_blocking(&path, &bytes).unwrap();
+        assert!(entry.snapshot().is_err());
+
+        // The same ID is not evidence of the indexed terminal state either.
+        // Restore/retry can recover active records; this read must not do so.
+        replacement.facts.execution_id = previous_execution;
+        replacement.facts.state = State::Running;
+        let bytes = serde_json::to_vec(&replacement).unwrap();
+        ylmcl_storage::write_atomic_blocking(&path, &bytes).unwrap();
+        assert!(entry.snapshot().is_err());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    #[ignore = "controlled compacted-receipt observation comparison"]
+    fn compacted_observation_experiment() {
+        use std::{hint::black_box, time::Instant};
+
+        let root = PathBuf::from(std::env::var_os("YLMCL_TASK_OBSERVATION_DIR").unwrap())
+            .join("isolated-history");
+        let mode = std::env::var("YLMCL_TASK_OBSERVATION_MODE").unwrap();
+        let id_file = root.join("fixture-id.txt");
+        if mode == "prepare" {
+            if !id_file.exists() {
+                std::fs::create_dir_all(&root).unwrap();
+                let tasks = Tasks::default();
+                let job = register(&root, &tasks);
+                let members = (0..8000)
+                    .map(|id| json!({"file":format!("test/archive/member-{id}.jar"),
+                        "sha1":"0000000000000000000000000000000000000000",
+                        "source":"synthetic", "size":123_456, "warnings":[]}))
+                    .collect::<Vec<_>>();
+                job.finish(completed(json!({"members":members})).unwrap());
+                tasks.release_completed_result(&job);
+                std::fs::write(id_file, &job.id).unwrap();
+            }
+            return;
+        }
+        assert!(matches!(mode.as_str(), "legacy" | "direct"));
+        let id = std::fs::read_to_string(id_file).unwrap();
+        let tasks = Tasks::load(Some(&root)).unwrap();
+        let entry = tasks.entry(&id).unwrap();
+        let TaskEntry::Succeeded { path, .. } = &entry else {
+            panic!("fixture expected to be compacted");
+        };
+        let bytes = std::fs::metadata(path).unwrap().len();
+        let query = || {
+            if mode == "legacy" {
+                entry.job().unwrap().task_snapshot()
+            } else {
+                entry.snapshot().unwrap()
+            }
+        };
+        assert_eq!(query().result.unwrap()["members"].as_array().unwrap().len(), 8000);
+        let count = 64;
+        let start = Instant::now();
+        for _ in 0..count {
+            black_box(query());
+        }
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        println!("task_probe,{mode},{bytes},{count},{elapsed:.3}");
     }
 
     #[tokio::test]
@@ -2258,6 +2373,56 @@ mod tests {
     }
 
     #[test]
+    fn waiting_for_a_checkpoint_yields_the_executor_before_the_writer_finishes() {
+        use std::{
+            future::{poll_fn, Future},
+            sync::mpsc,
+            task::Poll,
+            time::{Duration, Instant},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Tasks::default();
+        let job = register(dir.path(), &tasks);
+        let saving = job.saving.lock().unwrap();
+        let outcome = completed(json!({"verified":true})).unwrap();
+        let finisher = std::thread::spawn({
+            let job = job.clone();
+            let outcome = outcome.clone();
+            move || job.finish(outcome)
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while !job.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let observed_result = job.is_finished();
+        let (start, started) = mpsc::channel();
+        let (send, returned) = mpsc::channel();
+        let waiting_job = Arc::clone(&job);
+        let waiter = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            runtime.block_on(async {
+                let wait = waiting_job.wait();
+                tokio::pin!(wait);
+                start.send(()).unwrap();
+                let first = poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx))).await;
+                send.send(first.is_pending()).unwrap();
+                match first {
+                    Poll::Ready(result) => result,
+                    Poll::Pending => wait.await,
+                }
+            })
+        });
+        let start_result = started.recv_timeout(Duration::from_secs(5));
+        let polled_while_checkpoint_was_held = returned.recv_timeout(Duration::from_secs(1));
+        drop(saving);
+        finisher.join().unwrap();
+        assert_eq!(waiter.join().unwrap(), outcome);
+        assert!(observed_result && start_result.is_ok());
+        assert_eq!(polled_while_checkpoint_was_held, Ok(true));
+    }
+
+    #[test]
     fn interrupted_recipes_create_a_new_execution_and_keep_the_visible_identity() {
         for recipe in [
             json!({"kind":"install","request":{"target":{"kind":"directory","version":"fixture","game_dir":"game"}}}),
@@ -2340,6 +2505,37 @@ mod tests {
             recovered.get(&success.id).unwrap().task_snapshot().state,
             State::Succeeded
         );
+    }
+
+    #[tokio::test]
+    async fn shutdown_cannot_claim_it_interrupted_an_admitted_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Tasks::default();
+        let job = register(dir.path(), &tasks);
+        job.begin_file_commit().await.unwrap();
+        job.interrupt();
+        assert!(!job.cancel.is_cancelled());
+        assert!(!job.request_cancel());
+        assert!(!job.preserve_for_exit(), "shutdown did not win the publication gate");
+        job.finish(JobOutcome::Failed(error("fixture publication error")));
+        assert_eq!(job.task_snapshot().state, State::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_display_event_does_not_seal_publication_or_override_user_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Tasks::default();
+        let job = register(dir.path(), &tasks);
+        job.record(&InstallEvent::StateChanged(InstallState::Committing));
+        assert_eq!(job.control_mode(), ControlMode::Open);
+        job.interrupt();
+        assert!(job.preserve_for_exit());
+        assert!(job.request_cancel());
+        job.interrupt();
+        assert!(!job.preserve_for_exit());
+        assert!(job.admit_publication().await.is_err());
+        job.finish(JobOutcome::Cancelled);
+        assert_eq!(job.task_snapshot().state, State::Cancelled);
     }
 
     #[test]
