@@ -590,6 +590,109 @@ fn manager() -> DownloadManager {
     .unwrap()
 }
 
+/// Keep the request, graph and bytes fixed. Vary only the published root,
+/// cache availability, or whether the transaction may cross publication.
+#[tokio::test]
+async fn controlled_instance_materialization_convergence_matrix() {
+    let temp = TempDir::new().unwrap();
+    let cache = temp.path().join("single-shared-cas");
+    let home = temp.path().join("home");
+    let server = MockServer::start().await;
+    let client = vec![31; 192 * 1024];
+    let lib = vec![63; 320 * 1024];
+    let other = vec![95; 128 * 1024];
+    for (route, body) in [("/matrix-client", &client), ("/matrix-lib", &lib), ("/matrix-other", &other)] {
+        server.set_body(route, body.clone());
+    }
+    let root = |name: &str| temp.path().join(name);
+    let request = |dir: &Path| {
+        let mut plan = base_plan(dir, &home, planned(FileRole::ClientJar, TargetRoot::GameDir, "client.jar", &server.url("/matrix-client"), &client));
+        for name in ["first.jar", "second.jar"] {
+            plan.libraries.push(planned(FileRole::Library, TargetRoot::LibrariesDir, name, &server.url("/matrix-lib"), &lib));
+        }
+        plan.libraries.push(planned(FileRole::Library, TargetRoot::LibrariesDir, "other.jar", &server.url("/matrix-other"), &other));
+        InstallInput { plan, instance: instance() }
+    };
+    let engine = || InstallOrchestrator::new(manager(), FakeSidecars::failing(), OrchestratorConfig {
+        download_cache: Some(cache.clone()), managed_instance: Some("matrix".into()),
+        verify_existing: true, ..Default::default()
+    });
+    let paths = ["client.jar", "libraries/first.jar", "libraries/second.jar", "libraries/other.jar", "versions/test/test.json"];
+    let witness = |dir: &Path| paths.iter().map(|rel| sha1_hex(&std::fs::read(dir.join(rel)).unwrap())).collect::<Vec<_>>();
+    let hits = || [server.hits("/matrix-client"), server.hits("/matrix-lib"), server.hits("/matrix-other")];
+    let metrics = |o: &ylmcl_orchestrator::InstallOutcome| serde_json::json!({
+        "network_bytes": o.bytes_downloaded, "files_published": o.files_installed,
+        "matching_live_targets": o.skipped_by_reason.already_valid,
+    });
+
+    let cold = root("cold");
+    let install = engine();
+    let cold_report = install.install(request(&cold), Default::default()).await.unwrap();
+    assert_eq!(hits(), [1, 1, 1], "two library targets reference the same acquired object");
+    assert_eq!(cold_report.bytes_downloaded, (client.len() + lib.len() + other.len()) as u64);
+    let canonical = witness(&cold);
+    let existing = install.install(request(&cold), Default::default()).await.unwrap();
+    assert_eq!(existing.bytes_downloaded, 0);
+    assert_eq!(existing.files_installed, 0);
+    assert_eq!(witness(&cold), canonical);
+
+    let warm = root("warm-new-target");
+    let warm_report = install.install(request(&warm), Default::default()).await.unwrap();
+    assert_eq!(warm_report.bytes_downloaded, 0);
+    assert_eq!(hits(), [1, 1, 1]);
+    assert_eq!(witness(&warm), canonical);
+
+    let blob = |data: &[u8]| cache.join(format!("{}.blob", sha1_hex(data)));
+    // Prove independent writability against both another copy with the same
+    // bytes and the CAS, not just a different visible directory.
+    std::fs::write(warm.join("libraries/first.jar"), b"user edit only in warm").unwrap();
+    assert_eq!(std::fs::read(warm.join("libraries/second.jar")).unwrap(), lib);
+    assert_eq!(std::fs::read(cold.join("libraries/first.jar")).unwrap(), lib);
+    assert_eq!(std::fs::read(blob(&lib)).unwrap(), lib);
+
+    std::fs::remove_file(blob(&other)).unwrap();
+    let missing = root("one-cas-leaf-missing");
+    let missing_report = install.install(request(&missing), Default::default()).await.unwrap();
+    assert_eq!(hits(), [1, 1, 2]);
+    assert_eq!(missing_report.bytes_downloaded, other.len() as u64);
+    assert_eq!(witness(&missing), canonical);
+
+    let interrupted = root("interrupted-before-publication");
+    let mut denied = engine();
+    denied.before_managed_publication(|_| Err("matrix: stop before publishing".into()));
+    assert!(matches!(denied.install(request(&interrupted), Default::default()).await, Err(OrchestratorError::PublicationCheckpoint(_))));
+    assert!(paths.iter().all(|p| !interrupted.join(p).exists()));
+    assert!(ylmcl_storage::revision::read_head(&interrupted, "matrix").unwrap().is_none());
+    assert_no_transaction_leftovers(&interrupted);
+    let retried = engine().install(request(&interrupted), Default::default()).await.unwrap();
+    assert_eq!(retried.bytes_downloaded, 0);
+    assert_eq!(witness(&interrupted), canonical);
+    assert_eq!(hits(), [1, 1, 2]);
+    // Cached payloads are expendable, independent copies of installed payloads
+    // are not. A cache cleaner must never invalidate these installations.
+    let swept = ylmcl_download::gc_download_cache(
+        &cache,
+        &CacheGcPolicy { max_idle: Duration::ZERO, max_bytes: 0 },
+        &HashSet::new(),
+        SystemTime::now(),
+    ).await.unwrap();
+    assert_eq!(swept.bytes_freed, (client.len() + lib.len() + other.len()) as u64);
+    let after_purge = engine().install(request(&cold), Default::default()).await.unwrap();
+    assert_eq!(after_purge.bytes_downloaded, 0);
+    assert_eq!(witness(&cold), canonical);
+    assert_eq!(hits(), [1, 1, 2]);
+    println!("{}", serde_json::json!({
+        "cold": metrics(&cold_report), "warm_existing": metrics(&existing),
+        "warm_new_root": metrics(&warm_report), "missing_one_leaf": metrics(&missing_report),
+        "retry_after_unpublished_attempt": metrics(&retried),
+        "mutable_copies_are_independent": true, "comparable_files": paths.len(),
+        "http_requests_by_object": hits(),
+        "unique_cas_payload_bytes_before_purge": swept.bytes_freed,
+        "published_payload_bytes_per_root": client.len() + 2 * lib.len() + other.len(),
+        "existing_target_after_full_cache_purge": metrics(&after_purge),
+    }));
+}
+
 async fn wait_until(mut ready: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while !ready() {

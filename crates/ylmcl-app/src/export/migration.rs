@@ -33,6 +33,42 @@ const FILES: &[&str] = &[
     "servers.dat_old",
     "hotbar.nbt",
 ];
+const MANAGED_ROOTS: &[&str] = &[
+    "assets",
+    "libraries",
+    "versions",
+    "runtime",
+    "runtimes",
+    "java",
+    "natives",
+    "cache",
+    "logs",
+    "crash-reports",
+    "server-suite",
+    "accounts",
+];
+
+fn extra_directories(names: &[String]) -> Result<BTreeSet<String>, CommandError> {
+    let mut requested = BTreeSet::new();
+    for name in names {
+        if name.starts_with('.')
+            || !crate::resource_source::safe_file_name(name).is_ok_and(|valid| valid == *name)
+            || MANAGED_ROOTS
+                .iter()
+                .chain(DIRECTORIES)
+                .chain(FILES)
+                .any(|blocked| blocked.eq_ignore_ascii_case(name))
+        {
+            return Err(invalid_argument(format!(
+                "不能把 {name} 作为额外的玩家资料目录。"
+            )));
+        }
+        if !requested.insert(name.clone()) {
+            return Err(invalid_argument(format!("重复选择的额外资料目录：{name}")));
+        }
+    }
+    Ok(requested)
+}
 
 fn plain(path: &Path) -> Result<fs::Metadata, CommandError> {
     let meta = fs::symlink_metadata(path).map_err(|e| storage_error(path, "inspect", e))?;
@@ -215,6 +251,34 @@ mod tests {
         );
         assert_eq!(recovered, expected);
     }
+
+    #[test]
+    fn migration_includes_only_explicit_custom_directories_without_allowing_managed_or_missing_roots(
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let (app, id, game) = instance(&temp);
+        for folder in ["journeymap", "serverutilities", "libraries", ".ylmcl"] {
+            let dir = game.join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("data.txt"), folder.as_bytes()).unwrap();
+        }
+        let target = temp.path().join("migration.zip");
+        for denied in ["Libraries", ".ylmcl", "../sender", "no-longer-here"] {
+            assert!(app
+                .export_game_data_with_directories(&id, &target, &[denied.into()])
+                .is_err());
+            assert!(!target.exists(), "{denied}");
+        }
+        let report = app
+            .export_game_data_with_directories(&id, &target, &["journeymap".into()])
+            .unwrap();
+        assert!(report.skipped.iter().any(|name| name == "serverutilities"));
+        let mut archive = zip::ZipArchive::new(fs::File::open(target).unwrap()).unwrap();
+        assert!(archive.by_name("journeymap/data.txt").is_ok());
+        assert!(archive.by_name("serverutilities/data.txt").is_err());
+        assert!(archive.by_name("libraries/data.txt").is_err());
+        assert!(archive.by_name(".ylmcl/data.txt").is_err());
+    }
 }
 
 fn same_name(name: &OsStr, known: &str) -> bool {
@@ -303,6 +367,19 @@ impl AppService {
         instance_id: &str,
         target: &Path,
     ) -> Result<ExportVersionZipResponse, CommandError> {
+        self.export_game_data_with_directories(instance_id, target, &[])
+    }
+
+    /// Explicit, exact names of extra top-level directories under the instance's
+    /// effective game directory. Default exports never infer consent to export
+    /// mod-specific data. No links, credentials or launcher/runtime roots.
+    pub fn export_game_data_with_directories(
+        &self,
+        instance_id: &str,
+        target: &Path,
+        additional: &[String],
+    ) -> Result<ExportVersionZipResponse, CommandError> {
+        let mut requested = extra_directories(additional)?;
         let data = self.require_data_dir()?;
         let instance = instances::load(data, instance_id)?;
         let dirs = resource_install::resource_root(data, instance_id)?;
@@ -376,7 +453,8 @@ impl AppService {
         for entry in fs::read_dir(&source).map_err(|e| storage_error(&source, "list", e))? {
             let entry = entry.map_err(|e| storage_error(&source, "list", e))?;
             let name = entry.file_name();
-            let directory = DIRECTORIES.iter().any(|item| same_name(&name, item));
+            let extra = name.to_str().is_some_and(|s| requested.remove(s));
+            let directory = extra || DIRECTORIES.iter().any(|item| same_name(&name, item));
             let file = FILES.iter().any(|item| same_name(&name, item));
             if !(file || directory) {
                 skipped.push(name.to_string_lossy().into_owned());
@@ -397,6 +475,11 @@ impl AppService {
             collector.add(Path::new(&name), directory)?;
             included.push(name.to_string_lossy().into_owned());
         }
+        if let Some(missing) = requested.first() {
+            return Err(invalid_argument(format!(
+                "选定资料目录已变化或找不到：{missing}。未发布迁出文件。"
+            )));
+        }
         if included.is_empty() {
             return Err(invalid_argument("此实例还没有可迁出的玩家资料。"));
         }
@@ -408,6 +491,7 @@ impl AppService {
             "version": 1,
             "components": info.components,
             "included": included,
+            "explicit_additional_directories": additional,
             "other_top_level_items_not_included": skipped,
             "intended_use": "Create a compatible Minecraft and loader profile, close the game, then extract the native game files into a new game directory. The archive is for personal migration, not a shared modpack.",
             "excluded": ["launcher credentials and state", "game and Java runtimes", "world session.lock files", "unlisted top-level items"],

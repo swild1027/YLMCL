@@ -1771,6 +1771,127 @@ mod tests {
         }));
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires the official GTNH client ZIP, Java and official metadata/material network access"]
+    async fn real_gtnh_cold_and_warm_install_drill() {
+        let path = |key| PathBuf::from(std::env::var_os(key).expect(key));
+        let lab = tempfile::Builder::new().prefix("gtnh-install-").tempdir_in(path("YLMCL_GTNH_LAB")).unwrap();
+        let profile = lab.path().join("profile");
+        let app = AppService::new(AppConfig {
+            data_dir: Some(profile), cache: Some(lab.path().join("shared-cas")),
+            default_source_mode: ylmcl_contract::SourceMode::Official,
+            ..Default::default()
+        }).unwrap();
+        let source = path("YLMCL_GTNH_CLIENT_ZIP");
+        let imported = app.import_modpack(ImportModpackRequest {
+            path: source, name: Some("GTNH cold and warm lab".into()), java: Some(path("YLMCL_GTNH_JAVA")),
+            keep_repair_materials: None, update_from: None,
+        }).await.unwrap();
+        let attempt = |name: &'static str| {
+            let app = &app;
+            let id = &imported.instance.id;
+            async move {
+                let start = std::time::Instant::now();
+                let job = app.start_install(ylmcl_contract::StartInstallRequest::for_instance(id)).unwrap();
+                let result = app.wait(&job.job_id).await.unwrap();
+                let crate::JobOutcome::Succeeded(outcome) = result else { panic!("{name}: {result:?}") };
+                serde_json::json!({
+                    "elapsed_ms":start.elapsed().as_millis(),"files_installed":outcome.files_installed,
+                    "files_already_valid":outcome.skipped_by_reason.already_valid,"network_bytes":outcome.bytes_downloaded,
+                    "asset_objects":outcome.asset_objects
+                })
+            }
+        };
+        let cold = attempt("cold").await;
+        println!("GTNH cold: {cold}");
+        let warm = attempt("warm").await;
+        println!("GTNH same instance warm: {warm}");
+        assert_eq!(warm["files_installed"], 0);
+        assert_eq!(warm["network_bytes"], 0);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires an isolated installed GTNH profile or an official GTNH client ZIP and saved GTNH world"]
+    async fn export_actual_gtnh_world_for_an_independent_receiver() {
+        fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, String> {
+            fn walk(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, String>) {
+                for row in std::fs::read_dir(dir).unwrap() {
+                    let row = row.unwrap();
+                    let kind = row.file_type().unwrap();
+                    if kind.is_dir() {
+                        walk(root, &row.path(), out);
+                    } else {
+                        assert!(kind.is_file());
+                        let rel = row.path().strip_prefix(root).unwrap().to_path_buf();
+                        if rel != Path::new("session.lock") {
+                            out.insert(rel, ylmcl_storage::copy_hash::sha256_file(&row.path()).unwrap());
+                        }
+                    }
+                }
+            }
+            let mut out = std::collections::BTreeMap::new();
+            walk(root, root, &mut out);
+            out
+        }
+        let path = |key| PathBuf::from(std::env::var_os(key).expect(key));
+        let receiver = path("YLMCL_GTNH_RECEIVER");
+        std::fs::create_dir(&receiver).unwrap();
+        let sender = tempfile::tempdir_in(receiver.parent().unwrap()).unwrap();
+        let existing = std::env::var_os("YLMCL_GTNH_INSTALLED_PROFILE").map(PathBuf::from);
+        let profile = existing.clone().unwrap_or_else(|| sender.path().join("profile"));
+        if existing.is_some() {
+            let parent = receiver.parent().unwrap().canonicalize().unwrap();
+            assert!(profile.canonicalize().unwrap().starts_with(parent));
+        }
+        let app = AppService::new(AppConfig {data_dir: Some(profile.clone()), ..Default::default()}).unwrap();
+        let (row, world, save_name) = if existing.is_some() {
+            let id = std::env::var("YLMCL_GTNH_INSTANCE").unwrap();
+            let row = app.instance(&id).unwrap();
+            let saved = std::env::var("YLMCL_GTNH_SAVE_NAME").unwrap();
+            assert!(saved == "IsolationLab", "use the designated test save, not a user save");
+            let world = row.game_dir.join("saves").join(&saved);
+            (row, world, saved)
+        } else {
+            let row = app.import_modpack(ImportModpackRequest {
+                path: path("YLMCL_GTNH_CLIENT_ZIP"),
+                name: Some("GTNH isolated migration drill".into()), java: None,
+                keep_repair_materials: None, update_from: None,
+            }).await.unwrap().instance;
+            (row, path("YLMCL_GTNH_SAVED_WORLD"), "Transfer".to_owned())
+        };
+        let expected = files(&world);
+        assert!(expected.contains_key(Path::new("level.dat")));
+        assert!(expected.keys().any(|file| file.extension().is_some_and(|ext| ext == "mca")));
+        if existing.is_none() {
+            let game_save = row.game_dir.join("saves").join(&save_name);
+            for rel in expected.keys() {
+                let output = game_save.join(rel);
+                std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+                std::fs::copy(world.join(rel), output).unwrap();
+            }
+        }
+        let additional = ["journeymap", "serverutilities"];
+        for name in additional {
+            assert!(row.game_dir.join(name).is_dir(), "this acceptance uses the official client layout");
+        }
+        let archive = receiver.join("gtnh-personal.zip");
+        let export = app.export_game_data_with_directories(&row.id, &archive, &additional.map(str::to_owned)).unwrap();
+        drop(app);
+        if existing.is_none() {
+            std::fs::rename(profile, sender.path().join("sender-offline")).unwrap();
+        }
+        let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
+        assert!(std::process::Command::new(tar).current_dir(&receiver).arg("-xf").arg(&archive).status().unwrap().success());
+        assert_eq!(files(&receiver.join("saves").join(&save_name)), expected);
+        let exclusive_file = receiver.join("accepted-migration.json");
+        std::fs::write(&exclusive_file, serde_json::to_vec_pretty(&serde_json::json!({
+            "world_sha256_count":expected.len(), "zip_bytes":export.bytes, "zip_entries":export.entries, "save_name":save_name,
+            "explicit_additional_directories":additional, "remaining_top_level_not_included":export.skipped,
+        })).unwrap()).unwrap();
+    }
+
     #[tokio::test]
     async fn private_archive_repairs_only_confirmed_missing_materials_after_reopening() {
         for keep in [true, false] {
