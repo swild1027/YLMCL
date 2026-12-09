@@ -1,3 +1,4 @@
+mod cache;
 mod java;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -142,6 +143,9 @@ async fn run(raw: &[String]) -> i32 {
     }
     if raw.first().map(String::as_str) == Some("tasks") {
         return run_tasks(&raw[1..]).await;
+    }
+    if raw.first().map(String::as_str) == Some("cache") {
+        return cache::run(&raw[1..]).await;
     }
     if raw.first().map(String::as_str) == Some("java") {
         return java::run(&raw[1..]).await;

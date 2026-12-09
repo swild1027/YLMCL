@@ -5,6 +5,12 @@ use std::time::{Duration, SystemTime};
 
 use crate::cache::cache_use_lease_path;
 
+mod review;
+pub use review::{
+    apply_cache_cleanup, review_cache, CacheCleanup, CacheCleanupResult, CacheOccupancy,
+    CacheReview, LogicalFiles,
+};
+
 /// How long a cache entry may sit unused, and how large the cache may grow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheGcPolicy {
@@ -42,6 +48,13 @@ struct Candidate {
     sha: String,
     bytes: u64,
     mtime: SystemTime,
+    modified: SystemTime,
+    completed: bool,
+}
+
+struct Scan {
+    candidates: Vec<Candidate>,
+    other_entries: usize,
 }
 
 /// Sweep a download cache without ever touching anything outside it.
@@ -84,15 +97,33 @@ pub(crate) fn collect_cache(
         return Ok(report);
     };
     let uses = crate::access::AccessTimes::load(cache, now)?;
-    let reader = fs::read_dir(cache)?;
+    let scan = scan(cache, &uses)?;
+    let mut remaining = scan.candidates.len();
+    for_each_policy_candidate(scan.candidates, policy, keep, now, |candidate| {
+        let removed = delete_candidate(cache, candidate, &mut report)?;
+        remaining -= usize::from(removed);
+        Ok(removed)
+    })?;
+    report.kept = remaining;
+    prune_state(cache, &uses, !report.deleted.is_empty())?;
+    Ok(report)
+}
+
+fn scan(cache: &Path, uses: &crate::access::AccessTimes) -> std::io::Result<Scan> {
     let mut candidates = Vec::new();
-    for entry in reader {
+    let mut other_entries = 0;
+    for entry in fs::read_dir(cache)? {
         let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = entry.file_name();
         if name == ".ylmcl" {
             continue;
         }
-        let Some(sha) = cache_key(&name) else {
+        let Some(name) = name.to_str() else {
+            other_entries += 1;
+            continue;
+        };
+        let Some(sha) = cache_key(name) else {
+            other_entries += 1;
             continue;
         };
         let metadata = match fs::symlink_metadata(entry.path()) {
@@ -101,40 +132,55 @@ pub(crate) fn collect_cache(
             Err(error) => return Err(error),
         };
         if !metadata.file_type().is_file() || !crate::access::ordinary(&metadata) {
+            other_entries += 1;
             continue;
         }
-        let mtime = metadata.modified().unwrap_or(now);
-        let mtime = if name.ends_with(crate::manager::BLOB_SUFFIX) {
-            uses.most_recent(&sha, mtime)
+        let modified = metadata.modified()?;
+        let completed = name.ends_with(crate::manager::BLOB_SUFFIX);
+        let mtime = if completed {
+            uses.most_recent(&sha, modified)
         } else {
-            mtime
+            modified
         };
         candidates.push(Candidate {
             path: entry.path(),
             sha,
             bytes: metadata.len(),
             mtime,
+            modified,
+            completed,
         });
     }
+    Ok(Scan {
+        candidates,
+        other_entries,
+    })
+}
 
-    let mut remaining = Vec::new();
+// Plan and live sweep use the same ordering and retention rule. The live
+// sweep can continue towards budget after a locked file; a confirmed plan
+// may only touch its already-reviewed entries.
+fn for_each_policy_candidate(
+    candidates: Vec<Candidate>,
+    policy: &CacheGcPolicy,
+    keep: &HashSet<String>,
+    now: SystemTime,
+    mut evict: impl FnMut(&Candidate) -> std::io::Result<bool>,
+) -> std::io::Result<()> {
     let mut total = 0u64;
+    let mut remaining = Vec::new();
     for candidate in candidates {
         let expired = now
             .duration_since(candidate.mtime)
             .is_ok_and(|age| age > policy.max_idle);
-        if expired
-            && !keep.contains(&candidate.sha)
-            && delete_candidate(cache, &candidate, &mut report)?
-        {
+        if expired && !keep.contains(&candidate.sha) && evict(&candidate)? {
             continue;
         }
         total = total.saturating_add(candidate.bytes);
         remaining.push(candidate);
     }
-    report.kept = remaining.len();
     if total > policy.max_bytes {
-        remaining.sort_by(|left, right| {
+        remaining.sort_unstable_by(|left, right| {
             left.mtime
                 .cmp(&right.mtime)
                 .then_with(|| left.path.cmp(&right.path))
@@ -143,41 +189,59 @@ pub(crate) fn collect_cache(
             if total <= policy.max_bytes {
                 break;
             }
-            if !keep.contains(&candidate.sha) && delete_candidate(cache, &candidate, &mut report)? {
+            if !keep.contains(&candidate.sha) && evict(&candidate)? {
                 total -= candidate.bytes;
-                report.kept -= 1;
             }
         }
     }
+    Ok(())
+}
 
+fn prune_state(
+    cache: &Path,
+    uses: &crate::access::AccessTimes,
+    prune_aliases: bool,
+) -> std::io::Result<()> {
+    use std::io::Read;
     uses.prune_missing(cache)?;
-    if report.deleted.is_empty() {
-        return Ok(report);
+    if !prune_aliases {
+        return Ok(());
     }
     // Aliases are disposable indexes. A missing canonical blob is a cache miss.
     let aliases = cache.join(".ylmcl/aliases");
     if !matches!(fs::symlink_metadata(&aliases), Ok(meta) if meta.is_dir() && crate::access::ordinary(&meta))
     {
-        return Ok(report);
+        return Ok(());
     }
     if let Ok(entries) = fs::read_dir(aliases) {
         for entry in entries.flatten() {
-            if !entry.file_type()?.is_file() {
+            let name = entry.file_name();
+            if !name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".json"))
+                .is_some_and(is_digest)
+                || !matches!(fs::symlink_metadata(entry.path()), Ok(meta) if meta.is_file() && crate::access::ordinary(&meta))
+            {
                 continue;
             }
-            if let Ok(bytes) = fs::read(entry.path()) {
+            let mut bytes = Vec::new();
+            if fs::File::open(entry.path())
+                .and_then(|file| file.take(256).read_to_end(&mut bytes))
+                .is_ok()
+            {
                 if let Ok(sha) = serde_json::from_slice::<String>(&bytes) {
-                    if sha.len() == 40
-                        && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        && !cache.join(format!("{sha}.blob")).is_file()
-                    {
+                    if is_digest(&sha) && !cache.join(format!("{sha}.blob")).is_file() {
                         fs::remove_file(entry.path())?;
                     }
                 }
             }
         }
     }
-    Ok(report)
+    Ok(())
+}
+
+fn is_digest(key: &str) -> bool {
+    key.len() == 40 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn delete_candidate(
@@ -203,9 +267,7 @@ fn cache_key(name: &str) -> Option<String> {
         .strip_suffix(".fetch.part.meta")
         .or_else(|| name.strip_suffix(".fetch.part"))
         .or_else(|| name.strip_suffix(".fetch"));
-    if let Some(key) =
-        fetch.filter(|key| key.len() == 40 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    {
+    if let Some(key) = fetch.filter(|key| is_digest(key)) {
         return Some(format!("external-{}", key.to_ascii_lowercase()));
     }
     // The downloader writes <sha>.blob next to <sha>.blob.part and
@@ -218,7 +280,7 @@ fn cache_key(name: &str) -> Option<String> {
         .or_else(|| name.strip_suffix(crate::manager::PART_META_SUFFIX))
         .or_else(|| name.strip_suffix(crate::manager::PART_SUFFIX))
         .or_else(|| name.strip_suffix(crate::manager::BLOB_SUFFIX))?;
-    if stem.len() != 40 || !stem.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !is_digest(stem) {
         return None;
     }
     Some(stem.to_ascii_lowercase())
@@ -284,6 +346,27 @@ mod tests {
         assert!(blob.exists(), "a live reader keeps its blobs");
         assert!(report.skipped_in_use);
         assert_eq!(report.kept, 0, "the busy cache wasn't enumerated");
+        assert!(matches!(
+            review_cache(
+                dir.path().to_owned(),
+                CacheCleanup::Completed,
+                policy.clone()
+            )
+            .await
+            .unwrap(),
+            CacheReview::Busy
+        ));
+        assert!(matches!(
+            apply_cache_cleanup(
+                dir.path().to_owned(),
+                CacheCleanup::Completed,
+                policy.clone(),
+                "unused".to_owned()
+            )
+            .await
+            .unwrap(),
+            CacheCleanupResult::Busy
+        ));
 
         let _ = child.kill();
         child.wait().unwrap();

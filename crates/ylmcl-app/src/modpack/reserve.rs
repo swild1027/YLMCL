@@ -205,6 +205,12 @@ pub(super) async fn retain(
 
 fn read_index(instance: &instances::LoadedInstance) -> Result<Option<Reserve>, CommandError> {
     let file = checked(&instance.dir, "pack-materials/index.json")?;
+    match std::fs::symlink_metadata(&file) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(error("修复材料清单不是普通文件。")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(error(e)),
+    }
     let bytes = match std::fs::read(file) {
         Ok(v) => v,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -222,6 +228,68 @@ fn read_index(instance: &instances::LoadedInstance) -> Result<Option<Reserve>, C
         return Err(error("修复材料清单与这份游戏不符。"));
     }
     Ok(Some(value))
+}
+
+/// Observed logical lengths for the instance's own declared repair material.
+/// Presence and length are not integrity checks or a promise of offline repair.
+#[derive(Debug, Serialize)]
+pub struct PackMaterialUsage {
+    pub path: PathBuf,
+    pub retain_requested: bool,
+    pub recorded_payload_bytes: u64,
+    pub index_bytes: u64,
+    /// None means the original archive isn't present.
+    pub archive_bytes: Option<u64>,
+    pub blobs: ylmcl_download::gc::LogicalFiles,
+    pub expected_blobs: usize,
+    pub blobs_with_wrong_length: usize,
+}
+
+fn observed_length(root: &Path, relative: &str) -> Result<Option<u64>, CommandError> {
+    let path = checked(root, relative)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+        Ok(_) => Err(error(format!("修复材料不是普通文件：{relative}"))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(error(e)),
+    }
+}
+
+fn material_usage(
+    instance: &instances::LoadedInstance,
+) -> Result<Option<PackMaterialUsage>, CommandError> {
+    let Some(index) = read_index(instance)? else {
+        return Ok(None);
+    };
+    let path = checked(&instance.dir, "pack-materials")?;
+    let mut usage = PackMaterialUsage {
+        archive_bytes: observed_length(&path, "source.pack")?,
+        index_bytes: observed_length(&path, "index.json")?
+            .ok_or_else(|| error("修复材料清单已变化，请重新查看。"))?,
+        path,
+        retain_requested: index.retained,
+        recorded_payload_bytes: index.bytes,
+        blobs: Default::default(),
+        expected_blobs: 0,
+        blobs_with_wrong_length: 0,
+    };
+    if index.retained {
+        let unique: BTreeMap<_, _> = index
+            .members
+            .values()
+            .filter(|member| member.archive_entry.is_none())
+            .map(|member| (&member.sha1, member.size))
+            .collect();
+        usage.expected_blobs = unique.len();
+        for (sha, expected) in unique {
+            if let Some(actual) = observed_length(&usage.path, &format!("blobs/{sha}"))? {
+                usage.blobs.files += 1;
+                usage.blobs.logical_bytes = usage.blobs.logical_bytes.saturating_add(actual);
+                usage.blobs_with_wrong_length += usize::from(actual != expected);
+            }
+        }
+    }
+    Ok(Some(usage))
 }
 
 pub(crate) fn recorded_public_mods(
@@ -260,6 +328,17 @@ pub(super) fn baseline(
 }
 
 impl AppService {
+    pub async fn pack_material_usage(
+        &self,
+        id: &str,
+    ) -> Result<Option<PackMaterialUsage>, CommandError> {
+        let data = self.require_data_dir()?.to_path_buf();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || material_usage(&instances::load(&data, &id)?))
+            .await
+            .map_err(error)?
+    }
+
     pub async fn pack_update_preview(
         &self,
         id: &str,

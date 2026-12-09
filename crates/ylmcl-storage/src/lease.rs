@@ -21,15 +21,23 @@ impl FileLease {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        Self::open_options(true).open(path)
+    }
+
+    fn open_options(create: bool) -> OpenOptions {
         let mut options = OpenOptions::new();
-        options.create(true).truncate(false).read(true).write(true);
+        options
+            .create(create)
+            .truncate(false)
+            .read(true)
+            .write(true);
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
             // Cooperating users can open the persistent lock file, not unlink it.
             options.share_mode(3);
         }
-        options.open(path)
+        options
     }
 
     /// Serialize short read/modify/publish operations across processes.
@@ -40,7 +48,15 @@ impl FileLease {
     }
 
     pub fn try_acquire(path: &Path, shared: bool) -> io::Result<Option<Self>> {
-        let file = Self::open(path)?;
+        Self::try_lock(Self::open(path)?, shared)
+    }
+
+    /// Take a lease without initializing a new file or parent directory.
+    pub fn try_acquire_existing(path: &Path, shared: bool) -> io::Result<Option<Self>> {
+        Self::try_lock(Self::open_options(false).open(path)?, shared)
+    }
+
+    fn try_lock(file: File, shared: bool) -> io::Result<Option<Self>> {
         let result = if shared {
             file.try_lock_shared()
         } else {

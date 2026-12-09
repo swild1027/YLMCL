@@ -1212,7 +1212,12 @@ async fn every_source_cooling_is_a_distinct_error_without_a_request() {
                 mirror_allowed: true,
             },
             &destination,
-            DownloadOptions::default(),
+            // This checks the no-wait branch, not whether a host comes back
+            // before the default wait budget (which depends on its spread).
+            DownloadOptions {
+                cooldown_wait_limit: Some(Duration::ZERO),
+                ..DownloadOptions::default()
+            },
         )
         .await
         .unwrap_err();
