@@ -500,6 +500,7 @@ impl Service {
                 | "applyWorldPoint"
                 | "createWorldPoint"
                 | "restoreWorldPoint"
+                | "exportWorldHistory"
                 | "compactWorldPoints"
                 | "saveBackupFile"
                 | "saveWorldCard"
@@ -516,6 +517,20 @@ impl Service {
         } else {
             None
         };
+        if op == "exportWorldHistory" {
+            // Unlike mutating RPCs, export only publishes a new destination.
+            // Never give this secret-bearing request to the durable receipt
+            // mechanism, which serializes the entire incoming request.
+            let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
+                .map_err(|e| e.to_string())?
+                .ok_or("这台服正在解除管理")?;
+            self.routes.recheck(id, &root)?;
+            let dest = {
+                let _registry = self.registry.lock().map_err(|e| e.to_string())?;
+                registry::new_destination(&self.data, &path(&req, "destination")?)?
+            };
+            return crate::worldpoints::export_history(&dir, &dest, field(&req, "password")?);
+        }
         if matches!(
             op,
             "restore"

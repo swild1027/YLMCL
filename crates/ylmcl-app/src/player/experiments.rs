@@ -151,7 +151,7 @@ fn copy_if(
     }
     Ok(())
 }
-pub(super) fn world_lock(dir: &Path) -> Result<Option<fs::File>> {
+pub(crate) fn world_lock(dir: &Path) -> Result<Option<fs::File>> {
     let path = checked_under(dir, Path::new("session.lock"))?;
     if !path.try_exists().map_err(error)? {
         return Ok(None);

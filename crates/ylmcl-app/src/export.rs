@@ -19,6 +19,8 @@ use ylmcl_contract::{
 
 use crate::{resource_install, AppService};
 
+mod migration;
+
 const CONFIG_DIR: &str = "config";
 const CMD_LINE_LIMIT: usize = 8191;
 
@@ -111,19 +113,20 @@ impl StoredArchive {
         }
     }
 
-    fn start(&mut self, name: &str) -> Result<(), CommandError> {
+    fn start(&mut self, name: &str, size: u64) -> Result<(), CommandError> {
         self.zip
             .start_file(
                 name,
                 zip::write::SimpleFileOptions::default()
                     .compression_method(zip::CompressionMethod::Stored)
+                    .large_file(size >= u32::MAX as u64)
                     .last_modified_time(zip::DateTime::default()),
             )
             .map_err(|error| storage_error(Path::new(name), "write archive entry", error))
     }
 
     fn add_bytes(&mut self, name: &str, data: &[u8]) -> Result<(), CommandError> {
-        self.start(name)?;
+        self.start(name, data.len() as u64)?;
         self.zip
             .write_all(data)
             .map_err(|error| storage_error(Path::new(name), "write", error))?;
@@ -132,18 +135,27 @@ impl StoredArchive {
     }
 
     fn add_file(&mut self, name: &str, path: &Path) -> Result<(), CommandError> {
+        self.add_file_with_limit(name, path, EXPORT_TOTAL_LIMIT_BYTES)
+    }
+
+    fn add_file_with_limit(
+        &mut self,
+        name: &str,
+        path: &Path,
+        limit: u64,
+    ) -> Result<(), CommandError> {
         let mut source = File::open(path).map_err(|error| storage_error(path, "read", error))?;
-        let size = source
+        let before = source
             .metadata()
-            .map_err(|error| storage_error(path, "stat export file", error))?
-            .len();
-        if self.bytes.saturating_add(size) > EXPORT_TOTAL_LIMIT_BYTES {
+            .map_err(|error| storage_error(path, "stat export file", error))?;
+        let size = before.len();
+        if self.bytes.saturating_add(size) > limit {
             return Err(invalid_argument(format!(
-                "the export exceeds the {EXPORT_TOTAL_LIMIT_BYTES} byte limit at {}",
+                "the export exceeds the {limit} byte limit at {}",
                 path.display()
             )));
         }
-        self.start(name)?;
+        self.start(name, size)?;
         let mut remaining = size;
         loop {
             let read = source
@@ -170,6 +182,15 @@ impl StoredArchive {
             self.zip
                 .write_all(&self.buffer[..read])
                 .map_err(|error| storage_error(path, "write", error))?;
+        }
+        let after = source
+            .metadata()
+            .map_err(|error| storage_error(path, "stat export file", error))?;
+        if before.modified().ok() != after.modified().ok() || size != after.len() {
+            return Err(invalid_argument(format!(
+                "{} 在导出时发生更改，请关闭正在使用它的程序再试。",
+                path.display()
+            )));
         }
         self.bytes += size;
         Ok(())

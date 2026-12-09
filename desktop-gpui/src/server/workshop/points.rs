@@ -4,6 +4,7 @@ use gpui_kit::{
     component::{WindowExt, checkbox::Checkbox},
 };
 use std::collections::BTreeMap;
+mod history;
 #[cfg(all(test, windows, feature = "headless-ui"))]
 mod tests;
 #[derive(Clone, Deserialize)]
@@ -40,6 +41,8 @@ struct RestoreOptions {
 struct Listing {
     points: Vec<PointInfo>,
     repository_bytes: u64,
+    #[serde(default)]
+    history_export: bool,
 }
 struct SavedPoints {
     listing: Listing,
@@ -831,14 +834,28 @@ impl Render for Points {
                 cx,
             ));
         }
-        d = d.child(title("已保存的回退点")).child(quiet(
-            format!(
-                "{} 个回退点 · 仓库文件合计 {}",
-                state.saved.listing.points.len(),
-                crate::transfers::bytes(state.saved.listing.repository_bytes)
-            ),
-            cx,
-        ));
+        d = d.child(
+            row()
+                .justify_between()
+                .child(title("已保存的回退点"))
+                .when(state.saved.listing.history_export, |row| {
+                    row.child(
+                        Button::new("export-world-history")
+                            .outline()
+                            .label("导出加密历史…")
+                            .disabled(busy || state.saved.listing.points.is_empty())
+                            .on_click(cx.listener(|s, _, w, cx| s.export_history(w, cx))),
+                    )
+                })
+                .child(quiet(
+                    format!(
+                        "{} 个回退点 · 仓库文件合计 {}",
+                        state.saved.listing.points.len(),
+                        crate::transfers::bytes(state.saved.listing.repository_bytes)
+                    ),
+                    cx,
+                )),
+        );
         let mut choices = div()
             .id("point-choices")
             .max_h(px(220.))

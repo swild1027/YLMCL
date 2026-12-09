@@ -17,6 +17,8 @@ use std::{
 };
 use ylmcl_storage::FileLease;
 
+pub(crate) use portable::export_history;
+
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -41,6 +43,29 @@ struct Point {
     pokemon_world: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ledger_snapshot: Option<String>,
+}
+
+struct Member<'a> {
+    source: &'a str,
+    target: &'a str,
+    snapshot: &'a str,
+}
+
+impl Point {
+    fn members(&self) -> impl Iterator<Item = Member<'_>> {
+        self.worlds
+            .iter()
+            .map(|(name, snapshot)| Member {
+                source: name,
+                target: name,
+                snapshot,
+            })
+            .chain(self.ledger_snapshot.iter().map(|snapshot| Member {
+                source: assets::STAGED,
+                target: assets::LEDGER,
+                snapshot,
+            }))
+    }
 }
 fn valid_id(id: &str, n: usize) -> bool {
     id.len() == n && id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -68,14 +93,16 @@ fn unseal(_: &[u8]) -> Result<Vec<u8>> {
     Err("当前平台没有受保护的回退点密钥存储".into())
 }
 
-fn repo_at(dir: &Path, init: bool) -> Result<Repository<OpenStatus>> {
-    let path = dir.join("chunks");
+fn local_repository(path: &Path) -> Result<Repository<()>> {
     let backend = BackendOptions::default()
         .repository(path.to_str().ok_or("仓库路径编码无效")?)
         .to_backends()
         .map_err(err)?;
-    let repo =
-        Repository::new(&RepositoryOptions::default().no_cache(true), &backend).map_err(err)?;
+    Repository::new(&RepositoryOptions::default().no_cache(true), &backend).map_err(err)
+}
+
+fn repo_at(dir: &Path, init: bool) -> Result<Repository<OpenStatus>> {
+    let repo = local_repository(&dir.join("chunks"))?;
     let keyfile = dir.join("repository.key");
     if init {
         let key = MasterKey::new();
@@ -169,9 +196,9 @@ pub fn list(dir: &Path) -> Result<Value> {
     let _lock = lock(dir, true)?;
     let vault = vault(dir);
     if !vault.try_exists().map_err(err)? {
-        return Ok(json!({"points":[],"repositoryBytes":0}));
+        return Ok(json!({"points":[],"repositoryBytes":0,"historyExport":true}));
     }
-    Ok(json!({"points":points(&vault)?,"repositoryBytes":bytes(&vault)?}))
+    Ok(json!({"points":points(&vault)?,"repositoryBytes":bytes(&vault)?,"historyExport":true}))
 }
 // Disallow junctions and non-regular sources explicitly rather than restoring links later.
 fn validate_source(path: &Path) -> Result<()> {
@@ -369,22 +396,20 @@ fn restore_locked(
     if has_ledger(&point) && balance {
         fs::create_dir_all(tmp.path().join(assets::LEDGER)).map_err(err)?;
     }
-    let members = point
-        .worlds
-        .iter()
-        .filter(|(world, _)| {
+    let members = point.members().filter(|member| {
+        if member.target == assets::LEDGER {
+            balance
+        } else {
             map || (selection.is_some_and(|s| s.pokemon)
-                && point.pokemon_world.as_ref() == Some(*world))
-        })
-        .map(|(w, s)| (w.as_str(), w.as_str(), s))
-        .chain(
-            point
-                .ledger_snapshot
-                .iter()
-                .filter(|_| balance)
-                .map(|s| (assets::STAGED, assets::LEDGER, s)),
-        );
-    for (world, target, snapshot) in members {
+                && point.pokemon_world.as_deref() == Some(member.source))
+        }
+    });
+    for Member {
+        source: world,
+        target,
+        snapshot,
+    } in members
+    {
         let snap = repo
             .get_snapshot_from_str(snapshot, |_| true)
             .map_err(err)?;
@@ -537,6 +562,7 @@ pub(crate) mod activity;
 mod assets;
 pub mod forge_preview;
 pub mod online;
+mod portable;
 pub fn current_asset_settings(root: &Path) -> Result<Value> {
     serde_json::to_value(assets::configured(root)).map_err(err)
 }

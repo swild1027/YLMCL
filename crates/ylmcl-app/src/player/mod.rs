@@ -1,6 +1,7 @@
 //! The same player workbench is called by the CLI and native shell.
 mod cost;
 mod experiments;
+pub(crate) use experiments::world_lock;
 mod metrics;
 mod records;
 mod worlds;

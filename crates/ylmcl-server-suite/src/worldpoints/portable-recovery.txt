@@ -1,0 +1,34 @@
+YLMCL 回退点独立恢复 / Standalone world history recovery
+
+这是标准的加密 restic 仓库。请复制整个目录，并单独保存恢复口令。
+无需原电脑、原 Windows 账户或 YLMCL。没有恢复口令则无法解锁此副本。
+This is a standard encrypted restic repository. Keep the entire directory
+and store its password separately. The original machine, Windows account and
+YLMCL are not required. New backups in YLMCL are not added to this copy.
+
+在本目录打开终端 / Open a terminal here (restic.net):
+
+    restic -r . check --read-data
+    restic -r . snapshots --json
+
+同一个 ylmcl-worldpoint 标签表示同一回退点；恢复时选取该组的所有成员。
+Each matching ylmcl-worldpoint tag belongs to the same checkpoint. Recover
+every member of that group. Tags also carry its name and time, the path inside
+the snapshot (ylmcl-source) and the destination relative to the recovered
+server root (ylmcl-target). Do not mix members from different groups.
+
+例：若快照 ID 是 abc12345，源和目标都叫 world，在一个新目录中恢复：
+Example: snapshot abc12345, both source and target are world:
+
+    restic -r . restore abc12345:/world --target "../restored/world" --verify
+
+For the local BEconomy ledger the source is .ylmcl-beconomy-users and the
+target is config/beconomy/user. Restore it only as part of its own checkpoint.
+Use a new, empty output path outside the repository. Check and stop your
+server before putting the files into use.
+
+仅包含当时已捕获的世界和本地数据。不含程序、Mod、服务端完整配置、
+外部数据库或已忘记的回退点。请另外保存这些资料和兼容的游戏环境。
+This contains the data captured at each checkpoint, not a complete server
+distribution. Back up software, full server configuration, mods and external
+databases separately. Do not restore into a running server.

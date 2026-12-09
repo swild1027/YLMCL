@@ -24,6 +24,7 @@ enum Phase {
 #[derive(Clone, Copy)]
 enum Kind {
     Zip,
+    GameData,
     #[cfg(windows)]
     Script,
 }
@@ -31,7 +32,7 @@ enum Kind {
 impl Kind {
     fn extension(self) -> &'static str {
         match self {
-            Self::Zip => "zip",
+            Self::Zip | Self::GameData => "zip",
             #[cfg(windows)]
             Self::Script => "cmd",
         }
@@ -47,6 +48,7 @@ enum Receipt {
 #[derive(Default)]
 struct Exports {
     zip: Entry,
+    game_data: Entry,
     #[cfg(windows)]
     script: Entry,
 }
@@ -55,6 +57,7 @@ impl Exports {
     fn entry(&self, kind: Kind) -> &Entry {
         match kind {
             Kind::Zip => &self.zip,
+            Kind::GameData => &self.game_data,
             #[cfg(windows)]
             Kind::Script => &self.script,
         }
@@ -63,6 +66,7 @@ impl Exports {
     fn entry_mut(&mut self, kind: Kind) -> &mut Entry {
         match kind {
             Kind::Zip => &mut self.zip,
+            Kind::GameData => &mut self.game_data,
             #[cfg(windows)]
             Kind::Script => &mut self.script,
         }
@@ -139,6 +143,9 @@ impl Archives {
                                     overwrite: false,
                                 })
                                 .map(Receipt::Zip),
+                            Kind::GameData => {
+                                svc.export_game_data(&target, &path).map(Receipt::Zip)
+                            }
                             #[cfg(windows)]
                             Kind::Script => svc
                                 .export_version_launch_script(ExportVersionLaunchScriptRequest {
@@ -187,11 +194,16 @@ fn suggested_name(title: &str, kind: Kind) -> String {
         .take(72)
         .collect();
     format!(
-        "YLMCL-{}.{}",
+        "YLMCL-{}{}.{}",
         if clean.trim().is_empty() {
             "游戏实例"
         } else {
             clean.trim()
+        },
+        if matches!(kind, Kind::GameData) {
+            "-玩家资料"
+        } else {
+            ""
         },
         kind.extension(),
     )
@@ -217,6 +229,7 @@ pub(super) struct Panel {
     title: String,
     _archive: Subscription,
     skipped: crate::disclosure::Disclosure,
+    migration_skipped: crate::disclosure::Disclosure,
     copied: Option<PathBuf>,
     #[cfg(windows)]
     script_installed: bool,
@@ -236,6 +249,7 @@ impl Panel {
             title,
             _archive: subscription,
             skipped: Default::default(),
+            migration_skipped: Default::default(),
             copied: None,
             #[cfg(windows)]
             script_installed: false,
@@ -261,27 +275,78 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.zip_card(Kind::Zip, w, cx))
+            .child(self.zip_card(Kind::GameData, w, cx));
+        #[cfg(windows)]
+        let page = page.child(self.script_card(cx));
+        page
+    }
+}
+
+impl Panel {
+    fn omitted(&mut self, kind: Kind) -> &mut crate::disclosure::Disclosure {
+        if matches!(kind, Kind::GameData) {
+            &mut self.migration_skipped
+        } else {
+            &mut self.skipped
+        }
+    }
+
+    fn zip_card(&mut self, kind: Kind, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let migration = matches!(kind, Kind::GameData);
+        let (start_id, writing_id, error_id, receipt_id, reveal_id, copy_id, skipped_id) =
+            if migration {
+                (
+                    "export-game-data",
+                    "game-data-writing",
+                    "game-data-error",
+                    "game-data-receipt",
+                    "game-data-reveal",
+                    "game-data-copy",
+                    "game-data-skipped",
+                )
+            } else {
+                (
+                    "export-instance-zip",
+                    "zip-writing",
+                    "zip-error",
+                    "zip-receipt",
+                    "zip-reveal",
+                    "zip-copy",
+                    "zip-skipped",
+                )
+            };
         let t = cx.theme();
         let state = self
             .manager
             .read(cx)
             .entries
             .get(&self.id)
-            .map(|v| v.entry(Kind::Zip));
+            .map(|v| v.entry(kind));
         let phase = state.map(|p| p.phase).unwrap_or_default();
         let receipt = state.and_then(|v| v.receipt.as_ref());
         let error = state.and_then(|v| v.error.clone());
         let mut out=div().w_full().min_w_0().flex().flex_col().gap_3().p_4()
             .rounded(t.radius).border_1().border_color(t.border).bg(t.secondary)
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("导出版本"))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(if migration { "迁出玩家资料" } else { "导出版本" }))
             .child(div().text_sm().text_color(t.muted_foreground)
-                .child("将游戏与加载器清单、已启用的 Mod 和配置打包为 ZIP。这不是存档备份，分享前请核对包里的配置。"))
-            .child(div().flex().child(Button::new("export-instance-zip").primary()
-                .label(match phase {Phase::Choosing=>"选择保存位置…",Phase::Writing=>"正在导出…",Phase::Idle=>"开始导出"})
-                .disabled(phase!=Phase::Idle).on_click(cx.listener(|s,_,_,cx|s.start(Kind::Zip, cx)))))
-            .when(phase==Phase::Writing,|d|d.child(div().id("zip-writing").role(Role::Status)
+                .child(if migration {
+                    "保存存档、设置、Mod 和常见玩家资料，供其他兼容环境使用。请先退出游戏；游戏程序、Java、账号和未列出的自定义目录不在包内。它可能含有私有地址和配置，请勿直接分享。"
+                } else {
+                    "将游戏与加载器清单、已启用的 Mod 和配置打包为 ZIP。这不是存档备份，分享前请核对包里的配置。"
+                }))
+            .child(div().flex().child(Button::new(start_id).when(migration, |b|b.outline()).when(!migration, |b|b.primary())
+                .label(match phase {Phase::Choosing=>"选择保存位置…",Phase::Writing=>"正在导出…",Phase::Idle if migration=>"迁出为 ZIP…",Phase::Idle=>"开始导出…"})
+                .disabled(phase!=Phase::Idle).on_click(cx.listener(move |s,_,_,cx|s.start(kind, cx)))))
+            .when(phase==Phase::Writing,|d|d.child(div().id(writing_id).role(Role::Status)
                 .aria_label("正在写入 ZIP").child("正在写入 ZIP。可以离开此页，回来后仍可查看结果。")))
-            .children(error.map(|e|div().id("zip-error").role(Role::Alert).aria_label(e.clone())
+            .children(error.map(|e|div().id(error_id).role(Role::Alert).aria_label(e.clone())
                 .text_color(t.danger).child(e)));
         if let Some(Receipt::Zip(v)) = receipt {
             let path = v.path.clone();
@@ -301,7 +366,7 @@ impl Render for Panel {
                     .border_color(t.border)
                     .child(
                         div()
-                            .id("zip-receipt")
+                            .id(receipt_id)
                             .role(Role::Status)
                             .aria_label(headline.clone())
                             .test_support()
@@ -315,13 +380,13 @@ impl Render for Panel {
                             .flex_wrap()
                             .gap_2()
                             .child(
-                                Button::new("zip-reveal")
+                                Button::new(reveal_id)
                                     .outline()
                                     .label("定位文件")
                                     .on_click(move |_, _, cx| cx.reveal_path(&target)),
                             )
                             .child(
-                                Button::new("zip-copy")
+                                Button::new(copy_id)
                                     .ghost()
                                     .label(if self.copied.as_ref() == Some(&path) {
                                         "已复制路径"
@@ -338,10 +403,11 @@ impl Render for Panel {
                             ),
                     )
                     .when(!v.skipped.is_empty(), |d| {
-                        let mark = self.skipped.open();
+                        let disclosure = self.omitted(kind);
+                        let mark = disclosure.open();
                         d.child(
                             div().flex().child(
-                                Button::new("zip-skipped")
+                                Button::new(skipped_id)
                                     .ghost()
                                     .aria_expanded(mark)
                                     .accessibility_label("未收录的项目")
@@ -350,11 +416,11 @@ impl Render for Panel {
                                             .flex()
                                             .items_center()
                                             .gap_2()
-                                            .child(self.skipped.arrow(w, cx))
+                                            .child(disclosure.arrow(w, cx))
                                             .child(format!("未收录的项目（{}）", v.skipped.len())),
                                     )
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.skipped.toggle(cx.reduce_motion());
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.omitted(kind).toggle(cx.reduce_motion());
                                         cx.notify();
                                     })),
                             ),
@@ -365,16 +431,7 @@ impl Render for Panel {
                     }),
             );
         }
-        let page = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(out);
-        #[cfg(windows)]
-        let page = page.child(self.script_card(cx));
-        page
+        out
     }
 }
 
@@ -539,6 +596,46 @@ mod tests {
             assert!(w.find("zip-receipt").visible());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn game_data_picker_writes_a_separate_personal_archive(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("profile");
+        let service = Arc::new(
+            AppService::new(AppConfig {
+                data_dir: Some(data.clone()),
+                ..AppConfig::default()
+            })
+            .unwrap(),
+        );
+        let row = service
+            .create_instance(CreateInstanceRequest::new("迁出测试", "1.21.1"))
+            .unwrap();
+        let game = service.instance_directories(&row.id).unwrap().writable_dir;
+        fs::create_dir_all(game.join("saves/local")).unwrap();
+        fs::write(game.join("saves/local/level.dat"), b"personal world").unwrap();
+        cx.update(gpui_kit::init);
+        let manager = cx.update(|cx| {
+            let files = FileWork::Headless(cx.background_executor().clone());
+            cx.new(|_| Archives::new(service, files, data))
+        });
+        let window = cx.open_window(size(px(760.), px(680.)), |w, cx| {
+            let panel = cx.new(|cx| Panel::new(manager, row.id, row.name, cx));
+            Root::new(panel, w, cx)
+        });
+        cx.update_window(window.into(), |_, w, cx| w.click("export-game-data", cx))
+            .unwrap();
+        let zip = root.path().join("player.zip");
+        cx.simulate_new_path_selection(|_| Some(zip.clone()));
+        cx.wait_for(window.into(), Duration::from_secs(5), |w, _| {
+            w.try_find("game-data-receipt").is_some()
+        })
+        .await;
+        let bytes = fs::read(zip).unwrap();
+        for witness in [b"YLMCL-MIGRATION.json".as_slice(), b"personal world"] {
+            assert!(bytes.windows(witness.len()).any(|block| block == witness));
+        }
     }
 
     #[cfg(windows)]
