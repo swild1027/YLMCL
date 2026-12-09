@@ -51,4 +51,4 @@ pwsh -File scripts/gpui/watch-test-window-crash.ps1 -ProcessId 12345 `
   -Exe 'A:\lab\fixture\ylmcl-gpui.exe' -ProcDump 'A:\tools\procdump64.exe' -Output 'A:\lab\capture-01'
 ```
 
-等 ProcDump 确认已开始监视，再执行缩放等最短复现步骤。脚本不注册全局调试器，不改 WER 策略；中止时在该控制台按 Ctrl+C。保留原始 EXE、同构建的符号和 `target.json`。转储可能包含该进程的资料，只在本机保留，不加入仓库或对外发布。失焦、正常退出和没有生成转储都不算复现。
+等 ProcDump 确认已开始监视，再执行缩放等最短复现步骤。脚本不注册全局调试器，不改 WER 策略；中止时在该控制台按 Ctrl+C。保留原始 EXE、同构建的符号和 `target.json`。转储可能包含该进程的资料，只在本机保留，不加入仓库或对外发布。脚本检查小型转储的异常记录；已捕获异常但工具返回非零时，保留转储并单独报告退出码。失焦、正常退出和没有生成有效转储都不算复现。

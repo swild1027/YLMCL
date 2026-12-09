@@ -30,3 +30,9 @@ test('flags a dependency outside the known graph or a registry substitution of a
   assert.equal(check(pkg('core', dep('storage'), { ...dep('app'), path: null })).length, 2);
   assert.match(check(pkg('new-component'))[0], /classify the new Cargo package/);
 });
+
+test('the session supervisor stays a leaf even when the launcher uses it', () => {
+  assert.deepEqual(check(pkg('session'), pkg('app', dep('session')), pkg('gpui', dep('session'))), []);
+  assert.deepEqual(check(pkg('session', dep('gpui')), pkg('gpui')),
+    ['ylmcl-session -> ylmcl-gpui (normal): dependency crosses the Cargo layer boundary']);
+});
