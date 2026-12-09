@@ -1878,6 +1878,7 @@ impl AppService {
     fn dispatch_download(&self, job: Arc<Job>, recipe: DownloadRecipe) {
         let tasks = Arc::clone(&self.tasks);
         let service = self.clone();
+        let maintenance = self.download_runtime.clone();
         let cleanup_config = self.config.clone();
         let cleanup_coordination = Arc::clone(&self.coordination);
         tokio::spawn(async move {
@@ -1971,6 +1972,17 @@ impl AppService {
                 }
             }
             let completed = matches!(&outcome, JobOutcome::Completed(_));
+            // Installs already schedule a sweep after publication. Standalone
+            // cache-writing downloads must not have to wait for a base install
+            // to enforce the advisory budget. Warm-only and purely local jobs
+            // do not schedule extra maintenance.
+            if completed && job.transferred_network_bytes() > 0 {
+                if let Some(Some(cache)) = job.pinned_cache() {
+                    if ylmcl_download::is_download_cache(&cache) {
+                        maintenance.schedule_cache_gc(cache, cleanup_config.cache_gc.clone(), Default::default());
+                    }
+                }
+            }
             job.finish(outcome);
             if completed {
                 tasks.release_completed_result(&job);

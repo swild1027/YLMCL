@@ -83,6 +83,7 @@ pub(crate) fn collect_cache(
         report.skipped_in_use = true;
         return Ok(report);
     };
+    let uses = crate::access::AccessTimes::load(cache, now)?;
     let reader = fs::read_dir(cache)?;
     let mut candidates = Vec::new();
     for entry in reader {
@@ -99,10 +100,15 @@ pub(crate) fn collect_cache(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        if !metadata.file_type().is_file() {
+        if !metadata.file_type().is_file() || !crate::access::ordinary(&metadata) {
             continue;
         }
         let mtime = metadata.modified().unwrap_or(now);
+        let mtime = if name.ends_with(crate::manager::BLOB_SUFFIX) {
+            uses.most_recent(&sha, mtime)
+        } else {
+            mtime
+        };
         candidates.push(Candidate {
             path: entry.path(),
             sha,
@@ -144,11 +150,16 @@ pub(crate) fn collect_cache(
         }
     }
 
+    uses.prune_missing(cache)?;
     if report.deleted.is_empty() {
         return Ok(report);
     }
     // Aliases are disposable indexes. A missing canonical blob is a cache miss.
     let aliases = cache.join(".ylmcl/aliases");
+    if !matches!(fs::symlink_metadata(&aliases), Ok(meta) if meta.is_dir() && crate::access::ordinary(&meta))
+    {
+        return Ok(report);
+    }
     if let Ok(entries) = fs::read_dir(aliases) {
         for entry in entries.flatten() {
             if !entry.file_type()?.is_file() {

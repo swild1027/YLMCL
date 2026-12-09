@@ -38,7 +38,7 @@ mod replay;
 use gpui_kit::{component::WindowExt as _, *};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
-use ylmcl_app::{AppConfig, AppService};
+use ylmcl_app::AppService;
 use ylmcl_contract::{LaunchRequest, LaunchStage, LaunchState};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1258,11 +1258,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     let runtime_entered = runtime.enter();
     let service = Arc::new(
-        AppService::new(AppConfig {
-            cache: Some(data.join("cache")),
-            data_dir: Some(data.clone()),
-            ..Default::default()
-        })
+        AppService::new(entry::profile_app_config(&data))
         .map_err(|e| e.message)?,
     );
     let start_operator = match mode {

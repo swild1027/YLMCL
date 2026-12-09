@@ -41,8 +41,6 @@ impl Fixture {
         })?;
         let service = Arc::new(
             AppService::new(AppConfig {
-                cache: Some(data.join("cache")),
-                data_dir: Some(data.to_path_buf()),
                 manifest_url: format!("{endpoint}/manifest"),
                 java_api_url: endpoint.clone(),
                 fabric_meta_url: endpoint.clone(),
@@ -51,7 +49,7 @@ impl Fixture {
                 neoforge_maven_url: endpoint.clone(),
                 assets_base_url: Some(endpoint),
                 http_timeout: Duration::from_secs(2),
-                ..Default::default()
+                ..crate::entry::profile_app_config(data)
             })
             .map_err(|e| io::Error::other(e.message))?,
         );

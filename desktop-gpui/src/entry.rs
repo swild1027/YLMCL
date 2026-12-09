@@ -10,6 +10,16 @@ const PREVIEW_MARKER: &str = "ylmcl-preview-profile.txt";
 const PREVIEW_TOKEN: &[u8] = b"YLMCL_PREVIEW_PROFILE_V1";
 const PREVIEW_DIRECTORY: &str = "preview-data";
 
+/// Materials are shared by the workbench's profile, never by an instance's
+/// game directory. Persisted and per-task overrides remain AppService policy.
+pub(crate) fn profile_app_config(data: &Path) -> ylmcl_app::AppConfig {
+    ylmcl_app::AppConfig {
+        data_dir: Some(data.to_owned()),
+        cache: Some(data.join("cache")),
+        ..Default::default()
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mode {
     Player,
@@ -136,6 +146,107 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, Mode)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_default_cache_reuses_a_verified_resource_across_sources_and_isolation() {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+        use ylmcl_contract::{
+            CreateInstanceRequest, DownloadRecipe, DownloadTaskState, InstanceComponent,
+            IsolationPolicy, ResourceInstallRequest, ResourceInstallResponse,
+            SetInstanceIsolationRequest,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let bytes = b"one resource from two routes";
+            let hash = ylmcl_storage::sha1_hex(bytes);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let consumed = Arc::new(Mutex::new(Vec::new()));
+            let requests = Arc::clone(&consumed);
+            let endpoint = base.clone();
+            let identity = hash.clone();
+            let server = tokio::spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    let mut socket = BufReader::new(socket);
+                    let mut line = String::new();
+                    socket.read_line(&mut line).await.unwrap();
+                    let target = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+                    loop {
+                        line.clear();
+                        if socket.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" { break; }
+                    }
+                    requests.lock().unwrap().push(target.clone());
+                    let (status, content_type, body) = match target.as_str() {
+                        "/v2/project/proj-fixture" => ("200 OK", "application/json", br#"{"project_type":"mod","categories":[]}"#.to_vec()),
+                        "/v2/version/file-a" | "/v2/version/file-b" => {
+                            let id = target.rsplit('/').next().unwrap();
+                            let response = json!({"id":id,"project_id":"proj-fixture",
+                                "game_versions":["1.20.1"],"loaders":["fabric"],
+                                "files":[{"primary":true,"filename":"example.jar",
+                                "url":format!("{endpoint}/material/{id}"),"size":bytes.len(),
+                                "hashes":{"sha1":identity}}]});
+                            ("200 OK", "application/json", response.to_string().into_bytes())
+                        }
+                        "/material/file-a" | "/material/file-b" => ("200 OK", "application/java-archive", bytes.to_vec()),
+                        _ => ("404 Not Found", "text/plain", Vec::new()),
+                    };
+                    let header = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = socket.get_mut().write_all(header.as_bytes()).await;
+                    let _ = socket.get_mut().write_all(&body).await;
+                }
+            });
+            let app = ylmcl_app::AppService::new(ylmcl_app::AppConfig {
+                modrinth_api_url: format!("{base}/v2"),
+                ..profile_app_config(dir.path())
+            }).unwrap();
+            let install = |name: &str, policy, file: &str| {
+                let app = &app;
+                let mut request = CreateInstanceRequest::new(name, "1.20.1");
+                request.components.push(InstanceComponent { id:"fabric".into(), version:"0.18.4".into(), source:None });
+                let row = app.create_instance(request).unwrap();
+                app.set_instance_isolation(SetInstanceIsolationRequest { instance_id: row.id.clone(), policy:Some(policy) }).unwrap();
+                // Resource task needs an installed target, not a real JVM.
+                let version = row.game_dir.join("versions/1.20.1");
+                std::fs::create_dir_all(&version).unwrap();
+                std::fs::write(version.join("1.20.1.json"), br#"{"id":"1.20.1","jar":"1.20.1","type":"release"}"#).unwrap();
+                std::fs::write(version.join("1.20.1.jar"), b"fixture only").unwrap();
+                let request = ResourceInstallRequest {
+                    file_label:None, source:Default::default(), instance_id:row.id,
+                    project_id:"proj-fixture".into(), game_version:"1.20.1".into(),
+                    loader:Some("fabric".into()), file_id:file.into(), expected_sha1:Some(hash.clone()), target:None,
+                };
+                async move {
+                    let task = app.start_download(DownloadRecipe::Resource(request)).unwrap();
+                    let outcome = tokio::time::timeout(std::time::Duration::from_secs(8), app.wait_download(&task.task_id)).await.unwrap().unwrap();
+                    assert_eq!(outcome.state, DownloadTaskState::Succeeded, "{outcome:?}");
+                    let response: ResourceInstallResponse = serde_json::from_value(outcome.result.expect("resource result")).unwrap();
+                    row.game_dir.join(response.receipt.relative_path)
+                }
+            };
+            let first = install("Separate root A", IsolationPolicy::Off, "file-a").await;
+            std::fs::write(&first, b"user edit").unwrap();
+            let second = install("Separate root B", IsolationPolicy::All, "file-b").await;
+            let observed = consumed.lock().unwrap();
+            assert!(observed.iter().any(|target| target == "/v2/version/file-b"));
+            assert_eq!(observed.iter().filter(|target| target.starts_with("/material/")).count(), 1);
+            assert_ne!(first, second);
+            assert!(!first.ends_with(Path::new("versions/1.20.1/mods/example.jar")));
+            assert!(second.ends_with(Path::new("versions/1.20.1/game/mods/example.jar")), "{second:?}");
+            assert_eq!(std::fs::read(first).unwrap(), b"user edit");
+            assert_eq!(std::fs::read(second).unwrap(), bytes);
+            assert_eq!(std::fs::read(dir.path().join("cache").join(format!("{hash}.blob"))).unwrap(), bytes);
+            server.abort();
+        });
+    }
 
     #[test]
     fn double_click_only_uses_a_marked_adjacent_preview_profile() {

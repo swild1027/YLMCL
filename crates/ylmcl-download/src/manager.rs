@@ -379,6 +379,39 @@ impl DownloadRuntime {
         }
     }
 
+    /// Advisory sweep request after a transfer batch releases its cache
+    /// readers. Never blocks delivery of the user's completed artifact.
+    pub fn schedule_cache_gc(
+        &self,
+        cache: PathBuf,
+        policy: crate::CacheGcPolicy,
+        keep: std::collections::HashSet<String>,
+    ) {
+        let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
+        let mut maintenance = self.maintenance.lock().unwrap();
+        if maintenance.worker.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        maintenance.recent.retain(|_, (_, last)| last.elapsed() < CACHE_SWEEP_INTERVAL);
+        if maintenance.recent.get(&cache).is_some_and(|(previous, _)| *previous == policy) {
+            return;
+        }
+        let owner = Arc::downgrade(&self.maintenance);
+        maintenance.worker = Some(tokio::task::spawn_blocking(move || {
+            let result = crate::gc::collect_cache(&cache, &policy, &keep, SystemTime::now());
+            match &result {
+                Ok(report) if !report.skipped_in_use => {
+                    if let Some(owner) = owner.upgrade() {
+                        owner.lock().unwrap().recent.insert(cache, (policy, Instant::now()));
+                    }
+                }
+                Err(error) => ylmcl_storage::diagnostic!("warning: download cache gc failed: {error}"),
+                _ => {}
+            }
+            result
+        }));
+    }
+
     pub fn new(config: &DownloadConfig) -> Result<Self, DownloadError> {
         Self::with_health(config, SourceHealthConfig::default())
     }
@@ -504,43 +537,7 @@ impl DownloadManager {
         policy: crate::CacheGcPolicy,
         keep: std::collections::HashSet<String>,
     ) {
-        let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
-        let mut maintenance = self.runtime.maintenance.lock().unwrap();
-        if maintenance
-            .worker
-            .as_ref()
-            .is_some_and(|task| !task.is_finished())
-        {
-            return;
-        }
-        maintenance
-            .recent
-            .retain(|_, (_, last)| last.elapsed() < CACHE_SWEEP_INTERVAL);
-        if maintenance
-            .recent
-            .get(&cache)
-            .is_some_and(|(previous, _)| *previous == policy)
-        {
-            return;
-        }
-        let owner = Arc::downgrade(&self.runtime.maintenance);
-        maintenance.worker = Some(tokio::task::spawn_blocking(move || {
-            let result = crate::gc::collect_cache(&cache, &policy, &keep, SystemTime::now());
-            match &result {
-                Ok(report) if !report.skipped_in_use => {
-                    if let Some(owner) = owner.upgrade() {
-                        owner
-                            .lock()
-                            .unwrap()
-                            .recent
-                            .insert(cache, (policy, Instant::now()));
-                    }
-                }
-                Err(error) => ylmcl_storage::diagnostic!("warning: download cache gc failed: {error}"),
-                _ => {}
-            }
-            result
-        }));
+        self.runtime.schedule_cache_gc(cache, policy, keep);
     }
 
     pub async fn finish_cache_maintenance(&self) -> Option<crate::GcReport> {

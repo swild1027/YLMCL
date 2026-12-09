@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::{Duration, SystemTime};
 
 use ylmcl_storage::atomic::AtomicFile;
 use ylmcl_storage::file_hash::FileHashes;
@@ -32,11 +35,24 @@ pub struct CacheUse(Arc<CacheUseInner>);
 struct CacheUseInner {
     root: PathBuf,
     _lease: FileLease,
+    access_warning: AtomicBool,
 }
 
 impl CacheUse {
     fn root(&self) -> &Path {
         &self.0.root
+    }
+
+    async fn note_verified_hit(&self, key: String) {
+        let owner = self.clone();
+        let worker = tokio::task::spawn_blocking(move || {
+            crate::access::mark(owner.root(), &key, SystemTime::now())
+        });
+        if let Err(e) = worker.await.map_err(std::io::Error::other).and_then(|r| r) {
+            if !self.0.access_warning.swap(true, Ordering::Relaxed) {
+                ylmcl_storage::diagnostic!("warning: cannot record download cache use: {e}");
+            }
+        }
     }
 }
 
@@ -66,10 +82,7 @@ impl CachedArtifact {
 
 /// Pin the cache while a consumer reads verified blobs. GC takes the same
 /// lease exclusively before deleting any entry.
-pub async fn hold_cache_use(
-    cache: &Path,
-    cancel: &CancelToken,
-) -> Result<CacheUse, DownloadError> {
+pub async fn hold_cache_use(cache: &Path, cancel: &CancelToken) -> Result<CacheUse, DownloadError> {
     let path = cache_use_lease_path(cache);
     loop {
         if cancel.is_cancelled() {
@@ -88,6 +101,7 @@ pub async fn hold_cache_use(
             return Ok(CacheUse(Arc::new(CacheUseInner {
                 root: cache.to_owned(),
                 _lease: lease,
+                access_warning: AtomicBool::new(false),
             })));
         }
         tokio::select! {
@@ -108,20 +122,44 @@ impl DownloadManager {
         lock_timeout: Duration,
         keep_resumable_parts: bool,
     ) -> Result<(), DownloadError> {
-        let abort = self.abort_handle();
         let cancel = options.cancel.clone().unwrap_or_default();
         let cache = hold_cache_use(cache, &cancel).await?;
+        if spec.checksum.algorithm == HashAlgorithm::Sha1 {
+            let key = spec.checksum.normalized()?.value;
+            if self
+                .try_copy_canonical_hit(&cache, &key, spec, destination, &options, &cancel)
+                .await?
+            {
+                return Ok(());
+            }
+        }
         let (blob, _) = self
             .cache_artifact(&cache, spec, options, lock_timeout, keep_resumable_parts)
             .await?;
-        let mut source = tokio::fs::File::open(blob.path())
+        let source =
+            tokio::fs::File::open(blob.path())
+                .await
+                .map_err(|source| StorageError::Io {
+                    op: "read_cache_blob",
+                    path: blob.path().to_owned(),
+                    source,
+                })?;
+        let integrity = Integrity::sha1(
+            blob.path().file_stem().unwrap().to_string_lossy(),
+            spec.size,
+        )?;
+        self.publish_cache_copy(source, destination, integrity, &cancel)
             .await
-            .map_err(|source| StorageError::Io {
-                op: "read_cache_blob",
-                path: blob.path().to_owned(),
-                source,
-            })?;
-        let integrity = Integrity::sha1(blob.path().file_stem().unwrap().to_string_lossy(), spec.size)?;
+    }
+
+    async fn publish_cache_copy(
+        &self,
+        mut source: tokio::fs::File,
+        destination: &Path,
+        integrity: Integrity,
+        cancel: &CancelToken,
+    ) -> Result<(), DownloadError> {
+        let abort = self.abort_handle();
         let mut copy = AtomicFile::create(destination, integrity).await?;
         tokio::select! {
             biased;
@@ -135,6 +173,74 @@ impl DownloadManager {
             });
         }
         Ok(copy.commit().await?)
+    }
+
+    /// The private write verifies the same bytes it publishes, so a known
+    /// SHA-1 hit needs only one payload read. A miss or bad digest returns
+    /// to the normal per-object acquisition path without touching the target.
+    async fn try_copy_canonical_hit(
+        &self,
+        cache: &CacheUse,
+        key: &str,
+        spec: &DownloadSpec,
+        destination: &Path,
+        options: &DownloadOptions,
+        cancel: &CancelToken,
+    ) -> Result<bool, DownloadError> {
+        let path = cache.root().join(format!("{key}.blob"));
+        let read_error = |source| StorageError::Io {
+            op: "read_cache_blob",
+            path: path.clone(),
+            source,
+        };
+        let meta = match tokio::fs::symlink_metadata(&path).await {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(read_error(e).into()),
+        };
+        let size = meta.len();
+        if !meta.is_file()
+            || !crate::access::ordinary(&meta)
+            || spec.size.is_some_and(|n| n != size)
+            || options.max_bytes.is_some_and(|n| size > n)
+        {
+            return Ok(false);
+        }
+        if !cancel.ready().await {
+            return Err(DownloadError::Cancelled {
+                url: "cache".into(),
+            });
+        }
+        let source = match tokio::fs::File::open(&path).await {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(read_error(e).into()),
+        };
+        match self
+            .publish_cache_copy(
+                source,
+                destination,
+                Integrity::sha1(key, Some(size))?,
+                cancel,
+            )
+            .await
+        {
+            Ok(()) => {
+                // Reuse the mtime observation we already made. Most objects in
+                // a newly filled cache need no additional filesystem work.
+                if !meta
+                    .modified()
+                    .is_ok_and(|time| crate::access::is_recent(SystemTime::now(), time))
+                {
+                    cache.note_verified_hit(key.to_owned()).await;
+                }
+                Ok(true)
+            }
+            Err(DownloadError::Storage(
+                StorageError::SizeMismatch { .. } | StorageError::ChecksumMismatch { .. },
+            )) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Publish an already transferred immutable artifact by its local content hash.
@@ -199,9 +305,31 @@ impl DownloadManager {
         keep_resumable_parts: bool,
     ) -> Result<(CachedArtifact, Option<DownloadReport>), DownloadError> {
         let (path, report) = self
-            .fill_cache(cache.root(), spec, options, lock_timeout, keep_resumable_parts)
+            .fill_cache(
+                cache.root(),
+                spec,
+                options,
+                lock_timeout,
+                keep_resumable_parts,
+            )
             .await?;
-        Ok((CachedArtifact { path, _cache: cache.clone() }, report))
+        // A newly filled SHA-1 blob already carries a fresh production time.
+        // External recipes may have downloaded to an alias, then reused an
+        // older canonical file instead of replacing it.
+        if report.is_none() || spec.checksum.algorithm != HashAlgorithm::Sha1 {
+            let key = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .expect("canonical names are SHA-1");
+            cache.note_verified_hit(key.to_owned()).await;
+        }
+        Ok((
+            CachedArtifact {
+                path,
+                _cache: cache.clone(),
+            },
+            report,
+        ))
     }
 
     async fn fill_cache(
@@ -251,31 +379,54 @@ impl DownloadManager {
         })?;
 
         let blob = cache.join(format!("{sha}.blob"));
-        if blob.is_file() {
-            if matches!(hash_file(&blob, HashAlgorithm::Sha1).await, Ok(actual) if actual.sha1 == *sha)
-            {
-                let actual = tokio::fs::metadata(&blob)
-                    .await
-                    .map_err(|source| StorageError::Io {
-                        op: "read_cache_metadata",
-                        path: blob.clone(),
-                        source,
-                    })?
-                    .len();
-                for expected in [spec.size, options.max_bytes].into_iter().flatten() {
-                    if (spec.size == Some(expected) && actual != expected) || actual > expected {
-                        return Err(StorageError::SizeMismatch {
-                            target: blob,
-                            expected,
-                            actual,
+        match tokio::fs::symlink_metadata(&blob).await {
+            Ok(metadata) if metadata.is_file() && crate::access::ordinary(&metadata) => {
+                if matches!(hash_file(&blob, HashAlgorithm::Sha1).await, Ok(actual) if actual.sha1 == *sha)
+                {
+                    let actual = tokio::fs::metadata(&blob)
+                        .await
+                        .map_err(|source| StorageError::Io {
+                            op: "read_cache_metadata",
+                            path: blob.clone(),
+                            source,
+                        })?
+                        .len();
+                    for expected in [spec.size, options.max_bytes].into_iter().flatten() {
+                        if (spec.size == Some(expected) && actual != expected) || actual > expected
+                        {
+                            return Err(StorageError::SizeMismatch {
+                                target: blob,
+                                expected,
+                                actual,
+                            }
+                            .into());
                         }
-                        .into());
                     }
+                    return Ok((blob, None));
                 }
-                return Ok((blob, None));
+                let _ = tokio::fs::remove_file(&blob).await;
+                discard_parts(&blob).await;
             }
-            let _ = tokio::fs::remove_file(&blob).await;
-            discard_parts(&blob).await;
+            Ok(_) => {
+                return Err(StorageError::Io {
+                    op: "read_cache_blob",
+                    path: blob,
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "cache object is not an ordinary file",
+                    ),
+                }
+                .into())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(StorageError::Io {
+                    op: "read_cache_blob",
+                    path: blob,
+                    source,
+                }
+                .into())
+            }
         }
         match self.download(spec, &blob, options).await {
             Ok(report) => Ok((blob, Some(report))),
@@ -362,6 +513,29 @@ impl DownloadManager {
             })?,
         };
         let blob = cache.join(format!("{sha}.blob"));
+        match tokio::fs::symlink_metadata(&blob).await {
+            Ok(meta) if meta.is_file() && crate::access::ordinary(&meta) => {}
+            Ok(_) => {
+                return Err(StorageError::Io {
+                    op: "read_cache_blob",
+                    path: blob,
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "cache object is not an ordinary file",
+                    ),
+                }
+                .into())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(StorageError::Io {
+                    op: "read_cache_blob",
+                    path: blob,
+                    source,
+                }
+                .into())
+            }
+        }
         if verified_hashes(&blob, &FileHash::sha1(sha), spec.size, None)
             .await
             .is_none()
@@ -386,7 +560,10 @@ async fn verified_hashes(
     size: Option<u64>,
     maximum: Option<u64>,
 ) -> Option<FileHashes> {
-    if !matches!(tokio::fs::metadata(path).await, Ok(metadata) if size.is_none_or(|size| metadata.len() == size) && maximum.is_none_or(|limit| metadata.len() <= limit))
+    if !matches!(tokio::fs::symlink_metadata(path).await, Ok(metadata) if
+        metadata.is_file() && crate::access::ordinary(&metadata)
+            && size.is_none_or(|size| metadata.len() == size)
+            && maximum.is_none_or(|limit| metadata.len() <= limit))
     {
         return None;
     }

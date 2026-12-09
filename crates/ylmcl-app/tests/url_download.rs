@@ -181,6 +181,46 @@ impl Fixture {
     }
 }
 
+#[tokio::test]
+async fn standalone_desktop_style_download_schedules_its_pinned_cache_budget() {
+    let server = Server::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("profile");
+    let output = root.path().join("receipt-output");
+    std::fs::create_dir(&output).unwrap();
+    let cache = data.join("cache");
+    let app = AppService::new(AppConfig {
+        data_dir: Some(data),
+        cache: Some(cache.clone()),
+        cache_gc: ylmcl_download::CacheGcPolicy {
+            max_idle: Duration::from_secs(3600),
+            max_bytes: 0,
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let sha1 = ylmcl_storage::sha1_hex(BODY);
+    let task = app
+        .start_download(DownloadRecipe::Url(UrlDownloadRequest {
+            url: Some(server.url("/artifact")),
+            directory: output,
+            sha1: Some(sha1.clone()),
+        }))
+        .unwrap();
+    let done = tokio::time::timeout(Duration::from_secs(8), app.wait_download(&task.task_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.state, State::Succeeded, "{done:?}");
+    let result: UrlDownloadResult = serde_json::from_value(done.result.unwrap()).unwrap();
+    app.shutdown().await; // Waits for the runtime's previously scheduled sweep.
+    assert_eq!(std::fs::read(result.path).unwrap(), BODY);
+    assert!(
+        !cache.join(format!("{sha1}.blob")).exists(),
+        "standalone work can enforce the cache budget without a base install"
+    );
+}
+
 fn result(task: DownloadTaskSnapshot) -> UrlDownloadResult {
     assert_eq!(task.state, State::Succeeded, "{:?}", task.error);
     serde_json::from_value(task.result.unwrap()).unwrap()

@@ -154,6 +154,297 @@ async fn corrupt_external_cache_is_revalidated_and_refetched() {
 }
 
 #[tokio::test]
+async fn verified_reuse_refreshes_eviction_without_touching_payload_or_partial_age() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let cache = dir.path().join("cache");
+    let body = b"hello world";
+    let first = spec(&server, &["/ok"], body);
+    let second = spec(&server, &["/unavailable-mirror"], body);
+    let get = |spec: DownloadSpec, name: &str| {
+        let target = dir.path().join(name);
+        let cache = &cache;
+        async move {
+            manager()
+                .copy_cached(
+                    cache,
+                    &spec,
+                    &target,
+                    Default::default(),
+                    Duration::from_secs(3),
+                    true,
+                )
+                .await
+        }
+    };
+    get(first, "first").await.unwrap();
+    let key = sha1(body);
+    let blob = cache.join(format!("{key}.blob"));
+    let other = cache.join(format!("{}.blob", sha1(b"not used")));
+    let partial = part_of(&blob);
+    let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86400);
+    std::fs::File::options()
+        .write(true)
+        .open(&blob)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    for file in [&other, &partial] {
+        std::fs::File::create(file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+    let payload_time = std::fs::metadata(&blob).unwrap().modified().unwrap();
+    get(second.clone(), "second").await.unwrap();
+    assert_eq!(server.hits("/unavailable-mirror"), 0);
+    assert_eq!(std::fs::read(dir.path().join("second")).unwrap(), body);
+    assert_eq!(
+        std::fs::metadata(&blob).unwrap().modified().unwrap(),
+        payload_time
+    );
+    let marker = cache.join(".ylmcl/access").join(&key);
+    let recorded = std::fs::metadata(&marker).unwrap().modified().unwrap();
+    assert!(recorded > payload_time);
+    get(second, "third").await.unwrap();
+    assert_eq!(
+        std::fs::metadata(&marker).unwrap().modified().unwrap(),
+        recorded,
+        "hot bursts do not rewrite metadata"
+    );
+
+    let policy = ylmcl_download::CacheGcPolicy {
+        max_idle: Duration::from_secs(86400),
+        max_bytes: u64::MAX,
+    };
+    let result = ylmcl_download::gc_download_cache(
+        &cache,
+        &policy,
+        &Default::default(),
+        std::time::SystemTime::now(),
+    )
+    .await
+    .unwrap();
+    assert!(result.deleted.contains(&other));
+    assert!(result.deleted.contains(&partial));
+    assert!(
+        blob.is_file(),
+        "a verified recent hit preserves the old canonical payload"
+    );
+    assert!(marker.is_file());
+    // A newer-written but unused object loses under a size limit to the
+    // old-written, actually used payload.
+    let competitor = sha1(b"not visited");
+    let competitor = cache.join(format!("{competitor}.blob"));
+    std::fs::write(&competitor, b"not visited").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&competitor)
+        .unwrap()
+        .set_modified(recorded - Duration::from_secs(3600))
+        .unwrap();
+    ylmcl_download::gc_download_cache(
+        &cache,
+        &ylmcl_download::CacheGcPolicy {
+            max_bytes: body.len() as u64,
+            ..policy.clone()
+        },
+        &Default::default(),
+        std::time::SystemTime::now(),
+    )
+    .await
+    .unwrap();
+    assert!(blob.is_file() && !competitor.exists());
+    ylmcl_download::gc_download_cache(
+        &cache,
+        &ylmcl_download::CacheGcPolicy {
+            max_bytes: 0,
+            ..policy
+        },
+        &Default::default(),
+        std::time::SystemTime::now(),
+    )
+    .await
+    .unwrap();
+    assert!(!blob.exists() && !marker.exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("third")).unwrap(),
+        body,
+        "the instance file is not a cache link"
+    );
+}
+
+#[tokio::test]
+async fn a_same_size_corrupt_sha1_hit_refetches_without_publishing_bad_bytes() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let cache = dir.path().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    let wanted = b"hello world";
+    let available = spec(&server, &["/ok"], wanted);
+    let blob = cache.join(format!("{}.blob", sha1(wanted)));
+    std::fs::write(&blob, b"bad payload").unwrap(); // same length as expected
+    let target = dir.path().join("file");
+    std::fs::write(&target, b"prior visible content").unwrap();
+    let unavailable = spec(&server, &["/always-500"], wanted);
+    assert!(manager()
+        .copy_cached(
+            &cache,
+            &unavailable,
+            &target,
+            Default::default(),
+            Duration::from_secs(3),
+            true
+        )
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"prior visible content");
+    std::fs::write(&blob, b"bad payload").unwrap();
+    manager()
+        .copy_cached(
+            &cache,
+            &available,
+            &target,
+            Default::default(),
+            Duration::from_secs(3),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), wanted);
+    assert_eq!(server.hits("/ok"), 1);
+}
+
+#[tokio::test]
+async fn broken_advisory_metadata_keeps_downloads_usable_and_does_not_authorize_eviction() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let cache = dir.path().join("cache");
+    let internals = cache.join(".ylmcl");
+    std::fs::create_dir_all(&internals).unwrap();
+    let blocked = internals.join("access");
+    std::fs::write(&blocked, b"not a cache metadata directory").unwrap();
+    let body = b"hello world";
+    let path = cache.join(format!("{}.blob", sha1(body)));
+    std::fs::write(&path, body).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(48 * 3600))
+        .unwrap();
+    let request = spec(&server, &["/unavailable-mirror"], body);
+    let result = dir.path().join("independent");
+    manager()
+        .copy_cached(
+            &cache,
+            &request,
+            &result,
+            Default::default(),
+            Duration::from_secs(3),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&result).unwrap(), body);
+    assert_eq!(
+        std::fs::read(&blocked).unwrap(),
+        b"not a cache metadata directory"
+    );
+    assert_eq!(server.hits("/unavailable-mirror"), 0);
+    let sweep = ylmcl_download::gc_download_cache(
+        &cache,
+        &ylmcl_download::CacheGcPolicy {
+            max_idle: Duration::ZERO,
+            max_bytes: 0,
+        },
+        &Default::default(),
+        std::time::SystemTime::now(),
+    )
+    .await;
+    assert!(sweep.is_err() && path.exists());
+}
+
+#[tokio::test]
+#[ignore = "controlled release comparison of two-pass and single-pass warm independent copies"]
+async fn compare_warm_sha1_materialization_passes() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let cache = dir.path().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    let payload = (0..64 * 1024 * 1024)
+        .scan(0x6080_1234_u32, |x, _| {
+            *x ^= *x << 13;
+            *x ^= *x >> 17;
+            *x ^= *x << 5;
+            Some(*x as u8)
+        })
+        .collect::<Vec<_>>();
+    let wanted = spec(&server, &["/always-500"], &payload);
+    let digest = sha1(&payload);
+    let length = payload.len() as u64;
+    std::fs::write(cache.join(format!("{digest}.blob")), payload).unwrap();
+    let download = manager();
+    let timeout = Duration::from_secs(10);
+    let mut old_ms = Vec::new();
+    let mut new_ms = Vec::new();
+    for n in 0..8 {
+        for fast in if n % 2 == 0 {
+            [false, true]
+        } else {
+            [true, false]
+        } {
+            let out = dir.path().join(format!("out-{n}-{fast}"));
+            let start = Instant::now();
+            if fast {
+                download
+                    .copy_cached(&cache, &wanted, &out, Default::default(), timeout, true)
+                    .await
+                    .unwrap();
+                new_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            } else {
+                // Reproduce the previous verified checkout followed by a
+                // separate verified AtomicFile copy, not a network download.
+                let pin = ylmcl_download::hold_cache_use(&cache, &CancelToken::default())
+                    .await
+                    .unwrap();
+                let (artifact, report) = download
+                    .cache_artifact(&pin, &wanted, Default::default(), timeout, true)
+                    .await
+                    .unwrap();
+                assert!(report.is_none());
+                let mut input = tokio::fs::File::open(artifact.path()).await.unwrap();
+                let mut writer = ylmcl_storage::atomic::AtomicFile::create(
+                    &out,
+                    ylmcl_storage::Integrity::sha1(&digest, Some(length)).unwrap(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(writer.copy_from(&mut input).await.unwrap(), length);
+                writer.commit().await.unwrap();
+                old_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            assert_eq!(ylmcl_storage::sha1_file_blocking(&out).unwrap(), digest);
+            std::fs::remove_file(out).unwrap();
+        }
+    }
+    assert_eq!(server.hits("/always-500"), 0);
+    let median = |times: &mut Vec<f64>| {
+        times.sort_by(f64::total_cmp);
+        (times[3] + times[4]) / 2.0
+    };
+    println!(
+        "{}",
+        serde_json::json!({
+            "payload_bytes":length,"logical_payload_reads_old":2*length,"logical_payload_reads_new":length,
+            "payload_written_both":length,
+            "old_median_ms":median(&mut old_ms),"new_median_ms":median(&mut new_ms),
+            "old_sorted_ms":old_ms,"new_sorted_ms":new_ms,"public_network_bytes":0
+        })
+    );
+}
+
+#[tokio::test]
 async fn external_cache_requires_the_canonical_sha1_even_when_the_external_hash_matches() {
     use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm};
     let server = MockServer::start().await;

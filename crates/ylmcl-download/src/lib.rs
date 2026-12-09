@@ -12,6 +12,7 @@ mod admission;
 mod asset_route;
 mod asset_writer;
 pub use admission::OriginActivity;
+mod access;
 mod cache;
 pub mod error;
 pub mod gc;

@@ -161,6 +161,10 @@ impl Activity {
             self.reached_phases.push(phase);
         }
     }
+
+    fn network_bytes(&self) -> u64 {
+        self.network.iter().map(|counter| counter.load(Ordering::Relaxed)).sum()
+    }
 }
 
 impl Job {
@@ -209,6 +213,10 @@ impl Job {
 
     pub(crate) fn track_download(&self, manager: &ylmcl_download::DownloadManager) {
         self.track_network(manager.network_counter());
+    }
+
+    pub(crate) fn transferred_network_bytes(&self) -> u64 {
+        self.activity.lock().unwrap().network_bytes()
     }
 
     pub(crate) fn phase(&self) -> &'static str {
@@ -273,11 +281,7 @@ impl Job {
                     role: file.role.into(),
                 })
                 .collect(),
-            network_bytes: activity
-                .network
-                .iter()
-                .map(|counter| counter.load(Ordering::Relaxed))
-                .sum(),
+            network_bytes: activity.network_bytes(),
         }
     }
 
