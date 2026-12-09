@@ -1375,6 +1375,12 @@ impl InstallOrchestrator {
             paths: &paths,
             assets: &plan.assets.objects,
         };
+        let managed = if let Some(owner) = self.config.managed_instance.as_deref() {
+            let transaction = transaction_slot.as_mut().expect("transaction open");
+            Some((owner, revision::review(transaction, owner, input, &view).await?))
+        } else {
+            None
+        };
         let planned_files = inventory.len();
         let planned_bytes: u64 = inventory
             .iter()
@@ -1666,12 +1672,11 @@ impl InstallOrchestrator {
                 .stage_metadata(&rel, &serde_json::json!({"products":cache.products}))
                 .await?;
         }
-        if let Some(owner) = self.config.managed_instance.as_deref() {
-            let head = revision::stage(
+        if let Some((owner, reviewed)) = managed {
+            let head = reviewed.stage(
                 transaction,
                 owner,
                 input,
-                &view,
                 &self.config,
                 revision::Counts {
                     written: installed,

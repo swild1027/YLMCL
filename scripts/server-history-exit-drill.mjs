@@ -20,9 +20,12 @@ const receiver = path.join(lab, "receiver");
 const manager = path.join(sender, "manager");
 const server = path.join(sender, "server");
 const portable = path.join(receiver, "history");
+const continuous = path.join(receiver, "same-vault");
 const pointCopy = path.join(receiver, "ordinary-copy");
 const intent = () => randomUUID().replaceAll("-", "");
 const password = randomBytes(24).toString("hex");
+const firstRecoveryPassword = randomBytes(24).toString("hex");
+const secondRecoveryPassword = randomBytes(24).toString("hex");
 let id;
 async function rpc(op, fields = {}) {
   const pending = run(suite, ["request", manager], opts);
@@ -48,10 +51,11 @@ async function inventory(root, relative = "", out = {}) {
 }
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^RESTIC_/i.test(key)));
-const external = (secret, ...args) =>
-  run(restic, ["--no-cache", "-r", portable, ...args], {
+const fromRepository = (repo, secret, ...args) =>
+  run(restic, ["--no-cache", "-r", repo, ...args], {
     ...opts, cwd: receiver, env: { ...env, RESTIC_PASSWORD: secret },
   });
+const external = (secret, ...args) => fromRepository(portable, secret, ...args);
 const worlds = ["world", "world_nether"];
 const ledgerSource = ".ylmcl-beconomy-users";
 const ledgerTarget = "config/beconomy/user";
@@ -81,6 +85,9 @@ await fs.writeFile(path.join(server, "run.bat"),
 
 try {
   id = (await value("register", { root: server })).id;
+  assert.deepEqual((await value("worldHistoryRecoveryKeys")).keys, []);
+  const key = await value("addWorldHistoryRecoveryKey", { password: firstRecoveryPassword });
+  assert.equal((await value("worldHistoryRecoveryKeys")).keys[0].id, key.id);
   await value("setOnlinePoints", { enabled: true, requestId: intent() });
   assert.equal((await value("onlinePointMode")).enabled, true);
   for (const name of ["开服, 第一天", "更新后", "不再保留的回档点"]) {
@@ -105,8 +112,16 @@ try {
   const rows = await value("worldPoints");
   assert.equal(rows.points.length, 2);
   assert.equal(rows.historyExport, true);
+  assert.equal(rows.historyRecoveryKeys, true);
   const sourceVault = path.join(manager, "servers", id, "worldpoints");
+  const beforeRotation = await inventory(sourceVault);
+  const replacement = await value("addWorldHistoryRecoveryKey", { password: secondRecoveryPassword });
+  assert.equal((await value("worldHistoryRecoveryKeys")).keys.length, 2);
+  await value("removeWorldHistoryRecoveryKey", { key: key.id });
+  assert.equal((await value("worldHistoryRecoveryKeys")).keys[0].id, replacement.id);
   const before = await inventory(sourceVault);
+  const withoutKeyFiles = (inventory) => Object.fromEntries(Object.entries(inventory).filter(([key]) => !/^chunks[\\/]keys[\\/]/.test(key)));
+  assert.deepEqual(withoutKeyFiles(before), withoutKeyFiles(beforeRotation));
   assert.equal(Object.keys(before).filter((key) => /^chunks[\\/]snapshots[\\/]/.test(key)).length, 9);
   assert.ok((await rpc("exportWorldHistory", { destination: portable, password: "short" })).error);
   const receipt = await value("exportWorldHistory", { destination: portable, password });
@@ -122,7 +137,10 @@ try {
   assert.deepEqual(await inventory(pointCopy), historical[0].files);
   const receiptsDir = path.join(manager, "servers", id, "requests");
   for (const file of await fs.readdir(receiptsDir)) {
-    if (file.endsWith(".json")) assert.ok(!(await fs.readFile(path.join(receiptsDir, file), "utf8")).includes(password));
+    if (file.endsWith(".json")) {
+      const data = await fs.readFile(path.join(receiptsDir, file), "utf8");
+      assert.ok([password, firstRecoveryPassword, secondRecoveryPassword].every((p) => !data.includes(p)));
+    }
   }
 } finally {
   if (id) await value("retireManager");
@@ -132,6 +150,21 @@ try {
 // location. The independent receiver invokes only upstream restic on its copy.
 await fs.rename(sender, path.join(lab, "sender-offline"));
 assert.deepEqual((await fs.readdir(receiver)).sort(), ["history", "ordinary-copy"]);
+// Contrast the independent export with a consistent copy of the continuously
+// growing repository. A copy of chunks does not carry the DPAPI master key.
+await fs.cp(path.join(lab, "sender-offline", "manager", "servers", id, "worldpoints", "chunks"), continuous, { recursive: true });
+assert.ok(!(await fs.readdir(continuous)).includes("repository.key"));
+await assert.rejects(fromRepository(continuous, firstRecoveryPassword, "snapshots", "--json"));
+await fromRepository(continuous, secondRecoveryPassword, "check", "--read-data");
+const liveSnapshots = JSON.parse((await fromRepository(continuous, secondRecoveryPassword, "snapshots", "--json")).stdout);
+for (const { point } of historical) {
+  assert.ok(liveSnapshots.some((snap) => snap.id === point.worlds.world));
+}
+const latest = historical.at(-1);
+const latestRecovered = path.join(receiver, "moving-vault-latest");
+await fromRepository(continuous, secondRecoveryPassword, "restore", `${latest.point.worlds.world}:/world`, "--target", path.join(latestRecovered, "world"), "--verify");
+const latestFiles = Object.fromEntries(Object.entries(latest.files).filter(([key]) => key.startsWith("world" + path.sep)));
+assert.deepEqual(await inventory(latestRecovered), latestFiles);
 assert.ok(!(await fs.readdir(portable)).includes("repository.key"));
 assert.match(await fs.readFile(path.join(portable, "RECOVER.txt"), "utf8"), /check --read-data/);
 const version = (await run(restic, ["version"], opts)).stdout.trim();
@@ -139,7 +172,8 @@ await assert.rejects(external("wrong-disposable-test-password", "snapshots", "--
 await external(password, "check", "--read-data");
 const snapshots = JSON.parse((await external(password, "snapshots", "--json")).stdout);
 assert.equal(snapshots.length, 6);
-const report = { version, restoreReadData: [], originalVaultUnchanged: true, historyAvailableWithOnlineCaptureDisabled: true };
+const report = { version, restoreReadData: [], originalVaultUnchanged: true, historyAvailableWithOnlineCaptureDisabled: true,
+  rotatingOnlyChangesKeyFiles: true, currentVaultRestoredWithoutDpapi: Object.keys(latestFiles).length, revokedPasswordRejected: true };
 for (const { point, files } of historical) {
   const restored = path.join(receiver, "point-" + point.id);
   await fs.mkdir(restored);

@@ -517,19 +517,36 @@ impl Service {
         } else {
             None
         };
-        if op == "exportWorldHistory" {
-            // Unlike mutating RPCs, export only publishes a new destination.
+        if matches!(op, "exportWorldHistory" | "worldHistoryRecoveryKeys" | "addWorldHistoryRecoveryKey" | "removeWorldHistoryRecoveryKey") {
             // Never give this secret-bearing request to the durable receipt
             // mechanism, which serializes the entire incoming request.
             let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
                 .map_err(|e| e.to_string())?
                 .ok_or("这台服正在解除管理")?;
             self.routes.recheck(id, &root)?;
+            match op {
+                "worldHistoryRecoveryKeys" => return crate::worldpoints::recovery_keys(&dir),
+                "addWorldHistoryRecoveryKey" => {
+                    return crate::worldpoints::add_recovery_key(&dir, field(&req, "password")?);
+                }
+                "removeWorldHistoryRecoveryKey" => {
+                    return crate::worldpoints::remove_recovery_key(&dir, field(&req, "key")?);
+                }
+                _ => {}
+            }
             let dest = {
                 let _registry = self.registry.lock().map_err(|e| e.to_string())?;
                 registry::new_destination(&self.data, &path(&req, "destination")?)?
             };
             return crate::worldpoints::export_history(&dir, &dest, field(&req, "password")?);
+        }
+        if op == "setOnlinePoints" && req["enabled"].as_bool() == Some(false) {
+            let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
+                .map_err(|e| e.to_string())?
+                .ok_or("这台服正在解除管理")?;
+            self.routes.recheck(id, &root)?;
+            // Closing admission needs neither the JVM nor the live world.
+            return with_receipt(&dir, &req, || crate::worldpoints::online::configure(&dir, &root, false));
         }
         if matches!(
             op,

@@ -475,11 +475,11 @@ async fn import_plan(
                 }
             }
         }
-        // A digest-only baseline is enough to compare a future mrpack. Retaining
+        // A digest-only baseline is enough to compare a future standard or Prism pack. Retaining
         // source bytes remains opt-in and is independent of that baseline.
         let materials = request
             .keep_repair_materials
-            .or_else(|| matches!(source, PackFormat::Modrinth { .. }).then_some(false))
+            .or_else(|| matches!(source, PackFormat::Modrinth { .. } | PackFormat::Prism).then_some(false))
             .map(|keep| reserve::ImportMaterials {
                 source: &request.path,
                 sha: &pack_sha1,
@@ -1695,6 +1695,80 @@ mod tests {
             .differences
             .iter()
             .any(|d| d.action == FileAction::Conflict && d.path == "config/settings.txt"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires two official GTNH client ZIPs and Windows tar"]
+    async fn gtnh_release_reconciliation_and_migration_drill() {
+        use ylmcl_core::environment::FileAction;
+        let archive = |key| PathBuf::from(std::env::var_os(key).expect(key));
+        let old = archive("YLMCL_GTNH_OLD");
+        let next = archive("YLMCL_GTNH_NEW");
+        let temp = tempfile::tempdir_in(archive("YLMCL_GTNH_LAB")).unwrap();
+        let sender = temp.path().join("sender");
+        let receiver = temp.path().join("receiver");
+        std::fs::create_dir(&receiver).unwrap();
+        let app = AppService::new(AppConfig {
+            data_dir: Some(sender.clone()),
+            ..Default::default()
+        }).unwrap();
+        let imported = app.import_modpack(ImportModpackRequest {
+            path: old,
+            name: None,
+            java: None,
+            keep_repair_materials: None,
+            update_from: None,
+        }).await.unwrap();
+        let row = imported.instance;
+        let first = app.pack_update_preview(&row.id, next.clone()).await.unwrap();
+        assert!(first.compared_paths, "{:?}", first.merge_note);
+        let path = first.differences.iter()
+            .find(|d| d.path.starts_with("config/") && d.action == FileAction::AuthorChanged)
+            .expect("real changed config common to the two versions").path.clone();
+        let settings = row.game_dir.join(&path);
+        let mut edit = std::fs::read(&settings).unwrap();
+        edit.extend_from_slice(b"\n# YLMCL QA local edit\n");
+        std::fs::write(&settings, &edit).unwrap();
+        let review = app.pack_update_preview(&row.id, next).await.unwrap();
+        assert!(review.merge_token.is_none());
+        assert!(review.differences.iter().any(|d| d.path == path && d.action == FileAction::Conflict));
+        assert_eq!(std::fs::read(&settings).unwrap(), edit);
+        let target = receiver.join("personal.zip");
+        let receipt = app.export_game_data(&row.id, &target).unwrap();
+        let mut expected = std::collections::BTreeMap::new();
+        fn digest_tree(root: &Path, relative: &Path, out: &mut std::collections::BTreeMap<PathBuf,String>) {
+            for item in std::fs::read_dir(root.join(relative)).unwrap() {
+                let item = item.unwrap();
+                let child = relative.join(item.file_name());
+                if item.file_type().unwrap().is_dir() {
+                    digest_tree(root, &child, out);
+                } else {
+                    out.insert(child, ylmcl_storage::copy_hash::sha256_file(&item.path()).unwrap());
+                }
+            }
+        }
+        for section in ["mods", "config"] {
+            digest_tree(&row.game_dir, Path::new(section), &mut expected);
+        }
+        drop(app);
+        std::fs::rename(&sender, temp.path().join("sender-offline")).unwrap();
+        let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
+        assert!(std::process::Command::new(tar).current_dir(&receiver).arg("-xf").arg(&target).status().unwrap().success());
+        let mut recovered = std::collections::BTreeMap::new();
+        for section in ["mods", "config"] {
+            digest_tree(&receiver, Path::new(section), &mut recovered);
+        }
+        assert_eq!(std::fs::read(receiver.join(&path)).unwrap(), edit);
+        assert_eq!(expected, recovered);
+        let mods = recovered.keys().filter(|p| p.starts_with("mods")).count();
+        println!("{}", serde_json::json!({
+            "same_upstream_paths": review.same_path, "total_differences": review.differences.len(),
+            "known_config_conflict": path, "migration_archive_bytes": receipt.bytes,
+            "migration_archive_entries": receipt.entries, "matching_mod_files": mods,
+            "matching_config_files": recovered.len()-mods, "unclassified_top_level": receipt.skipped,
+            "minecraft_started": false
+        }));
     }
 
     #[tokio::test]

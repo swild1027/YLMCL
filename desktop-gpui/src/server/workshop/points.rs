@@ -5,6 +5,7 @@ use gpui_kit::{
 };
 use std::collections::BTreeMap;
 mod history;
+mod recovery;
 #[cfg(all(test, windows, feature = "headless-ui"))]
 mod tests;
 #[derive(Clone, Deserialize)]
@@ -43,6 +44,8 @@ struct Listing {
     repository_bytes: u64,
     #[serde(default)]
     history_export: bool,
+    #[serde(default)]
+    history_recovery_keys: bool,
 }
 struct SavedPoints {
     listing: Listing,
@@ -68,6 +71,8 @@ struct Mode {
     slow_probe: bool,
     problem: Option<String>,
     pending: Option<Pending>,
+    #[serde(default)]
+    disable_without_stopping: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -518,7 +523,7 @@ impl ConfirmPoint {
         let live = self.owner.upgrade().is_some_and(|o| {
             let p = o.read(cx);
             p.active(cx)
-                && !p.saving()
+                && (!p.saving() || matches!(self.decision, Decision::Mode(false)))
                 && match &self.decision {
                     Decision::Apply(item, _) => {
                         p.selected.as_ref() == Some(&item.id)
@@ -668,7 +673,13 @@ impl Render for ConfirmPoint {
                 "确认整理"
             }
             Decision::Mode(enabled) => {
-                d=d.child(if *enabled{"下次开服验证保存能力，不改写 mods、plugins 或原备份计划。取点临时需要一份存档空间。"}else{"下次开服不加载组件，已有回退点不受影响。"});
+                d = d.child(if *enabled {
+                    "下次开服验证保存能力，不改写 mods、plugins 或原备份计划。取点临时需要一份存档空间。"
+                } else if self.owner.upgrade().and_then(|p| p.read(cx).snap.as_ref().map(|s| s.mode.disable_without_stopping)).unwrap_or(false) {
+                    "不再接收新取点，已提交的任务可以完成。不停服，不删除已有回退点。"
+                } else {
+                    "下次开服不加载组件，已有回退点不受影响。"
+                });
                 "确认设置"
             }
             Decision::Discard(_) => {
@@ -716,6 +727,8 @@ impl Render for Points {
                 "在线取点已启用"
             } else if m.enabled {
                 "已配置在线取点"
+            } else if m.disable_without_stopping && !stopped(m) && m.supported {
+                "在线取点已关闭"
             } else if m.supported {
                 "可启用在线取点"
             } else {
@@ -731,6 +744,8 @@ impl Render for Points {
                 "已确认当前游戏线程的保存接口，不需要停服取点。".into()
             } else if m.enabled {
                 "在下次开服时验证在线保存能力；配置已保存不等同本次已生效。".into()
+            } else if m.disable_without_stopping && !stopped(m) && m.supported {
+                "已有回退点不受影响。如需重新启用，请先正常停服。".into()
             } else if m.supported && stopped(m) {
                 format!(
                     "{} · 可在下次开服时验证在线保存能力。",
@@ -753,9 +768,14 @@ impl Render for Points {
                             })),
                     ),
                 )
-            } else {
+            }
+            if m.pending.is_none() || (m.enabled && m.disable_without_stopping) {
                 let on = m.enabled;
-                let can = m.supported || on;
+                let can = if on && m.disable_without_stopping {
+                    true
+                } else {
+                    !busy && stopped(m) && (m.supported || on)
+                };
                 d = d.child(
                     row()
                         .child(
@@ -766,7 +786,7 @@ impl Render for Points {
                                 } else {
                                     "启用在线取点…"
                                 })
-                                .disabled(busy || !stopped(m) || !can)
+                                .disabled(!can)
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     s.confirm(Decision::Mode(!on), w, cx)
                                 })),
@@ -835,18 +855,11 @@ impl Render for Points {
             ));
         }
         d = d.child(
-            row()
-                .justify_between()
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
                 .child(title("已保存的回退点"))
-                .when(state.saved.listing.history_export, |row| {
-                    row.child(
-                        Button::new("export-world-history")
-                            .outline()
-                            .label("导出加密历史…")
-                            .disabled(busy || state.saved.listing.points.is_empty())
-                            .on_click(cx.listener(|s, _, w, cx| s.export_history(w, cx))),
-                    )
-                })
                 .child(quiet(
                     format!(
                         "{} 个回退点 · 仓库文件合计 {}",
@@ -854,7 +867,33 @@ impl Render for Points {
                         crate::transfers::bytes(state.saved.listing.repository_bytes)
                     ),
                     cx,
-                )),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .when(state.saved.listing.history_export, |row| {
+                            row.child(
+                                Button::new("export-world-history")
+                                    .outline()
+                                    .label("导出加密历史…")
+                                    .disabled(busy || state.saved.listing.points.is_empty())
+                                    .on_click(cx.listener(|s, _, w, cx| s.export_history(w, cx))),
+                            )
+                        })
+                        .when(state.saved.listing.history_recovery_keys, |row| {
+                            row.child(
+                                Button::new("world-history-recovery-keys")
+                                    .outline()
+                                    .label("原仓库恢复口令…")
+                                    .disabled(busy)
+                                    .on_click(
+                                        cx.listener(|s, _, w, cx| s.manage_recovery_keys(w, cx)),
+                                    ),
+                            )
+                        }),
+                ),
         );
         let mut choices = div()
             .id("point-choices")

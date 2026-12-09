@@ -361,6 +361,37 @@ impl AppService {
                         result.same_path = keys.intersection(&old).count();
                         result.compared_paths = true;
                     }
+                } else if let Some(candidate) = super::prism::identify(zip)? {
+                    result.game = Some(candidate.plan.minecraft.clone());
+                    if let Some(base) = index.as_ref().and_then(as_baseline) {
+                        let reviewed = (|| {
+                            let next = super::upgrade::candidate(
+                                zip,
+                                &candidate.overrides,
+                                &candidate.plan.files,
+                                &serde_json::Value::Null,
+                            )?;
+                            let changes = super::upgrade::prism_differences(&instance, &base, &next)?;
+                            Ok::<_, CommandError>((next, changes))
+                        })();
+                        match reviewed {
+                            Ok((next, changes)) => {
+                                result.differences = changes;
+                                result.merge_note = Some(
+                                    "已比较内容。Prism 启动补丁及本地库可能变化，当前只提供只读对照，请安装到独立实例。".into()
+                                );
+                                let old: BTreeSet<_> = base.files.keys().filter(|n| eligible(n)).cloned().collect();
+                                let new: BTreeSet<_> = next.files.keys().filter(|n| eligible(n)).cloned().collect();
+                                result.added = new.difference(&old).cloned().collect();
+                                result.absent = old.difference(&new).cloned().collect();
+                                result.same_path = old.intersection(&new).count();
+                                result.compared_paths = true;
+                            }
+                            Err(e) => result.merge_note = Some(format!("未能核对本机改动：{}。仍可独立试装。", e.message)),
+                        }
+                    } else {
+                        result.merge_note = Some("旧实例没有原包的内容记录，不会把当前磁盘猜作安装基线；请独立试装。".into());
+                    }
                 }
             }
             Ok(result)

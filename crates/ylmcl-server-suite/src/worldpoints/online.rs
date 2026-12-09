@@ -14,6 +14,12 @@ fn pending(dir: &Path) -> PathBuf {
     dir.join("online-point-pending.json")
 }
 
+fn admission(dir: &Path) -> Result<FileLease> {
+    FileLease::try_acquire(&dir.join("online-point-admission.lease"), false)
+        .map_err(err)?
+        .ok_or_else(|| "在线取点的设置或请求正在更新，请稍后重试。".into())
+}
+
 pub(super) fn pending_info(dir: &Path) -> Result<Value> {
     let mut task = read_optional(&pending(dir))?;
     if !task.is_null() {
@@ -47,6 +53,7 @@ fn candidate(root: &Path, dir: &Path) -> Result<Option<(String, String)>> {
     modpacks::capture_target(root, Some(&prefs.jar))
 }
 pub fn configure(dir: &Path, root: &Path, enabled: bool) -> Result<Value> {
+    let _admission = admission(dir)?;
     if enabled {
         candidate(root, dir)?.ok_or("请选择可识别的本地模组服或插件服启动入口")?;
         let path = agent_path(dir);
@@ -130,8 +137,9 @@ pub fn mode(dir: &Path, root: &Path, active: Option<u128>, state: &Value) -> Res
     Ok(
         json!({"supported":candidate.is_some(),"platform":confirmed.as_ref().or(candidate.as_ref()),
         "enabled":enabled,"installed":enabled && installed(dir),
-        "active":state=="running" && confirmed.is_some() && unsupported.is_none(),
-        "probing":session.is_some() && confirmed.is_none() && unsupported.is_none(),"slowProbe":slow && confirmed.is_none(),"problem":unsupported,
+        "active":enabled && state=="running" && confirmed.is_some() && unsupported.is_none(),
+        "probing":enabled && session.is_some() && confirmed.is_none() && unsupported.is_none(),"slowProbe":enabled && slow && confirmed.is_none(),"problem":unsupported,
+        "disableWithoutStopping":true,
         "state":state,"pending":pending_info(dir)?}),
     )
 }
@@ -156,6 +164,7 @@ pub fn take(
     let note = pending(dir);
     let saved = read_optional(&note)?;
     let active = active.map(|g| g.to_string());
+    let mut admission_guard = None;
     let generation = if saved.is_null() {
         if point_file(&vault(dir), id)?.try_exists().map_err(err)? {
             let row = read_point(&vault(dir), id)?;
@@ -163,6 +172,10 @@ pub fn take(
                 return Err("编号已用于另一个回退点".into());
             }
             return serde_json::to_value(row).map_err(err);
+        }
+        admission_guard = Some(admission(dir)?);
+        if read_optional(&setting(dir))?.is_null() {
+            return Err("在线取点已关闭，不再接收新的取点请求。".into());
         }
         let run = active
             .as_deref()
@@ -200,6 +213,9 @@ pub fn take(
             return Err(format!("游戏侧请求未提交：{e}"));
         }
     }
+    // Disabling future work never aborts a published request, nor waits for
+    // capture and ingest. The lease protects the admission boundary only.
+    drop(admission_guard);
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         if job.join("failed").try_exists().map_err(err)? {
@@ -261,6 +277,63 @@ pub fn discard(dir: &Path, expected: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disable_blocks_new_admission_without_discarding_an_admitted_capture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("registry");
+        let root = tmp.path().join("server");
+        fs::create_dir(&dir).unwrap();
+        standard(&root);
+        fs::create_dir(root.join("world")).unwrap();
+        fs::write(root.join("world/level.dat"), b"live").unwrap();
+        configure(&dir, &root, true).unwrap();
+        let session = session_path(&dir, "17").unwrap();
+        fs::create_dir(&session).unwrap();
+        fs::write(session.join("capable"), "Forge").unwrap();
+        assert_eq!(
+            mode(&dir, &root, Some(17), &json!("running")).unwrap()["active"],
+            true
+        );
+        let token = "abcdef00000000000000000000000000";
+        let job = session.join(token);
+        fs::create_dir_all(job.join("ready/world")).unwrap();
+        fs::write(job.join("claimed"), token).unwrap();
+        fs::write(job.join("captured-ms"), "1000").unwrap();
+        fs::write(job.join("origin"), root.join("world").to_str().unwrap()).unwrap();
+        fs::write(job.join("ready/world/level.dat"), b"frozen").unwrap();
+        store(
+            &pending(&dir),
+            &json!({"requestId":token,"name":"before","generation":"17"}),
+        )
+        .unwrap();
+        configure(&dir, &root, false).unwrap();
+        assert_eq!(
+            mode(&dir, &root, Some(17), &json!("running")).unwrap()["active"],
+            false
+        );
+        assert_eq!(
+            take(
+                &dir,
+                &root,
+                &json!({"requestId":token,"name":"before"}),
+                Some(17),
+                true
+            )
+            .unwrap()["id"],
+            token
+        );
+        let later = "fedcba00000000000000000000000000";
+        assert!(take(
+            &dir,
+            &root,
+            &json!({"requestId":later,"name":"after"}),
+            Some(17),
+            true
+        )
+        .unwrap_err()
+        .contains("已关闭"));
+    }
 
     fn standard(root: &Path) {
         let args = "libraries/net/minecraftforge/forge/1.20.1-47.4.0/win_args.txt";

@@ -1,6 +1,8 @@
 //! A separately keyed, standard restic repository. The managed vault is a read
 //! source only; an export never enrolls a new key in it or copies its DPAPI file.
-use super::{err, local_repository, lock, points, repo_at, vault, Result, TAG};
+use super::{
+    err, local_repository, lock, points, recovery::validate_password, repo_at, vault, Result, TAG,
+};
 use rustic_core::{CheckOptions, ConfigOptions, Credentials, KeyOptions};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs, io, path::Path};
@@ -14,17 +16,7 @@ fn require_new(dest: &Path) -> Result<()> {
 }
 
 pub(crate) fn export_history(dir: &Path, dest: &Path, password: &str) -> Result<Value> {
-    // restic trims surrounding whitespace when reading a password at its
-    // prompt. Do not silently accept a password that it cannot use verbatim.
-    if password.len() > 1024
-        || password.chars().count() < 16
-        || password.chars().any(char::is_control)
-        || password.trim() != password
-    {
-        return Err(
-            "恢复口令至少需 16 个字符，不能包含控制字符或首尾空白。请使用唯一的长口令。".into(),
-        );
-    }
+    validate_password(password)?;
     require_new(dest)?;
     let parent = dest.parent().ok_or("请选择新的仓库目录。")?;
     let credentials = Credentials::Password(password.into());

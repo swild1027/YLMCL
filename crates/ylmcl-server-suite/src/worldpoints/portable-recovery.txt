@@ -27,6 +27,15 @@ target is config/beconomy/user. Restore it only as part of its own checkpoint.
 Use a new, empty output path outside the repository. Check and stop your
 server before putting the files into use.
 
+在 Windows 上，若 restic 还原的世界文件带只读属性，区块可以读出但
+不能正常保存。仅在新恢复、尚未运行的世界副本上核对并解除该属性；
+不要对原仓库或正在使用的目录执行这一步。示例（PowerShell）：
+If the independent restore applies a read-only attribute on Windows, remove
+it only from the newly restored game-world files before starting the server:
+
+    Get-ChildItem -LiteralPath '..\restored\world' -Recurse -File -Attributes '!ReparsePoint' |
+        Where-Object IsReadOnly | ForEach-Object { $_.IsReadOnly = $false }
+
 仅包含当时已捕获的世界和本地数据。不含程序、Mod、服务端完整配置、
 外部数据库或已忘记的回退点。请另外保存这些资料和兼容的游戏环境。
 This contains the data captured at each checkpoint, not a complete server

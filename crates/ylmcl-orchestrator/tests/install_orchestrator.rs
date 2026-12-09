@@ -537,6 +537,49 @@ async fn managed_revision_keeps_an_observed_library_unowned_and_warm_bytes_untou
     );
 }
 
+#[tokio::test]
+async fn managed_repair_refuses_an_edited_owned_file_even_when_target_matches_the_last_release() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("game");
+    let server = MockServer::start().await;
+    server.set_body("/current", b"installed A".to_vec());
+    server.set_body("/upgrade", b"candidate C".to_vec());
+    let plan = base_plan(
+        &root,
+        &temp.path().join("home"),
+        planned(FileRole::ClientJar, TargetRoot::GameDir, "client.jar", &server.url("/current"), b"installed A"),
+    );
+    let input = InstallInput { plan, instance: instance() };
+    let engine = InstallOrchestrator::new(
+        manager(), FakeSidecars::failing(),
+        OrchestratorConfig { managed_instance: Some("owned".into()), ..Default::default() },
+    );
+    engine.install(input.clone(), InstallOptions::default()).await.unwrap();
+    let read_head = || ylmcl_storage::revision::read_head(&root, "owned").unwrap().unwrap();
+    let baseline = read_head();
+    let client = root.join("client.jar");
+    std::fs::write(&client, b"player replacement B").unwrap();
+    let repair = engine.install(input.clone(), InstallOptions::default()).await;
+    assert!(matches!(
+        &repair,
+        Err(OrchestratorError::LayoutNotTransactable { path, .. }) if path.canonicalize().ok() == client.canonicalize().ok()
+    ), "a same-version repair must not revert a local edit: {repair:?}");
+    let mut next = input.clone();
+    next.plan.client = planned(FileRole::ClientJar, TargetRoot::GameDir, "client.jar", &server.url("/upgrade"), b"candidate C");
+    assert!(matches!(
+        engine.install(next.clone(), InstallOptions::default()).await,
+        Err(OrchestratorError::LayoutNotTransactable { path, .. }) if path.canonicalize().ok() == client.canonicalize().ok()
+    ));
+    assert_eq!(std::fs::read(&client).unwrap(), b"player replacement B");
+    assert_eq!(read_head(), baseline);
+    assert_eq!(server.hits("/upgrade"), 0, "do not fetch an already blocked replacement");
+    std::fs::remove_file(&client).unwrap();
+    engine.install(input, InstallOptions::default()).await.unwrap();
+    assert_eq!(std::fs::read(&client).unwrap(), b"installed A");
+    engine.install(next, InstallOptions::default()).await.unwrap();
+    assert_eq!(std::fs::read(&client).unwrap(), b"candidate C");
+}
+
 fn manager() -> DownloadManager {
     DownloadManager::new(DownloadConfig {
         max_attempts: 1,

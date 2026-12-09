@@ -142,6 +142,54 @@ pub(super) struct MergePreview {
     pub token: Option<String>,
     pub note: Option<String>,
 }
+
+/// Prism preview never authorizes a write. On Windows, compare the identity of
+/// a case-only rename across versions, but mark two names for the same
+/// path inside any one observation as ambiguous. One such file must not
+/// hide the other evidence in a large pack; no application token is issued.
+pub(super) fn prism_differences(
+    instance: &instances::LoadedInstance,
+    base: &EnvironmentSnapshot,
+    next: &EnvironmentSnapshot,
+) -> Result<Vec<FileDifference>, CommandError> {
+    let local = scan(&instance.game_dir())?;
+    Ok(compare_read_only(base, &local, next, cfg!(windows)))
+}
+
+fn compare_read_only(
+    base: &EnvironmentSnapshot,
+    local: &EnvironmentSnapshot,
+    next: &EnvironmentSnapshot,
+    case_insensitive: bool,
+) -> Vec<FileDifference> {
+    if !case_insensitive {
+        return EnvironmentSnapshot::differences(base, local, next);
+    }
+    let mut spellings = BTreeMap::new();
+    let mut normalize = |snapshot: &EnvironmentSnapshot| {
+        let mut result = EnvironmentSnapshot::default();
+        for (path, digest) in &snapshot.files {
+            let key = path.to_lowercase();
+            result
+                .files
+                .entry(key.clone())
+                .and_modify(|observed| *observed = None)
+                .or_insert_with(|| digest.clone());
+            spellings.insert(key, path.clone());
+        }
+        result
+    };
+    let base = normalize(base);
+    let local = normalize(local);
+    let next = normalize(next);
+    let mut differences = EnvironmentSnapshot::differences(&base, &local, &next);
+    for difference in &mut differences {
+        difference.path = spellings
+            .remove(&difference.path)
+            .expect("observed spelling");
+    }
+    differences
+}
 pub(super) fn preview(
     instance: &instances::LoadedInstance,
     base: &EnvironmentSnapshot,
@@ -225,4 +273,34 @@ pub(super) fn merge(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn prism_read_only_preview_reconciles_cross_version_case_changes_and_marks_aliases_unknown() {
+    let files = |rows: &[(&str, &str)]| EnvironmentSnapshot {
+        files: rows
+            .iter()
+            .map(|(p, h)| ((*p).into(), Some((*h).into())))
+            .collect(),
+        ..Default::default()
+    };
+    let base = files(&[("config/ru_Ru.lang", "release A")]);
+    let local = files(&[("config/ru_Ru.lang", "player B")]);
+    let next = files(&[("config/ru_RU.lang", "release C")]);
+    let differences = compare_read_only(&base, &local, &next, true);
+    assert_eq!(
+        differences,
+        vec![FileDifference {
+            path: "config/ru_RU.lang".into(),
+            action: FileAction::Conflict
+        }]
+    );
+    let aliases = compare_read_only(
+        &base,
+        &local,
+        &files(&[("config/ru_RU.lang", "1"), ("config/ru_Ru.lang", "2")]),
+        true,
+    );
+    assert_eq!(aliases[0].action, FileAction::Unknown);
 }

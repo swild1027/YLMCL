@@ -37,14 +37,20 @@ async fn live_sha(path: &Path) -> Result<Option<String>, OrchestratorError> {
     }
 }
 
-pub(super) async fn stage(
+pub(super) struct ReviewedRevision {
+    prior: Option<RevisionHead>,
+    marker: PathBuf,
+    materials: BTreeMap<String, Material>,
+}
+
+/// Decide which paths may be changed before staging the payload. The transaction
+/// keeps the observed state as a precondition until publication.
+pub(super) async fn review(
     transaction: &mut InstallTransaction,
     owner: &str,
     input: &InstallInput,
     inventory: &InventoryView<'_>,
-    config: &super::OrchestratorConfig,
-    counts: Counts,
-) -> Result<RevisionHead, OrchestratorError> {
+) -> Result<ReviewedRevision, OrchestratorError> {
     let root = transaction.target_root().to_owned();
     let current = revision::head_path(owner);
     ensure_within(&root, &root.join(&current))?;
@@ -124,38 +130,63 @@ pub(super) async fn stage(
             owned,
         },
     );
-    let head = RevisionHead {
-        instance: owner.into(),
-        publication: transaction.id().into(),
-        previous: prior.as_ref().map(|h| h.publication.clone()),
-        registry_baseline: config.registry_baseline.clone(),
-        number: prior
-            .as_ref()
-            .map_or(0, |h| h.number)
-            .max(config.registry_revision)
-            .checked_add(1)
-            .ok_or_else(|| conflict(&target))?,
-        marker,
-        isolated: input.plan.layout.game_dir != input.plan.layout.root_game_dir,
-        written: counts.written,
-        reused: counts.reused,
-        network_bytes: counts.network_bytes,
-        unix_ms: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64,
-    };
-    let path = revision::manifest_path(owner, &head.publication)?;
-    transaction.require_current(&path, None)?;
-    let manifest = Revision {
-        head,
-        materials,
-        documents: config.document_digests.clone(),
-    };
-    transaction.stage_metadata(&path, &manifest).await?;
     transaction.require_current(&current, prior_digest)?;
-    transaction.stage_metadata(&current, &manifest.head).await?;
-    Ok(manifest.head)
+    Ok(ReviewedRevision {
+        prior,
+        marker,
+        materials,
+    })
+}
+
+impl ReviewedRevision {
+    pub(super) async fn stage(
+        self,
+        transaction: &mut InstallTransaction,
+        owner: &str,
+        input: &InstallInput,
+        config: &super::OrchestratorConfig,
+        counts: Counts,
+    ) -> Result<RevisionHead, OrchestratorError> {
+        let Self {
+            prior,
+            marker,
+            materials,
+        } = self;
+        let target = transaction.target_root().join(&marker);
+        let head = RevisionHead {
+            instance: owner.into(),
+            publication: transaction.id().into(),
+            previous: prior.as_ref().map(|h| h.publication.clone()),
+            registry_baseline: config.registry_baseline.clone(),
+            number: prior
+                .as_ref()
+                .map_or(0, |h| h.number)
+                .max(config.registry_revision)
+                .checked_add(1)
+                .ok_or_else(|| conflict(&target))?,
+            marker,
+            isolated: input.plan.layout.game_dir != input.plan.layout.root_game_dir,
+            written: counts.written,
+            reused: counts.reused,
+            network_bytes: counts.network_bytes,
+            unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+        };
+        let path = revision::manifest_path(owner, &head.publication)?;
+        transaction.require_current(&path, None)?;
+        let manifest = Revision {
+            head,
+            materials,
+            documents: config.document_digests.clone(),
+        };
+        transaction.stage_metadata(&path, &manifest).await?;
+        transaction
+            .stage_metadata(&revision::head_path(owner), &manifest.head)
+            .await?;
+        Ok(manifest.head)
+    }
 }
 
 // Cold single-instance installs do not enumerate material manifests. On a shared root,
@@ -307,7 +338,9 @@ fn authorized(
     if live == target {
         return Ok(baseline.is_some_and(|b| b.owned && b.sha1 == target));
     }
-    if baseline.is_some_and(|b| b.owned && (b.sha1 == live || b.sha1 == target)) {
+    // A desired version matching our receipt does not authorize restoring it
+    // over a user's subsequent write. Only the bytes we last published do.
+    if baseline.is_some_and(|b| b.owned && b.sha1 == live) {
         return Ok(true);
     }
     Err(conflict(path))

@@ -18,6 +18,7 @@ use std::{
 use ylmcl_storage::FileLease;
 
 pub(crate) use portable::export_history;
+pub(crate) use recovery::{add_recovery_key, recovery_keys, remove_recovery_key};
 
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -196,9 +197,13 @@ pub fn list(dir: &Path) -> Result<Value> {
     let _lock = lock(dir, true)?;
     let vault = vault(dir);
     if !vault.try_exists().map_err(err)? {
-        return Ok(json!({"points":[],"repositoryBytes":0,"historyExport":true}));
+        return Ok(
+            json!({"points":[],"repositoryBytes":0,"historyExport":true,"historyRecoveryKeys":true}),
+        );
     }
-    Ok(json!({"points":points(&vault)?,"repositoryBytes":bytes(&vault)?,"historyExport":true}))
+    Ok(
+        json!({"points":points(&vault)?,"repositoryBytes":bytes(&vault)?,"historyExport":true,"historyRecoveryKeys":true}),
+    )
 }
 // Disallow junctions and non-regular sources explicitly rather than restoring links later.
 fn validate_source(path: &Path) -> Result<()> {
@@ -563,6 +568,7 @@ mod assets;
 pub mod forge_preview;
 pub mod online;
 mod portable;
+mod recovery;
 pub fn current_asset_settings(root: &Path) -> Result<Value> {
     serde_json::to_value(assets::configured(root)).map_err(err)
 }
