@@ -4048,6 +4048,7 @@ dependencies = [
  "futures-util",
  "rayon",
  "reqwest",
+ "serde",
  "serde_json",
  "sha1",
  "tempfile",

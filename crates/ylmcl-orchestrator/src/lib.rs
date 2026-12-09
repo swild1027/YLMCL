@@ -56,6 +56,7 @@ struct InstallTiming {
     stage_nanos: AtomicU64,
     inventory_nanos: AtomicU64,
     hydrate_nanos: AtomicU64,
+    natives_nanos: AtomicU64,
     commit_nanos: AtomicU64,
 }
 
@@ -67,6 +68,7 @@ impl InstallTiming {
             stage_nanos: AtomicU64::new(0),
             inventory_nanos: AtomicU64::new(0),
             hydrate_nanos: AtomicU64::new(0),
+            natives_nanos: AtomicU64::new(0),
             commit_nanos: AtomicU64::new(0),
         }
     }
@@ -83,12 +85,13 @@ impl InstallTiming {
         let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
         let (manifest_writes, manifest_nanos) = ylmcl_storage::manifest_timing();
         ylmcl_storage::diagnostic!(
-            "ylmcl timing: total={:.1}ms fetch={:.1}ms stage={:.1}ms inventory={:.1}ms hydrate={:.1}ms commit={:.1}ms manifest={:.1}ms/{}writes",
+            "ylmcl timing: total={:.1}ms fetch={:.1}ms stage={:.1}ms inventory={:.1}ms hydrate={:.1}ms natives={:.1}ms commit={:.1}ms manifest={:.1}ms/{}writes",
             millis(self.started.elapsed().as_nanos() as u64),
             millis(self.fetch_nanos.load(Ordering::Relaxed)),
             millis(self.stage_nanos.load(Ordering::Relaxed)),
             millis(self.inventory_nanos.load(Ordering::Relaxed)),
             millis(self.hydrate_nanos.load(Ordering::Relaxed)),
+            millis(self.natives_nanos.load(Ordering::Relaxed)),
             millis(self.commit_nanos.load(Ordering::Relaxed)),
             millis(manifest_nanos),
             manifest_writes
@@ -642,6 +645,10 @@ pub enum InstallEvent {
     NativesExtracted {
         archive: Sha1Hex,
         files: usize,
+    },
+    NativesReused {
+        files: usize,
+        bytes: u64,
     },
     /// One completed installer processor step. Emitted by the installer
     /// adapter before the install transaction starts; it never carries a
@@ -1566,99 +1573,15 @@ impl InstallOrchestrator {
             options,
             InstallEvent::StateChanged(InstallState::ExtractingNatives),
         );
-        // Build the new natives tree beside the destination. The journal
-        // protects the swap until the file transaction reaches its commit point.
         let natives_final = plan.layout.natives_dir.clone();
-        let natives_staged = natives::staged_dir(&natives_final);
-        if !plan.natives.is_empty() {
-            let parent = natives_final
-                .parent()
-                .ok_or_else(|| OrchestratorError::Natives {
-                    archive: natives_final.clone(),
-                    reason: "natives directory has no parent".to_string(),
-                })?;
-            tokio::fs::create_dir_all(parent).await.map_err(|source| {
-                OrchestratorError::Storage(StorageError::Io {
-                    op: "create_natives_parent",
-                    path: parent.to_path_buf(),
-                    source,
-                })
-            })?;
-            let _ = tokio::fs::remove_dir_all(&natives_staged).await;
-            tokio::fs::create_dir_all(&natives_staged)
-                .await
-                .map_err(|source| {
-                    OrchestratorError::Storage(StorageError::Io {
-                        op: "create_natives_staged",
-                        path: natives_staged.clone(),
-                        source,
-                    })
-                })?;
+        let native_started = timing.as_ref().map(|_| Instant::now());
+        let (native_stage, native_downloads) = self
+            .prepare_native_tree(&plan, &sidecars, &view, &cache_reader, options)
+            .await?;
+        if let (Some(timing), Some(started)) = (&timing, native_started) {
+            InstallTiming::add(&timing.natives_nanos, started);
         }
-        for native in &plan.natives {
-            check_cancelled(options)?;
-            let sha = resolve_checksum(&native.archive.checksum, &sidecars)?;
-            let native_target = native.archive.path(&plan.layout);
-            let native_sources = native
-                .archive
-                .sources
-                .iter()
-                .map(|source| source.url.clone())
-                .collect::<Vec<_>>();
-            let (blob, _) = self
-                .ensure_blob(
-                    &cache_reader,
-                    BlobRequest {
-                        asset_object: false,
-                        critical_metadata: false,
-                        sha: &sha,
-                        size: native.archive.size,
-                        sources: &native_sources,
-                        mirror_allowed: matches!(
-                            &native.archive.checksum,
-                            ChecksumRef::Sha1 { .. }
-                        ),
-                        target: &native_target,
-                    },
-                    options,
-                    &mut bytes_downloaded,
-                )
-                .await?;
-            let files = match zip::extract_file(
-                blob.path(),
-                &natives_staged,
-                &native.excludes,
-                Some(sha.as_str()),
-            ) {
-                Ok(files) => files,
-                Err(reason) => {
-                    std::fs::remove_dir_all(&natives_staged)
-                        .or_else(|error| {
-                            if error.kind() == std::io::ErrorKind::NotFound {
-                                Ok(())
-                            } else {
-                                Err(error)
-                            }
-                        })
-                        .map_err(|source| StorageError::Io {
-                            op: "clear_staged_natives",
-                            path: natives_staged.clone(),
-                            source,
-                        })?;
-                    return Err(OrchestratorError::Natives {
-                        archive: blob.path().to_owned(),
-                        reason,
-                    });
-                }
-            };
-            self.emit(
-                options,
-                InstallEvent::NativesExtracted {
-                    archive: sha,
-                    files,
-                },
-            );
-        }
+        bytes_downloaded += native_downloads;
         check_cancelled(options)?;
         self.emit(
             options,
@@ -1694,26 +1617,6 @@ impl InstallOrchestrator {
             .await?;
         let marker = root.join(input.instance.relative.as_str());
         let transaction_id = transaction.id().to_string();
-        let pending_natives = if plan.natives.is_empty() {
-            None
-        } else {
-            let marker_bytes =
-                serde_json::to_vec_pretty(&input.instance.json).map_err(|source| {
-                    OrchestratorError::Storage(StorageError::Json {
-                        path: marker.clone(),
-                        source,
-                    })
-                })?;
-            Some(natives::NativesRecord {
-                transaction_id: transaction_id.clone(),
-                destination: natives_final.clone(),
-                staged: natives_staged.clone(),
-                previous: natives::previous_dir(&natives_final),
-                had_destination: false,
-                marker: marker.clone(),
-                marker_sha1: ylmcl_storage::sha1_hex(&marker_bytes),
-            })
-        };
         let mut keep_sha1: Vec<String> = inventory
             .iter()
             .map(|item| item.entry.hash(&plan.assets.objects))
@@ -1726,19 +1629,24 @@ impl InstallOrchestrator {
         if let Some(pending) = preparation.take() {
             bytes_downloaded += pending.settle().await;
         }
-        if let Err(error) = self.admit_commit(options).await {
-            if pending_natives.is_some() {
-                if let Err(cleanup) = tokio::fs::remove_dir_all(&natives_staged).await {
-                    if cleanup.kind() != std::io::ErrorKind::NotFound {
-                        ylmcl_storage::diagnostic!(
-                            "warning: clearing unpublished natives failed: {cleanup}"
-                        );
-                    }
-                }
-            }
-            return Err(error);
-        }
-        if let Some(record) = pending_natives {
+        self.admit_commit(options).await?;
+        if let Some(stage) = native_stage {
+            let marker_bytes =
+                serde_json::to_vec_pretty(&input.instance.json).map_err(|source| {
+                    OrchestratorError::Storage(StorageError::Json {
+                        path: marker.clone(),
+                        source,
+                    })
+                })?;
+            let record = natives::NativesRecord {
+                transaction_id: transaction_id.clone(),
+                destination: natives_final.clone(),
+                staged: stage.hand_off(),
+                previous: natives::previous_dir(&natives_final),
+                had_destination: false,
+                marker: marker.clone(),
+                marker_sha1: ylmcl_storage::sha1_hex(&marker_bytes),
+            };
             // Last durable step before the caller can commit: from here on the
             // swap is recoverable either way.
             *natives_slot = Some(natives::NativesJournal::publish(&state_dir, record)?);
@@ -2109,6 +2017,130 @@ impl InstallOrchestrator {
             }
         }
         Ok((plan, sidecars, items))
+    }
+
+    /// The native result is a merged directory, not a set of independent
+    /// archives. Leave it alone on a verified hit; otherwise prepare a
+    /// complete replacement to be published by the caller's journal.
+    async fn prepare_native_tree(
+        &self,
+        plan: &InstallPlan,
+        sidecars: &HashMap<String, Sha1Hex>,
+        inventory: &InventoryView<'_>,
+        cache: &CacheUse,
+        options: &InstallOptions,
+    ) -> Result<(Option<natives::StagedTree>, u64), OrchestratorError> {
+        let archives = plan
+            .natives
+            .iter()
+            .map(|native| {
+                resolve_checksum(&native.archive.checksum, sidecars).map(|sha| (native, sha))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let inputs: Vec<_> = archives
+            .iter()
+            .map(|(native, sha)| natives::NativeInput::new(sha.to_string(), &native.excludes))
+            .collect();
+        let destination = plan.layout.natives_dir.clone();
+        let cancel = options.cancel.clone();
+        let (inputs, reused) = tokio::task::spawn_blocking(move || {
+            let reused = natives::check_reuse(&destination, &inputs, &cancel)?;
+            Ok::<_, OrchestratorError>((inputs, reused))
+        })
+        .await
+        .map_err(|e| OrchestratorError::TaskPanicked(e.to_string()))??;
+        match reused {
+            natives::NativeTree::Reusable(reused) => {
+                if !archives.is_empty() {
+                    self.emit(
+                        options,
+                        InstallEvent::NativesReused {
+                            files: reused.files,
+                            bytes: reused.bytes,
+                        },
+                    );
+                }
+                return Ok((None, 0));
+            }
+            // No declared native inputs: keep legacy/unowned paths alone,
+            // but retire a previously recorded nonempty tree transactionally.
+            natives::NativeTree::Untracked if archives.is_empty() => return Ok((None, 0)),
+            _ => {}
+        }
+
+        let staged = natives::StagedTree::begin(&plan.layout.natives_dir).await?;
+
+        // Reuse actual installed archive bytes for a repair. A missing CAS
+        // leaf does not matter when the inventory already proved this exact
+        // source. The extractor still hashes the same bytes it consumes.
+        let installed: HashMap<_, _> = inventory
+            .items
+            .iter()
+            .filter_map(|item| {
+                if item.disposition != Disposition::Skip(SkipReason::AlreadyValid) {
+                    return None;
+                }
+                let InventoryEntry::File(entry) = &item.entry else {
+                    return None;
+                };
+                (entry.role == FileRole::NativeArchive).then_some((&entry.sha, &entry.target))
+            })
+            .collect();
+        let mut downloaded = 0;
+        for (native, sha) in &archives {
+            check_cancelled(options)?;
+            let source = if let Some(path) = installed.get(sha) {
+                StagingInput::Local((*path).clone())
+            } else {
+                let target = native.archive.path(&plan.layout);
+                let sources = native
+                    .archive
+                    .sources
+                    .iter()
+                    .map(|s| s.url.clone())
+                    .collect::<Vec<_>>();
+                let (blob, _) = self
+                    .ensure_blob(
+                        cache,
+                        BlobRequest {
+                            asset_object: false,
+                            critical_metadata: false,
+                            sha,
+                            size: native.archive.size,
+                            sources: &sources,
+                            mirror_allowed: matches!(
+                                native.archive.checksum,
+                                ChecksumRef::Sha1 { .. }
+                            ),
+                            target: &target,
+                        },
+                        options,
+                        &mut downloaded,
+                    )
+                    .await?;
+                StagingInput::Cache(blob)
+            };
+            let files = zip::extract_file(
+                source.path(),
+                staged.path(),
+                &native.excludes,
+                Some(sha.as_str()),
+            )
+            .map_err(|reason| OrchestratorError::Natives {
+                archive: source.path().to_owned(),
+                reason,
+            })?;
+            self.emit(
+                options,
+                InstallEvent::NativesExtracted {
+                    archive: sha.clone(),
+                    files,
+                },
+            );
+        }
+        check_cancelled(options)?;
+        natives::record_tree(staged.path(), inputs, &options.cancel)?;
+        Ok((Some(staged), downloaded))
     }
 
     /// Fetch one entry into the content-addressed cache. This half never

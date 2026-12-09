@@ -51,6 +51,7 @@ pub fn classify(event: &InstallEvent) -> TerminalKind {
         | InstallEvent::RetryStarted { .. }
         | InstallEvent::RetrySkipped { .. }
         | InstallEvent::NativesExtracted { .. }
+        | InstallEvent::NativesReused { .. }
         | InstallEvent::InstallerStep { .. }
         | InstallEvent::Concurrency(_)
         | InstallEvent::Committed { .. } => TerminalKind::NotTerminal,
@@ -356,6 +357,11 @@ pub fn event_to_json(event: &InstallEvent, assets_dir: &Path) -> Value {
             "archive": archive.to_string(),
             "files": files,
         }),
+        InstallEvent::NativesReused { files, bytes } => json!({
+            "event": "natives_reused",
+            "files": files,
+            "bytes": bytes,
+        }),
         InstallEvent::InstallerStep {
             index,
             total,
@@ -554,7 +560,8 @@ pub fn event_class(event: &InstallEvent) -> EventClass {
         | InstallEvent::FileSource { .. }
         | InstallEvent::RetryStarted { .. }
         | InstallEvent::RetrySkipped { .. }
-        | InstallEvent::NativesExtracted { .. } => EventClass::Progress,
+        | InstallEvent::NativesExtracted { .. }
+        | InstallEvent::NativesReused { .. } => EventClass::Progress,
         InstallEvent::StateChanged(_)
         | InstallEvent::Recovery(_)
         | InstallEvent::Planned { .. }

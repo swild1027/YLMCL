@@ -1712,6 +1712,259 @@ async fn a_corrupt_native_archive_leaves_the_previous_natives_in_place() {
     );
 }
 
+async fn run_native_case(
+    engine: &InstallOrchestrator,
+    input: &InstallInput,
+) -> (ylmcl_orchestrator::InstallOutcome, Vec<InstallEvent>) {
+    let (events, mut received) = tokio::sync::mpsc::channel(256);
+    let outcome = engine
+        .install(
+            input.clone(),
+            InstallOptions {
+                progress: Some(events),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut recorded = Vec::new();
+    while let Ok(event) = received.try_recv() {
+        recorded.push(event);
+    }
+    (outcome, recorded)
+}
+
+fn extracted(events: &[InstallEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, InstallEvent::NativesExtracted { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn native_tree_reuse_proves_outputs_and_preserves_ordered_input_semantics() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    server.set_body("/client", b"client");
+    let left = stored_zip("shared.dll", b"AAA");
+    let right = stored_zip("shared.dll", b"BBB");
+    let arm = stored_zip("arm64.dll", b"ARM");
+    server.set_body("/left", left.clone());
+    server.set_body("/right", right.clone());
+    server.set_body("/arm", arm.clone());
+    let native_dir = home.join("cache/natives/test");
+    let dll = native_dir.join("shared.dll");
+    let receipt = native_dir.join(".ylmcl-native-tree.json");
+    let cache = root.join(".ylmcl-download-cache");
+    let native = |name, route, bytes| NativePlan {
+        archive: planned(
+            FileRole::NativeArchive,
+            TargetRoot::LibrariesDir,
+            name,
+            &server.url(route),
+            bytes,
+        ),
+        extract_to: native_dir.clone(),
+        excludes: Vec::new(),
+    };
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.natives = vec![
+        native("left.jar", "/left", &left),
+        native("right.jar", "/right", &right),
+    ];
+    plan.natives[0].excludes = vec!["META-INF".into(), "ignored/".into()];
+    let engine = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            verify_existing: true,
+            ..Default::default()
+        },
+    );
+    let mut input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+    let (_, cold) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&cold), 2);
+    assert_eq!(std::fs::read(&dll).unwrap(), b"BBB");
+    let published = std::fs::read(&receipt).unwrap();
+    let mtime = std::fs::metadata(&dll).unwrap().modified().unwrap();
+
+    input.plan.natives[0].excludes.reverse();
+    input.plan.natives[0].excludes.push("META-INF".into());
+    input.plan.natives[0].archive.sources[0].url = server.url("/another-source");
+    let (warm, events) = run_native_case(&engine, &input).await;
+    assert_eq!(warm.bytes_downloaded, 0);
+    assert_eq!(extracted(&events), 0);
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, InstallEvent::NativesReused { files: 1, bytes: 3 })));
+    assert_eq!(std::fs::metadata(&dll).unwrap().modified().unwrap(), mtime);
+    assert_eq!(std::fs::read(&receipt).unwrap(), published);
+
+    // Neither a timestamp nor a same-length substitute proves the bytes.
+    std::fs::write(&dll, b"CCC").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&dll)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    let (_, repaired) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&repaired), 2);
+    assert_eq!(std::fs::read(&dll).unwrap(), b"BBB");
+
+    for blob in [&left, &right] {
+        std::fs::remove_file(cache.join(format!("{}.blob", sha1_hex(blob)))).unwrap();
+    }
+    std::fs::remove_file(&dll).unwrap();
+    let (result, repaired) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&repaired), 2);
+    assert_eq!(
+        result.bytes_downloaded, 0,
+        "use verified installed archives, not the missing CAS leaves"
+    );
+    assert_eq!(std::fs::read(&dll).unwrap(), b"BBB");
+    assert_eq!(server.hits("/left"), 1);
+    assert_eq!(server.hits("/right"), 1);
+
+    std::fs::remove_file(root.join("libraries/right.jar")).unwrap();
+    let (result, repaired) = run_native_case(&engine, &input).await;
+    assert_eq!(result.bytes_downloaded, right.len() as u64);
+    assert_eq!(
+        extracted(&repaired),
+        0,
+        "repairing an archive does not invalidate the intact derived output"
+    );
+    assert_eq!(std::fs::read(&dll).unwrap(), b"BBB");
+
+    std::fs::write(native_dir.join("unexpected.dll"), b"other").unwrap();
+    let (_, repaired) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&repaired), 2);
+    assert!(!native_dir.join("unexpected.dll").exists());
+    std::fs::write(&receipt, b"not a receipt").unwrap();
+    let (_, repaired) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&repaired), 2);
+    assert_eq!(std::fs::read(&receipt).unwrap(), published);
+
+    input.plan.natives.swap(0, 1);
+    let (_, changed) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&changed), 2);
+    assert_eq!(std::fs::read(&dll).unwrap(), b"AAA", "last archive wins");
+    input.plan.natives[1].excludes.push("shared.dll".into());
+    let (_, filtered) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&filtered), 2);
+    assert_eq!(std::fs::read(&dll).unwrap(), b"BBB");
+
+    input.plan.natives = vec![native("arm.jar", "/arm", &arm)];
+    let (_, new_target) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&new_target), 1);
+    assert_eq!(std::fs::read(native_dir.join("arm64.dll")).unwrap(), b"ARM");
+    assert!(
+        !dll.exists(),
+        "a different resolved native set drops obsolete outputs"
+    );
+
+    input.plan.natives.clear();
+    let (_, empty) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&empty), 0);
+    assert!(
+        !native_dir.join("arm64.dll").exists(),
+        "a tracked tree can become empty"
+    );
+}
+
+#[tokio::test]
+async fn native_receipt_and_payload_roll_back_together_after_a_failed_commit() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    server.set_body("/client", b"client");
+    let old = stored_zip("old.dll", b"old");
+    let next = stored_zip("new.dll", b"next");
+    server.set_body("/old", old.clone());
+    server.set_body("/next", next.clone());
+    let destination = home.join("cache/natives/test");
+    let receipt = destination.join(".ylmcl-native-tree.json");
+    let native = |route, bytes| NativePlan {
+        archive: planned(
+            FileRole::NativeArchive,
+            TargetRoot::LibrariesDir,
+            "engine.jar",
+            &server.url(route),
+            bytes,
+        ),
+        extract_to: destination.clone(),
+        excludes: vec![],
+    };
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.natives = vec![native("/old", &old)];
+    let installed = InstallInput {
+        plan,
+        instance: instance(),
+    };
+    let engine = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            verify_existing: true,
+            ..Default::default()
+        },
+    );
+    let (_, cold) = run_native_case(&engine, &installed).await;
+    assert_eq!(extracted(&cold), 1);
+    let old_receipt = std::fs::read(&receipt).unwrap();
+    let mut upgrade = installed.clone();
+    upgrade.plan.natives = vec![native("/next", &next)];
+    let marker = root.join("versions/test/test.json");
+    let old_marker = std::fs::read(&marker).unwrap();
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::create_dir(&marker).unwrap();
+    let failed = engine.install(upgrade.clone(), Default::default()).await;
+    assert!(
+        matches!(failed, Err(OrchestratorError::Storage(_))),
+        "{failed:?}"
+    );
+    assert_eq!(std::fs::read(&receipt).unwrap(), old_receipt);
+    assert_eq!(std::fs::read(destination.join("old.dll")).unwrap(), b"old");
+    assert!(!destination.join("new.dll").exists());
+    assert!(!home.join("cache/natives/.test.staged").exists());
+    assert!(!home.join("cache/natives/.test.previous").exists());
+    assert!(!root.join(".ylmcl/natives-pending.json").exists());
+
+    std::fs::remove_dir(&marker).unwrap();
+    std::fs::write(&marker, old_marker).unwrap();
+    let (_, after_rollback) = run_native_case(&engine, &installed).await;
+    assert!(after_rollback
+        .iter()
+        .any(|event| matches!(event, InstallEvent::NativesReused { .. })));
+    let (_, retry) = run_native_case(&engine, &upgrade).await;
+    assert_eq!(extracted(&retry), 1);
+    assert_eq!(std::fs::read(destination.join("new.dll")).unwrap(), b"next");
+    assert!(!destination.join("old.dll").exists());
+    assert_ne!(std::fs::read(&receipt).unwrap(), old_receipt);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn same_target_with_different_sha1_is_a_conflict_before_download() {
     let (_dir, root, home) = temp_root();

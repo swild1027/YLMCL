@@ -32,6 +32,9 @@ use ylmcl_storage::sha1_hex;
 
 use crate::OrchestratorError;
 
+mod receipt;
+pub(crate) use receipt::{check_reuse, record_tree, NativeInput, NativeTree};
+
 const JOURNAL_NAME: &str = "natives-pending.json";
 
 /// Make a missing native cache from the version's already-installed libraries.
@@ -130,6 +133,64 @@ pub(crate) fn journal_path(state_dir: &Path) -> PathBuf {
 /// install lock admits one installer at a time.
 pub(crate) fn staged_dir(destination: &Path) -> PathBuf {
     sibling(destination, "staged")
+}
+
+/// Owns only the unpublished sibling. Publication explicitly hands it to the
+/// journal, which then owns recovery even if it cannot complete the swap.
+pub(crate) struct StagedTree(Option<PathBuf>);
+
+impl StagedTree {
+    pub(crate) async fn begin(destination: &Path) -> Result<Self, OrchestratorError> {
+        let parent = destination
+            .parent()
+            .ok_or_else(|| natives_error(destination, "natives directory has no parent"))?;
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| natives_io_error(parent, "create native cache parent", e))?;
+        let path = staged_dir(destination);
+        match tokio::fs::remove_dir_all(&path).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(natives_io_error(
+                    &path,
+                    "clear interrupted native staging",
+                    e,
+                ))
+            }
+        }
+        tokio::fs::create_dir(&path)
+            .await
+            .map_err(|e| natives_io_error(&path, "create empty native staging", e))?;
+        Ok(Self(Some(path)))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.0
+            .as_deref()
+            .expect("stage has not been handed to publication")
+    }
+
+    pub(crate) fn hand_off(mut self) -> PathBuf {
+        self.0
+            .take()
+            .expect("stage has not been handed to publication")
+    }
+}
+
+impl Drop for StagedTree {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            if let Err(e) = std::fs::remove_dir_all(&path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    ylmcl_storage::diagnostic!(
+                        "warning: cannot clear unpublished natives at {}: {e}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Sibling that holds the previous natives for the width of the swap.
