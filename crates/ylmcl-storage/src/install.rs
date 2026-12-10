@@ -21,7 +21,7 @@ pub const TRANSACTION_PREFIX: &str = ".ylmcl-txn-";
 pub const STAGED_FILES_DIR_NAME: &str = "files";
 /// Directory holding pre-replacement backups inside a staging directory.
 pub const BACKUP_DIR_NAME: &str = "backup";
-const MANIFEST_VERSION: u32 = 1;
+const MANIFEST_VERSION: u32 = 2;
 static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
 static RELOCATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 static MANIFEST_NANOS: AtomicU64 = AtomicU64::new(0);
@@ -60,12 +60,15 @@ struct Entry {
     sha1: String,
     size: u64,
     is_marker: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    remove: bool,
 }
 
 impl Entry {
     fn independent_asset(&self) -> bool {
         let hash = &self.sha1;
         !self.is_marker
+            && !self.remove
             && hash.len() == 40
             && hash
                 .bytes()
@@ -229,7 +232,7 @@ pub(crate) fn transaction_evidence(
             path: path.clone(),
             source,
         })?;
-    if manifest.version != MANIFEST_VERSION {
+    if !(1..=MANIFEST_VERSION).contains(&manifest.version) {
         return Err(io_error(
             "read_transaction_manifest_version",
             &path,
@@ -368,6 +371,7 @@ impl InstallTransaction {
             sha1: expected.hex().to_string(),
             size: copied,
             is_marker: false,
+            remove: false,
         });
         Ok(())
     }
@@ -420,6 +424,7 @@ impl InstallTransaction {
             sha1: expected.hex().to_string(),
             size,
             is_marker: false,
+            remove: false,
         });
         Ok(())
     }
@@ -452,6 +457,23 @@ impl InstallTransaction {
         self.ensure_staging()?;
         validate_relative(relative, &self.target_root)?;
         self.absent_witnesses.push(relative.to_owned());
+        Ok(())
+    }
+
+    /// Remove only the observed file. The old file moves atomically into the
+    /// rollback area; a committed removal does not leave an empty placeholder.
+    pub fn stage_remove(&mut self, relative: &Path, sha1: String) -> Result<(), StorageError> {
+        self.ensure_staging()?;
+        validate_relative(relative, &self.target_root)?;
+        self.ensure_unique(relative)?;
+        self.require_current(relative, Some(sha1.clone()))?;
+        self.entries.push(Entry {
+            relative: relative.to_owned(),
+            sha1,
+            size: 0,
+            is_marker: false,
+            remove: true,
+        });
         Ok(())
     }
 
@@ -517,6 +539,7 @@ impl InstallTransaction {
             sha1,
             size: bytes.len() as u64,
             is_marker,
+            remove: false,
         });
         Ok(())
     }
@@ -691,9 +714,23 @@ impl InstallTransaction {
             if &live != expected {
                 return Err(StorageError::PathConflict { path: target });
             }
-            if live.as_deref() == Some(&entry.sha1) {
+            if !entry.remove && live.as_deref() == Some(&entry.sha1) {
                 return Ok(());
             }
+        }
+        if entry.remove {
+            let backup = self
+                .staging_root
+                .join(BACKUP_DIR_NAME)
+                .join(&entry.relative);
+            let parent = backup.parent().expect("relative transaction path");
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_backup", parent, source))?;
+            atomic_replace(&target, &backup).await?;
+            #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
+            interrupt("material");
+            return Ok(());
         }
         if existed {
             let backup = self
@@ -785,7 +822,11 @@ impl InstallTransaction {
 
     fn manifest(&self) -> Manifest {
         Manifest {
-            version: MANIFEST_VERSION,
+            version: if self.entries.iter().any(|entry| entry.remove) {
+                MANIFEST_VERSION
+            } else {
+                1
+            },
             id: self.id.clone(),
             target_root: self.target_root.clone(),
             marker: self.marker.clone(),
@@ -868,7 +909,7 @@ async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, 
         // An unknown format is not garbage: it may describe a transaction this
         // build cannot safely interpret. Keep the directory for a newer
         // recovery path instead of deleting its backups.
-        if manifest.version != MANIFEST_VERSION {
+        if !(1..=MANIFEST_VERSION).contains(&manifest.version) {
             report.skipped += 1;
             report.outcomes.push(RecoveryOutcome::Skipped {
                 id: manifest.id,
@@ -1074,6 +1115,14 @@ async fn rollback_entry(
         .join(&entry.relative);
     match fs::symlink_metadata(&backup).await {
         Ok(metadata) if metadata.file_type().is_file() => {
+            if entry.remove {
+                // An independently recreated file is not ours to overwrite.
+                match fs::symlink_metadata(&target).await {
+                    Ok(_) => return Err(StorageError::PathConflict { path: target }),
+                    Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(source) => return Err(io_error("stat_target", &target, source)),
+                }
+            }
             // A payload still in staging has never replaced the target.
             if fs::try_exists(&staged)
                 .await

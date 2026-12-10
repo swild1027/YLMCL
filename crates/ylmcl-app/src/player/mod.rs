@@ -98,7 +98,7 @@ fn segment(s: &str) -> Result<&str> {
     }
     Ok(s)
 }
-fn is_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -109,7 +109,7 @@ fn is_link(meta: &fs::Metadata) -> bool {
         meta.file_type().is_symlink()
     }
 }
-fn checked_under(root: &Path, relative: &Path) -> Result<PathBuf> {
+pub(crate) fn checked_under(root: &Path, relative: &Path) -> Result<PathBuf> {
     let mut p = root.to_owned();
     for c in relative.components() {
         let std::path::Component::Normal(s) = c else {

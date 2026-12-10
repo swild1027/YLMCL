@@ -55,6 +55,8 @@ jobs:
         run: cargo test --locked -p ylmcl-app --features fault-lab --test app_service whole_install_recovers_without_touching_the_world
       - name: Pack preparation publication and recovery (isolated child processes)
         run: cargo test --locked -p ylmcl-app --features fault-lab --test app_service pack_publication_recovers_without_modifying_its_predecessor
+      - name: Addon removal rollback and commit recovery
+        run: cargo test --locked -p ylmcl-app --features fault-lab --test addon_lifecycle addon_removal_recovers_files_and_layer_receipt_at_each_commit_boundary
       - name: Upload Rust test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

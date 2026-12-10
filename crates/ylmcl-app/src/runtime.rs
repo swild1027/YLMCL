@@ -967,6 +967,15 @@ pub(crate) async fn launch(
         // Recovery may already be restoring files on disk. Keep the claim
         // with that work if the caller stops before launch preparation.
         let (guard, game) = tokio::spawn(async move {
+            if game.preserves_existing_layout() {
+                let root = game.game_dir();
+                if !ylmcl_storage::transaction_dirs(&ylmcl_storage::state_dir_for(&root)).is_empty()
+                {
+                    let _recovered = ylmcl_orchestrator::lock_client_root(&root)
+                        .await
+                        .map_err(crate::install_events::install_error)?;
+                }
+            }
             crate::instances::reconcile_install(&mut game).await?;
             Ok::<_, CommandError>((guard, game))
         })

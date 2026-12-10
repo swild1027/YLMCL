@@ -69,6 +69,43 @@ fn open<T: Render + 'static>(
 }
 
 #[gpui_kit::test]
+async fn addon_dialog_installs_a_chosen_file_and_then_withdraws_it(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let app = app(temp.path());
+    let row = app.create_instance(ylmcl_contract::CreateInstanceRequest::new("附加测试", "1.20.1")).unwrap();
+    let file = temp.path().join("hello.cfg");
+    let written = row.game_dir.join("hello.cfg");
+    fs::write(&file, b"player addon").unwrap();
+    let (window, form) = open(cx, app, row, super::addons::Addons::new);
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.find("addon-pick-file").disabled() != Some(true)
+    }).await;
+    cx.update_window(window.into(), |_, w, cx| {
+        form.update(cx, |view, cx| view.fixture_name("个人配置", w, cx));
+        w.click("addon-pick-file", cx)
+    }).unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![file]));
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.find("addon-preview").disabled() != Some(true)
+    }).await;
+    cx.update_window(window.into(), |_, w, cx| w.click("addon-preview", cx)).unwrap();
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.find("addon-apply").disabled() != Some(true)
+    }).await;
+    cx.update_window(window.into(), |_, w, cx| w.click("addon-apply", cx)).unwrap();
+    cx.wait_for(window.into(), WAIT, |w, _| w.try_find("addon-result").is_some()).await;
+    assert_eq!(fs::read(&written).unwrap(), b"player addon");
+    cx.update_window(window.into(), |_, w, cx| w.click("addon-撤销集合-1", cx)).unwrap();
+    cx.update_window(window.into(), |_, w, cx| w.click("addon-preview", cx)).unwrap();
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.find("addon-apply").disabled() != Some(true)
+    }).await;
+    cx.update_window(window.into(), |_, w, cx| w.click("addon-apply", cx)).unwrap();
+    cx.wait_for(window.into(), WAIT, |w, _| w.try_find("addon-result").is_some()).await;
+    assert!(!written.exists());
+}
+
+#[gpui_kit::test]
 async fn pack_maintenance_origin_uses_real_publication_and_relative_path_boundary(
     cx: &mut TestAppContext,
 ) {

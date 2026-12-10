@@ -403,6 +403,36 @@ fn is_prism(instance: &instances::LoadedInstance) -> bool {
     instance.document.source.adapter.as_deref() == Some(crate::source::PRISM_PACK_ADAPTER)
 }
 
+fn source_observation(
+    instance: &instances::LoadedInstance,
+    index: &reserve::Reserve,
+) -> Result<(EnvironmentSnapshot, u64, usize), CommandError> {
+    let root = instance.game_dir();
+    let (generation, addon_paths) = crate::addons::claims(&root)?;
+    let mut local = scan(&root)?;
+    if !addon_paths.is_empty() {
+        // The new pack gets its own base. Do not turn visible overlay
+        // bytes (or a pinned local edit of an overlay) into author defaults.
+        local
+            .files
+            .retain(|path, _| !addon_paths.contains(&path.to_lowercase()));
+        if let Some(effective) = index.effective() {
+            local.files.extend(
+                effective
+                    .files
+                    .into_iter()
+                    .filter(|(path, _)| addon_paths.contains(&path.to_lowercase())),
+            );
+        }
+    }
+    local.components = crate::environment::profile(instance).components;
+    Ok((local, generation, addon_paths.len()))
+}
+
+fn addon_witness(token: Option<String>, generation: u64) -> Option<String> {
+    token.map(|token| ylmcl_storage::sha1_hex(format!("{token}:{generation}").as_bytes()))
+}
+
 pub(super) fn preview(
     instance: &instances::LoadedInstance,
     index: &reserve::Reserve,
@@ -411,8 +441,7 @@ pub(super) fn preview(
     binding: &PackUpdateBinding,
     prism: bool,
 ) -> Result<MergePreview, CommandError> {
-    let mut local = scan(&instance.game_dir())?;
-    local.components = crate::environment::profile(instance).components;
+    let (local, addon_generation, addons) = source_observation(instance, index)?;
     let result = coordinate(
         instance,
         index,
@@ -422,7 +451,7 @@ pub(super) fn preview(
         binding,
         prism || is_prism(instance),
     )?;
-    let note = if !result.deferred.is_empty() {
+    let mut note = if !result.deferred.is_empty() {
         Some(format!(
             "{} 项留待核对；新实例保留这些位置的发行版本，原实例不变。",
             result.deferred.len()
@@ -432,10 +461,14 @@ pub(super) fn preview(
     } else {
         None
     };
+    if addons != 0 {
+        let message = note.get_or_insert_with(String::new);
+        message.push_str(" 附加集合留在原实例，不把它们的文件混入新发行版。");
+    }
     Ok(MergePreview {
         changes: result.changes,
         deferred: result.deferred,
-        token: result.token,
+        token: addon_witness(result.token, addon_generation),
         note,
     })
 }
@@ -460,8 +493,7 @@ pub(super) fn merge(
     if root.canonicalize().map_err(error)? == target.canonicalize().map_err(error)? {
         return Err(error("候选实例与来源共享实际游戏目录，不能迁入改动。"));
     }
-    let mut local = scan(&root)?;
-    local.components = crate::environment::profile(source).components;
+    let (local, addon_generation, _) = source_observation(source, &prior)?;
     let next = reserve::as_baseline(next_index).ok_or_else(|| error("候选缺少发行清单"))?;
     let prism = is_prism(source) || is_prism(new_instance);
     let observed = scan(&target)?;
@@ -483,7 +515,7 @@ pub(super) fn merge(
         binding,
         prism,
     )?;
-    if result.token.as_deref() != Some(expected) {
+    if addon_witness(result.token, addon_generation).as_deref() != Some(expected) {
         return Err(error(
             "预览后原实例或候选材料已变化，请重新比较；原实例未改动。",
         ));

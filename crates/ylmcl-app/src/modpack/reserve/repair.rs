@@ -79,10 +79,12 @@ async fn plan_repair<'a>(
         external_components: index.components,
     };
     let root = instance.game_dir();
+    let (_, addon_paths) = crate::addons::claims(&root)?;
     let mut writes = Vec::new();
     let effective = index.effective();
     for (relative, member) in &index.members {
-        if super::intent::suppresses(index, relative)
+        if addon_paths.contains(&relative.to_lowercase())
+            || super::intent::suppresses(index, relative)
             || (super::super::upgrade::tracked(relative)
                 && effective.as_ref().is_some_and(|e| {
                     e.files.get(relative).and_then(Option::as_deref) != Some(member.sha1.as_str())

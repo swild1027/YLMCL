@@ -1,0 +1,464 @@
+use super::*;
+use gpui_kit::component::{
+    Disableable,
+    checkbox::Checkbox,
+    input::{Input, InputEvent, InputState},
+};
+use ylmcl_app::addons::{AddonEdit, AddonPreview, AddonRequest, AddonSummary, LocalAddonSource};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Install,
+    Revise(u64),
+    Replace(u64),
+    Withdraw(u64),
+    Remove(u64),
+}
+
+struct Review {
+    request: AddonRequest,
+    preview: AddonPreview,
+    details: Vec<Entity<Evidence>>,
+}
+
+pub(super) struct Addons {
+    target: Target,
+    name: Entity<InputState>,
+    mapping: Entity<InputState>,
+    _inputs: [Subscription; 2],
+    layers: Vec<AddonSummary>,
+    mode: Mode,
+    source: Option<PathBuf>,
+    expand: bool,
+    cover: bool,
+    together: bool,
+    checking: bool,
+    committing: bool,
+    review: Option<Review>,
+    notice: Option<String>,
+    error: Option<String>,
+}
+
+impl Addons {
+    pub(super) fn new(target: Target, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name = cx.new(|cx| InputState::new(w, cx).placeholder("例如：任务书汉化"));
+        let mapping = cx.new(|cx| InputState::new(w, cx));
+        let inputs = [&name, &mapping].map(|field| {
+            cx.subscribe(field, |s: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    s.review = None;
+                    cx.notify();
+                }
+            })
+        });
+        let mut result = Self {
+            target,
+            name,
+            mapping,
+            _inputs: inputs,
+            layers: Vec::new(),
+            mode: Mode::Install,
+            source: None,
+            expand: true,
+            cover: false,
+            together: false,
+            checking: false,
+            committing: false,
+            review: None,
+            notice: None,
+            error: None,
+        };
+        result.refresh(cx);
+        result
+    }
+
+    pub(super) fn committing(&self) -> bool {
+        self.committing
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_name(&mut self, value: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.name
+            .update(cx, |input, cx| input.set_value(value, w, cx));
+    }
+
+    fn busy(&self) -> bool {
+        self.checking || self.committing
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.checking = true;
+        let target = self.target.clone();
+        cx.spawn(async move |view, cx| {
+            let result = target
+                .files
+                .run_async(async move {
+                    target
+                        .app
+                        .addons(&target.instance.id)
+                        .await
+                        .map_err(|err| err.message)
+                })
+                .await
+                .and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                s.checking = false;
+                match result {
+                    Ok(rows) => s.layers = rows,
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_mode(&mut self, mode: Mode, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.mode = mode;
+        self.source = None;
+        self.cover = false;
+        self.review = None;
+        self.error = None;
+        self.notice = None;
+        self.mapping
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        cx.notify();
+    }
+
+    fn choose(&mut self, directories: bool, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: !directories,
+            directories,
+            multiple: false,
+            prompt: Some(
+                if directories {
+                    "选择附加内容目录"
+                } else {
+                    "选择附加内容文件"
+                }
+                .into(),
+            ),
+        });
+        self.checking = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = prompt
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = view.update(cx, |s, cx| {
+                s.checking = false;
+                match result {
+                    Ok(Some(paths)) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            s.expand = path
+                                .extension()
+                                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+                                && !directories;
+                            s.source = Some(path);
+                            s.review = None;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn request(&self, cx: &App) -> Option<AddonRequest> {
+        let source = || {
+            Some(LocalAddonSource {
+                path: self.source.clone()?,
+                target: self.mapping.read(cx).value().to_string(),
+                unpack_zip: self.expand,
+            })
+        };
+        let edit = match self.mode {
+            Mode::Install => {
+                let name = self.name.read(cx).value().trim().to_owned();
+                if name.is_empty() {
+                    return None;
+                }
+                AddonEdit::Install {
+                    name,
+                    source: source()?,
+                }
+            }
+            Mode::Replace(id) => AddonEdit::Replace {
+                id,
+                source: source()?,
+            },
+            Mode::Revise(id) => AddonEdit::Revise {
+                id,
+                incoming: Some(source()?),
+                withdraw: Vec::new(),
+            },
+            Mode::Withdraw(id) => {
+                let path = self.mapping.read(cx).value().trim().to_owned();
+                if path.is_empty() {
+                    return None;
+                }
+                AddonEdit::Revise {
+                    id,
+                    incoming: None,
+                    withdraw: vec![path],
+                }
+            }
+            Mode::Remove(id) => AddonEdit::Remove { id },
+        };
+        Some(AddonRequest {
+            edit,
+            cover: self.cover,
+            together: self.together,
+        })
+    }
+
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let Some(req) = self.request(cx) else { return };
+        let target = self.target.clone();
+        self.checking = true;
+        self.review = None;
+        self.notice = None;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let copy = req.clone();
+            let result = target
+                .files
+                .run_async(async move {
+                    target
+                        .app
+                        .preview_addon(&target.instance.id, copy)
+                        .await
+                        .map_err(|err| err.message)
+                })
+                .await
+                .and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                s.checking = false;
+                match result {
+                    Ok(preview) => {
+                        // The user may still be typing while the check is running.
+                        if s.request(cx).as_ref() == Some(&req) {
+                            let details = [
+                                evidence(
+                                    "addon-preview-writes",
+                                    "写入",
+                                    preview.write.iter().cloned(),
+                                    cx,
+                                ),
+                                evidence(
+                                    "addon-preview-removals",
+                                    "移除",
+                                    preview.remove.iter().cloned(),
+                                    cx,
+                                ),
+                                evidence(
+                                    "addon-preview-overlaps",
+                                    "同路径覆盖",
+                                    preview.overlap.iter().cloned(),
+                                    cx,
+                                ),
+                                evidence(
+                                    "addon-preview-preserved",
+                                    "保留本机改动",
+                                    preview.preserved.iter().cloned(),
+                                    cx,
+                                ),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                            s.review = Some(Review {
+                                request: req,
+                                preview,
+                                details,
+                            });
+                        }
+                    }
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let Some(review) = self.review.take() else {
+            return;
+        };
+        let Some(token) = review.preview.token else {
+            return;
+        };
+        let req = review.request;
+        self.committing = true;
+        self.error = None;
+        let target = self.target.clone();
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = target
+                .files
+                .run_async(async move {
+                    target
+                        .app
+                        .apply_addon(&target.instance.id, req, token)
+                        .await
+                        .map_err(|err| err.message)
+                })
+                .await
+                .and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                s.committing = false;
+                match result {
+                    Ok(rows) => {
+                        s.layers = rows;
+                        s.mode = Mode::Install;
+                        s.notice = Some("已更新此实例的附加内容。".into());
+                        s.source = None;
+                        s.cover = false;
+                    }
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for Addons {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.busy();
+        let source_needed = matches!(
+            self.mode,
+            Mode::Install | Mode::Revise(_) | Mode::Replace(_)
+        );
+        let active = match self.mode {
+            Mode::Install => None,
+            Mode::Remove(id) | Mode::Revise(id) | Mode::Replace(id) | Mode::Withdraw(id) => {
+                self.layers.iter().find(|l| l.id == id)
+            }
+        };
+        let title = match self.mode {
+            Mode::Install => "新建附加集合",
+            Mode::Revise(_) => "增量更新",
+            Mode::Replace(_) => "完整替换",
+            Mode::Withdraw(_) => "撤销指定路径",
+            Mode::Remove(_) => "撤销整个集合",
+        };
+        let body = div().flex().flex_col().gap_3()
+            .child(quiet("集合越靠上，重叠文件的优先级越高。游戏仍读写普通文件；撤销不覆盖你后来编辑过的内容。", cx))
+            .children(self.layers.iter().map(|layer| {
+                let id = layer.id;
+                div().flex().flex_col().gap_1()
+                    .child(format!("{} · {} 项", layer.name, layer.members.len()))
+                    .child(div().flex().flex_wrap().gap_2().children([
+                        ("更新", Mode::Revise(id)), ("完整替换", Mode::Replace(id)),
+                        ("撤销路径", Mode::Withdraw(id)), ("撤销集合", Mode::Remove(id)),
+                    ].into_iter().map(|(label, mode)| {
+                        Button::new(SharedString::from(format!("addon-{label}-{id}")))
+                            .outline().label(label).disabled(busy)
+                            .on_click(cx.listener(move |s, _, w, cx| s.set_mode(mode, w, cx)))
+                    })))
+            }))
+            .when(self.mode != Mode::Install, |d| d.child(Button::new("addon-new")
+                .ghost().label("新建附加集合").disabled(busy)
+                .on_click(cx.listener(|s, _, w, cx| s.set_mode(Mode::Install, w, cx)))))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(match active {
+                Some(l) => format!("{} · {title}", l.name),
+                None => title.into(),
+            }))
+            .when(self.mode == Mode::Install, |d| d.child(quiet("集合名称", cx)).child(Input::new(&self.name)))
+            .when(source_needed, |d| d
+                .child(div().flex().gap_2()
+                    .child(Button::new("addon-pick-file").outline().label("选择文件").disabled(busy)
+                        .on_click(cx.listener(|s, _, _, cx| s.choose(false, cx))))
+                    .child(Button::new("addon-pick-directory").outline().label("选择目录").disabled(busy)
+                        .on_click(cx.listener(|s, _, _, cx| s.choose(true, cx)))))
+                .children(self.source.as_ref().map(|p| quiet(p.display().to_string(), cx)))
+                .when(self.source.as_ref().is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))), |d| {
+                    d.child(Checkbox::new("addon-expand-zip").label("展开 ZIP；不选则作为一个文件安装")
+                        .checked(self.expand).disabled(busy)
+                        .on_click(cx.listener(|s, v, _, cx| { s.expand = *v; s.review = None; cx.notify(); })))
+                })
+                .child(quiet("目标（可留空）：单文件填写相对文件名，目录或展开 ZIP 填写目标目录。", cx))
+                .child(Input::new(&self.mapping)))
+            .when(matches!(self.mode, Mode::Withdraw(_)), |d| d
+                .child(quiet("填写本集合要撤销的相对文件路径或子目录。", cx))
+                .child(Input::new(&self.mapping))
+                .children(active.into_iter().flat_map(|l| l.members.iter().take(12)).map(|p| quiet(p.clone(), cx))))
+            .child(Checkbox::new("addon-apply-together")
+                .label("整组变更：遇到本机改动时不做部分更新")
+                .checked(self.together)
+                .disabled(busy)
+                .on_click(cx.listener(|s, value, _, cx| { s.together = *value; s.review = None; cx.notify(); })))
+            .children(self.review.as_ref().map(|result| {
+                let review = &result.preview;
+                let mut d = div().flex().flex_col().gap_1().child(format!(
+                    "写入 {} · 移除 {} · 保留本机 {}",
+                    review.write.len(), review.remove.len(), review.preserved.len()
+                ));
+                if !review.overlap.is_empty() {
+                    d = d.child(quiet(format!("{} 项与已有文件重叠", review.overlap.len()), cx))
+                        .child(Checkbox::new("addon-allow-cover").label("允许本次覆盖；原内容仍作为下层保留")
+                            .checked(self.cover).disabled(busy)
+                            .on_click(cx.listener(|s, v, _, cx| { s.cover = *v; s.preview(cx); })));
+                }
+                if review.group_blocked {
+                    d = d.child(quiet("检测到本机改动，整组变更暂不能应用。", cx));
+                }
+                d.children(result.details.iter().cloned())
+            }))
+            .children(self.notice.as_ref().map(|s| message("addon-result", s.clone(), false, cx)))
+            .children(self.error.as_ref().map(|s| message("addon-error", s.clone(), true, cx)));
+        surface(
+            w,
+            body,
+            actions(cx)
+                .child(
+                    Button::new("addon-preview")
+                        .outline()
+                        .label(if self.checking {
+                            "正在核对…"
+                        } else {
+                            "预览变更"
+                        })
+                        .disabled(busy || self.request(cx).is_none())
+                        .on_click(cx.listener(|s, _, _, cx| s.preview(cx))),
+                )
+                .child(
+                    Button::new("addon-apply")
+                        .primary()
+                        .label(if self.committing {
+                            "正在应用…"
+                        } else {
+                            "应用变更"
+                        })
+                        .disabled(
+                            busy || !self
+                                .review
+                                .as_ref()
+                                .is_some_and(|r| r.preview.token.is_some()),
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| s.apply(cx))),
+                ),
+        )
+    }
+}

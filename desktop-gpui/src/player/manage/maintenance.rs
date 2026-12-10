@@ -1,3 +1,4 @@
+mod addons;
 mod origin;
 mod repair;
 mod update;
@@ -54,6 +55,17 @@ impl Manage {
                     .flex()
                     .flex_wrap()
                     .gap_2()
+                    .child(
+                        Button::new("open-instance-addons")
+                            .outline()
+                            .label("附加内容")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let target = s.maintenance_target(w);
+                                let title = format!("{} · 附加内容", target.instance.name);
+                                let view = cx.new(|cx| addons::Addons::new(target, w, cx));
+                                show(view, title, addons::Addons::committing, w, cx);
+                            })),
+                    )
                     .child(
                         Button::new("open-material-origin")
                             .outline()
