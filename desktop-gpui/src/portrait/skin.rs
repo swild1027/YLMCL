@@ -118,7 +118,7 @@ impl Skin {
                 VANILLA[i],
                 i < 9,
                 format!(
-                    "默认预览 · {}",
+                    "默认角色 · {}",
                     [
                         "alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"
                     ][i % 9]
@@ -129,7 +129,7 @@ impl Skin {
             (
                 if slim { VANILLA[0] } else { VANILLA[15] },
                 slim,
-                if slim { "默认纤细预览" } else { "默认经典预览" }.to_owned(),
+                if slim { "默认 Alex" } else { "默认 Steve" }.to_owned(),
             )
         };
         let pixels = decode(bytes, slim)?;

@@ -8,7 +8,7 @@ struct Font {
 static FONT: LazyLock<Font> = LazyLock::new(|| {
     let data = include_bytes!("../../../frontend/public/minecraft/26.2/ascii.png");
     let atlas = image::load_from_memory(data)
-        .expect("bundled preview font")
+        .expect("bundled vanilla font")
         .into_rgba8();
     let data: serde_json::Value = serde_json::from_slice(include_bytes!(
         "../../../frontend/public/minecraft/26.2/ascii-provider.json"
