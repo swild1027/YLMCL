@@ -2818,3 +2818,7 @@ async fn registered_root_supplies_verified_assets_without_a_material_index() {
 #[cfg(all(feature = "fault-lab", debug_assertions))]
 #[path = "support/task_commit_boundary.rs"]
 mod task_commit_boundary;
+
+#[cfg(all(feature = "fault-lab", debug_assertions))]
+#[path = "support/pack_publication.rs"]
+mod pack_publication;

@@ -1117,6 +1117,32 @@ impl Job {
         }
         self.persist();
     }
+
+    async fn resume_prepared_pack(
+        &self,
+        service: &AppService,
+    ) -> Result<Option<ylmcl_contract::ImportModpackResponse>, CommandError> {
+        let Some(id) = self.owned_instance() else {
+            return Ok(None);
+        };
+        let Some(instance) =
+            crate::instances::pack_candidate::load(service.require_data_dir()?, &id)?
+        else {
+            return Ok(None);
+        };
+        if !crate::instances::pack_candidate::owns(&instance, &self.id) {
+            // Legacy jobs still verify their original binding in import.
+            return Ok(None);
+        }
+        let scope = crate::runtime::SessionScope::for_instance(&instance);
+        self.reserve_scope(&service.coordination, scope)?;
+        let instance = crate::instances::pack_candidate::recover(instance, &self.id).await?;
+        Ok(
+            crate::instances::pack_candidate::completed_counts(&instance)?.map(
+                |(files, overrides)| crate::modpack::pack_response(&instance, files, overrides),
+            ),
+        )
+    }
     pub(crate) fn preserve_for_exit(&self) -> bool {
         self.control_mode() == ControlMode::StoppingForShutdown
             && self.task_record.lock().unwrap().as_ref().is_some()
@@ -1132,22 +1158,33 @@ impl Job {
         let Some(data_dir) = config.data_dir.as_deref() else {
             return Ok(());
         };
-        if crate::instances::instances_root(data_dir)
-            .join(&id)
-            .exists()
-        {
-            let registry = crate::instances::find(data_dir, &id)?;
-            let instance = registry.find(&id).expect("instance was found");
-            let scope = crate::runtime::SessionScope::for_instance(instance);
-            self.reserve_scope(coordination, scope)?;
-            if !instance.is_installed() {
+        if let Some(instance) = crate::instances::pack_candidate::load(data_dir, &id)? {
+            // Published (including legacy visible) instances may already have
+            // player files. Only the task's private candidate is disposable.
+            if crate::instances::pack_candidate::owns(&instance, &self.id) {
+                let scope = crate::runtime::SessionScope::for_instance(&instance);
+                self.reserve_scope(coordination, scope)?;
+                let live = crate::instances::pack_candidate::load(data_dir, &id)?
+                    .ok_or_else(|| error("候选实例在核对期间消失"))?;
+                if crate::instances::pack_candidate::visible(&live)? {
+                    self.forget_instance();
+                    return Ok(());
+                }
+                if !crate::instances::pack_candidate::owns(&live, &self.id) {
+                    return Err(error("候选实例的所有者发生变化，未删除。"));
+                }
+                if !crate::instances::pack_candidate::is_preparing(&live) {
+                    // A committed transaction can be interrupted while
+                    // removing its journal. Settle it before deleting anything.
+                    return Err(error("候选实例还有未结算的发布记录；请先重试任务以恢复。"));
+                }
                 let guard = self
                     .scope_guard
                     .lock()
                     .unwrap()
                     .take()
                     .expect("scope reserved");
-                crate::modpack::remove_import_under_guard(instance, guard)?;
+                crate::modpack::remove_import_under_guard(&live, guard)?;
             }
         }
         self.forget_instance();
@@ -1896,63 +1933,85 @@ impl AppService {
         tokio::spawn(async move {
             let task_job = Arc::clone(&job);
             let pipeline = tokio::spawn(async move {
-                let imported = match recipe {
-                    DownloadRecipe::Install(request) => {
-                        return service.install_download_task(&task_job, request).await;
+                task_job.checkpoint().await?;
+                let ready = if matches!(
+                    &recipe,
+                    DownloadRecipe::ImportPack(_)
+                        | DownloadRecipe::OnlinePack(_)
+                        | DownloadRecipe::CatalogPack(_)
+                        | DownloadRecipe::PreparePack(_)
+                        | DownloadRecipe::PrepareOnlinePack(_)
+                ) {
+                    task_job.resume_prepared_pack(&service).await?
+                } else {
+                    None
+                };
+                let imported = if let Some(imported) = ready {
+                    if matches!(
+                        &recipe,
+                        DownloadRecipe::PreparePack(_) | DownloadRecipe::PrepareOnlinePack(_)
+                    ) {
+                        return completed(imported);
                     }
-                    DownloadRecipe::ImportPack(request) => Some(
-                        crate::modpack::import_local(
-                            &service,
-                            &task_job,
-                            service.require_data_dir()?,
-                            request.pack,
-                        )
-                        .await?,
-                    ),
-                    DownloadRecipe::OnlinePack(request) => Some(
-                        service
-                            .run_online_pack_import(&task_job, request.pack)
-                            .await?,
-                    ),
-                    DownloadRecipe::CatalogPack(request) => {
-                        Some(crate::catalog_install::prepare(&service, &task_job, request).await?)
-                    }
-                    DownloadRecipe::PreparePack(request) => {
-                        let result = crate::modpack::import_local(
-                            &service,
-                            &task_job,
-                            service.require_data_dir()?,
-                            request,
-                        )
-                        .await?;
-                        return completed(result);
-                    }
-                    DownloadRecipe::PrepareOnlinePack(request) => {
-                        let result = service.run_online_pack_import(&task_job, request).await?;
-                        return completed(result);
-                    }
-                    DownloadRecipe::Resource(request) => {
-                        let result = service.run_resource_install(&task_job, request).await?;
-                        return completed(result);
-                    }
-                    DownloadRecipe::Url(request) => {
-                        let result = service.save_download_link(&task_job, request).await?;
-                        return completed(result);
-                    }
-                    DownloadRecipe::Java(request) => {
-                        let result = service.install_java_task(&task_job, request).await?;
-                        return completed(result);
-                    }
-                    DownloadRecipe::JavaAuto { major } => {
-                        let result = service.install_auto_java_task(&task_job, major).await?;
-                        return completed(result);
-                    }
-                    DownloadRecipe::ModUpdate(request) => {
-                        let result = service.run_mod_update(&task_job, request).await?;
-                        return completed(result);
+                    imported
+                } else {
+                    match recipe {
+                        DownloadRecipe::Install(request) => {
+                            return service.install_download_task(&task_job, request).await;
+                        }
+                        DownloadRecipe::ImportPack(request) => {
+                            crate::modpack::import_local(
+                                &service,
+                                &task_job,
+                                service.require_data_dir()?,
+                                request.pack,
+                            )
+                            .await?
+                        }
+                        DownloadRecipe::OnlinePack(request) => {
+                            service
+                                .run_online_pack_import(&task_job, request.pack)
+                                .await?
+                        }
+                        DownloadRecipe::CatalogPack(request) => {
+                            crate::catalog_install::prepare(&service, &task_job, request).await?
+                        }
+                        DownloadRecipe::PreparePack(request) => {
+                            let result = crate::modpack::import_local(
+                                &service,
+                                &task_job,
+                                service.require_data_dir()?,
+                                request,
+                            )
+                            .await?;
+                            return completed(result);
+                        }
+                        DownloadRecipe::PrepareOnlinePack(request) => {
+                            let result = service.run_online_pack_import(&task_job, request).await?;
+                            return completed(result);
+                        }
+                        DownloadRecipe::Resource(request) => {
+                            let result = service.run_resource_install(&task_job, request).await?;
+                            return completed(result);
+                        }
+                        DownloadRecipe::Url(request) => {
+                            let result = service.save_download_link(&task_job, request).await?;
+                            return completed(result);
+                        }
+                        DownloadRecipe::Java(request) => {
+                            let result = service.install_java_task(&task_job, request).await?;
+                            return completed(result);
+                        }
+                        DownloadRecipe::JavaAuto { major } => {
+                            let result = service.install_auto_java_task(&task_job, major).await?;
+                            return completed(result);
+                        }
+                        DownloadRecipe::ModUpdate(request) => {
+                            let result = service.run_mod_update(&task_job, request).await?;
+                            return completed(result);
+                        }
                     }
                 };
-                let imported = imported.unwrap();
                 // This checkpoint makes a retry reuse the already created instance.
                 let request = task_job.attach_prepared(&imported)?;
                 for stage in &mut *task_job.stages.lock().unwrap() {

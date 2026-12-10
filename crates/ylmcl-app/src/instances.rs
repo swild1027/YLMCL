@@ -31,6 +31,8 @@ use ylmcl_core::{offline_uuid, safe_name, IsolationFacts, IsolationPolicy};
 use ylmcl_orchestrator::InstallOutcome;
 use ylmcl_storage::{sha1_hex, write_atomic, write_atomic_blocking, FileLease};
 
+pub(crate) mod pack_candidate;
+
 pub(crate) const INSTANCES_DIR: &str = "instances";
 pub(crate) const INSTANCE_FILE: &str = "instance.json";
 const LAUNCHER_FILE: &str = "launcher.json";
@@ -168,6 +170,8 @@ pub(crate) struct StoredInstance {
     pub(crate) install_revision: u64,
     #[serde(default)]
     last_install: Option<LastInstall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pack_candidate: Option<pack_candidate::State>,
     #[serde(default)]
     pub(crate) created_unix_ms: u64,
     #[serde(default)]
@@ -875,6 +879,7 @@ pub(crate) fn register_local_version(
             layout,
             install_revision: 0,
             last_install: None,
+            pack_candidate: None,
             created_unix_ms: now,
             updated_unix_ms: now,
         }
@@ -1128,6 +1133,16 @@ pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
     for dir in dirs {
         match load_instance_dir(&dir) {
             Ok(mut instance) => {
+                match pack_candidate::visible(&instance) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        registry
+                            .issues
+                            .push(issue(instance.instance_file(), error.message));
+                        continue;
+                    }
+                }
                 if let Some(&index) = by_id.get(instance.id()) {
                     // Prefer the normal location when there are duplicate documents.
                     if instance.dir == root.join(instance.id()) {
@@ -1251,6 +1266,14 @@ pub(crate) fn create(
     data_dir: &Path,
     request: CreateInstanceRequest,
 ) -> Result<LoadedInstance, CommandError> {
+    create_inner(data_dir, request, None)
+}
+
+fn create_inner(
+    data_dir: &Path,
+    request: CreateInstanceRequest,
+    candidate: Option<(&str, &str)>,
+) -> Result<LoadedInstance, CommandError> {
     let name = request.name.trim();
     if name.is_empty() {
         return Err(invalid_argument("instance name must not be empty"));
@@ -1292,21 +1315,38 @@ pub(crate) fn create(
     fs::create_dir_all(data_dir).map_err(|error| storage_error(data_dir, "create", error))?;
     let root = instances_root(data_dir);
     fs::create_dir_all(&root).map_err(|error| storage_error(&root, "create", error))?;
-    // Reserve the directory with create-dir, not create-dir-all: two launchers
+    // A candidate's minimal document must appear all at once, already private
+    // and owned by its durable task. No extracted payload goes into this tempdir.
+    let draft = candidate
+        .map(|_| {
+            tempfile::Builder::new()
+                .prefix(".pack-draft-")
+                .tempdir_in(data_dir)
+        })
+        .transpose()
+        .map_err(|error| storage_error(data_dir, "stage pack candidate", error))?;
+    // Reserve ordinary directories with create-dir, not create-dir-all: two launchers
     // racing on the same generated id must not write one document into the
     // other's instance.
-    let dir = loop {
-        let candidate = root.join(new_instance_id(&root));
-        match fs::create_dir(&candidate) {
-            Ok(()) => break candidate,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(storage_error(&candidate, "create", error)),
+    let dir = if let Some(draft) = &draft {
+        draft.path().to_owned()
+    } else {
+        loop {
+            let candidate = root.join(new_instance_id(&root));
+            match fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(storage_error(&candidate, "create", error)),
+            }
         }
     };
-    let id = dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .expect("the generated id is valid UTF-8")
+    let id = candidate
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| {
+            dir.file_name()
+                .and_then(|name| name.to_str())
+                .expect("the generated id is valid UTF-8")
+        })
         .to_string();
     let game_dir = dir.join(default_game_dir_name());
     if let Err(error) = fs::create_dir_all(&game_dir) {
@@ -1368,6 +1408,8 @@ pub(crate) fn create(
         layout: StoredLayout::default(),
         install_revision: 0,
         last_install: None,
+        pack_candidate: candidate
+            .map(|(_, task)| pack_candidate::State::Preparing { task: task.into() }),
         created_unix_ms: now,
         updated_unix_ms: now,
     };
@@ -1381,6 +1423,20 @@ pub(crate) fn create(
     if let Err(error) = write_atomic_blocking(&file, &bytes) {
         let _ = fs::remove_dir_all(&dir);
         return Err(storage_error(&file, "write", error));
+    }
+    if candidate.is_some() {
+        let reserved = root.join(&document.id);
+        match fs::symlink_metadata(&reserved) {
+            Ok(_) => return Err(invalid_argument("候选实例目录已存在，不覆盖。")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(storage_error(&reserved, "inspect candidate", e)),
+        }
+        fs::rename(&dir, &reserved)
+            .map_err(|e| storage_error(&reserved, "publish private candidate", e))?;
+        return Ok(LoadedInstance {
+            dir: reserved,
+            document,
+        });
     }
 
     // The first instance becomes the selection. An existing selection is never
@@ -1403,7 +1459,11 @@ pub(crate) fn load(data_dir: &Path, id: &str) -> Result<LoadedInstance, CommandE
     let expected = instances_root(data_dir).join(id);
     if let Ok(instance) = load_instance_dir(&expected) {
         if instance.id() == id {
-            return Ok(instance);
+            return if pack_candidate::visible(&instance)? {
+                Ok(instance)
+            } else {
+                Err(invalid_argument("整合包候选尚未发布，请从下载任务继续。"))
+            };
         }
     }
     // A player can move a directory inside the registry without changing its
@@ -1785,10 +1845,7 @@ pub(crate) fn pin_imported_client(
         detected_writable_game_dir(&instance.game_dir(), &instance.version_dir(version))
             != instance.game_dir(),
     );
-    let file = instance.instance_file();
-    let bytes = serde_json::to_vec_pretty(&instance.document)
-        .map_err(|error| storage_error(&file, "encode", error))?;
-    write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))
+    Ok(())
 }
 
 pub(crate) async fn reconcile_install(instance: &mut LoadedInstance) -> Result<(), CommandError> {

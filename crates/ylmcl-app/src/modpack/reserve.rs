@@ -382,13 +382,6 @@ pub(super) fn as_baseline(index: &Reserve) -> Option<ylmcl_core::environment::En
 }
 
 impl Reserve {
-    pub(super) fn prepared(&mut self, task: String, files: usize, overrides: usize) {
-        self.prepared = Some(PreparedImport {
-            task,
-            files,
-            overrides,
-        });
-    }
     pub(super) fn effective(&self) -> Option<ylmcl_core::environment::EnvironmentSnapshot> {
         self.effective.clone().or_else(|| as_baseline(self))
     }

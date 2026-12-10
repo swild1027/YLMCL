@@ -354,16 +354,6 @@ async fn import_plan(
             "发行文件的实际字节与平台记录不一致。",
         ));
     }
-    if let Some(binding) = &request.update_from {
-        let prior = instances::load(data_dir, &binding.instance_id)?;
-        if prior.document.source.id != binding.previous_source
-            || pack_sha1 != binding.candidate_sha1
-        {
-            return Err(CommandError::invalid_argument(
-                "原实例或候选包已改变，请重新查看两份包。",
-            ));
-        }
-    }
     let name = request
         .name
         .as_deref()
@@ -427,15 +417,18 @@ async fn import_plan(
     }
 
     job.checkpoint().await?;
-    let remembered = job.owned_instance();
-    let mut instance = if let Some(id) = remembered {
-        let registry = instances::find(data_dir, &id)?;
-        let existing = registry.find(&id).expect("instance found").clone();
-        if existing.document.install_revision > 0 {
-            return Err(CommandError::invalid_argument(
-                "该实例已经完成安装，请从游戏实例中管理。",
-            ));
-        }
+    let input = instances::pack_candidate::Input {
+        archive_sha1: pack_sha1.clone(),
+        predecessor: request.update_from.clone(),
+        platform: platform.cloned(),
+    };
+    let id = job
+        .owned_instance()
+        .unwrap_or_else(|| instances::pack_candidate::id(&job.id));
+    // Persist ownership before creating even the empty candidate directory.
+    job.remember_instance(&id)?;
+    let existing = instances::pack_candidate::load(data_dir, &id)?;
+    if let Some(existing) = existing {
         if existing.document.source.id != format!("{format}-{pack_sha1}")
             || existing.game_version()? != plan.minecraft
         {
@@ -443,59 +436,77 @@ async fn import_plan(
                 "整合包或目标配置已改变，无法继续上次任务。请重新创建任务。",
             ));
         }
-        existing
-    } else {
-        instances::create(
-            data_dir,
-            CreateInstanceRequest {
-                name,
-                version: plan.minecraft.clone(),
-                source: Some(InstanceSource {
-                    kind: InstanceSourceKind::Local,
-                    id: format!("{format}-{pack_sha1}"),
-                    adapter: Some(adapter.into()),
-                    note: request
-                        .path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .map(str::to_string),
-                }),
-                java: request.java,
-                player_name: None,
-                memory_mb: overrides.memory_mb,
-                components: loader_component.clone().into_iter().collect(),
-            },
-        )
-        .map_err(|error| {
-            CommandError::new(
-                error.code,
-                format!(
-                    "cannot create an instance for {}: {}",
-                    request.path.display(),
-                    error.message
-                ),
-            )
-        })?
-    };
-
-    let scope = crate::runtime::SessionScope::for_instance(&instance);
-    if let Err(error) = job.reserve_scope(&service.coordination, scope) {
-        job.remember_instance(instance.id())?;
-        return Err(error);
-    }
-    let game_dir = instance.game_dir();
-    let prepared = reserve::committed_import(
-        &instance,
-        &job.id,
-        &pack_sha1,
-        request.update_from.as_ref(),
-        platform,
-    )?;
-    let result = async {
-        job.remember_instance(instance.id())?;
-        if let Some((files, overrides)) = prepared {
-            return Ok(PopulateStats { files, overrides });
+        let scope = crate::runtime::SessionScope::for_instance(&existing);
+        job.reserve_scope(&service.coordination, scope)?;
+        let existing = instances::pack_candidate::recover(existing, &job.id).await?;
+        let ready = match instances::pack_candidate::prepared(&existing, &input)? {
+            Some(counts) => Some(counts),
+            None => reserve::committed_import(
+                &existing,
+                &job.id,
+                &pack_sha1,
+                request.update_from.as_ref(),
+                platform,
+            )?,
+        };
+        if let Some((files, overrides)) = ready {
+            return Ok(pack_response(&existing, files, overrides));
         }
+        if !instances::pack_candidate::owns(&existing, &job.id)
+            || instances::pack_candidate::visible(&existing)?
+        {
+            return Err(CommandError::invalid_argument(
+                "旧任务的实例已可见，不能覆盖；请独立重新导入。",
+            ));
+        }
+        // Retry rebuilds the task-owned, unpublished payload. No attempt is
+        // made to resume halfway through copying edits or placing overrides.
+        let guard = job
+            .scope_guard
+            .lock()
+            .unwrap()
+            .take()
+            .expect("candidate owns scope");
+        remove_import_under_guard(&existing, guard)?;
+    }
+    if let Some(binding) = &request.update_from {
+        let prior = instances::load(data_dir, &binding.instance_id)?;
+        if prior.document.source.id != binding.previous_source
+            || pack_sha1 != binding.candidate_sha1
+        {
+            return Err(CommandError::invalid_argument(
+                "原实例或候选包已改变，请重新查看两份包。",
+            ));
+        }
+    }
+
+    let mut instance = instances::pack_candidate::create(
+        data_dir,
+        &job.id,
+        &id,
+        CreateInstanceRequest {
+            name,
+            version: plan.minecraft.clone(),
+            source: Some(InstanceSource {
+                kind: InstanceSourceKind::Local,
+                id: format!("{format}-{pack_sha1}"),
+                adapter: Some(adapter.into()),
+                note: request
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string),
+            }),
+            java: request.java,
+            player_name: None,
+            memory_mb: overrides.memory_mb,
+            components: loader_component.clone().into_iter().collect(),
+        },
+    )?;
+    let scope = crate::runtime::SessionScope::for_instance(&instance);
+    job.reserve_scope(&service.coordination, scope)?;
+    let game_dir = instance.game_dir();
+    let result = async {
         if let Some(patch) = &overrides.prism_patch {
             prism::save_patch(&instance, patch)?;
         }
@@ -599,26 +610,25 @@ async fn import_plan(
         if matches!(source, PackFormat::Client) {
             instances::pin_imported_client(&mut instance, &plan.minecraft)?;
         }
-        if let Some(mut index) = index {
+        if let Some(index) = index.as_mut() {
             index.platform = platform.cloned();
-            index.prepared(job.id.clone(), stats.files, stats.overrides);
-            reserve::publish_index(&instance, &index)?;
         }
+        instances::pack_candidate::publish(
+            &mut instance,
+            job,
+            index.as_ref(),
+            instances::pack_candidate::Receipt {
+                input,
+                managed_files: stats.files,
+                overrides: stats.overrides,
+            },
+        )
+        .await?;
         Ok::<_, CommandError>(stats)
     }
     .await;
     match result {
-        Ok(stats) => Ok(ImportModpackResponse {
-            instance: instance.summary(false),
-            managed_files: stats.files,
-            overrides: stats.overrides,
-            loader: instance
-                .document
-                .components
-                .iter()
-                .find(|component| component.id != "game")
-                .cloned(),
-        }),
+        Ok(stats) => Ok(pack_response(&instance, stats.files, stats.overrides)),
         Err(error) => {
             if job.preserve_for_exit() {
                 return Err(error);
@@ -644,6 +654,24 @@ async fn import_plan(
             job.forget_instance();
             Err(error)
         }
+    }
+}
+
+pub(crate) fn pack_response(
+    instance: &instances::LoadedInstance,
+    files: usize,
+    overrides: usize,
+) -> ImportModpackResponse {
+    ImportModpackResponse {
+        instance: instance.summary(false),
+        managed_files: files,
+        overrides,
+        loader: instance
+            .document
+            .components
+            .iter()
+            .find(|component| component.id != "game")
+            .cloned(),
     }
 }
 
@@ -1787,17 +1815,11 @@ mod tests {
             .unwrap()
             .instance;
         let owner = instances::load(data.path(), &first.id).unwrap();
-        let index: Value = serde_json::from_slice(
-            &std::fs::read(owner.dir.join("pack-materials/index.json")).unwrap(),
-        )
-        .unwrap();
-        let prepared = index["prepared"]["task"].as_str().unwrap();
-        let sha1 = index["source_sha1"].as_str().unwrap();
-        assert_eq!(
-            reserve::committed_import(&owner, prepared, sha1, None, None).unwrap(),
-            Some((0, 3))
-        );
-        assert!(reserve::committed_import(&owner, "another-task", sha1, None, None).is_err());
+        assert!(instances::pack_candidate::visible(&owner).unwrap());
+        let document: Value =
+            serde_json::from_slice(&std::fs::read(owner.instance_file()).unwrap()).unwrap();
+        assert_eq!(document["pack_candidate"]["phase"], "prepared");
+        assert_eq!(document["pack_candidate"]["receipt"]["overrides"], 3);
         let rows = app
             .list_local_mods(ListLocalModsRequest {
                 instance_id: first.id.clone(),
