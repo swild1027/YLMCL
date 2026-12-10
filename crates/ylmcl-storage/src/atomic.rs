@@ -423,6 +423,17 @@ pub fn write_atomic_blocking(target: impl AsRef<Path>, bytes: &[u8]) -> Result<(
     stage.publish()
 }
 
+/// Replace a path with an independently written copy, never open its old
+/// file object for writing. The source remains available if publication fails.
+pub fn copy_atomic_blocking(source: &Path, target: &Path) -> Result<(), StorageError> {
+    let mut input =
+        std::fs::File::open(source).map_err(|error| io_error("open_copy_source", source, error))?;
+    let mut stage = StagedFile::open(absolute_path(target)?, StageAccess::Inherited)?;
+    std::io::copy(&mut input, &mut stage.file)
+        .map_err(|error| io_error("copy_temp", &*stage.temp, error))?;
+    stage.publish()
+}
+
 /// Serialize a replaceable internal JSON document into its private stage.
 /// The caller must have prepared the parent directory and any writer lease.
 /// Unlike exporting to a new filename, this operation may replace its target.

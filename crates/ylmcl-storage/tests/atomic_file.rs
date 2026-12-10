@@ -237,3 +237,17 @@ async fn abort_reports_a_sharing_violation_instead_of_claiming_cleanup() {
     drop(hold);
     fs::remove_file(temp).await.unwrap();
 }
+#[test]
+fn copy_fallback_replaces_only_the_named_link() {
+    let area = tempfile::tempdir().unwrap();
+    let source = area.path().join("source");
+    let target = area.path().join("mod.jar");
+    let peer = area.path().join("peer.jar");
+    std::fs::write(&source, b"replacement").unwrap();
+    std::fs::write(&target, b"old file").unwrap();
+    std::fs::hard_link(&target, &peer).unwrap();
+    ylmcl_storage::atomic::copy_atomic_blocking(&source, &target).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"replacement");
+    assert_eq!(std::fs::read(&peer).unwrap(), b"old file");
+    assert_eq!(std::fs::read(&source).unwrap(), b"replacement");
+}

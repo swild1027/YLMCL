@@ -24,6 +24,7 @@ pub mod checksum;
 pub mod copy_hash;
 pub mod error;
 pub mod file_hash;
+mod file_identity;
 pub mod install;
 pub mod jar_index;
 pub mod json;

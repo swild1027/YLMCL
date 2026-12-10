@@ -12,12 +12,80 @@ async fn publishing_child() {
             .unwrap();
     } else {
         let mut tx = InstallTransaction::begin(&root).await.unwrap();
-        tx.stage_metadata(Path::new("revision.json"), &"new-revision")
-            .await
-            .unwrap();
+        match std::env::var("YLMCL_TXN_TEST_OPERATION").as_deref() {
+            Ok("detach") => tx
+                .stage_independent(
+                    Path::new("revision.json"),
+                    Integrity::Sha1(ExpectedSha1::of_bytes(br#""old-revision""#)),
+                )
+                .await
+                .unwrap(),
+            Ok("unlink") => tx
+                .stage_remove(
+                    Path::new("revision.json"),
+                    crate::sha1_hex(br#""old-revision""#),
+                )
+                .unwrap(),
+            _ => tx
+                .stage_metadata(Path::new("revision.json"), &"new-revision")
+                .await
+                .unwrap(),
+        }
         tx.stage_json("version.json", &"new-version").await.unwrap();
         let _receipt = tx.commit_retained().await.unwrap();
         interrupt("committed");
+    }
+}
+
+#[tokio::test]
+async fn shared_targets_have_independent_rollback_and_recovery_preserves_external_replacements() {
+    for (operation, contest) in [
+        ("detach", false),
+        ("unlink", false),
+        ("detach", true),
+        ("unlink", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let live = root.join("revision.json");
+        let alias = root.join("alias");
+        std::fs::write(&live, br#""old-revision""#).unwrap();
+        std::fs::hard_link(&live, &alias).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "install::crash_tests::publishing_child"])
+            .env("YLMCL_TXN_TEST_ROOT", root)
+            .env("YLMCL_TXN_TEST_CRASH", "material")
+            .env("YLMCL_TXN_TEST_OPERATION", operation)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73), "{operation}");
+        // The original object can change through the other instance. Its
+        // contents are not the rollback snapshot.
+        std::fs::write(&alias, br#""edit-through-link""#).unwrap();
+        if operation == "detach" {
+            assert_eq!(std::fs::read(&live).unwrap(), br#""old-revision""#);
+        } else {
+            assert!(!live.exists());
+        }
+        if contest {
+            let external = root.join("external");
+            std::fs::write(&external, br#""old-revision""#).unwrap();
+            // Same bytes are not proof that recovery owns this replacement.
+            crate::atomic::atomic_replace_blocking(&external, &live).unwrap();
+        }
+        let report = InstallTransaction::recover(state_dir_for(root))
+            .await
+            .unwrap();
+        assert_eq!(report.skipped, usize::from(contest));
+        assert_eq!(report.rolled_back, usize::from(!contest));
+        assert_eq!(std::fs::read(&live).unwrap(), br#""old-revision""#);
+        assert_eq!(std::fs::read(&alias).unwrap(), br#""edit-through-link""#);
+        assert!(!root.join("version.json").exists());
+        let again = InstallTransaction::recover(state_dir_for(root))
+            .await
+            .unwrap();
+        assert_eq!(again.skipped, usize::from(contest));
+        assert_eq!(again.rolled_back, 0);
     }
 }
 #[tokio::test]

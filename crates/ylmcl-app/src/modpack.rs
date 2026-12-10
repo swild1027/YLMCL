@@ -1305,7 +1305,7 @@ fn merge_directory(
                 Ok(()) => files += 1,
                 Err(_) => {
                     copied = true;
-                    std::fs::copy(&from, &to).map_err(|error| {
+                    ylmcl_storage::atomic::copy_atomic_blocking(&from, &to).map_err(|error| {
                         CommandError::new(
                             ErrorCode::InstallFailed,
                             format!("cannot copy overrides {}: {error}", from.display()),

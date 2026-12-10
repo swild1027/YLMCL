@@ -10,6 +10,7 @@ use crate::atomic::{absolute_path, atomic_replace, io_error, write_atomic, Atomi
 use crate::checksum::{sha1_file, ExpectedSha1, Integrity};
 use crate::error::StorageError;
 use crate::file_hash::sha1_file_and_size;
+use crate::file_identity::{self, Identity, Observation};
 
 /// File name of the transaction manifest inside a staging directory.
 pub const MANIFEST_FILE_NAME: &str = "manifest.json";
@@ -21,7 +22,10 @@ pub const TRANSACTION_PREFIX: &str = ".ylmcl-txn-";
 pub const STAGED_FILES_DIR_NAME: &str = "files";
 /// Directory holding pre-replacement backups inside a staging directory.
 pub const BACKUP_DIR_NAME: &str = "backup";
-const MANIFEST_VERSION: u32 = 2;
+const PHYSICAL_BACKUP_DIR_NAME: &str = "physical-backup";
+// Older readers cannot restore the independent physical backup or distinguish
+// a same-byte replacement by ID. They must leave new in-flight journals alone.
+const MANIFEST_VERSION: u32 = 3;
 static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
 static RELOCATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 static MANIFEST_NANOS: AtomicU64 = AtomicU64::new(0);
@@ -100,6 +104,16 @@ struct Manifest {
 struct AppliedMarker {
     sha1: String,
     existed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    physical: Option<PhysicalWrite>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PhysicalWrite {
+    previous: Identity,
+    /// None means an unlink. The independent backup has its own identity.
+    published: Option<Identity>,
+    backup: Identity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,11 +135,13 @@ pub struct RecoveryReport {
 ///
 /// Artifacts are written and verified inside a sibling staging directory. The
 /// JSON marker is the last file to be replaced; until it is in place, the old
-/// instance remains the committed state. Overwritten files get a hard-link
-/// backup (copy fallback) and are restored in reverse order on failure.
+/// instance remains the committed state. Already shared files require an
+/// independent rollback snapshot. An ordinary single-link replacement may
+/// use a temporary hard-link backup.
 pub struct InstallTransaction {
     /// Preconditions apply only during a live commit. Recovery undoes applied entries.
     expected: std::collections::HashMap<PathBuf, Option<String>>,
+    detach: std::collections::HashMap<PathBuf, Identity>,
     absent_witnesses: Vec<PathBuf>,
     id: String,
     target_root: PathBuf,
@@ -314,6 +330,7 @@ impl InstallTransaction {
 
         let transaction = Self {
             expected: Default::default(),
+            detach: Default::default(),
             absent_witnesses: Vec::new(),
             id,
             target_root,
@@ -431,6 +448,39 @@ impl InstallTransaction {
                 Ok(Materialization::RefsBlockClone)
             }
         }
+    }
+
+    /// Stage a real, independent replacement for already verified content.
+    /// Equal bytes do not satisfy this operation. Only the observed file may
+    /// be detached; an external replacement with equal bytes is a conflict.
+    /// The caller still owns the instance lease and the decision to detach.
+    pub async fn stage_independent(
+        &mut self,
+        relative: &Path,
+        integrity: Integrity,
+    ) -> Result<(), StorageError> {
+        self.ensure_staging()?;
+        validate_relative(relative, &self.target_root)?;
+        self.ensure_unique(relative)?;
+        let target = self.target_root.join(relative);
+        ensure_within_root(
+            &self.target_root,
+            target.parent().expect("relative transaction path"),
+        )
+        .await?;
+        let sha = integrity
+            .expected_sha1()
+            .ok_or_else(|| StorageError::MissingChecksum {
+                target: target.clone(),
+            })?
+            .hex()
+            .to_owned();
+        let (file, observed) = observe_file(&target, true).await?;
+        self.stage_file(relative, &mut fs::File::from_std(file), integrity)
+            .await?;
+        self.require_current(relative, Some(sha))?;
+        self.detach.insert(relative.to_owned(), observed.identity);
+        Ok(())
     }
 
     async fn stage_stream<R: AsyncRead + Unpin>(
@@ -803,6 +853,7 @@ impl InstallTransaction {
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => false,
             Err(source) => return Err(io_error("stat_target", &target, source)),
         };
+        let detach = self.detach.get(&entry.relative);
         if let Some(expected) = self.expected.get(&entry.relative) {
             let live = if existed {
                 Some(sha1_file(&target).await?)
@@ -812,8 +863,20 @@ impl InstallTransaction {
             if &live != expected {
                 return Err(StorageError::PathConflict { path: target });
             }
-            if !entry.remove && live.as_deref() == Some(&entry.sha1) {
+            if detach.is_none() && !entry.remove && live.as_deref() == Some(&entry.sha1) {
                 return Ok(());
+            }
+        }
+        if existed {
+            let (file, observed) = observe_file(&target, false).await?;
+            if detach.is_some_and(|expected| *expected != observed.identity) {
+                return Err(StorageError::PathConflict { path: target });
+            }
+            if observed.links != 1 || detach.is_some() {
+                drop(file);
+                return self
+                    .apply_physical(entry, &target, &staged, observed.identity)
+                    .await;
             }
         }
         if entry.remove {
@@ -858,6 +921,7 @@ impl InstallTransaction {
         let marker = AppliedMarker {
             sha1: entry.sha1.clone(),
             existed,
+            physical: None,
         };
         let bytes = serde_json::to_vec(&marker).map_err(|source| StorageError::Json {
             path: applied.clone(),
@@ -874,6 +938,90 @@ impl InstallTransaction {
             ));
         }
         atomic_replace(&staged, &target).await?;
+        #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
+        interrupt(if entry.is_marker {
+            "marker"
+        } else {
+            "material"
+        });
+        Ok(())
+    }
+
+    async fn apply_physical(
+        &self,
+        entry: &Entry,
+        target: &Path,
+        staged: &Path,
+        previous: Identity,
+    ) -> Result<(), StorageError> {
+        let (guard, observed) = observe_file(target, true).await?;
+        if observed.identity != previous {
+            return Err(StorageError::PathConflict {
+                path: target.to_owned(),
+            });
+        }
+        // Keep the Windows deny-write handle through publication; any open
+        // writer on another link prevents this operation from beginning.
+        let mut source = fs::File::from_std(guard);
+        let backup = self
+            .staging_root
+            .join(PHYSICAL_BACKUP_DIR_NAME)
+            .join(&entry.relative);
+        let integrity = match self
+            .expected
+            .get(&entry.relative)
+            .and_then(Option::as_deref)
+        {
+            Some(sha) => Integrity::sha1(sha, None)?,
+            None => Integrity::None,
+        };
+        copy_backup(&backup, &mut source, integrity).await?;
+        let (_, saved) = observe_file(&backup, false).await?;
+        let published = if entry.remove {
+            None
+        } else {
+            let (_, new) = observe_file(staged, false).await?;
+            if new.links != 1 || new.identity == previous {
+                return Err(StorageError::PathConflict {
+                    path: staged.to_owned(),
+                });
+            }
+            Some(new.identity)
+        };
+        if saved.links != 1 || saved.identity == previous || published == Some(saved.identity) {
+            return Err(StorageError::PathConflict { path: backup });
+        }
+        let marker = AppliedMarker {
+            sha1: entry.sha1.clone(),
+            existed: true,
+            physical: Some(PhysicalWrite {
+                previous,
+                published,
+                backup: saved.identity,
+            }),
+        };
+        let applied = self
+            .staging_root
+            .join(APPLIED_DIR_NAME)
+            .join(&entry.relative);
+        let bytes = serde_json::to_vec(&marker).map_err(|source| StorageError::Json {
+            path: applied.clone(),
+            source,
+        })?;
+        write_atomic(&applied, &bytes).await?;
+        if observe_file(target, false).await?.1.identity != previous {
+            return Err(StorageError::PathConflict {
+                path: target.to_owned(),
+            });
+        }
+        if entry.remove {
+            fs::remove_file(target)
+                .await
+                .map_err(|e| io_error("unlink_shared", target, e))?;
+        } else {
+            atomic_replace(staged, target).await?;
+        }
+        drop(source);
         #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
         interrupt(if entry.is_marker {
             "marker"
@@ -925,11 +1073,7 @@ impl InstallTransaction {
 
     fn manifest(&self) -> Manifest {
         Manifest {
-            version: if self.entries.iter().any(|entry| entry.remove) {
-                MANIFEST_VERSION
-            } else {
-                1
-            },
+            version: MANIFEST_VERSION,
             id: self.id.clone(),
             target_root: self.target_root.clone(),
             marker: self.marker.clone(),
@@ -1212,6 +1356,60 @@ async fn rollback_entry(
     validate_relative(&entry.relative, target_root)?;
     let applied = staging_root.join(APPLIED_DIR_NAME).join(&entry.relative);
     let target = target_root.join(&entry.relative);
+    let physical_backup = staging_root
+        .join(PHYSICAL_BACKUP_DIR_NAME)
+        .join(&entry.relative);
+    let has_physical_backup = match fs::symlink_metadata(&physical_backup).await {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(io_error("inspect_physical_backup", &physical_backup, e)),
+    };
+    if has_physical_backup {
+        let marker = match fs::read(&applied).await {
+            Ok(bytes) => serde_json::from_slice::<AppliedMarker>(&bytes).map_err(|source| {
+                StorageError::Json {
+                    path: applied.clone(),
+                    source,
+                }
+            })?,
+            // The backup is written before the marker. If the marker was
+            // never published the live path has not been touched.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io_error("read_physical_marker", &applied, e)),
+        };
+        let Some(witness) = marker.physical else {
+            return Err(StorageError::PathConflict {
+                path: physical_backup,
+            });
+        };
+        let parent = target.parent().expect("relative transaction path");
+        ensure_within_root(target_root, parent).await?;
+        let (_, saved) = observe_file(&physical_backup, false).await?;
+        if saved.identity != witness.backup || saved.links != 1 {
+            return Err(StorageError::PathConflict {
+                path: physical_backup,
+            });
+        }
+        match observe_file(&target, true).await {
+            Ok((_, live)) if live.identity == witness.previous => return Ok(false),
+            Ok((guard, live)) if witness.published == Some(live.identity) && live.links == 1 => {
+                if sha1_file(&target).await? != marker.sha1
+                    || observe_file(&target, false).await?.1.identity != live.identity
+                {
+                    return Err(StorageError::PathConflict { path: target });
+                }
+                atomic_replace(&physical_backup, &target).await?;
+                drop(guard);
+            }
+            Err(StorageError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound && witness.published.is_none() =>
+            {
+                atomic_replace(&physical_backup, &target).await?;
+            }
+            _ => return Err(StorageError::PathConflict { path: target }),
+        }
+        return Ok(true);
+    }
     let backup = staging_root.join(BACKUP_DIR_NAME).join(&entry.relative);
     let staged = staging_root
         .join(STAGED_FILES_DIR_NAME)
@@ -1264,6 +1462,15 @@ async fn rollback_entry(
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(source) => return Err(io_error("read_applied_marker", &applied, source)),
     };
+    if let Some(witness) = marker.physical {
+        // The restore itself can have finished before recovery was interrupted.
+        let (_, live) = observe_file(&target, false).await?;
+        return if live.identity == witness.backup {
+            Ok(false)
+        } else {
+            Err(StorageError::PathConflict { path: target })
+        };
+    }
     // No backup. Only a marker that explicitly says "the target did not exist"
     // may delete it, and only when the bytes are the ones we published. A
     // hash match alone is not ownership: an earlier install of the same version
@@ -1292,6 +1499,42 @@ async fn rollback_entry(
         .map_err(|source| io_error("remove_new_file", &target, source))?;
     let _ = fs::remove_file(&applied).await;
     Ok(true)
+}
+
+async fn observe_file(
+    path: &Path,
+    deny_write: bool,
+) -> Result<(std::fs::File, Observation), StorageError> {
+    let path = path.to_owned();
+    let diagnostic = path.clone();
+    tokio::task::spawn_blocking(move || {
+        let file = file_identity::open(&path, deny_write)?;
+        let seen = file_identity::observe(&file)?;
+        Ok((file, seen))
+    })
+    .await
+    .map_err(|error| {
+        io_error(
+            "observe_file_worker",
+            &diagnostic,
+            std::io::Error::other(error),
+        )
+    })?
+    .map_err(|error| io_error("observe_file", diagnostic, error))
+}
+
+async fn copy_backup(
+    backup: &Path,
+    source: &mut fs::File,
+    integrity: Integrity,
+) -> Result<(), StorageError> {
+    let parent = backup.parent().expect("relative transaction path");
+    fs::create_dir_all(parent)
+        .await
+        .map_err(|e| io_error("create_backup", parent, e))?;
+    let mut copy = AtomicFile::create(backup, integrity).await?;
+    copy.copy_from(source).await?;
+    copy.commit().await
 }
 
 /// Move a verified part file into the staging tree.
@@ -1463,6 +1706,95 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"live");
         assert!(!part.exists());
         assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn same_bytes_can_become_an_independent_file_without_touching_the_other_link() {
+        let dir = test_dir();
+        let root = dir.path();
+        let target = root.join("mod.jar");
+        let alias = root.join("second.jar");
+        fs::write(&target, b"same").unwrap();
+        fs::hard_link(&target, &alias).unwrap();
+        let (_, before) = observe_file(&target, false).await.unwrap();
+        let mut tx = InstallTransaction::begin(root).await.unwrap();
+        tx.stage_independent(
+            Path::new("mod.jar"),
+            Integrity::Sha1(ExpectedSha1::of_bytes(b"same")),
+        )
+        .await
+        .unwrap();
+        tx.stage_json("version.json", &json!({})).await.unwrap();
+        tx.commit_retained().await.unwrap().cleanup().await.unwrap();
+        let (_, after) = observe_file(&target, false).await.unwrap();
+        assert_eq!(after.links, 1);
+        assert_ne!(after.identity, before.identity);
+        assert_eq!(fs::read(&target).unwrap(), b"same");
+        fs::write(&target, b"only this instance").unwrap();
+        assert_eq!(fs::read(&alias).unwrap(), b"same");
+    }
+
+    #[tokio::test]
+    async fn detach_refuses_a_same_byte_replacement_after_staging() {
+        let dir = test_dir();
+        let root = dir.path();
+        let target = root.join("mod.jar");
+        let alias = root.join("second.jar");
+        let external = root.join("external");
+        fs::write(&target, b"same").unwrap();
+        fs::hard_link(&target, &alias).unwrap();
+        let mut tx = InstallTransaction::begin(root).await.unwrap();
+        tx.stage_independent(
+            Path::new("mod.jar"),
+            Integrity::Sha1(ExpectedSha1::of_bytes(b"same")),
+        )
+        .await
+        .unwrap();
+        tx.stage_json("version.json", &json!({})).await.unwrap();
+        fs::write(&external, b"same").unwrap();
+        let replacement = observe_file(&external, false).await.unwrap().1.identity;
+        atomic_replace(&external, &target).await.unwrap();
+        assert!(matches!(
+            tx.commit_retained().await,
+            Err(StorageError::PathConflict { .. })
+        ));
+        assert_eq!(
+            observe_file(&target, false).await.unwrap().1.identity,
+            replacement
+        );
+        assert!(!root.join("version.json").exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn shared_snapshot_does_not_copy_while_another_link_is_open_for_write() {
+        let dir = test_dir();
+        let root = dir.path();
+        let target = root.join("mod.jar");
+        let alias = root.join("second.jar");
+        fs::write(&target, b"old").unwrap();
+        fs::hard_link(&target, &alias).unwrap();
+        let mut tx = InstallTransaction::begin(root).await.unwrap();
+        tx.stage_file(
+            "mod.jar",
+            &mut &b"new"[..],
+            Integrity::Sha1(ExpectedSha1::of_bytes(b"new")),
+        )
+        .await
+        .unwrap();
+        tx.stage_json("version.json", &json!({})).await.unwrap();
+        let writer = fs::OpenOptions::new().write(true).open(&alias).unwrap();
+        assert!(tx.commit_retained().await.is_err());
+        drop(writer);
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert_eq!(fs::read(&alias).unwrap(), b"old");
+        assert_eq!(
+            InstallTransaction::recover(state_dir_for(root))
+                .await
+                .unwrap()
+                .skipped,
+            0
+        );
     }
 
     #[tokio::test]
