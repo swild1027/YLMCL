@@ -93,9 +93,13 @@ test("an explicitly empty account selection preserves the instance offline ident
   await nativeAccountStore.refresh();
   const html = render();
   assert.match(html, /启动器默认身份：OfflinePlayer · 单版本登录优先/);
+  assert.doesNotMatch(html, /账号状态不可用/);
+  // Static rendering does not run the session probe. Offline identity is
+  // already known, but the separate process-ownership gate must stay closed.
+  assert.match(html, /正在核对运行状态/);
   const attributes =
     html.match(/<button[^>]*data-action="launch"([^>]*)>/)?.[1] ?? "";
-  assert.doesNotMatch(attributes, /disabled/);
+  assert.match(attributes, /disabled/);
 });
 
 test("a failed account read remains unconfirmed while its retry is pending", async () => {
