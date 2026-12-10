@@ -1428,6 +1428,9 @@ impl AppService {
         request: ModpackInstallRequest,
     ) -> Result<ImportModpackResponse, CommandError> {
         request.validate()?;
+        if let Some(binding) = &request.update_from {
+            self.require_pack_predecessor(&binding.instance_id, &request)?;
+        }
         job.import_update(&PackImportUpdate::ResolvingSource);
         let data_dir = self.require_data_dir()?.to_path_buf();
         let (resolved, extension, curseforge) = self.resolve_pack_release(job, &request).await?;
@@ -1440,7 +1443,7 @@ impl AppService {
             archive_sha1: resolved.sha1.clone(),
         };
         let request = ImportModpackRequest {
-            update_from: None,
+            update_from: request.update_from,
             keep_repair_materials: Some(false),
             path: path.clone(),
             name: request.name.or_else(|| {
@@ -1452,24 +1455,13 @@ impl AppService {
             java: request.java,
         };
         let imported = match curseforge {
-            Some(api) => modpack::import_curseforge(self, job, &data_dir, request, api).await,
-            None => modpack::import(self, job, &data_dir, request, &origin.project_id).await,
+            Some(api) => {
+                modpack::import_curseforge(self, job, &data_dir, request, api, origin).await
+            }
+            None => modpack::import(self, job, &data_dir, request, origin).await,
         };
         // The container is only a transport artifact once the import ran.
         let _ = std::fs::remove_file(&path);
-        if let Ok(pack) = &imported {
-            let instance = crate::instances::load(&data_dir, &pack.instance.id)?;
-            let bytes = serde_json::to_vec(&origin)
-                .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
-            ylmcl_storage::write_atomic(instance.dir.join("platform-pack.json"), &bytes)
-                .await
-                .map_err(|e| {
-                    CommandError::new(
-                        ErrorCode::InstallFailed,
-                        format!("整合包已导入，但来源记录未写入：{e}"),
-                    )
-                })?;
-        }
         if let (Ok(pack), Some(icon)) = (&imported, resolved.project_icon.as_deref()) {
             let cover = crate::version_pools::pack_cover(&data_dir, &pack.instance.id);
             if let Some(bytes) = download_project_cover(icon).await {
@@ -1477,6 +1469,40 @@ impl AppService {
             }
         }
         imported
+    }
+
+    fn require_pack_predecessor(
+        &self,
+        id: &str,
+        request: &ModpackInstallRequest,
+    ) -> Result<(), CommandError> {
+        if !self.platform_pack_origin(id)?.is_some_and(|origin| {
+            origin.source == request.source && origin.project_id == request.project_id
+        }) {
+            return Err(CommandError::invalid_argument(
+                "该发行文件不属于所选实例已登记的平台项目。",
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn preview_online_pack_update(
+        &self,
+        id: &str,
+        request: ModpackInstallRequest,
+    ) -> Result<ylmcl_contract::PackUpdatePreview, CommandError> {
+        self.require_pack_predecessor(id, &request)?;
+        let job = crate::job::Job::new(
+            format!("pack-review-{}", ylmcl_storage::sha1_hex(id.as_bytes())),
+            PathBuf::new(),
+            "平台整合包预览".into(),
+        );
+        let (resolved, extension, _) = self.resolve_pack_release(&job, &request).await?;
+        let (path, _claim) = self.stage_pack_archive(&job, &resolved, extension).await?;
+        let report = self.pack_update_preview(id, path.clone()).await;
+        // This is a transport file, protected by the same claim as import.
+        let _ = std::fs::remove_file(&path);
+        report
     }
 }
 

@@ -37,14 +37,16 @@ mod hmcl;
 mod packwiz;
 pub(crate) mod prism;
 mod reserve;
+pub(crate) use reserve::intent as pack_intent;
+pub(crate) use reserve::pack_origin;
 pub(crate) use reserve::recorded_public_mods;
 pub use reserve::PackMaterialUsage;
 mod solder;
 mod upgrade;
 
 enum PackFormat {
-    Modrinth { project_id: Option<String> },
-    CurseForge,
+    Modrinth(Option<ylmcl_contract::PlatformPackOrigin>),
+    CurseForge(Option<ylmcl_contract::PlatformPackOrigin>),
     Prism,
     Hmcl,
     Mcbbs,
@@ -131,6 +133,7 @@ pub(crate) async fn import_local(
                 request,
                 archive,
                 &manifest,
+                None,
                 || service.curseforge(),
             )
             .await?;
@@ -177,7 +180,7 @@ pub(crate) async fn import(
     job: &crate::job::Job,
     data_dir: &Path,
     request: ImportModpackRequest,
-    project_id: &str,
+    origin: ylmcl_contract::PlatformPackOrigin,
 ) -> Result<ImportModpackResponse, CommandError> {
     job.import_update(&PackImportUpdate::ReadingManifest);
     let mut archive = open_pack(&request.path).await?;
@@ -199,7 +202,7 @@ pub(crate) async fn import(
         request,
         archive,
         &index_bytes,
-        Some(project_id.to_owned()),
+        Some(origin),
     )
     .await
 }
@@ -211,7 +214,7 @@ async fn import_modrinth_index(
     request: ImportModpackRequest,
     archive: PackArchive,
     index: &[u8],
-    project_id: Option<String>,
+    origin: Option<ylmcl_contract::PlatformPackOrigin>,
 ) -> Result<ImportModpackResponse, CommandError> {
     let index_json: Value = serde_json::from_slice(index).map_err(|error| {
         CommandError::new(
@@ -235,7 +238,7 @@ async fn import_modrinth_index(
             overrides,
             name: None,
         },
-        PackFormat::Modrinth { project_id },
+        PackFormat::Modrinth(origin),
     )
     .await
 }
@@ -246,6 +249,7 @@ pub(crate) async fn import_curseforge(
     data_dir: &Path,
     request: ImportModpackRequest,
     api: curseforge::Api<'_>,
+    origin: ylmcl_contract::PlatformPackOrigin,
 ) -> Result<ImportModpackResponse, CommandError> {
     job.import_update(&PackImportUpdate::ReadingManifest);
     let mut archive = open_pack(&request.path).await?;
@@ -254,12 +258,23 @@ pub(crate) async fn import_curseforge(
         .map_err(|error| {
             CommandError::invalid_argument(format!("无法读取 CurseForge 整合包清单：{error}"))
         })?;
-    import_curseforge_manifest(service, job, data_dir, request, archive, &manifest, || {
-        Ok(api)
-    })
+    import_curseforge_manifest(
+        service,
+        job,
+        data_dir,
+        request,
+        archive,
+        &manifest,
+        Some(origin),
+        || Ok(api),
+    )
     .await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "local and platform inputs both use this single verified manifest import"
+)]
 async fn import_curseforge_manifest<'a>(
     service: &AppService,
     job: &crate::job::Job,
@@ -267,6 +282,7 @@ async fn import_curseforge_manifest<'a>(
     request: ImportModpackRequest,
     archive: PackArchive,
     manifest: &[u8],
+    origin: Option<ylmcl_contract::PlatformPackOrigin>,
     api: impl FnOnce() -> Result<curseforge::Api<'a>, CommandError>,
 ) -> Result<ImportModpackResponse, CommandError> {
     job.import_update(&PackImportUpdate::ResolvingDependencies);
@@ -286,7 +302,7 @@ async fn import_curseforge_manifest<'a>(
             overrides,
             name: None,
         },
-        PackFormat::CurseForge,
+        PackFormat::CurseForge(origin),
     )
     .await
 }
@@ -306,8 +322,8 @@ async fn import_plan(
         name,
     } = pack;
     let (adapter, format) = match source {
-        PackFormat::Modrinth { .. } => (MODRINTH_ADAPTER, "mrpack"),
-        PackFormat::CurseForge => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
+        PackFormat::Modrinth(_) => (MODRINTH_ADAPTER, "mrpack"),
+        PackFormat::CurseForge(_) => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
         PackFormat::Prism => (PRISM_PACK_ADAPTER, "prism"),
         PackFormat::Hmcl => (HMCL_PACK_ADAPTER, "hmcl"),
         PackFormat::Mcbbs => (MCBBS_PACK_ADAPTER, "mcbbs"),
@@ -317,11 +333,27 @@ async fn import_plan(
         PackFormat::Solder => (crate::source::SOLDER_PACK_ADAPTER, "solder"),
         PackFormat::Atlauncher => (crate::source::ATLAUNCHER_PACK_ADAPTER, "atlauncher"),
     };
-    let pack_sha1 = ylmcl_storage::sha1_file(&request.path)
-        .await
-        .map_err(|error| {
-            CommandError::invalid_argument(format!("无法读取整合包校验值：{error}"))
-        })?;
+    let pack_sha1 = if let Some(container) = &archive {
+        container
+            .source_sha1()
+            .expect("import opens a fingerprinted archive")
+            .to_owned()
+    } else {
+        ylmcl_storage::sha1_file(&request.path)
+            .await
+            .map_err(|error| {
+                CommandError::invalid_argument(format!("无法读取整合包校验值：{error}"))
+            })?
+    };
+    let platform = match &source {
+        PackFormat::Modrinth(origin) | PackFormat::CurseForge(origin) => origin.as_ref(),
+        _ => None,
+    };
+    if platform.is_some_and(|origin| origin.archive_sha1 != pack_sha1) {
+        return Err(CommandError::invalid_argument(
+            "发行文件的实际字节与平台记录不一致。",
+        ));
+    }
     if let Some(binding) = &request.update_from {
         let prior = instances::load(data_dir, &binding.instance_id)?;
         if prior.document.source.id != binding.previous_source
@@ -452,8 +484,18 @@ async fn import_plan(
         return Err(error);
     }
     let game_dir = instance.game_dir();
+    let prepared = reserve::committed_import(
+        &instance,
+        &job.id,
+        &pack_sha1,
+        request.update_from.as_ref(),
+        platform,
+    )?;
     let result = async {
         job.remember_instance(instance.id())?;
+        if let Some((files, overrides)) = prepared {
+            return Ok(PopulateStats { files, overrides });
+        }
         if let Some(patch) = &overrides.prism_patch {
             prism::save_patch(&instance, patch)?;
         }
@@ -490,7 +532,11 @@ async fn import_plan(
         let materials = request
             .keep_repair_materials
             .or_else(|| {
-                matches!(source, PackFormat::Modrinth { .. } | PackFormat::Prism).then_some(false)
+                matches!(
+                    source,
+                    PackFormat::Modrinth(_) | PackFormat::CurseForge(_) | PackFormat::Prism
+                )
+                .then_some(false)
             })
             .map(|keep| reserve::ImportMaterials {
                 source: &request.path,
@@ -502,23 +548,27 @@ async fn import_plan(
                 update_from: request.update_from.clone(),
             });
         let stats = populate(service, job, &game_dir, archive, overrides, &plan, &source).await?;
-        if let Some(materials) = materials {
-            reserve::retain(&instance, materials, job).await?;
-        }
+        let mut index = match materials {
+            Some(materials) => Some(reserve::retain(&instance, materials, job).await?),
+            None => None,
+        };
         if let Some((binding, token)) = request
             .update_from
             .as_ref()
             .and_then(|b| Some((b, b.merge_token.as_deref()?)))
         {
             let prior = instances::load(data_dir, &binding.instance_id)?;
-            upgrade::merge(service, &prior, &instance, binding, token)?;
+            let index = index
+                .as_mut()
+                .ok_or_else(|| CommandError::invalid_argument("新版缺少内容清单"))?;
+            upgrade::merge(service, &prior, &instance, binding, token, index)?;
         }
         job.checkpoint().await?;
         // An optional remote cover must not delay the first required file or its controls.
         let pack_cover = instance.dir.join("pack-cover.png");
-        if let PackFormat::Modrinth { project_id } = &source {
+        if let PackFormat::Modrinth(origin) = &source {
             let lookup = async {
-                let url = match project_id {
+                let url = match origin.as_ref().map(|o| &o.project_id) {
                     Some(id) => {
                         crate::resource_source::pack_icon_by_project(
                             &service.client,
@@ -548,6 +598,11 @@ async fn import_plan(
         job.checkpoint().await?;
         if matches!(source, PackFormat::Client) {
             instances::pin_imported_client(&mut instance, &plan.minecraft)?;
+        }
+        if let Some(mut index) = index {
+            index.platform = platform.cloned();
+            index.prepared(job.id.clone(), stats.files, stats.overrides);
+            reserve::publish_index(&instance, &index)?;
         }
         Ok::<_, CommandError>(stats)
     }
@@ -1144,7 +1199,7 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
 async fn open_pack(path: &Path) -> Result<PackArchive, CommandError> {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        PackArchive::open(&path).map_err(|error| {
+        PackArchive::open_fingerprinted(&path).map_err(|error| {
             CommandError::invalid_argument(format!("无法打开整合包 {}：{error}", path.display()))
         })
     })
@@ -1630,6 +1685,188 @@ mod tests {
             .export_environment_recipe(id, &preview.token, &data.path().join("stale.mrpack"))
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_mod_choice_is_settled_by_evidence_not_replayed() {
+        let data = data_dir();
+        let app = AppService::new(AppConfig {
+            data_dir: Some(data.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let path = data.path().join("initial.zip");
+        std::fs::write(&path, zip(&[
+            (MODRINTH_INDEX_ENTRY,b"{\"formatVersion\":1,\"game\":\"minecraft\",\"versionId\":\"1\",\"dependencies\":{\"minecraft\":\"1.20.1\"},\"files\":[]}"),
+            ("overrides/mods/sample.jar",b"known bytes"),
+        ])).unwrap();
+        let r = app
+            .import_modpack(ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+                update_from: None,
+                keep_repair_materials: Some(true),
+            })
+            .await
+            .unwrap()
+            .instance;
+        // Simulate the two filesystem states around process interruption.
+        std::mem::forget(
+            pack_intent::prepare(
+                data.path(),
+                &r.id,
+                &r.game_dir,
+                "mods/sample.jar",
+                pack_intent::Choice::Removed,
+            )
+            .unwrap()
+            .unwrap(),
+        );
+        assert!(app
+            .pack_repair_preview(&r.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .changed
+            .is_empty());
+        assert!(r.game_dir.join("mods/sample.jar").exists());
+        std::fs::remove_file(r.game_dir.join("mods/sample.jar")).unwrap();
+        let settled = app.pack_repair_preview(&r.id).await.unwrap().unwrap();
+        assert!(settled.changed.iter().any(|p| p == "mods/sample.jar"));
+        assert!(settled.missing.is_empty());
+        // Different bytes are neither the verified before nor the after.
+        std::fs::write(
+            r.game_dir.join("mods/sample.jar"),
+            b"unexpected local bytes",
+        )
+        .unwrap();
+        assert!(app.pack_repair_preview(&r.id).await.is_err());
+        assert_eq!(
+            std::fs::read(r.game_dir.join("mods/sample.jar")).unwrap(),
+            b"unexpected local bytes"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_choices_survive_absent_releases_repairs_and_multiple_updates() {
+        use ylmcl_contract::{
+            ListLocalModsRequest, RemoveLocalModRequest, SetLocalModEnabledRequest,
+        };
+        let data = data_dir();
+        let app = AppService::new(AppConfig {
+            data_dir: Some(data.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let files = [
+            ("overrides/mods/remove.jar", b"remove me".as_slice()),
+            ("overrides/mods/disable.jar", b"disable me".as_slice()),
+            ("overrides/mods/keep.jar", b"keep me".as_slice()),
+        ];
+        let package = |number: u32, members: &[(&str, &[u8])]| {
+            let path = data.path().join(format!("release-{number}.zip"));
+            let index = serde_json::json!({"formatVersion":1,"game":"minecraft","versionId":number.to_string(),
+                "name":"Test","dependencies":{"minecraft":"1.20.1"},"files":[]}).to_string();
+            let mut entries = vec![(MODRINTH_INDEX_ENTRY, index.as_bytes())];
+            entries.extend_from_slice(members);
+            std::fs::write(&path, zip(&entries)).unwrap();
+            path
+        };
+        let request = |path, update_from| ImportModpackRequest {
+            path,
+            name: None,
+            java: None,
+            keep_repair_materials: Some(true),
+            update_from,
+        };
+        let first_path = package(1, &files);
+        let first = app
+            .import_modpack(request(first_path, None))
+            .await
+            .unwrap()
+            .instance;
+        let owner = instances::load(data.path(), &first.id).unwrap();
+        let index: Value = serde_json::from_slice(
+            &std::fs::read(owner.dir.join("pack-materials/index.json")).unwrap(),
+        )
+        .unwrap();
+        let prepared = index["prepared"]["task"].as_str().unwrap();
+        let sha1 = index["source_sha1"].as_str().unwrap();
+        assert_eq!(
+            reserve::committed_import(&owner, prepared, sha1, None, None).unwrap(),
+            Some((0, 3))
+        );
+        assert!(reserve::committed_import(&owner, "another-task", sha1, None, None).is_err());
+        let rows = app
+            .list_local_mods(ListLocalModsRequest {
+                instance_id: first.id.clone(),
+            })
+            .unwrap()
+            .rows;
+        let row = |name: &str| {
+            rows.iter()
+                .find(|row| row.file_name == name)
+                .unwrap()
+                .row_id
+                .clone()
+        };
+        app.remove_local_mod(RemoveLocalModRequest {
+            instance_id: first.id.clone(),
+            row_id: row("remove.jar"),
+        })
+        .unwrap();
+        app.set_local_mod_enabled(SetLocalModEnabledRequest {
+            instance_id: first.id.clone(),
+            row_id: row("disable.jar"),
+            enabled: false,
+        })
+        .unwrap();
+        app.set_local_mod_enabled(SetLocalModEnabledRequest {
+            instance_id: first.id.clone(),
+            row_id: row("keep.jar"),
+            enabled: true,
+        })
+        .unwrap();
+        let review = app.pack_repair_preview(&first.id).await.unwrap().unwrap();
+        assert!(review.missing.is_empty());
+        assert!(review.changed.iter().any(|p| p == "mods/remove.jar"));
+
+        let mut prev = first;
+        for (n, members) in [(2, &[][..]), (3, &files[..]), (4, &files[..])] {
+            let path = package(n, members);
+            let preview = app
+                .pack_update_preview(&prev.id, path.clone())
+                .await
+                .unwrap();
+            let mut binding = preview.binding;
+            binding.merge_token = Some(
+                preview
+                    .merge_token
+                    .unwrap_or_else(|| panic!("{:?}", preview.merge_note)),
+            );
+            let next = app
+                .import_modpack(request(path, Some(binding)))
+                .await
+                .unwrap()
+                .instance;
+            assert_ne!(next.game_dir, prev.game_dir);
+            assert!(!next.game_dir.join("mods/remove.jar").exists());
+            assert!(!next.game_dir.join("mods/disable.jar").exists());
+            assert_eq!(
+                std::fs::read(next.game_dir.join("mods/keep.jar")).unwrap(),
+                b"keep me"
+            );
+            if n >= 3 {
+                assert_eq!(
+                    std::fs::read(next.game_dir.join("mods/disable.jar.disabled")).unwrap(),
+                    b"disable me"
+                );
+            }
+            let repair = app.pack_repair_preview(&next.id).await.unwrap().unwrap();
+            assert!(repair.missing.is_empty());
+            prev = next;
+        }
     }
 
     #[tokio::test]

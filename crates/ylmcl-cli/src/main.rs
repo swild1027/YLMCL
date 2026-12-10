@@ -1416,6 +1416,7 @@ async fn run_resources(raw: &[String]) -> i32 {
             .map(|value| serde_json::to_value(&value).expect("installed result serializes")),
         ResourcesAction::Pack => {
             let request = ModpackInstallRequest {
+                update_from: None,
                 source: args.source,
                 project_id: args.project_id.clone().unwrap_or_default(),
                 file_id: args.file_id.clone().unwrap_or_default(),

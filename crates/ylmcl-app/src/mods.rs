@@ -747,6 +747,17 @@ impl AppService {
             .into_iter()
             .filter(is_mod_receipt)
             .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative));
+        let choice = crate::modpack::pack_intent::prepare(
+            data_dir,
+            &request.instance_id,
+            &root,
+            &relative,
+            if request.enabled {
+                crate::modpack::pack_intent::Choice::Keep
+            } else {
+                crate::modpack::pack_intent::Choice::Disabled
+            },
+        )?;
 
         if let Some(receipt) = receipt {
             let updated = self.set_resource_enabled_locked(
@@ -757,6 +768,9 @@ impl AppService {
                 },
                 guard,
             )?;
+            if let Some(choice) = choice {
+                choice.settle()?;
+            }
             // The writer already returns the settled receipt. Observe the
             // new disk location, but do not scan other instances again to
             // rediscover the receipt we just persisted under this guard.
@@ -779,6 +793,9 @@ impl AppService {
             .join("mods")
             .join(format!("{}.disabled", resolved.base));
         if request.enabled && active.is_file() || !request.enabled && disabled.is_file() {
+            if let Some(choice) = choice {
+                choice.settle()?;
+            }
             let relative_path = relative_path(&root, &writable, &resolved.base);
             return current_row(data_dir, &request.instance_id, &relative_path);
         }
@@ -802,6 +819,9 @@ impl AppService {
         fs::rename(from, to).map_err(|error| storage_error(to, "rename", error))?;
         if !fs::symlink_metadata(to).is_ok_and(|meta| meta.is_file()) {
             return Err(invalid_argument("Mod file changed; refresh the list"));
+        }
+        if let Some(choice) = choice {
+            choice.settle()?;
         }
         let receipt = mod_receipts(data_dir, &request.instance_id, &root)
             .remove(&relative.to_ascii_lowercase());
@@ -836,6 +856,13 @@ impl AppService {
             .into_iter()
             .filter(is_mod_receipt)
             .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative_path));
+        let choice = crate::modpack::pack_intent::prepare(
+            data_dir,
+            &request.instance_id,
+            &root,
+            &relative_path,
+            crate::modpack::pack_intent::Choice::Removed,
+        )?;
         if let Some(receipt) = receipt {
             self.remove_resource_locked(
                 &ResourceHandleRequest {
@@ -844,6 +871,9 @@ impl AppService {
                 },
                 &guard,
             )?;
+            if let Some(choice) = choice {
+                choice.settle()?;
+            }
             return Ok(RemoveLocalModResponse {
                 instance_id: request.instance_id,
                 row_id: request.row_id,
@@ -858,6 +888,9 @@ impl AppService {
             .or(resolved.disk.disabled)
             .ok_or_else(|| invalid_argument("row has no file on disk"))?;
         fs::remove_file(&path).map_err(|error| storage_error(&path, "remove", error))?;
+        if let Some(choice) = choice {
+            choice.settle()?;
+        }
         Ok(RemoveLocalModResponse {
             instance_id: request.instance_id,
             row_id: request.row_id,

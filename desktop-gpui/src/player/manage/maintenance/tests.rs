@@ -275,6 +275,12 @@ async fn pack_maintenance_candidate_is_bound_and_creates_a_separate_instance(
         w.find("install-side-by-side").disabled() != Some(true)
     })
     .await;
+    assert!(cx.update(|cx| {
+        matches!(form.read(cx).recipe(cx), Some(DownloadRecipe::ImportPack(task))
+            if task.pack.update_from.as_ref().is_some_and(|binding| binding.merge_token.is_none()))
+    }), "the default is a clean parallel install");
+    cx.update_window(window.into(), |_, w, cx| w.click("carry-pack-edits", cx))
+        .unwrap();
     let DownloadRecipe::ImportPack(task) = cx.update(|cx| form.read(cx).recipe(cx).unwrap()) else {
         panic!("expected the shared local pack recipe")
     };

@@ -14,6 +14,7 @@ pub const MAX_UNPACKED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub struct PackArchive {
     zip: OpenZip,
     names: OnceLock<BTreeMap<String, usize>>,
+    source_sha1: Option<String>,
 }
 
 type OpenZip = ZipArchive<BufReader<File>>;
@@ -50,7 +51,7 @@ fn open_source(path: &Path) -> Result<File, String> {
 /// Proof is attached to the open file, not to a name which may later be rebound.
 pub struct VerifiedPackSource(File);
 impl VerifiedPackSource {
-    pub fn open(path: &Path, expected: &str) -> Result<Self, String> {
+    fn fingerprint(path: &Path) -> Result<(Self, String), String> {
         use sha1::{Digest, Sha1};
         use std::io::Seek;
         let mut file = BufReader::with_capacity(256 * 1024, open_source(path)?);
@@ -64,11 +65,16 @@ impl VerifiedPackSource {
         }
         let mut hash = Sha1::new();
         std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
-        if format!("{:x}", hash.finalize()) != expected {
+        let sha1 = format!("{:x}", hash.finalize());
+        file.rewind().map_err(|e| e.to_string())?;
+        Ok((Self(file.into_inner()), sha1))
+    }
+    pub fn open(path: &Path, expected: &str) -> Result<Self, String> {
+        let (source, hash) = Self::fingerprint(path)?;
+        if hash != expected {
             return Err("这份文件与导入时的原包指纹不同，请重新选择原包。".into());
         }
-        file.rewind().map_err(|e| e.to_string())?;
-        Ok(Self(file.into_inner()))
+        Ok(source)
     }
     pub fn into_archive(self) -> Result<PackArchive, String> {
         PackArchive::from_file(self.0)
@@ -77,6 +83,19 @@ impl VerifiedPackSource {
 impl PackArchive {
     pub fn open(path: &Path) -> Result<Self, String> {
         Self::from_file(open_source(path)?)
+    }
+
+    /// Bind preview and publication to the same opened source, not a
+    /// second lookup of a filename which can be rebound.
+    pub fn open_fingerprinted(path: &Path) -> Result<Self, String> {
+        let (source, sha1) = VerifiedPackSource::fingerprint(path)?;
+        let mut archive = source.into_archive()?;
+        archive.source_sha1 = Some(sha1);
+        Ok(archive)
+    }
+
+    pub fn source_sha1(&self) -> Option<&str> {
+        self.source_sha1.as_deref()
     }
 
     fn from_file(file: File) -> Result<Self, String> {
@@ -106,7 +125,11 @@ impl PackArchive {
             }
             OnceLock::from(normalized)
         };
-        Ok(Self { zip, names })
+        Ok(Self {
+            zip,
+            names,
+            source_sha1: None,
+        })
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {

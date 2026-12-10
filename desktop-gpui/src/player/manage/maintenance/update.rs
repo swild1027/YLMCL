@@ -37,6 +37,7 @@ pub(super) struct Update {
     _subscriptions: [Subscription; 2],
     name: Entity<InputState>,
     candidate: Option<Candidate>,
+    platform_review: Option<Box<LocalReview>>,
     keep: bool,
     carry: bool,
     checking: Option<&'static str>,
@@ -50,6 +51,8 @@ impl Update {
         let selected = cx.subscribe(&releases_picker, |s: &mut Self, _, Confirm(id), cx| {
             if !s.busy() && s.releases.iter().any(|f| f.file_id == *id) {
                 s.candidate = Some(Candidate::Platform(id.clone()));
+                s.platform_review = None;
+                s.carry = false;
                 s.error = None;
                 cx.notify();
             }
@@ -75,6 +78,7 @@ impl Update {
             _subscriptions: [selected, text],
             name,
             candidate: None,
+            platform_review: None,
             keep: false,
             carry: false,
             checking: None,
@@ -246,6 +250,7 @@ impl Update {
                 let _ = window.update(cx, |_, w, cx| {
                     view.update(cx, |s, cx| {
                         s.candidate = None;
+                        s.platform_review = None;
                         s.checking = Some("正在核对候选包与本机改动…");
                         s.sync_picker(w, cx);
                         cx.notify();
@@ -274,57 +279,10 @@ impl Update {
                 view.update(cx, |s, cx| {
                     s.checking = None;
                     match result {
-                        Ok(Some((path, mut data, space))) => {
+                        Ok(Some((path, data, space))) => {
                             s.keep = false;
-                            s.carry = data.merge_token.is_some();
-                            let conflicts = data
-                                .differences
-                                .iter()
-                                .filter(|line| line.action == FileAction::Conflict)
-                                .count();
-                            let mut groups = Vec::new();
-                            if data.compared_paths {
-                                let title = format!(
-                                    "资源路径 · 新增 {} / 候选缺少 {} / 同路径 {}",
-                                    data.added.len(),
-                                    data.absent.len(),
-                                    data.same_path
-                                );
-                                let added = std::mem::take(&mut data.added);
-                                let absent = std::mem::take(&mut data.absent);
-                                let mut lines: Vec<_> = added
-                                    .into_iter()
-                                    .map(|p| format!("＋ {p}"))
-                                    .chain(absent.into_iter().map(|p| format!("− {p}")))
-                                    .collect();
-                                if lines.is_empty() {
-                                    lines.push(
-                                        "两侧列出的路径一致；同路径仍可能有内容差异。".into(),
-                                    );
-                                }
-                                groups.extend(evidence("pack-update-paths", title, lines, cx));
-                            }
-                            groups.extend(evidence(
-                                "pack-update-differences",
-                                "旧版、本机与候选的内容差异",
-                                std::mem::take(&mut data.differences)
-                                    .into_iter()
-                                    .map(|v| format!("{} · {}", difference(v.action), v.path)),
-                                cx,
-                            ));
-                            groups.extend(evidence(
-                                "pack-update-hash",
-                                "候选包指纹",
-                                [format!("SHA-1 {}", data.binding.candidate_sha1)],
-                                cx,
-                            ));
-                            s.candidate = Some(Candidate::Local(Box::new(LocalReview {
-                                path,
-                                data,
-                                conflicts,
-                                evidence: groups,
-                                space,
-                            })));
+                            s.carry = false;
+                            s.candidate = Some(Candidate::Local(reviewed(path, data, space, cx)));
                             s.sync_picker(w, cx);
                         }
                         Ok(None) => {}
@@ -335,6 +293,37 @@ impl Update {
             });
         })
         .detach();
+    }
+
+    fn review_platform(&mut self, cx: &mut Context<Self>) {
+        let (Some(origin), Some(file)) = (&self.origin, self.selected_file()) else { return };
+        let target = self.target.clone();
+        let name = file.file_name.clone();
+        let mut request = ModpackInstallRequest {
+            source: origin.source, project_id: origin.project_id.clone(), file_id: file.file_id.clone(),
+            expected_sha1: None, name: None, java: None, update_from: None,
+        };
+        request.expected_sha1 = file.checksum.as_ref().filter(|hash| hash.algorithm.eq_ignore_ascii_case("sha1")).map(|hash| hash.value.clone());
+        self.platform_review = None;
+        self.checking = Some("正在核对发行文件与本机改动…");
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = target.files.run_async(async move {
+                target.app.preview_online_pack_update(&target.instance.id, request).await
+            }).await.and_then(|result| result.map_err(|e| e.message));
+            let _ = view.update(cx, |s, cx| {
+                s.checking = None;
+                match result {
+                    Ok(data) => {
+                        s.carry = false;
+                        s.platform_review = Some(reviewed(PathBuf::from(name), data, "平台试装不保留整包副本。".into(), cx));
+                    }
+                    Err(error) => s.error = Some(error),
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn selected_file(&self) -> Option<&ResourceFile> {
@@ -350,7 +339,7 @@ impl Update {
             && match &self.candidate {
                 Some(Candidate::Local(review)) => !review.data.same_archive,
                 Some(Candidate::Platform(_)) => {
-                    self.origin.is_some()
+                    self.origin.is_some() && self.platform_review.as_ref().is_some_and(|review| !review.data.same_archive)
                         && self.selected_file().is_some_and(|file| {
                             file.availability == AcquisitionAvailability::Supported
                         })
@@ -394,7 +383,12 @@ impl Update {
                     .as_ref()
                     .filter(|v| v.algorithm.eq_ignore_ascii_case("sha1"))
                     .map(|v| v.value.clone());
-                Some(platform_recipe(origin, file.file_id.clone(), sha1, name))
+                let review = self.platform_review.as_ref().filter(|r| !r.data.same_archive)?;
+                let mut binding = review.data.binding.clone();
+                if !self.carry { binding.merge_token = None; }
+                let mut recipe = platform_recipe(origin, file.file_id.clone(), sha1, name);
+                if let DownloadRecipe::OnlinePack(pack) = &mut recipe { pack.pack.update_from = Some(binding); }
+                Some(recipe)
             }
             _ => None,
         }
@@ -513,7 +507,7 @@ impl Update {
                 },
             )
             .children(review.evidence.iter().cloned())
-            .when(!preview.same_archive, |d| {
+            .when(!preview.same_archive && matches!(self.candidate, Some(Candidate::Local(_))), |d| {
                 d.child(
                     Checkbox::new("keep-update-repair-materials")
                         .label("为新实例保留修复材料")
@@ -646,6 +640,14 @@ impl Render for Update {
                 cx,
             ));
         }
+        if let Some(review) = &self.platform_review {
+            body = body.child(self.local_view(review, cx));
+        } else if self.selected_file().is_some_and(|file| file.availability == AcquisitionAvailability::Supported) {
+            body = body.child(div().child(
+                Button::new("review-platform-pack").outline().label("预览发行文件")
+                    .disabled(busy).on_click(cx.listener(|s, _, _, cx| s.review_platform(cx))),
+            ));
+        }
         if self.candidate.is_some() {
             body = body.child(
                 div()
@@ -660,7 +662,7 @@ impl Render for Update {
                             .disabled(busy),
                     )
                     .child(quiet(
-                        "新包会安装到独立实例。原游戏及存档可以继续使用。",
+                        "新包会安装到独立实例，不动原游戏及存档。文件差异不代表新包一定兼容。",
                         cx,
                     )),
             );
@@ -705,6 +707,51 @@ impl Render for Update {
     }
 }
 
+fn reviewed(path: PathBuf, mut data: PackUpdatePreview, space: String, cx: &mut Context<Update>) -> Box<LocalReview> {
+    let conflicts = data
+        .differences
+        .iter()
+        .filter(|line| line.action == FileAction::Conflict)
+        .count();
+    let mut groups = Vec::new();
+    if data.compared_paths {
+        let title = format!(
+            "资源路径 · 新增 {} / 候选缺少 {} / 同路径 {}",
+            data.added.len(),
+            data.absent.len(),
+            data.same_path
+        );
+        let added = std::mem::take(&mut data.added);
+        let absent = std::mem::take(&mut data.absent);
+        let mut lines: Vec<_> = added
+            .into_iter()
+            .map(|p| format!("＋ {p}"))
+            .chain(absent.into_iter().map(|p| format!("− {p}")))
+            .collect();
+        if lines.is_empty() {
+            lines.push(
+                "两侧列出的路径一致；同路径仍可能有内容差异。".into(),
+            );
+        }
+        groups.extend(evidence("pack-update-paths", title, lines, cx));
+    }
+    groups.extend(evidence(
+        "pack-update-differences",
+        "旧版、本机与候选的内容差异",
+        std::mem::take(&mut data.differences)
+            .into_iter()
+            .map(|v| format!("{} · {}", difference(v.action), v.path)),
+        cx,
+    ));
+    groups.extend(evidence(
+        "pack-update-hash",
+        "候选包指纹",
+        [format!("SHA-1 {}", data.binding.candidate_sha1)],
+        cx,
+    ));
+    Box::new(LocalReview { path, data, conflicts, evidence: groups, space })
+}
+
 fn platform_recipe(
     origin: &PlatformPackOrigin,
     file_id: String,
@@ -713,6 +760,7 @@ fn platform_recipe(
 ) -> DownloadRecipe {
     DownloadRecipe::OnlinePack(OnlinePackDownloadRequest {
         pack: ModpackInstallRequest {
+            update_from: None,
             source: origin.source,
             project_id: origin.project_id.clone(),
             file_id,

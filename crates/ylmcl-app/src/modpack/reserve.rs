@@ -1,5 +1,6 @@
 //! The player explicitly chooses to keep source bytes. Only the importer's known resource targets
 //! can be filled back in. Player configuration, disabled files and worlds never enter that write set.
+pub(crate) mod intent;
 mod repair;
 
 use super::{OverridesDir, PackArchive};
@@ -55,7 +56,7 @@ struct Member {
     archive_entry: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
-struct Reserve {
+pub(super) struct Reserve {
     #[serde(default)]
     base_components: Option<Vec<(String, String)>>,
     owner: String,
@@ -66,6 +67,24 @@ struct Reserve {
     members: BTreeMap<String, Member>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update_from: Option<ylmcl_contract::PackUpdateBinding>,
+    /// U is members; E is the last published/settled snapshot, not a fresh scan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effective: Option<ylmcl_core::environment::EnvironmentSnapshot>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    choices: intent::Choices,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<intent::Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) platform: Option<ylmcl_contract::PlatformPackOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepared: Option<PreparedImport>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PreparedImport {
+    task: String,
+    files: usize,
+    overrides: usize,
 }
 
 pub(super) fn archive_members(
@@ -117,7 +136,7 @@ pub(super) async fn retain(
     instance: &instances::LoadedInstance,
     input: ImportMaterials<'_>,
     job: &Job,
-) -> Result<(), CommandError> {
+) -> Result<Reserve, CommandError> {
     let dir = checked(&instance.dir, "pack-materials")?;
     let mut index = Reserve {
         base_components: Some(crate::environment::profile(instance).components),
@@ -128,6 +147,11 @@ pub(super) async fn retain(
         components: input.components,
         update_from: input.update_from,
         members: BTreeMap::new(),
+        effective: None,
+        choices: BTreeMap::new(),
+        pending: None,
+        platform: None,
+        prepared: None,
     };
     let mut origins: BTreeMap<String, Option<String>> = input
         .archive_members
@@ -195,15 +219,48 @@ pub(super) async fn retain(
         index.bytes = index.bytes.saturating_add(size);
     }
     job.checkpoint().await?;
-    ylmcl_storage::write_atomic(
+    Ok(index)
+}
+
+pub(super) fn publish_index(
+    instance: &instances::LoadedInstance,
+    index: &Reserve,
+) -> Result<(), CommandError> {
+    ylmcl_storage::write_atomic_blocking(
         checked(&instance.dir, "pack-materials/index.json")?,
-        &serde_json::to_vec(&index).map_err(error)?,
+        &serde_json::to_vec(index).map_err(error)?,
     )
-    .await
     .map_err(error)
 }
 
-fn read_index(instance: &instances::LoadedInstance) -> Result<Option<Reserve>, CommandError> {
+/// A retry can arrive after pack publication but before the task's prepared
+/// checkpoint. Reuse that exact staged instance instead of unpacking U over E.
+pub(super) fn committed_import(
+    instance: &instances::LoadedInstance,
+    task: &str,
+    sha1: &str,
+    binding: Option<&ylmcl_contract::PackUpdateBinding>,
+    platform: Option<&ylmcl_contract::PlatformPackOrigin>,
+) -> Result<Option<(usize, usize)>, CommandError> {
+    let Some(index) = read_index(instance)? else {
+        return Ok(None);
+    };
+    let Some(prepared) = index.prepared else {
+        return Ok(None);
+    };
+    if prepared.task != task
+        || index.source_sha1 != sha1
+        || index.update_from.as_ref() != binding
+        || index.platform.as_ref() != platform
+    {
+        return Err(error("该实例已发布另一份导入材料，不能重新覆盖。"));
+    }
+    Ok(Some((prepared.files, prepared.overrides)))
+}
+
+pub(super) fn read_index(
+    instance: &instances::LoadedInstance,
+) -> Result<Option<Reserve>, CommandError> {
     let file = checked(&instance.dir, "pack-materials/index.json")?;
     match std::fs::symlink_metadata(&file) {
         Ok(metadata) if metadata.is_file() => {}
@@ -216,7 +273,7 @@ fn read_index(instance: &instances::LoadedInstance) -> Result<Option<Reserve>, C
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(error(e)),
     };
-    let value: Reserve = serde_json::from_slice(&bytes).map_err(error)?;
+    let mut value: Reserve = serde_json::from_slice(&bytes).map_err(error)?;
     if value.owner != instance.id()
         || !valid_hash(&value.source_sha1)
         || !value.members.iter().all(|(k, v)| {
@@ -227,6 +284,8 @@ fn read_index(instance: &instances::LoadedInstance) -> Result<Option<Reserve>, C
     {
         return Err(error("修复材料清单与这份游戏不符。"));
     }
+    intent::validate(&value)?;
+    intent::observe_pending(instance, &mut value)?;
     Ok(Some(value))
 }
 
@@ -307,7 +366,7 @@ pub(crate) fn recorded_public_mods(
         .collect())
 }
 
-fn as_baseline(index: &Reserve) -> Option<ylmcl_core::environment::EnvironmentSnapshot> {
+pub(super) fn as_baseline(index: &Reserve) -> Option<ylmcl_core::environment::EnvironmentSnapshot> {
     index
         .base_components
         .as_ref()
@@ -321,12 +380,41 @@ fn as_baseline(index: &Reserve) -> Option<ylmcl_core::environment::EnvironmentSn
                 .collect(),
         })
 }
-pub(super) fn baseline(
-    instance: &instances::LoadedInstance,
-) -> Result<Option<ylmcl_core::environment::EnvironmentSnapshot>, CommandError> {
-    Ok(read_index(instance)?.as_ref().and_then(as_baseline))
-}
 
+impl Reserve {
+    pub(super) fn prepared(&mut self, task: String, files: usize, overrides: usize) {
+        self.prepared = Some(PreparedImport {
+            task,
+            files,
+            overrides,
+        });
+    }
+    pub(super) fn effective(&self) -> Option<ylmcl_core::environment::EnvironmentSnapshot> {
+        self.effective.clone().or_else(|| as_baseline(self))
+    }
+    pub(super) fn choices(&self) -> &intent::Choices {
+        &self.choices
+    }
+    pub(super) fn identities(&self) -> intent::Identities {
+        self.members
+            .iter()
+            .filter_map(|(path, member)| {
+                Some((
+                    path.clone(),
+                    intent::project(member.public_url.as_deref()?)?,
+                ))
+            })
+            .collect()
+    }
+    pub(super) fn settle_upgrade(
+        &mut self,
+        effective: ylmcl_core::environment::EnvironmentSnapshot,
+        choices: intent::Choices,
+    ) {
+        self.effective = Some(effective);
+        self.choices = choices;
+    }
+}
 impl AppService {
     pub async fn pack_material_usage(
         &self,
@@ -359,9 +447,12 @@ impl AppService {
             {
                 None
             } else {
-                Some(PackArchive::open(&path).map_err(error)?)
+                Some(PackArchive::open_fingerprinted(&path).map_err(error)?)
             };
-            let candidate_sha1 = ylmcl_storage::sha1_file_blocking(&path).map_err(error)?;
+            let candidate_sha1 = match archive.as_ref() {
+                Some(archive) => archive.source_sha1().expect("fingerprinted candidate").to_owned(),
+                None => ylmcl_storage::sha1_file_blocking(&path).map_err(error)?,
+            };
             let binding = ylmcl_contract::PackUpdateBinding {
                 instance_id: id,
                 previous_source: observed,
@@ -392,7 +483,7 @@ impl AppService {
                     if let Some(base) = index {
                         let overrides =
                             super::checked_overrides_prefix(&ylmcl_core::overrides_prefix(&json))?;
-                        if let Some(old) = as_baseline(&base) {
+                        if base.effective().is_some() {
                             let merged = (|| {
                                 let mut next = super::upgrade::candidate(
                                     zip,
@@ -406,7 +497,7 @@ impl AppService {
                                     next.components
                                         .push((loader.id.clone(), loader.version.clone()));
                                 }
-                                super::upgrade::preview(&instance, &old, &next, &result.binding)
+                                super::upgrade::preview(&instance, &base, &next, &super::upgrade::identities(&target.files), &result.binding)
                             })();
                             match merged {
                                 Ok(review) => {
@@ -442,7 +533,7 @@ impl AppService {
                     }
                 } else if let Some(candidate) = super::prism::identify(zip)? {
                     result.game = Some(candidate.plan.minecraft.clone());
-                    if let Some(base) = index.as_ref().and_then(as_baseline) {
+                    if let Some(base) = index.as_ref().and_then(Reserve::effective) {
                         let reviewed = (|| {
                             let next = super::upgrade::candidate(
                                 zip,
@@ -484,21 +575,7 @@ impl AppService {
         id: &str,
     ) -> Result<Option<ylmcl_contract::PlatformPackOrigin>, CommandError> {
         let instance = instances::load(self.require_data_dir()?, id)?;
-        match std::fs::read(checked(&instance.dir, "platform-pack.json")?) {
-            Ok(bytes) => {
-                let origin: ylmcl_contract::PlatformPackOrigin =
-                    serde_json::from_slice(&bytes).map_err(error)?;
-                if !valid_hash(&origin.archive_sha1)
-                    || instance.document.source.id.rsplit_once('-').map(|(_, s)| s)
-                        != Some(&origin.archive_sha1)
-                {
-                    return Err(error("来源记录的发行文件与这个实例的原包指纹不一致。"));
-                }
-                Ok(Some(origin))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(error(e)),
-        }
+        pack_origin(&instance)
     }
 
     pub fn pack_reserve_estimate(path: &Path) -> Result<PackReserveEstimate, CommandError> {
@@ -524,4 +601,43 @@ impl AppService {
             declared_bytes,
         })
     }
+}
+
+pub(crate) fn pack_origin(
+    instance: &instances::LoadedInstance,
+) -> Result<Option<ylmcl_contract::PlatformPackOrigin>, CommandError> {
+    #[derive(Deserialize)]
+    struct Header {
+        owner: String,
+        source_sha1: String,
+        platform: Option<ylmcl_contract::PlatformPackOrigin>,
+    }
+    let path = checked(&instance.dir, "pack-materials/index.json")?;
+    let origin = match std::fs::File::open(&path) {
+        Ok(file) => {
+            let header: Header =
+                serde_json::from_reader(std::io::BufReader::new(file)).map_err(error)?;
+            if header.owner != instance.id() || !valid_hash(&header.source_sha1) {
+                return Err(error("来源清单与这个实例不符。"));
+            }
+            header.platform
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(error(e)),
+    };
+    let origin = match origin {
+        Some(origin) => origin,
+        None => match std::fs::read(checked(&instance.dir, "platform-pack.json")?) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(error)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(error(e)),
+        },
+    };
+    if !valid_hash(&origin.archive_sha1)
+        || instance.document.source.id.rsplit_once('-').map(|(_, s)| s)
+            != Some(origin.archive_sha1.as_str())
+    {
+        return Err(error("来源记录的发行文件与这个实例的原包指纹不一致。"));
+    }
+    Ok(Some(origin))
 }

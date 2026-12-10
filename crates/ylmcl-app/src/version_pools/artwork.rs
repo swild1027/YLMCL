@@ -47,13 +47,6 @@ pub(super) fn picture(root: &Path, name: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-pub(super) fn platform_origin(
-    instances: &Path,
-    id: &str,
-) -> Option<ylmcl_contract::PlatformPackOrigin> {
-    serde_json::from_str(&config(instances, &format!("{id}/platform-pack.json"))?).ok()
-}
-
 fn entry<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines()
         .filter_map(|s| s.split_once('='))

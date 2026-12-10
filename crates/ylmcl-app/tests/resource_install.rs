@@ -1657,6 +1657,7 @@ async fn resource_paths_and_world_lists_follow_the_instances_isolated_game_direc
 
 fn pack_request(sha1: Option<String>) -> ModpackInstallRequest {
     ModpackInstallRequest {
+        update_from: None,
         source: Default::default(),
         project_id: "proj-pack".to_string(),
         file_id: "pack-ver-001".to_string(),
@@ -1694,6 +1695,84 @@ async fn a_mod_file_is_not_accepted_as_a_modpack() {
         source.hits("/files/example-mod.jar"),
         0,
         "a refused pack must not be downloaded"
+    );
+}
+
+#[tokio::test]
+async fn confirmed_platform_upgrade_uses_the_same_reconciliation_and_origin_receipt() {
+    use std::io::Write;
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("data");
+    let app = service(&source, &data);
+    for id in ["pack-ver-001", "pack-ver-002"] {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("modrinth.index.json", options).unwrap();
+        zip.write_all(
+            json!({"formatVersion":1,"game":"minecraft","versionId":id,
+            "dependencies":{"minecraft":"1.20.1"},"files":[]})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        zip.start_file("overrides/mods/fixture.jar", options)
+            .unwrap();
+        zip.write_all(b"unchanged pack mod").unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let route = format!("/files/{id}.mrpack");
+        source.json(
+            &format!("/v2/version/{id}"),
+            &json!({
+                "id": id, "project_id": "proj-pack", "game_versions": ["1.20.1"],
+                "loaders": [], "dependencies": [], "files": [{"primary": true,
+                "filename": format!("{id}.mrpack"), "url": source.url(&route),
+                "size": bytes.len(), "hashes": {"sha1":sha1_of(&bytes)}}]
+            }),
+        );
+        source.bytes(&route, bytes);
+    }
+    let prior = app
+        .install_modpack(pack_request(None))
+        .await
+        .unwrap()
+        .instance;
+    let mods = app
+        .list_local_mods(ylmcl_contract::ListLocalModsRequest {
+            instance_id: prior.id.clone(),
+        })
+        .unwrap();
+    app.remove_local_mod(ylmcl_contract::RemoveLocalModRequest {
+        instance_id: prior.id.clone(),
+        row_id: mods.rows[0].row_id.clone(),
+    })
+    .unwrap();
+    let mut next = pack_request(None);
+    next.file_id = "pack-ver-002".to_string();
+    let review = app
+        .preview_online_pack_update(&prior.id, next.clone())
+        .await
+        .unwrap();
+    let mut binding = review.binding;
+    binding.merge_token = Some(review.merge_token.unwrap());
+    next.update_from = Some(binding);
+    let installed = app.install_modpack(next).await.unwrap().instance;
+    assert_ne!(installed.id, prior.id);
+    assert!(!installed.game_dir.join("mods/fixture.jar").exists());
+    assert!(app
+        .pack_repair_preview(&installed.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .missing
+        .is_empty());
+    assert_eq!(
+        app.platform_pack_origin(&installed.id)
+            .unwrap()
+            .unwrap()
+            .file_id,
+        "pack-ver-002"
     );
 }
 

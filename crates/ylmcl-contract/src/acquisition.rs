@@ -1161,6 +1161,9 @@ pub struct ModpackInstallRequest {
     /// pack is downloaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_sha1: Option<String>,
+    /// Confirmation for a named predecessor, bound to the reviewed archive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_from: Option<crate::PackUpdateBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub java: Option<PathBuf>,
 }

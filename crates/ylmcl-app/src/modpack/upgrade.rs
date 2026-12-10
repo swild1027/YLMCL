@@ -1,4 +1,5 @@
 //! Safe upgrade publishes a new instance. The selected old instance and its worlds are never written.
+use super::pack_intent::{self, Choice, Identities};
 use super::{reserve, OverridesDir};
 use crate::{instances, runtime, AppService};
 use std::{
@@ -91,7 +92,13 @@ pub(super) fn candidate(
         let hash = declared
             .get(file.path.as_str())
             .filter(|h| h.len() == 40 && h.bytes().all(|v| v.is_ascii_hexdigit()))
-            .map(|h| h.to_ascii_lowercase());
+            .map(|h| h.to_ascii_lowercase())
+            .or_else(|| {
+                (file.hash_format.eq_ignore_ascii_case("sha1")
+                    && file.hash.len() == 40
+                    && file.hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| file.hash.to_ascii_lowercase())
+            });
         if out.files.insert(file.path.clone(), hash).is_some() {
             return Err(error("候选包声明了重复的目标路径"));
         }
@@ -143,6 +150,20 @@ pub(super) struct MergePreview {
     pub note: Option<String>,
 }
 
+pub(super) fn identities(files: &[ylmcl_core::PackFile]) -> Identities {
+    files
+        .iter()
+        .filter_map(|file| {
+            Some((
+                file.path.clone(),
+                file.downloads
+                    .iter()
+                    .find_map(|url| pack_intent::project(url))?,
+            ))
+        })
+        .collect()
+}
+
 /// Prism preview never authorizes a write. On Windows, compare the identity of
 /// a case-only rename across versions, but mark two names for the same
 /// path inside any one observation as ambiguous. One such file must not
@@ -192,13 +213,19 @@ fn compare_read_only(
 }
 pub(super) fn preview(
     instance: &instances::LoadedInstance,
-    base: &EnvironmentSnapshot,
+    index: &reserve::Reserve,
     next: &EnvironmentSnapshot,
+    identities: &Identities,
     binding: &PackUpdateBinding,
 ) -> Result<MergePreview, CommandError> {
+    let upstream = reserve::as_baseline(index).ok_or_else(|| error("旧版缺少发行清单"))?;
+    let base = index.effective().ok_or_else(|| error("旧版缺少生效基线"))?;
     let mut local = scan(&instance.game_dir())?;
     local.components = crate::environment::profile(instance).components;
-    let (changes, token) = plan(base, &local, next, binding)?;
+    let projection =
+        pack_intent::project_choices(&upstream, &local, next, identities, index.choices())?;
+    let (changes, token) = plan(&base, &local, &projection.effective, binding)?;
+    let token = bind_choices(token, index.choices(), &projection, instance)?;
     let valid = !next.files.values().any(Option::is_none)
         && !changes
             .iter()
@@ -224,6 +251,7 @@ pub(super) fn merge(
     new_instance: &instances::LoadedInstance,
     binding: &PackUpdateBinding,
     expected: &str,
+    next_index: &mut reserve::Reserve,
 ) -> Result<(), CommandError> {
     let scope = runtime::SessionScope::for_instance(source);
     let _guard = runtime::GameWriteGuard::acquire(
@@ -231,9 +259,15 @@ pub(super) fn merge(
         scope,
         runtime::BusyOwner::Config("pack-upgrade-copy".into()),
     )?;
-    let base = reserve::baseline(source)?.ok_or_else(|| error("旧版缺少内容基线，请先独立试装"))?;
+    let prior =
+        reserve::read_index(source)?.ok_or_else(|| error("旧版缺少内容基线，请先独立试装"))?;
+    let upstream = reserve::as_baseline(&prior).ok_or_else(|| error("旧版缺少发行清单"))?;
+    let base = prior.effective().ok_or_else(|| error("旧版缺少生效基线"))?;
     let root = source.game_dir();
     let target = new_instance.game_dir();
+    if root.canonicalize().map_err(error)? == target.canonicalize().map_err(error)? {
+        return Err(error("候选实例与来源共享实际游戏目录，不能迁入改动。"));
+    }
     let mut local = scan(&root)?;
     local.components = crate::environment::profile(source).components;
     let mut next = scan(&target)?;
@@ -241,7 +275,15 @@ pub(super) fn merge(
     if base.components != local.components || base.components != next.components {
         return Err(error("游戏或加载器已变化，不能自动合并"));
     }
-    let (changes, token) = plan(&base, &local, &next, binding)?;
+    let projection = pack_intent::project_choices(
+        &upstream,
+        &local,
+        &next,
+        &next_index.identities(),
+        prior.choices(),
+    )?;
+    let (changes, token) = plan(&base, &local, &projection.effective, binding)?;
+    let token = bind_choices(token, prior.choices(), &projection, source)?;
     if token != expected
         || changes
             .iter()
@@ -251,27 +293,77 @@ pub(super) fn merge(
             "预览后原实例或候选材料已变化，请重新比较；原实例未改动。",
         ));
     }
+    let mut effective = projection.effective;
+    for (path, choice) in projection.placements {
+        let active = reserve::checked(&target, &path)?;
+        if choice == Choice::Disabled {
+            let disabled = reserve::checked(&target, &format!("{path}.disabled"))?;
+            if disabled.exists() {
+                return Err(error("禁用位置已被占用"));
+            }
+            fs::rename(active, disabled).map_err(error)?;
+        } else {
+            fs::remove_file(active).map_err(error)?;
+        }
+    }
+    for path in projection.retained {
+        copy_from(&root, &target, &path, &local)?;
+    }
     for change in changes {
         let to = reserve::checked(&target, &change.path)?;
         match change.action {
             FileAction::PlayerAdded | FileAction::PlayerChanged => {
-                let from = reserve::checked(&root, &change.path)?;
-                let parent = to.parent().ok_or_else(|| error("无效的合并目标"))?;
-                fs::create_dir_all(parent).map_err(error)?;
-                let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
-                std::io::copy(&mut fs::File::open(from).map_err(error)?, tmp.as_file_mut())
-                    .map_err(error)?;
-                if Some(sha1_file_blocking(tmp.path()).map_err(error)?) != local.files[&change.path]
-                {
-                    return Err(error("复制期间玩家文件改变，请重新比较"));
-                }
-                tmp.as_file().sync_all().map_err(error)?;
-                tmp.persist(to).map_err(error)?;
+                copy_from(&root, &target, &change.path, &local)?;
+                effective
+                    .files
+                    .insert(change.path.clone(), local.files[&change.path].clone());
             }
-            FileAction::PlayerRemoved => fs::remove_file(to).map_err(error)?,
+            FileAction::PlayerRemoved => {
+                fs::remove_file(to).map_err(error)?;
+                effective.files.remove(&change.path);
+            }
             _ => {}
         }
     }
+    next_index.settle_upgrade(effective, projection.choices);
+    Ok(())
+}
+
+fn bind_choices(
+    token: String,
+    choices: &pack_intent::Choices,
+    projection: &pack_intent::Projection,
+    source: &instances::LoadedInstance,
+) -> Result<String, CommandError> {
+    let revision = ylmcl_storage::revision::read_head_with_digest(&source.game_dir(), source.id())
+        .map_err(error)?
+        .map(|(_, digest)| digest);
+    Ok(ylmcl_storage::sha1_hex(
+        &serde_json::to_vec(&(token, revision, choices, &projection.choices)).map_err(error)?,
+    ))
+}
+
+fn copy_from(
+    root: &Path,
+    target: &Path,
+    relative: &str,
+    observed: &EnvironmentSnapshot,
+) -> Result<(), CommandError> {
+    let from = reserve::checked(root, relative)?;
+    let to = reserve::checked(target, relative)?;
+    let parent = to.parent().ok_or_else(|| error("无效的合并目标"))?;
+    fs::create_dir_all(parent).map_err(error)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
+    std::io::copy(
+        &mut fs::File::open(from).map_err(error)?,
+        temp.as_file_mut(),
+    )
+    .map_err(error)?;
+    if Some(sha1_file_blocking(temp.path()).map_err(error)?) != observed.files[relative] {
+        return Err(error("复制期间玩家文件改变，请重新比较"));
+    }
+    temp.as_file().sync_all().map_err(error)?;
+    temp.persist(to).map_err(error)?;
     Ok(())
 }
 

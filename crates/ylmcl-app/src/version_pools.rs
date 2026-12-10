@@ -715,7 +715,9 @@ fn customize_cover(data_dir: &Path, id: &str, version_dir: &Path, cover: &mut Ve
             image_path: Some(path),
         }
     } else if cover.image_path.is_none() {
-        cover.platform = artwork::platform_origin(&instances::instances_root(data_dir), id);
+        cover.platform = instances::load(data_dir, id)
+            .ok()
+            .and_then(|instance| crate::modpack::pack_origin(&instance).ok().flatten());
     }
 }
 

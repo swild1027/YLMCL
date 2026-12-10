@@ -252,6 +252,7 @@ impl Resources {
             }
             DownloadRecipe::OnlinePack(OnlinePackDownloadRequest {
                 pack: ModpackInstallRequest {
+                    update_from: None,
                     source: src,
                     project_id: p.project_id.clone(),
                     file_id: f.file_id.clone(),
