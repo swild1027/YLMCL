@@ -62,8 +62,10 @@ const PACKS: &[CatalogProvider] = &[
 const PLUGINS: &[CatalogProvider] = &[CatalogProvider::Hangar, CatalogProvider::Spigot];
 pub const SERVER_PACK_PROVIDERS: &[CatalogProvider] = STANDARD;
 pub const SERVER_EXTENSION_PROVIDERS: &[CatalogProvider] = &[
-    CatalogProvider::Modrinth, CatalogProvider::CurseForge,
-    CatalogProvider::Hangar, CatalogProvider::Spigot,
+    CatalogProvider::Modrinth,
+    CatalogProvider::CurseForge,
+    CatalogProvider::Hangar,
+    CatalogProvider::Spigot,
 ];
 
 impl CatalogProvider {
@@ -375,10 +377,14 @@ pub fn canonical_work(row: &ResourceProject) -> Option<&'static str> {
         ("modrinth-v2", "AANobbMI") | ("curseforge-v1", "394468") => Some("mod:sodium"),
         ("modrinth-v2", "YL57xq9U") | ("curseforge-v1", "455508") => Some("mod:iris"),
         ("modrinth-v2", "P1OZGk5p") | ("spigotmc", "19254") => Some("plugin:viaversion"),
-        ("hangar", id) if id.eq_ignore_ascii_case("ViaVersion")
-            && row.project_url.as_deref().is_some_and(|url| {
-                url.eq_ignore_ascii_case("https://hangar.papermc.io/ViaVersion/ViaVersion")
-            }) => Some("plugin:viaversion"),
+        ("hangar", id)
+            if id.eq_ignore_ascii_case("ViaVersion")
+                && row.project_url.as_deref().is_some_and(|url| {
+                    url.eq_ignore_ascii_case("https://hangar.papermc.io/ViaVersion/ViaVersion")
+                }) =>
+        {
+            Some("plugin:viaversion")
+        }
         _ => None,
     }
 }
@@ -450,20 +456,38 @@ impl AppService {
             return Err(CommandError::invalid_argument("搜索词最多 160 个字符。"));
         }
         if query.category == Kind::Modpack {
-            let source = provider.legacy().ok_or_else(|| blocked("该来源没有可用的服务端整合包入口。"))?;
-            return self.search_server_packs(ResourceQuery {
-                source, category: query.category, search: query.search, game_version: query.game_version,
-                loader: None, page: query.page,
-            }).await;
+            let source = provider
+                .legacy()
+                .ok_or_else(|| blocked("该来源没有可用的服务端整合包入口。"))?;
+            return self
+                .search_server_packs(ResourceQuery {
+                    source,
+                    category: query.category,
+                    search: query.search,
+                    game_version: query.game_version,
+                    loader: None,
+                    page: query.page,
+                })
+                .await;
         }
-        if !query.loader.as_deref().is_some_and(|loader| provider.supports_server_extension(loader)) {
+        if !query
+            .loader
+            .as_deref()
+            .is_some_and(|loader| provider.supports_server_extension(loader))
+        {
             return Err(blocked("该来源不提供当前加载器的服务端资源。"));
         }
         if let Some(source) = provider.legacy() {
-            return self.search_server_extensions(ResourceQuery {
-                source, category: query.category, search: query.search, game_version: query.game_version,
-                loader: query.loader, page: query.page,
-            }).await;
+            return self
+                .search_server_extensions(ResourceQuery {
+                    source,
+                    category: query.category,
+                    search: query.search,
+                    game_version: query.game_version,
+                    loader: query.loader,
+                    page: query.page,
+                })
+                .await;
         }
         // Spiget describes Bukkit/Spigot-family plugins, but has no per-loader field.
         if provider == CatalogProvider::Spigot {
@@ -1241,11 +1265,17 @@ mod tests {
 
     #[test]
     fn hangar_work_requires_the_attested_project_namespace() {
-        let row = |owner: &str| hangar_row(&json!({
-            "namespace": {"owner": owner, "slug": "ViaVersion"},
-            "name": "ViaVersion"
-        })).unwrap();
-        assert_eq!(canonical_work(&row("ViaVersion")), Some("plugin:viaversion"));
+        let row = |owner: &str| {
+            hangar_row(&json!({
+                "namespace": {"owner": owner, "slug": "ViaVersion"},
+                "name": "ViaVersion"
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            canonical_work(&row("ViaVersion")),
+            Some("plugin:viaversion")
+        );
         assert_eq!(canonical_work(&row("OtherPublisher")), None);
     }
 

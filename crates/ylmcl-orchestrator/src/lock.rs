@@ -21,7 +21,12 @@ impl InstallLock {
                 path: path.clone(),
                 source,
             })? {
-                Some(lease) => return Ok(Self { _lease: lease, path }),
+                Some(lease) => {
+                    return Ok(Self {
+                        _lease: lease,
+                        path,
+                    })
+                }
                 None if started.elapsed() >= timeout => {
                     return Err(OrchestratorError::LockTimeout { path });
                 }
@@ -33,7 +38,9 @@ impl InstallLock {
 
 impl std::fmt::Debug for InstallLock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InstallLock").field("path", &self.path).finish()
+        f.debug_struct("InstallLock")
+            .field("path", &self.path)
+            .finish()
     }
 }
 
@@ -78,8 +85,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("install.lock");
         let open_legacy = || {
-            OpenOptions::new().read(true).write(true)
-                .create(true).truncate(false).open(&path).unwrap()
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+                .unwrap()
         };
         let legacy = open_legacy();
         assert!(legacy_install_lock(&legacy).unwrap());
@@ -117,7 +129,10 @@ mod tests {
             ) -> i32;
         }
         let mut offset = Overlapped {
-            internal: 0, internal_high: 0, offset_low: 0, offset_high: 0,
+            internal: 0,
+            internal_high: 0,
+            offset_low: 0,
+            offset_high: 0,
             event: std::ptr::null_mut(),
         };
         // Exclusive, fail immediately, one byte starting at offset zero.

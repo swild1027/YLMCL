@@ -236,7 +236,11 @@ async fn a_redirected_hash_prefix_cannot_borrow_from_outside_the_registered_stor
         let cmd=std::process::Command::new("powershell.exe")
             .args(["-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:YLMCL_TEST_LINK -Target $env:YLMCL_TEST_TARGET | Out-Null"])
             .env("YLMCL_TEST_LINK",&prefix).env("YLMCL_TEST_TARGET",&outside).output().unwrap();
-        assert!(cmd.status.success(),"junction fixture: {}",String::from_utf8_lossy(&cmd.stderr));
+        assert!(
+            cmd.status.success(),
+            "junction fixture: {}",
+            String::from_utf8_lossy(&cmd.stderr)
+        );
     }
     let origin = Origin::new(0, 0, false).await;
     let opt = DownloadOptions {

@@ -101,5 +101,7 @@ pub fn sha1_file_blocking(path: &Path) -> Result<String, StorageError> {
 
 /// Hash a file without loading it into memory, for cache and target checks.
 pub async fn sha1_file(path: &Path) -> Result<String, StorageError> {
-    crate::file_hash::sha1_file_and_size(path).await.map(|(sha1, _)| sha1)
+    crate::file_hash::sha1_file_and_size(path)
+        .await
+        .map(|(sha1, _)| sha1)
 }

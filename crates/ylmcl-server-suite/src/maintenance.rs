@@ -66,13 +66,22 @@ pub(crate) fn stage_plugin(
 }
 
 pub(crate) fn stage_hangar_file(
-    root: &Path, store: &Path, jar: &Path, choice: &ylmcl_contract::HangarSavedExtension,
+    root: &Path,
+    store: &Path,
+    jar: &Path,
+    choice: &ylmcl_contract::HangarSavedExtension,
 ) -> Result<Value, String> {
-    let game = choice.hangar.game_version.as_deref().ok_or("没有核对 Hangar 目标版本")?;
+    let game = choice
+        .hangar
+        .game_version
+        .as_deref()
+        .ok_or("没有核对 Hangar 目标版本")?;
     crate::mod_draft::target_matches(root, "paper", game)?;
-    if !filename(&choice.file_name) || !choice.file_name.to_ascii_lowercase().ends_with(".jar")
+    if !filename(&choice.file_name)
+        || !choice.file_name.to_ascii_lowercase().ends_with(".jar")
         || jar.file_name().and_then(|v| v.to_str()) != Some(&choice.file_name)
-        || choice.sha256.len() != 64 || !choice.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || choice.sha256.len() != 64
+        || !choice.sha256.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err("Hangar 回执、文件名或摘要无效。".into());
     }
@@ -90,10 +99,12 @@ pub(crate) fn stage_trial_plugin(
         if optional_hash(&snapshot.join("plugins").join(target))?.as_deref() != baseline {
             return Err("正式服插件在创建副本后已改变".into());
         }
-        if protect_pending && pending(store)?.as_array().into_iter().flatten().any(|row| {
-            matches!(row["kind"].as_str(), Some("install" | "disable" | "enable"))
-                && (same_field(row, "name", name) || same_field(row, "target", target))
-        }) {
+        if protect_pending
+            && pending(store)?.as_array().into_iter().flatten().any(|row| {
+                matches!(row["kind"].as_str(), Some("install" | "disable" | "enable"))
+                    && (same_field(row, "name", name) || same_field(row, "target", target))
+            })
+        {
             return Err("正式服草稿已有该插件的改动。请先核对草稿，不会覆盖。".into());
         }
         Ok(())
@@ -101,7 +112,9 @@ pub(crate) fn stage_trial_plugin(
 }
 
 pub(crate) fn same_field(row: &Value, key: &str, value: &str) -> bool {
-    row[key].as_str().is_some_and(|v| v.eq_ignore_ascii_case(value))
+    row[key]
+        .as_str()
+        .is_some_and(|v| v.eq_ignore_ascii_case(value))
 }
 
 fn stage_plugin_checked(
@@ -188,7 +201,9 @@ fn stage_plugin_checked(
             .as_str()
             .is_some_and(|t| t.eq_ignore_ascii_case(target))
             && (matches!(r["kind"].as_str(), Some("disable" | "enable"))
-                || ((choice.is_some() || hosted.is_some()) && r["kind"] == "install" && r["sha256"] != digest))
+                || ((choice.is_some() || hosted.is_some())
+                    && r["kind"] == "install"
+                    && r["sha256"] != digest))
     }) {
         return Err("该插件已有不同的待执行改动，请先撤回原计划再选择文件。".into());
     }

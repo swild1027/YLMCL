@@ -91,7 +91,8 @@ mod tests {
     #[ignore = "requires explicit scratch roots on the volumes being compared"]
     fn independent_materialization_volume_probe() {
         let source_root = std::env::var_os("YLMCL_CLONE_PROBE_SRC").expect("source scratch root");
-        let other_root = std::env::var_os("YLMCL_CLONE_PROBE_DST").expect("destination scratch root");
+        let other_root =
+            std::env::var_os("YLMCL_CLONE_PROBE_DST").expect("destination scratch root");
         let first = tempfile::tempdir_in(source_root).unwrap();
         let second = tempfile::tempdir_in(other_root).unwrap();
         let source = first.path().join("source");
@@ -105,9 +106,13 @@ mod tests {
             .collect::<Vec<_>>();
         std::fs::write(&source, &source_bytes).unwrap();
         let expected = sha256_file(&source).unwrap();
-        for (case, directory) in [("same-volume", first.path()), ("other-volume", second.path())] {
+        for (case, directory) in [
+            ("same-volume", first.path()),
+            ("other-volume", second.path()),
+        ] {
             let raw_target = directory.join("raw-clone");
-            let direct = reflink_copy::reflink_file_to_path(&File::open(&source).unwrap(), raw_target);
+            let direct =
+                reflink_copy::reflink_file_to_path(&File::open(&source).unwrap(), raw_target);
             let dest = directory.join("independent-copy");
             let (accepted, cloned) = copy_verified_sha256(&source, &dest, true).unwrap();
             assert_eq!(accepted, expected);

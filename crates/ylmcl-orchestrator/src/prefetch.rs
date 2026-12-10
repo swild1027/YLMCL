@@ -232,8 +232,8 @@ impl InstallOrchestrator {
             .min(self.config.max_concurrency);
         let shared = Arc::new(std::sync::Mutex::new(Some(Pending::new())));
         if limit > 0 && !missing.is_empty() {
-            let prep = preparation
-                .get_or_insert_with(|| CachePreparation::new(options.cancel.child()));
+            let prep =
+                preparation.get_or_insert_with(|| CachePreparation::new(options.cancel.child()));
             let cache = cache.clone();
             let stop = prep.work.stop.clone();
             let owner = self.clone();
@@ -422,7 +422,9 @@ impl InstallOrchestrator {
             let available = Arc::clone(&available);
             let failed = Arc::clone(&failed);
             preparation.work.tasks.spawn(async move {
-                let result = this.early_fetch(&cache, &spec, &options.cancel, false, None).await;
+                let result = this
+                    .early_fetch(&cache, &spec, &options.cancel, false, None)
+                    .await;
                 if result.is_ok() {
                     available.fetch_add(1, Ordering::Relaxed);
                 } else {
@@ -459,7 +461,9 @@ mod inventory_tests {
             .await
             .unwrap();
         let mut prep = CachePreparation::new(stop.clone());
-        let blob = cache.path().join(format!("{}.blob", ylmcl_storage::sha1_hex(b"cache")));
+        let blob = cache
+            .path()
+            .join(format!("{}.blob", ylmcl_storage::sha1_hex(b"cache")));
         std::fs::write(&blob, b"cache").unwrap();
         let (started, running) = oneshot::channel();
         let (cancelled, cancellation) = oneshot::channel();
@@ -558,7 +562,9 @@ mod inventory_tests {
             size: Some(4),
             virtual_path: "two".into(),
         };
-        let lease = ylmcl_download::hold_cache_use(cache.path(), &CancelToken::default()).await.unwrap();
+        let lease = ylmcl_download::hold_cache_use(cache.path(), &CancelToken::default())
+            .await
+            .unwrap();
         orch.during_verification(
             &lease,
             &mut prep,
@@ -579,7 +585,10 @@ mod inventory_tests {
         release.send(()).unwrap();
         let fetched = receive.await.unwrap().unwrap();
         assert_eq!(fetched.downloaded_bytes, 4);
-        assert_eq!(tokio::fs::read(fetched.input.path()).await.unwrap(), b"body");
+        assert_eq!(
+            tokio::fs::read(fetched.input.path()).await.unwrap(),
+            b"body"
+        );
         server.await.unwrap();
         assert_eq!(prep.settle().await, 0);
     }

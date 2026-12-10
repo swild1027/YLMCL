@@ -206,11 +206,7 @@ fn acquire_scope(
 
 /// Release only when the caller is still the recorded owner. A stale session
 /// monitor cannot release a newer install or session.
-fn release_scope(
-    coordination: &SharedCoordination,
-    scope: &SessionScope,
-    expected: &BusyOwner,
-) {
+fn release_scope(coordination: &SharedCoordination, scope: &SessionScope, expected: &BusyOwner) {
     let mut state = coordination.lock().expect("coordination lock");
     let matches = state
         .busy
@@ -301,13 +297,13 @@ fn acquire_scope_lease(scope: &SessionScope) -> Result<FileLease, CommandError> 
         Ok(lease) => lease,
         // A previously released Windows launcher can still hold this name
         // with share mode zero, refusing even the attempt to open a handle.
-        Err(error)
-            if cfg!(windows) && matches!(error.raw_os_error(), Some(32) | Some(33)) =>
-        {
-            None
-        }
+        Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(32) | Some(33)) => None,
         Err(error) => {
-            return Err(io_error("acquire the scope lock", &scope.lock_path, error.to_string()));
+            return Err(io_error(
+                "acquire the scope lock",
+                &scope.lock_path,
+                error.to_string(),
+            ));
         }
     };
     lease.ok_or_else(|| {
@@ -619,20 +615,22 @@ fn session_report_with_probe(
         if record.handoff == Some(handoff::ReceiptOwner::Detached) {
             process_alive = process_alive_value(probe_game());
         } else {
-        match owner {
-            ProcessObservation::Alive => {
-                process_alive = process_alive_value(probe_game());
+            match owner {
+                ProcessObservation::Alive => {
+                    process_alive = process_alive_value(probe_game());
+                }
+                ProcessObservation::Exited | ProcessObservation::Unknown => {
+                    state = SessionState::Lost;
+                    reason = Some(SessionEndReason::LauncherLost);
+                    process_alive = process_alive_value(probe_game());
+                }
             }
-            ProcessObservation::Exited | ProcessObservation::Unknown => {
-                state = SessionState::Lost;
-                reason = Some(SessionEndReason::LauncherLost);
-                process_alive = process_alive_value(probe_game());
-            }
-        }
         }
     }
-    if state == SessionState::Started && process_alive == Some(false)
-        && record.handoff != Some(handoff::ReceiptOwner::Supervisor) {
+    if state == SessionState::Started
+        && process_alive == Some(false)
+        && record.handoff != Some(handoff::ReceiptOwner::Supervisor)
+    {
         // The monitor has not published its receipt yet. We can report that
         // the process ended, but cannot invent its exit code, time or reason.
         state = SessionState::Exited;
@@ -875,7 +873,9 @@ fn resolve_target(
                 access_token: identity.and_then(|who| who.access_token.clone()),
                 account_type: account_type.to_owned(),
                 authlib_injector: identity.and_then(|who| who.injector.clone()),
-                client_id: identity.filter(|who| who.access_token.is_some()).map(|who| who.client_id.clone()),
+                client_id: identity
+                    .filter(|who| who.access_token.is_some())
+                    .map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
                 isolation: None,
                 java,
@@ -918,7 +918,9 @@ fn resolve_target(
                 access_token: identity.and_then(|who| who.access_token.clone()),
                 account_type: account_type.to_owned(),
                 authlib_injector: identity.and_then(|who| who.injector.clone()),
-                client_id: identity.filter(|who| who.access_token.is_some()).map(|who| who.client_id.clone()),
+                client_id: identity
+                    .filter(|who| who.access_token.is_some())
+                    .map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
                 isolation: None,
                 java: request.java.clone(),
@@ -975,7 +977,9 @@ pub(crate) async fn launch(
         (guard, directory_target.expect("validated ad-hoc directory"))
     };
     if !guard.owns(&target.scope) {
-        return Err(CommandError::invalid_argument("启动目标目录已改变，请刷新后重试。"));
+        return Err(CommandError::invalid_argument(
+            "启动目标目录已改变，请刷新后重试。",
+        ));
     }
     launch_owned(
         service,
@@ -1234,12 +1238,17 @@ async fn launch_owned(
     command.args(&prepared.args);
     command.current_dir(&prepared.game_dir);
     command.stdin(Stdio::null());
-    if settled.as_ref().is_some_and(|control| !control.capture_console) {
+    if settled
+        .as_ref()
+        .is_some_and(|control| !control.capture_console)
+    {
         // No resident log writer remains after an intentional detached launch.
         // Keep startup diagnostics, but don't persist unbounded raw JVM output.
         command.stdout(Stdio::null()).stderr(Stdio::null());
     } else {
-        command.stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
+        command
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
     }
     drop(log_file);
 
@@ -1268,7 +1277,9 @@ async fn launch_owned(
         let session = start_recorded_session(command, guard, monitor_id, log_path)?;
         let record = session.record.clone();
         runtime.spawn(async move {
-            let (settled, exit) = settled.map(DesktopSessionControl::split).unwrap_or_default();
+            let (settled, exit) = settled
+                .map(DesktopSessionControl::split)
+                .unwrap_or_default();
             monitor_session(
                 session,
                 monitor_secrets,
@@ -1369,7 +1380,10 @@ async fn wait_for_pre_launch(
     if !status.success() {
         return Err(pre_launch_error(
             scope,
-            format!("pre-launch command failed ({status}); see {}", log_path.display()),
+            format!(
+                "pre-launch command failed ({status}); see {}",
+                log_path.display()
+            ),
         ));
     }
     Ok(guard)
@@ -1391,12 +1405,19 @@ fn start_recorded_session(
 ) -> Result<StartedSession, CommandError> {
     let scope = &guard.0.scope;
     std::fs::create_dir_all(&scope.sessions_dir).map_err(|error| {
-        io_error("create the session directory", &scope.sessions_dir, error.to_string())
+        io_error(
+            "create the session directory",
+            &scope.sessions_dir,
+            error.to_string(),
+        )
     })?;
     let mut child = command.spawn().map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
-            format!("cannot start {}: {error}", Path::new(command.get_program()).display()),
+            format!(
+                "cannot start {}: {error}",
+                Path::new(command.get_program()).display()
+            ),
         )
     })?;
     let record = SessionRecord {
@@ -1485,32 +1506,35 @@ async fn monitor_session(
         log_path,
     } = session;
     let scope = &guard.0.scope;
-    let log = Arc::new(Mutex::new(SessionLog::new(log_path.clone(), secrets.clone())));
+    let log = Arc::new(Mutex::new(SessionLog::new(
+        log_path.clone(),
+        secrets.clone(),
+    )));
     let outcome = loop {
         let decision = {
-        let waiting = launch::wait_for_exit(&mut child, timeout_ms);
-        tokio::pin!(waiting);
-        let mut ticker = tokio::time::interval(Duration::from_secs(1));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut title_tick = tokio::time::interval(Duration::from_millis(250));
-        title_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        #[cfg(not(windows))]
-        let window_title: Option<Vec<u16>> = None;
-        #[cfg(not(windows))]
-        let maximize = false;
-        loop {
-            tokio::select! {
-                result = &mut waiting => break Ok(result),
-                exit = async { handoff.as_mut().expect("request receiver").await }, if handoff.is_some() => break Err(exit),
-                _ = title_tick.tick(), if window_title.is_some() || maximize => {
-                    #[cfg(windows)]
-                    if launch::apply_window_preferences(record.pid, window_title.as_deref(), maximize) { maximize=false; }
-                },
-                _ = ticker.tick() => {
-                    maintain_session_log(&log).await;
-                },
+            let waiting = launch::wait_for_exit(&mut child, timeout_ms);
+            tokio::pin!(waiting);
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut title_tick = tokio::time::interval(Duration::from_millis(250));
+            title_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            #[cfg(not(windows))]
+            let window_title: Option<Vec<u16>> = None;
+            #[cfg(not(windows))]
+            let maximize = false;
+            loop {
+                tokio::select! {
+                    result = &mut waiting => break Ok(result),
+                    exit = async { handoff.as_mut().expect("request receiver").await }, if handoff.is_some() => break Err(exit),
+                    _ = title_tick.tick(), if window_title.is_some() || maximize => {
+                        #[cfg(windows)]
+                        if launch::apply_window_preferences(record.pid, window_title.as_deref(), maximize) { maximize=false; }
+                    },
+                    _ = ticker.tick() => {
+                        maintain_session_log(&log).await;
+                    },
+                }
             }
-        }
         };
         match decision {
             Ok(result) => break result,
@@ -1518,8 +1542,19 @@ async fn monitor_session(
             Err(Ok(exit)) => {
                 handoff = None;
                 maintain_session_log(&log).await;
-                let outcome = handoff::commit(exit.restore, &mut child, scope, &mut record, &log_path,
-                    &secrets, java_lease.as_ref(), data.as_deref()).await;
+                let outcome = handoff::commit(
+                    exit.restore,
+                    &mut child,
+                    scope,
+                    &mut record,
+                    handoff::HandoffResources {
+                        log: &log_path,
+                        secrets: &secrets,
+                        java: java_lease.as_ref(),
+                        data: data.as_deref(),
+                    },
+                )
+                .await;
                 let success = matches!(outcome, Ok(true));
                 // Report only after the process owner's guard has been retired.
                 if success {
@@ -1865,7 +1900,8 @@ mod tests {
                     &service.coordination,
                     scope.clone(),
                     BusyOwner::Config("during launch".into())
-                ).is_err());
+                )
+                .is_err());
             }
             release.send(()).unwrap();
             worker.await.unwrap();
@@ -1993,15 +2029,23 @@ mod tests {
         let dir = temp_dir("scope-compatibility");
         let scope = SessionScope::for_game_dir(dir.path());
         let open_legacy = || {
-            OpenOptions::new().read(true).write(true).create(true)
-                .truncate(true).share_mode(0).open(&scope.lock_path)
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .share_mode(0)
+                .open(&scope.lock_path)
         };
         let modern = acquire_scope_lease(&scope).unwrap();
         assert_eq!(open_legacy().unwrap_err().raw_os_error(), Some(32));
         drop(modern);
         let legacy = open_legacy().unwrap();
         let error = acquire_scope_lease(&scope).unwrap_err();
-        assert!(error.message.contains("locked by another launcher process"), "{error}");
+        assert!(
+            error.message.contains("locked by another launcher process"),
+            "{error}"
+        );
         drop(legacy);
         acquire_scope_lease(&scope).unwrap();
     }
@@ -2102,8 +2146,11 @@ mod tests {
                 reason: None,
                 log_path: PathBuf::from(format!("logs/{session_id}.log")),
             };
-            std::fs::write(session_path(&scope, session_id), serde_json::to_vec(&record).unwrap())
-                .unwrap();
+            std::fs::write(
+                session_path(&scope, session_id),
+                serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
         }
         let error = ensure_previous_session_is_settled(&new_coordination(), &scope).unwrap_err();
         assert!(error.message.contains("s-older-live"), "{error}");

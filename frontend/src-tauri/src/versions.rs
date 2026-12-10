@@ -58,7 +58,10 @@ pub async fn set_version_discovery_exclusions(
     app: AppHandle,
     roots: Vec<std::path::PathBuf>,
 ) -> Result<(), CommandError> {
-    with_service(app, move |service| service.set_version_discovery_exclusions(roots)).await
+    with_service(app, move |service| {
+        service.set_version_discovery_exclusions(roots)
+    })
+    .await
 }
 
 #[tauri::command]

@@ -547,36 +547,77 @@ async fn managed_repair_refuses_an_edited_owned_file_even_when_target_matches_th
     let plan = base_plan(
         &root,
         &temp.path().join("home"),
-        planned(FileRole::ClientJar, TargetRoot::GameDir, "client.jar", &server.url("/current"), b"installed A"),
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/current"),
+            b"installed A",
+        ),
     );
-    let input = InstallInput { plan, instance: instance() };
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
     let engine = InstallOrchestrator::new(
-        manager(), FakeSidecars::failing(),
-        OrchestratorConfig { managed_instance: Some("owned".into()), ..Default::default() },
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            managed_instance: Some("owned".into()),
+            ..Default::default()
+        },
     );
-    engine.install(input.clone(), InstallOptions::default()).await.unwrap();
-    let read_head = || ylmcl_storage::revision::read_head(&root, "owned").unwrap().unwrap();
+    engine
+        .install(input.clone(), InstallOptions::default())
+        .await
+        .unwrap();
+    let read_head = || {
+        ylmcl_storage::revision::read_head(&root, "owned")
+            .unwrap()
+            .unwrap()
+    };
     let baseline = read_head();
     let client = root.join("client.jar");
     std::fs::write(&client, b"player replacement B").unwrap();
-    let repair = engine.install(input.clone(), InstallOptions::default()).await;
-    assert!(matches!(
-        &repair,
-        Err(OrchestratorError::LayoutNotTransactable { path, .. }) if path.canonicalize().ok() == client.canonicalize().ok()
-    ), "a same-version repair must not revert a local edit: {repair:?}");
+    let repair = engine
+        .install(input.clone(), InstallOptions::default())
+        .await;
+    assert!(
+        matches!(
+            &repair,
+            Err(OrchestratorError::LayoutNotTransactable { path, .. }) if path.canonicalize().ok() == client.canonicalize().ok()
+        ),
+        "a same-version repair must not revert a local edit: {repair:?}"
+    );
     let mut next = input.clone();
-    next.plan.client = planned(FileRole::ClientJar, TargetRoot::GameDir, "client.jar", &server.url("/upgrade"), b"candidate C");
+    next.plan.client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/upgrade"),
+        b"candidate C",
+    );
     assert!(matches!(
         engine.install(next.clone(), InstallOptions::default()).await,
         Err(OrchestratorError::LayoutNotTransactable { path, .. }) if path.canonicalize().ok() == client.canonicalize().ok()
     ));
     assert_eq!(std::fs::read(&client).unwrap(), b"player replacement B");
     assert_eq!(read_head(), baseline);
-    assert_eq!(server.hits("/upgrade"), 0, "do not fetch an already blocked replacement");
+    assert_eq!(
+        server.hits("/upgrade"),
+        0,
+        "do not fetch an already blocked replacement"
+    );
     std::fs::remove_file(&client).unwrap();
-    engine.install(input, InstallOptions::default()).await.unwrap();
+    engine
+        .install(input, InstallOptions::default())
+        .await
+        .unwrap();
     assert_eq!(std::fs::read(&client).unwrap(), b"installed A");
-    engine.install(next, InstallOptions::default()).await.unwrap();
+    engine
+        .install(next, InstallOptions::default())
+        .await
+        .unwrap();
     assert_eq!(std::fs::read(&client).unwrap(), b"candidate C");
 }
 
@@ -601,43 +642,115 @@ async fn controlled_instance_materialization_convergence_matrix() {
     let client = vec![31; 192 * 1024];
     let lib = vec![63; 320 * 1024];
     let other = vec![95; 128 * 1024];
-    for (route, body) in [("/matrix-client", &client), ("/matrix-lib", &lib), ("/matrix-other", &other)] {
+    for (route, body) in [
+        ("/matrix-client", &client),
+        ("/matrix-lib", &lib),
+        ("/matrix-other", &other),
+    ] {
         server.set_body(route, body.clone());
     }
     let root = |name: &str| temp.path().join(name);
     let request = |dir: &Path| {
-        let mut plan = base_plan(dir, &home, planned(FileRole::ClientJar, TargetRoot::GameDir, "client.jar", &server.url("/matrix-client"), &client));
+        let mut plan = base_plan(
+            dir,
+            &home,
+            planned(
+                FileRole::ClientJar,
+                TargetRoot::GameDir,
+                "client.jar",
+                &server.url("/matrix-client"),
+                &client,
+            ),
+        );
         for name in ["first.jar", "second.jar"] {
-            plan.libraries.push(planned(FileRole::Library, TargetRoot::LibrariesDir, name, &server.url("/matrix-lib"), &lib));
+            plan.libraries.push(planned(
+                FileRole::Library,
+                TargetRoot::LibrariesDir,
+                name,
+                &server.url("/matrix-lib"),
+                &lib,
+            ));
         }
-        plan.libraries.push(planned(FileRole::Library, TargetRoot::LibrariesDir, "other.jar", &server.url("/matrix-other"), &other));
-        InstallInput { plan, instance: instance() }
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            "other.jar",
+            &server.url("/matrix-other"),
+            &other,
+        ));
+        InstallInput {
+            plan,
+            instance: instance(),
+        }
     };
-    let engine = || InstallOrchestrator::new(manager(), FakeSidecars::failing(), OrchestratorConfig {
-        download_cache: Some(cache.clone()), managed_instance: Some("matrix".into()),
-        verify_existing: true, ..Default::default()
-    });
-    let paths = ["client.jar", "libraries/first.jar", "libraries/second.jar", "libraries/other.jar", "versions/test/test.json"];
-    let witness = |dir: &Path| paths.iter().map(|rel| sha1_hex(&std::fs::read(dir.join(rel)).unwrap())).collect::<Vec<_>>();
-    let hits = || [server.hits("/matrix-client"), server.hits("/matrix-lib"), server.hits("/matrix-other")];
-    let metrics = |o: &ylmcl_orchestrator::InstallOutcome| serde_json::json!({
-        "network_bytes": o.bytes_downloaded, "files_published": o.files_installed,
-        "matching_live_targets": o.skipped_by_reason.already_valid,
-    });
+    let engine = || {
+        InstallOrchestrator::new(
+            manager(),
+            FakeSidecars::failing(),
+            OrchestratorConfig {
+                download_cache: Some(cache.clone()),
+                managed_instance: Some("matrix".into()),
+                verify_existing: true,
+                ..Default::default()
+            },
+        )
+    };
+    let paths = [
+        "client.jar",
+        "libraries/first.jar",
+        "libraries/second.jar",
+        "libraries/other.jar",
+        "versions/test/test.json",
+    ];
+    let witness = |dir: &Path| {
+        paths
+            .iter()
+            .map(|rel| sha1_hex(&std::fs::read(dir.join(rel)).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let hits = || {
+        [
+            server.hits("/matrix-client"),
+            server.hits("/matrix-lib"),
+            server.hits("/matrix-other"),
+        ]
+    };
+    let metrics = |o: &ylmcl_orchestrator::InstallOutcome| {
+        serde_json::json!({
+            "network_bytes": o.bytes_downloaded, "files_published": o.files_installed,
+            "matching_live_targets": o.skipped_by_reason.already_valid,
+        })
+    };
 
     let cold = root("cold");
     let install = engine();
-    let cold_report = install.install(request(&cold), Default::default()).await.unwrap();
-    assert_eq!(hits(), [1, 1, 1], "two library targets reference the same acquired object");
-    assert_eq!(cold_report.bytes_downloaded, (client.len() + lib.len() + other.len()) as u64);
+    let cold_report = install
+        .install(request(&cold), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        hits(),
+        [1, 1, 1],
+        "two library targets reference the same acquired object"
+    );
+    assert_eq!(
+        cold_report.bytes_downloaded,
+        (client.len() + lib.len() + other.len()) as u64
+    );
     let canonical = witness(&cold);
-    let existing = install.install(request(&cold), Default::default()).await.unwrap();
+    let existing = install
+        .install(request(&cold), Default::default())
+        .await
+        .unwrap();
     assert_eq!(existing.bytes_downloaded, 0);
     assert_eq!(existing.files_installed, 0);
     assert_eq!(witness(&cold), canonical);
 
     let warm = root("warm-new-target");
-    let warm_report = install.install(request(&warm), Default::default()).await.unwrap();
+    let warm_report = install
+        .install(request(&warm), Default::default())
+        .await
+        .unwrap();
     assert_eq!(warm_report.bytes_downloaded, 0);
     assert_eq!(hits(), [1, 1, 1]);
     assert_eq!(witness(&warm), canonical);
@@ -646,13 +759,22 @@ async fn controlled_instance_materialization_convergence_matrix() {
     // Prove independent writability against both another copy with the same
     // bytes and the CAS, not just a different visible directory.
     std::fs::write(warm.join("libraries/first.jar"), b"user edit only in warm").unwrap();
-    assert_eq!(std::fs::read(warm.join("libraries/second.jar")).unwrap(), lib);
-    assert_eq!(std::fs::read(cold.join("libraries/first.jar")).unwrap(), lib);
+    assert_eq!(
+        std::fs::read(warm.join("libraries/second.jar")).unwrap(),
+        lib
+    );
+    assert_eq!(
+        std::fs::read(cold.join("libraries/first.jar")).unwrap(),
+        lib
+    );
     assert_eq!(std::fs::read(blob(&lib)).unwrap(), lib);
 
     std::fs::remove_file(blob(&other)).unwrap();
     let missing = root("one-cas-leaf-missing");
-    let missing_report = install.install(request(&missing), Default::default()).await.unwrap();
+    let missing_report = install
+        .install(request(&missing), Default::default())
+        .await
+        .unwrap();
     assert_eq!(hits(), [1, 1, 2]);
     assert_eq!(missing_report.bytes_downloaded, other.len() as u64);
     assert_eq!(witness(&missing), canonical);
@@ -660,11 +782,21 @@ async fn controlled_instance_materialization_convergence_matrix() {
     let interrupted = root("interrupted-before-publication");
     let mut denied = engine();
     denied.before_managed_publication(|_| Err("matrix: stop before publishing".into()));
-    assert!(matches!(denied.install(request(&interrupted), Default::default()).await, Err(OrchestratorError::PublicationCheckpoint(_))));
+    assert!(matches!(
+        denied
+            .install(request(&interrupted), Default::default())
+            .await,
+        Err(OrchestratorError::PublicationCheckpoint(_))
+    ));
     assert!(paths.iter().all(|p| !interrupted.join(p).exists()));
-    assert!(ylmcl_storage::revision::read_head(&interrupted, "matrix").unwrap().is_none());
+    assert!(ylmcl_storage::revision::read_head(&interrupted, "matrix")
+        .unwrap()
+        .is_none());
     assert_no_transaction_leftovers(&interrupted);
-    let retried = engine().install(request(&interrupted), Default::default()).await.unwrap();
+    let retried = engine()
+        .install(request(&interrupted), Default::default())
+        .await
+        .unwrap();
     assert_eq!(retried.bytes_downloaded, 0);
     assert_eq!(witness(&interrupted), canonical);
     assert_eq!(hits(), [1, 1, 2]);
@@ -672,25 +804,39 @@ async fn controlled_instance_materialization_convergence_matrix() {
     // are not. A cache cleaner must never invalidate these installations.
     let swept = ylmcl_download::gc_download_cache(
         &cache,
-        &CacheGcPolicy { max_idle: Duration::ZERO, max_bytes: 0 },
+        &CacheGcPolicy {
+            max_idle: Duration::ZERO,
+            max_bytes: 0,
+        },
         &HashSet::new(),
         SystemTime::now(),
-    ).await.unwrap();
-    assert_eq!(swept.bytes_freed, (client.len() + lib.len() + other.len()) as u64);
-    let after_purge = engine().install(request(&cold), Default::default()).await.unwrap();
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        swept.bytes_freed,
+        (client.len() + lib.len() + other.len()) as u64
+    );
+    let after_purge = engine()
+        .install(request(&cold), Default::default())
+        .await
+        .unwrap();
     assert_eq!(after_purge.bytes_downloaded, 0);
     assert_eq!(witness(&cold), canonical);
     assert_eq!(hits(), [1, 1, 2]);
-    println!("{}", serde_json::json!({
-        "cold": metrics(&cold_report), "warm_existing": metrics(&existing),
-        "warm_new_root": metrics(&warm_report), "missing_one_leaf": metrics(&missing_report),
-        "retry_after_unpublished_attempt": metrics(&retried),
-        "mutable_copies_are_independent": true, "comparable_files": paths.len(),
-        "http_requests_by_object": hits(),
-        "unique_cas_payload_bytes_before_purge": swept.bytes_freed,
-        "published_payload_bytes_per_root": client.len() + 2 * lib.len() + other.len(),
-        "existing_target_after_full_cache_purge": metrics(&after_purge),
-    }));
+    println!(
+        "{}",
+        serde_json::json!({
+            "cold": metrics(&cold_report), "warm_existing": metrics(&existing),
+            "warm_new_root": metrics(&warm_report), "missing_one_leaf": metrics(&missing_report),
+            "retry_after_unpublished_attempt": metrics(&retried),
+            "mutable_copies_are_independent": true, "comparable_files": paths.len(),
+            "http_requests_by_object": hits(),
+            "unique_cas_payload_bytes_before_purge": swept.bytes_freed,
+            "published_payload_bytes_per_root": client.len() + 2 * lib.len() + other.len(),
+            "existing_target_after_full_cache_purge": metrics(&after_purge),
+        })
+    );
 }
 
 async fn wait_until(mut ready: impl FnMut() -> bool) {
@@ -3235,7 +3381,10 @@ async fn a_pause_at_the_end_of_staging_waits_before_publishing_the_marker() {
             let token = token.clone();
             let staged = staged.clone();
             move |event| {
-                if matches!(event, InstallEvent::StateChanged(InstallState::StagingMarker)) {
+                if matches!(
+                    event,
+                    InstallEvent::StateChanged(InstallState::StagingMarker)
+                ) {
                     token.set_paused(true);
                     staged.notify_one();
                 }
@@ -3245,11 +3394,17 @@ async fn a_pause_at_the_end_of_staging_waits_before_publishing_the_marker() {
         ..Default::default()
     };
     let mut install = tokio::spawn(async move {
-        InstallOrchestrator::new(manager(), FakeSidecars::failing(), OrchestratorConfig::default())
-            .install(input, options)
-            .await
+        InstallOrchestrator::new(
+            manager(),
+            FakeSidecars::failing(),
+            OrchestratorConfig::default(),
+        )
+        .install(input, options)
+        .await
     });
-    tokio::time::timeout(Duration::from_secs(5), staged.notified()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), staged.notified())
+        .await
+        .unwrap();
     let early = tokio::time::timeout(Duration::from_millis(400), &mut install).await;
     let marker = root.join("versions/test/test.json");
     let published_while_paused = marker.exists();
@@ -3258,13 +3413,24 @@ async fn a_pause_at_the_end_of_staging_waits_before_publishing_the_marker() {
     token.set_paused(false);
     let outcome = match early {
         Ok(result) => result,
-        Err(_) => tokio::time::timeout(Duration::from_secs(5), install).await.unwrap(),
+        Err(_) => tokio::time::timeout(Duration::from_secs(5), install)
+            .await
+            .unwrap(),
     };
     outcome.unwrap().unwrap();
     assert!(marker.is_file());
-    assert!(!published_while_paused, "publication bypassed a pending pause");
-    assert!(previous_natives_while_paused, "live natives were swapped during the pause");
-    assert_eq!(std::fs::read(natives_dir.join("next.dll")).unwrap(), b"new contents");
+    assert!(
+        !published_while_paused,
+        "publication bypassed a pending pause"
+    );
+    assert!(
+        previous_natives_while_paused,
+        "live natives were swapped during the pause"
+    );
+    assert_eq!(
+        std::fs::read(natives_dir.join("next.dll")).unwrap(),
+        b"new contents"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

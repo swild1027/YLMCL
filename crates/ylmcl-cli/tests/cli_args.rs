@@ -456,7 +456,10 @@ fn every_install_event_is_classified_explicitly_and_only_failed_is_terminal() {
             archive: hash,
             files: 1,
         },
-        InstallEvent::NativesReused { files: 1, bytes: 42 },
+        InstallEvent::NativesReused {
+            files: 1,
+            bytes: 42,
+        },
         InstallEvent::Concurrency(ConcurrencyDecision {
             origin: "https://example.test".into(),
             from: 16,

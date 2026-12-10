@@ -1,7 +1,5 @@
-
 use std::{
-    fs,
-    io,
+    fs, io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
     sync::Arc,
@@ -24,7 +22,9 @@ impl ProfileWake {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
         }
         let name: Vec<u16> = format!(r"Local\YLMCL.Workbench.{hash:016x}")
-            .encode_utf16().chain([0]).collect();
+            .encode_utf16()
+            .chain([0])
+            .collect();
         create(name.as_ptr()).map(|handle| Self(Arc::new(handle)))
     }
 
@@ -36,14 +36,16 @@ impl ProfileWake {
         let stop = Arc::new(create(std::ptr::null())?);
         let stop_in_thread = stop.clone();
         let wake = self.0.clone();
-        thread::Builder::new().name("workbench-wake".into()).spawn(move || {
-            let handles = [stop_in_thread.as_raw_handle(), wake.as_raw_handle()];
-            while unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) }
-                == WAIT_OBJECT_0 + 1
-            {
-                notify();
-            }
-        })?;
+        thread::Builder::new()
+            .name("workbench-wake".into())
+            .spawn(move || {
+                let handles = [stop_in_thread.as_raw_handle(), wake.as_raw_handle()];
+                while unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) }
+                    == WAIT_OBJECT_0 + 1
+                {
+                    notify();
+                }
+            })?;
         Ok(WakeListener(stop))
     }
 }

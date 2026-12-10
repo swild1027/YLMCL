@@ -61,24 +61,18 @@ fn reviewed_trial_promotion_stages_one_file_and_preserves_live_files_and_competi
 
     fs::write(trial.join(rel), "colour: red\n").unwrap();
     assert!(promote(jar, before, 4).unwrap_err().contains("草稿已变化"));
-    assert!(
-        promote(rel, revision(), 5)
-            .unwrap_err()
-            .contains("不会覆盖")
-    );
-    assert!(
-        promote("server.properties", revision(), 6)
-            .unwrap_err()
-            .contains("端口")
-    );
+    assert!(promote(rel, revision(), 5)
+        .unwrap_err()
+        .contains("不会覆盖"));
+    assert!(promote("server.properties", revision(), 6)
+        .unwrap_err()
+        .contains("端口"));
     let lease = FileLease::try_acquire(&trial.join(".ylmcl-server.lease"), false)
         .unwrap()
         .unwrap();
-    assert!(
-        promote(jar, revision(), 7)
-            .unwrap_err()
-            .contains("停止测试副本")
-    );
+    assert!(promote(jar, revision(), 7)
+        .unwrap_err()
+        .contains("停止测试副本"));
     drop(lease);
 
     let staged = promote(jar, revision(), 8).unwrap();

@@ -398,7 +398,9 @@ impl InstallTransaction {
         let target = self.target_root.join(relative);
         let size = match verify_part(&part, &target, &expected).await {
             Ok(size) => size,
-            Err(error @ (StorageError::SizeMismatch { .. } | StorageError::ChecksumMismatch { .. })) => {
+            Err(
+                error @ (StorageError::SizeMismatch { .. } | StorageError::ChecksumMismatch { .. }),
+            ) => {
                 let _ = fs::remove_file(&part).await;
                 return Err(error);
             }
@@ -1294,7 +1296,9 @@ mod tests {
         let error = copy_part_for_publish(&part, &staged, &target, &expected, &scratch)
             .await
             .unwrap_err();
-        assert!(matches!(error, StorageError::ChecksumMismatch { target: path, .. } if path == target));
+        assert!(
+            matches!(error, StorageError::ChecksumMismatch { target: path, .. } if path == target)
+        );
         assert_eq!(fs::read(&staged).unwrap(), b"prior");
         assert_eq!(fs::read(&part).unwrap(), b"edit");
         assert!(fs::read_dir(&scratch).unwrap().next().is_none());

@@ -268,7 +268,9 @@ fn parse_mcmod_info(
 ) -> Option<LocalModMetadata> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let value: Value = serde_json::from_slice(bytes).ok()?;
-    let entries = value.as_array().or_else(|| value.get("modList")?.as_array())?;
+    let entries = value
+        .as_array()
+        .or_else(|| value.get("modList")?.as_array())?;
     let first = entries.first()?;
     let id = first
         .get("modid")
@@ -824,7 +826,8 @@ impl AppService {
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("mod-remove".to_string());
         let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
-        let dirs = resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
+        let dirs =
+            resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
         let root = dirs.root;
         let writable = dirs.writable;
         let resolved = resolve_row(&root, &writable, &request.row_id)?;
@@ -894,7 +897,8 @@ impl AppService {
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("mod-install".to_string());
         let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
-        let dirs = resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
+        let dirs =
+            resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
         let root = dirs.root;
         let writable = dirs.writable;
         let mods_dir = writable.join("mods");
@@ -1054,7 +1058,8 @@ impl AppService {
         let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
         ensure_mod_updates_allowed(data_dir, &request.instance_id)?;
 
-        let dirs = resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
+        let dirs =
+            resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
         let row = resolve_row(&dirs.root, &dirs.writable, &request.row_id)?;
         let (installed, enabled) = match (row.disk.active, row.disk.disabled) {
             (Some(path), None) => (path, true),

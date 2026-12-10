@@ -268,7 +268,12 @@ pub fn request_existing(
     value: &serde_json::Value,
     deadline: std::time::Instant,
 ) -> Result<Option<serde_json::Value>, String> {
-    use std::{fs::OpenOptions, io::Write, os::windows::io::AsRawHandle, time::{Duration, Instant}};
+    use std::{
+        fs::OpenOptions,
+        io::Write,
+        os::windows::io::AsRawHandle,
+        time::{Duration, Instant},
+    };
     use windows_sys::Win32::{
         Foundation::{ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY},
         Storage::FileSystem::ReadFile,
@@ -282,30 +287,58 @@ pub fn request_existing(
         match OpenOptions::new().read(true).write(true).open(&name) {
             Ok(pipe) => break pipe,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && Instant::now() < deadline =>
-                std::thread::sleep(Duration::from_millis(15)),
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(15))
+            }
             Err(error) => return Err(error.to_string()),
         }
     };
     verify_peer(&pipe, exe, 0).map_err(|e| e.to_string())?;
     let mode = PIPE_NOWAIT;
-    if unsafe { SetNamedPipeHandleState(pipe.as_raw_handle(), &mode, std::ptr::null(), std::ptr::null()) } == 0 {
+    if unsafe {
+        SetNamedPipeHandleState(
+            pipe.as_raw_handle(),
+            &mode,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    } == 0
+    {
         return Err(io::Error::last_os_error().to_string());
     }
     let mut bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
-    if bytes.len() > 65536 { return Err("请求过长".into()); }
+    if bytes.len() > 65536 {
+        return Err("请求过长".into());
+    }
     pipe.write_all(&bytes).map_err(|e| e.to_string())?;
     let mut response = Vec::new();
     let mut buffer = [0u8; 8192];
     loop {
-        if Instant::now() >= deadline { return Err("等待管理器状态超时".into()); }
+        if Instant::now() >= deadline {
+            return Err("等待管理器状态超时".into());
+        }
         let mut got = 0;
-        let ok = unsafe { ReadFile(pipe.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, &mut got, std::ptr::null_mut()) };
+        let ok = unsafe {
+            ReadFile(
+                pipe.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        };
         if ok != 0 && got != 0 {
             response.extend_from_slice(&buffer[..got as usize]);
-            if response.len() > 1024 * 1024 { return Err("管理器回执过长".into()); }
-            if response.last() == Some(&b'\n') { break; }
+            if response.len() > 1024 * 1024 {
+                return Err("管理器回执过长".into());
+            }
+            if response.last() == Some(&b'\n') {
+                break;
+            }
         } else if ok == 0 {
             let error = io::Error::last_os_error();
             match error.raw_os_error().map(|code| code as u32) {
@@ -317,14 +350,17 @@ pub fn request_existing(
             std::thread::sleep(Duration::from_millis(15));
         }
     }
-    serde_json::from_slice(&response).map(Some).map_err(|e| e.to_string())
+    serde_json::from_slice(&response)
+        .map(Some)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(all(test, windows))]
 mod existing_manager_tests {
     use super::*;
     use std::{
-        fs::File, io::{BufRead, BufReader, Write},
+        fs::File,
+        io::{BufRead, BufReader, Write},
         os::windows::io::{AsRawHandle, FromRawHandle},
         time::{Duration, Instant},
     };
@@ -337,32 +373,60 @@ mod existing_manager_tests {
     #[test]
     fn advisory_query_uses_existing_verified_peer_and_never_spawns() {
         let data = tempfile::tempdir().unwrap();
-        let name: Vec<_> = pipe_name(data.path()).unwrap().encode_utf16().chain([0]).collect();
+        let name: Vec<_> = pipe_name(data.path())
+            .unwrap()
+            .encode_utf16()
+            .chain([0])
+            .collect();
         let raw = unsafe {
             CreateNamedPipeW(
-                name.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 4096, 4096, 0, std::ptr::null(),
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE,
+                1,
+                4096,
+                4096,
+                0,
+                std::ptr::null(),
             )
         };
         assert_ne!(raw, INVALID_HANDLE_VALUE);
         let mut pipe = unsafe { File::from_raw_handle(raw) };
         let server = std::thread::spawn(move || {
             let connected = unsafe { ConnectNamedPipe(pipe.as_raw_handle(), std::ptr::null_mut()) };
-            assert!(connected != 0 || io::Error::last_os_error().raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32));
+            assert!(
+                connected != 0
+                    || io::Error::last_os_error().raw_os_error()
+                        == Some(ERROR_PIPE_CONNECTED as i32)
+            );
             let mut line = String::new();
             BufReader::new(&mut pipe).read_line(&mut line).unwrap();
             let request: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(request["op"], "status");
-            pipe.write_all(b"{\"value\":{\"state\":\"running\"}}\n").unwrap();
+            pipe.write_all(b"{\"value\":{\"state\":\"running\"}}\n")
+                .unwrap();
         });
         let executable = std::env::current_exe().unwrap();
         let query = serde_json::json!({"op":"status","id":"test"});
         assert_eq!(
-            request_existing(data.path(), &executable, &query, Instant::now()+Duration::from_secs(2))
-                .unwrap().unwrap()["value"]["state"],
+            request_existing(
+                data.path(),
+                &executable,
+                &query,
+                Instant::now() + Duration::from_secs(2)
+            )
+            .unwrap()
+            .unwrap()["value"]["state"],
             "running"
         );
         server.join().unwrap();
-        assert!(request_existing(data.path(), &executable, &query, Instant::now()+Duration::from_secs(2))
-            .unwrap().is_none());
+        assert!(request_existing(
+            data.path(),
+            &executable,
+            &query,
+            Instant::now() + Duration::from_secs(2)
+        )
+        .unwrap()
+        .is_none());
     }
 }

@@ -1,3 +1,5 @@
+// Modified by YLMCL from gpui-pre 0.3.15; see YLMCL-PATCH.md and LICENSE-APACHE.
+
 //! # Accessibility in GPUI
 //!
 //! "Accessibility" refers to the ability of your application to be used by all

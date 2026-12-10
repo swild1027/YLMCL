@@ -1,3 +1,5 @@
+// Modified by YLMCL from gpui-pre 0.3.15; see YLMCL-PATCH.md and LICENSE-APACHE.
+
 // Modified for gpui-pre (snapshot of zed@a36d485): use AccessKit 0.25's TreeInfo type.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;

@@ -2,9 +2,9 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use ylmcl_core::install_plan::{
-    apply_asset_index, apply_asset_index_bytes, merge_standard, resolve_install_plan, AssetLayout, ChecksumPolicy,
-    ChecksumRef, FileRole, InstallPlan, InstallRequest, InstanceOverrides, LaunchProfile,
-    LoaderKind, LoaderRegistry, LoaderSelection, PlanError, PlanPaths, PlanWarning,
+    apply_asset_index, apply_asset_index_bytes, merge_standard, resolve_install_plan, AssetLayout,
+    ChecksumPolicy, ChecksumRef, FileRole, InstallPlan, InstallRequest, InstanceOverrides,
+    LaunchProfile, LoaderKind, LoaderRegistry, LoaderSelection, PlanError, PlanPaths, PlanWarning,
     RuleEnvironment, SafeRelativePath, TargetRoot, VersionDocument, VersionGraph,
 };
 use ylmcl_core::{
@@ -866,10 +866,18 @@ fn asset_index_wire_parser_preserves_layout_order_and_lenient_inputs() {
     let digest = "0123456789AbCdEf0123456789AbCdEf01234567";
     let plan = synthetic_plan(json!([]));
     for bytes in [
-        format!(r#"{{"virtual":true,"map_to_resources":true,"objects":{{"z/file":{{"hash":"{digest}","size":2}},"\u97f3/file":{{"hash":"{digest}"}},"a/file":{{"hash":"{digest}","size":1}},"invalid":{{"hash":"xyz"}},"skip":{{"hash":"x"}}}}}}"#),
-        format!(r#"{{"map_to_resources":true,"objects":{{"a/file":{{"hash":null,"hash":"{digest}","size":1}},"b/file":{{"hash":"{digest}","size":-1,"extra":true}},"ignored":["{digest}",2]}},"extension":{{}}}}"#),
-        format!(r#"{{"objects":{{"same":{{"hash":"{digest}","size":1}},"same":{{"hash":"{digest}","size":2}}}}}}"#),
-        format!(r#"{{"objects":{{"old":{{"hash":"{digest}"}}}},"objects":{{"new":{{"hash":"{digest}"}}}}}}"#),
+        format!(
+            r#"{{"virtual":true,"map_to_resources":true,"objects":{{"z/file":{{"hash":"{digest}","size":2}},"\u97f3/file":{{"hash":"{digest}"}},"a/file":{{"hash":"{digest}","size":1}},"invalid":{{"hash":"xyz"}},"skip":{{"hash":"x"}}}}}}"#
+        ),
+        format!(
+            r#"{{"map_to_resources":true,"objects":{{"a/file":{{"hash":null,"hash":"{digest}","size":1}},"b/file":{{"hash":"{digest}","size":-1,"extra":true}},"ignored":["{digest}",2]}},"extension":{{}}}}"#
+        ),
+        format!(
+            r#"{{"objects":{{"same":{{"hash":"{digest}","size":1}},"same":{{"hash":"{digest}","size":2}}}}}}"#
+        ),
+        format!(
+            r#"{{"objects":{{"old":{{"hash":"{digest}"}}}},"objects":{{"new":{{"hash":"{digest}"}}}}}}"#
+        ),
         format!(r#"[true,false,{{"not-an-object":{{"hash":"{digest}"}}}}]"#),
         r#"{"virtual":"true","objects":[{"hash":"xyz"}]}"#.into(),
         r#"{"objects":null}"#.into(),

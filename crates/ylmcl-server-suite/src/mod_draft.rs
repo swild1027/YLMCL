@@ -567,19 +567,33 @@ mod tests {
         let root = tmp.path().join("server");
         let store = tmp.path().join("draft");
         let file = tmp.path().join("download").join("sample.jar");
-        jar(&root.join("server.jar"), &[
-            ("META-INF/MANIFEST.MF", "Main-Class: io.papermc.paperclip.Main\n"),
-            ("version.json", r#"{"id":"1.21.1"}"#),
-        ]);
-        jar(&file, &[("plugin.yml", "name: Sample\nversion: 1.0\nmain: org.example.Sample\n")]);
+        jar(
+            &root.join("server.jar"),
+            &[
+                (
+                    "META-INF/MANIFEST.MF",
+                    "Main-Class: io.papermc.paperclip.Main\n",
+                ),
+                ("version.json", r#"{"id":"1.21.1"}"#),
+            ],
+        );
+        jar(
+            &file,
+            &[(
+                "plugin.yml",
+                "name: Sample\nversion: 1.0\nmain: org.example.Sample\n",
+            )],
+        );
         let digest = crate::maintenance::optional_hash(&file).unwrap().unwrap();
         let mut saved = ylmcl_contract::HangarSavedExtension {
             hangar: ylmcl_contract::HangarPluginSelection {
-                project_id:"sample".into(),version:"1.0".into(),game_version:Some("1.21.1".into()),
+                project_id: "sample".into(),
+                version: "1.0".into(),
+                game_version: Some("1.21.1".into()),
             },
-            file_name:"sample.jar".into(),
+            file_name: "sample.jar".into(),
             sha1: ylmcl_storage::sha1_file_blocking(&file).unwrap(),
-            sha256:"0".repeat(64),
+            sha256: "0".repeat(64),
         };
         assert!(crate::maintenance::stage_hangar_file(&root, &store, &file, &saved).is_err());
         saved.sha256 = digest;
@@ -589,5 +603,4 @@ mod tests {
         saved.hangar.game_version = Some("1.20.1".into());
         assert!(crate::maintenance::stage_hangar_file(&root, &store, &file, &saved).is_err());
     }
-
 }

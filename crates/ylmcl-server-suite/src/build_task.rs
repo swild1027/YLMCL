@@ -113,7 +113,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let journal = Journal::new(tmp.path());
         let id = "0fedcba9876543210fedcba987654321";
-        let (host, _host_lease, _) = journal.start(id, Some(serde_json::json!({})), None).unwrap();
+        let (host, _host_lease, _) = journal
+            .start(id, Some(serde_json::json!({})), None)
+            .unwrap();
         host.enter(Phase::Handoff).await.unwrap();
         let (run, _manager_lease) = journal.attach(id, 1).unwrap();
         let build = Build::new(Some(run.clone()), CancelToken::default()).unwrap();
@@ -156,7 +158,11 @@ mod tests {
         assert_eq!(total, Some(4));
         assert!(!path.exists());
         release.send(()).unwrap();
-        assert!(tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap().is_ok());
+        assert!(tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ok());
         origin.await.unwrap();
         assert_eq!(fs::read(path).unwrap(), b"data");
         run.finish(&Ok(serde_json::Value::Null)).unwrap();

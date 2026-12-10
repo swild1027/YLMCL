@@ -86,7 +86,8 @@ impl AppService {
             .unwrap()
             .as_ref()
             .map(|task| task.status());
-        let (pools, issues, active_scan, excluded_roots) = version_pools::list_pools(data_dir, active)?;
+        let (pools, issues, active_scan, excluded_roots) =
+            version_pools::list_pools(data_dir, active)?;
         Ok(ListVersionPoolsResponse {
             pools,
             excluded_roots,
@@ -96,10 +97,15 @@ impl AppService {
     }
 
     /// Hide external roots without editing instance records or game files.
-    pub fn set_version_discovery_exclusions(&self, roots: Vec<PathBuf>) -> Result<(), CommandError> {
+    pub fn set_version_discovery_exclusions(
+        &self,
+        roots: Vec<PathBuf>,
+    ) -> Result<(), CommandError> {
         let scan = self.version_scan.lock().unwrap();
         if scan.as_ref().is_some_and(|task| task.is_running()) {
-            return Err(CommandError::invalid_argument("请先取消扫描或等扫描完成，再修改排除目录。"));
+            return Err(CommandError::invalid_argument(
+                "请先取消扫描或等扫描完成，再修改排除目录。",
+            ));
         }
         version_pools::set_excluded_roots(self.require_data_dir()?, roots)
     }
@@ -173,7 +179,10 @@ impl AppService {
         Ok(self.version_scan_task(scan_id)?.changes())
     }
 
-    fn version_scan_task(&self, scan_id: &str) -> Result<Arc<version_pools::ScanTask>, CommandError> {
+    fn version_scan_task(
+        &self,
+        scan_id: &str,
+    ) -> Result<Arc<version_pools::ScanTask>, CommandError> {
         let guard = self.version_scan.lock().unwrap();
         match guard.as_ref() {
             Some(task) if task.id == scan_id => Ok(Arc::clone(task)),

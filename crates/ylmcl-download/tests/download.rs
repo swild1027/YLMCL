@@ -1827,7 +1827,13 @@ async fn cache_collection_waits_for_the_handed_off_reader_not_the_producer() {
     let batch = hold_cache_use(cache.path(), &cancel).await.unwrap();
     let spec = DownloadSpec::new(std::iter::empty::<&str>(), sha, Some(payload.len() as u64));
     let (artifact, report) = manager()
-        .cache_artifact(&batch, &spec, Default::default(), Duration::from_secs(1), true)
+        .cache_artifact(
+            &batch,
+            &spec,
+            Default::default(),
+            Duration::from_secs(1),
+            true,
+        )
         .await
         .unwrap();
     assert!(report.is_none());
@@ -1841,7 +1847,10 @@ async fn cache_collection_waits_for_the_handed_off_reader_not_the_producer() {
     reading.await.unwrap();
     drop(batch);
     cancel.cancel();
-    let policy = CacheGcPolicy { max_idle: Duration::ZERO, max_bytes: 0 };
+    let policy = CacheGcPolicy {
+        max_idle: Duration::ZERO,
+        max_bytes: 0,
+    };
     // Use the real collector, not only an exclusive lock probe.
     let keep = HashSet::new();
     let sweep = || gc_download_cache(cache.path(), &policy, &keep, SystemTime::now());
@@ -1853,7 +1862,10 @@ async fn cache_collection_waits_for_the_handed_off_reader_not_the_producer() {
 
 #[test]
 fn a_dropped_waiter_cannot_unpin_a_queued_cache_copy() {
-    use std::{future::{poll_fn, Future}, task::Poll};
+    use std::{
+        future::{poll_fn, Future},
+        task::Poll,
+    };
     use tokio::sync::oneshot;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1866,12 +1878,21 @@ fn a_dropped_waiter_cannot_unpin_a_queued_cache_copy() {
         let cache = fixture.path().join("cache");
         let output = fixture.path().join("copy");
         let sha = ylmcl_storage::sha1_hex(b"verified");
-        let batch = ylmcl_download::hold_cache_use(&cache, &Default::default()).await.unwrap();
+        let batch = ylmcl_download::hold_cache_use(&cache, &Default::default())
+            .await
+            .unwrap();
         std::fs::write(cache.join(format!("{sha}.blob")), b"verified").unwrap();
         let spec = DownloadSpec::new(std::iter::empty::<&str>(), sha, Some(8));
-        let (artifact, _) = manager().cache_artifact(
-            &batch, &spec, Default::default(), Duration::from_secs(1), true
-        ).await.unwrap();
+        let (artifact, _) = manager()
+            .cache_artifact(
+                &batch,
+                &spec,
+                Default::default(),
+                Duration::from_secs(1),
+                true,
+            )
+            .await
+            .unwrap();
         let (ready, running) = oneshot::channel();
         let (release, wait) = oneshot::channel();
         let blocker = tokio::task::spawn_blocking(move || {
@@ -1880,16 +1901,22 @@ fn a_dropped_waiter_cannot_unpin_a_queued_cache_copy() {
         });
         running.await.unwrap();
         let mut copy = Box::pin(artifact.copy_to(&output));
-        assert!(poll_fn(|cx| Poll::Ready(copy.as_mut().poll(cx))).await.is_pending());
+        assert!(poll_fn(|cx| Poll::Ready(copy.as_mut().poll(cx)))
+            .await
+            .is_pending());
         drop(copy);
         drop((artifact, batch));
         let lease = cache.join(".ylmcl/use.lease");
-        assert!(ylmcl_storage::FileLease::try_acquire(&lease, false).unwrap().is_none());
+        assert!(ylmcl_storage::FileLease::try_acquire(&lease, false)
+            .unwrap()
+            .is_none());
         release.send(()).unwrap();
         blocker.await.unwrap();
         tokio::task::spawn_blocking(|| ()).await.unwrap();
         assert_eq!(std::fs::read(output).unwrap(), b"verified");
-        assert!(ylmcl_storage::FileLease::try_acquire(&lease, false).unwrap().is_some());
+        assert!(ylmcl_storage::FileLease::try_acquire(&lease, false)
+            .unwrap()
+            .is_some());
     });
 }
 

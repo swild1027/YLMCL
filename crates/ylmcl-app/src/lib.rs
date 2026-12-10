@@ -25,10 +25,10 @@ mod appearance;
 mod auth;
 mod auth_service;
 mod bookmarks;
+mod cache_maintenance;
 mod catalog;
-pub mod catalog_provider;
 mod catalog_install;
-mod server_hangar;
+pub mod catalog_provider;
 mod checklist;
 mod credentials;
 mod curseforge;
@@ -58,7 +58,7 @@ mod launch_settings;
 mod littleskin;
 mod metadata;
 mod modpack;
-mod cache_maintenance;
+mod server_hangar;
 pub use cache_maintenance::{CacheCleanup, CacheCleanupResult, CacheReview, SharedCacheReview};
 pub use modpack::PackMaterialUsage;
 mod mods;
@@ -396,7 +396,7 @@ impl AppService {
             .await
     }
 
-    pub fn create_offline_account(&self,name:&str)->Result<AccountsResponse,CommandError>{
+    pub fn create_offline_account(&self, name: &str) -> Result<AccountsResponse, CommandError> {
         self.require_auth()?.create_offline(name)
     }
 
@@ -637,8 +637,14 @@ impl AppService {
         } else {
             java_settings::LaunchJavaMode::Check
         };
-        self.launch_recorded(request, mode, force_java, settled.map(DesktopSessionControl::observe), observe)
-            .await
+        self.launch_recorded(
+            request,
+            mode,
+            force_java,
+            settled.map(DesktopSessionControl::observe),
+            observe,
+        )
+        .await
     }
 
     pub async fn launch_desktop_session(
@@ -656,7 +662,8 @@ impl AppService {
         } else {
             java_settings::LaunchJavaMode::Check
         };
-        self.launch_recorded(request, mode, force_java, Some(control), observe).await
+        self.launch_recorded(request, mode, force_java, Some(control), observe)
+            .await
     }
 
     async fn launch_recorded(
@@ -1001,12 +1008,20 @@ impl AppService {
                 }
                 if jobs.is_empty() {
                     state.shutting_down = true;
-                    return Ok(IdleExitPermit { service: self.clone(), committed: false });
+                    return Ok(IdleExitPermit {
+                        service: self.clone(),
+                        committed: false,
+                    });
                 }
                 jobs
             };
-            if jobs.iter().any(|job| job.task_summary().state == ylmcl_contract::DownloadTaskState::Paused) {
-                return Err(CommandError::invalid_argument("还有手动暂停的下载，已保留启动器。"));
+            if jobs
+                .iter()
+                .any(|job| job.task_summary().state == ylmcl_contract::DownloadTaskState::Paused)
+            {
+                return Err(CommandError::invalid_argument(
+                    "还有手动暂停的下载，已保留启动器。",
+                ));
             }
             for job in jobs {
                 tokio::select! {
@@ -1020,9 +1035,11 @@ impl AppService {
     pub fn background_work_is_running(&self) -> bool {
         let state = self.inner.lock().unwrap();
         state.current.as_ref().is_some_and(|job| !job.is_settled())
-            || self.tasks.active_jobs().iter().any(|job| {
-                job.task_summary().state == ylmcl_contract::DownloadTaskState::Running
-            })
+            || self
+                .tasks
+                .active_jobs()
+                .iter()
+                .any(|job| job.task_summary().state == ylmcl_contract::DownloadTaskState::Running)
     }
 
     /// The job's cancellation handle, sharing the pre-commit cancellation gate.

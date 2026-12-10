@@ -14,23 +14,23 @@ use std::{
 use ylmcl_storage::lease::FileLease;
 
 #[cfg(test)]
-#[path = "promotion_tests.rs"]
-mod promotion_tests;
-#[cfg(test)]
-#[path = "world_check_tests.rs"]
-mod world_check_tests;
-#[cfg(test)]
 #[path = "client_join_tests.rs"]
 mod client_join_tests;
-#[cfg(test)]
-#[path = "workbench_pref_tests.rs"]
-mod workbench_pref_tests;
 #[cfg(test)]
 #[path = "detach_tests.rs"]
 mod detach_tests;
 #[cfg(test)]
+#[path = "promotion_tests.rs"]
+mod promotion_tests;
+#[cfg(test)]
 #[path = "registry_lookup_tests.rs"]
 mod registry_lookup_tests;
+#[cfg(test)]
+#[path = "workbench_pref_tests.rs"]
+mod workbench_pref_tests;
+#[cfg(test)]
+#[path = "world_check_tests.rs"]
+mod world_check_tests;
 use ylmcl_suite_ipc::creation::{Journal, Phase};
 
 pub struct Service {
@@ -517,7 +517,13 @@ impl Service {
         } else {
             None
         };
-        if matches!(op, "exportWorldHistory" | "worldHistoryRecoveryKeys" | "addWorldHistoryRecoveryKey" | "removeWorldHistoryRecoveryKey") {
+        if matches!(
+            op,
+            "exportWorldHistory"
+                | "worldHistoryRecoveryKeys"
+                | "addWorldHistoryRecoveryKey"
+                | "removeWorldHistoryRecoveryKey"
+        ) {
             // Never give this secret-bearing request to the durable receipt
             // mechanism, which serializes the entire incoming request.
             let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
@@ -546,7 +552,9 @@ impl Service {
                 .ok_or("这台服正在解除管理")?;
             self.routes.recheck(id, &root)?;
             // Closing admission needs neither the JVM nor the live world.
-            return with_receipt(&dir, &req, || crate::worldpoints::online::configure(&dir, &root, false));
+            return with_receipt(&dir, &req, || {
+                crate::worldpoints::online::configure(&dir, &root, false)
+            });
         }
         if matches!(
             op,
@@ -737,13 +745,21 @@ impl Service {
                 if status["state"] != "running" || status["generation"] != generation {
                     return Err("这次服务端运行已结束或已变化，请重新选择连接。".into());
                 }
-                if !Preferences::load(&dir)?.clients.iter().any(|id| id == client) {
+                if !Preferences::load(&dir)?
+                    .clients
+                    .iter()
+                    .any(|id| id == client)
+                {
                     return Err("此客户端已不再关联这台服务器。".into());
                 }
                 let facts = inspect::inspect(&root)?;
-                let port = status["localPort"].as_u64().ok_or("无法确认本次启动的本机端口。")?;
+                let port = status["localPort"]
+                    .as_u64()
+                    .ok_or("无法确认本次启动的本机端口。")?;
                 if port == 0 || port > u64::from(u16::MAX) || req["port"].as_u64() != Some(port) {
-                    return Err(format!("实际启动端口为 {port}，与刚才看到的端口不同；请先核对服务器设置。"));
+                    return Err(format!(
+                        "实际启动端口为 {port}，与刚才看到的端口不同；请先核对服务器设置。"
+                    ));
                 }
                 return Ok(json!({"port":port,"version":facts["version"]}));
             }
@@ -962,10 +978,11 @@ impl Service {
                     return Ok(Value::Null);
                 }
                 if let Some(expected) = req.get("expectedCommands") {
-                    let expected: Vec<String> = serde_json::from_value(expected.clone())
-                        .map_err(|_| "快捷命令基线无效")?;
-                    let next: Vec<String> = serde_json::from_value(req["preferences"]["commands"].clone())
-                        .map_err(|_| "快捷命令清单无效")?;
+                    let expected: Vec<String> =
+                        serde_json::from_value(expected.clone()).map_err(|_| "快捷命令基线无效")?;
+                    let next: Vec<String> =
+                        serde_json::from_value(req["preferences"]["commands"].clone())
+                            .map_err(|_| "快捷命令清单无效")?;
                     let mut prefs = Preferences::load(&dir)?;
                     if prefs.commands != expected {
                         return Err("快捷命令已在别处更改，请重新读取后再编辑。".into());
@@ -977,8 +994,9 @@ impl Service {
                 if let Some(expected) = req.get("expectedClients") {
                     let expected: Vec<String> = serde_json::from_value(expected.clone())
                         .map_err(|_| "关联客户端基线无效")?;
-                    let next: Vec<String> = serde_json::from_value(req["preferences"]["clients"].clone())
-                        .map_err(|_| "关联客户端清单无效")?;
+                    let next: Vec<String> =
+                        serde_json::from_value(req["preferences"]["clients"].clone())
+                            .map_err(|_| "关联客户端清单无效")?;
                     let mut p = Preferences::load(&dir)?;
                     if p.clients != expected {
                         return Err("关联的客户端已在别处更改。请核对已保存内容后重新编辑。".into());
@@ -989,12 +1007,16 @@ impl Service {
                 }
                 if let Some(expected) = req.get("expectedJvmArgs") {
                     let expected = expected.as_str().ok_or("JVM 基线格式无效")?;
-                    let next = req["preferences"]["jvmArgs"].as_str().ok_or("缺少 JVM 参数")?;
+                    let next = req["preferences"]["jvmArgs"]
+                        .as_str()
+                        .ok_or("缺少 JVM 参数")?;
                     // This branch runs under the registered server's dispatch
                     // mutex. Check and change only the edited field.
                     let mut p = Preferences::load(&dir)?;
                     if p.jvm_args.as_deref() != Some(expected) {
-                        return Err("这台服务器的 JVM 参数已在别处保存；请重新读取后再修改。".into());
+                        return Err(
+                            "这台服务器的 JVM 参数已在别处保存；请重新读取后再修改。".into()
+                        );
                     }
                     p.jvm_args = Some(next.into());
                     p.save(&dir)?;
@@ -1215,14 +1237,18 @@ impl Service {
                             );
                         }
                         if reviewed
-                            && maintenance::pending(&draft)?.as_array().is_some_and(|rows| {
-                                rows.iter().any(|row| {
-                                    row["kind"] == "config"
-                                        && maintenance::same_field(row, "target", target)
+                            && maintenance::pending(&draft)?
+                                .as_array()
+                                .is_some_and(|rows| {
+                                    rows.iter().any(|row| {
+                                        row["kind"] == "config"
+                                            && maintenance::same_field(row, "target", target)
+                                    })
                                 })
-                            })
                         {
-                            return Err("正式服草稿已有该配置的改动。请先核对草稿，不会覆盖。".into());
+                            return Err(
+                                "正式服草稿已有该配置的改动。请先核对草稿，不会覆盖。".into()
+                            );
                         }
                         let baseline = maintenance::config(&snapshot, target)?;
                         let updated = maintenance::config(&src, target)?;
@@ -1319,9 +1345,8 @@ fn with_receipt(
         Ok(v) => json!({"request":req,"value":v}),
         Err(e) => json!({"request":req,"error":e}),
     };
-    store(&file, &entry).map_err(|error| {
-        format!("操作回执未能保存，请先核对实际状态，不要重复提交：{error}")
-    })?;
+    store(&file, &entry)
+        .map_err(|error| format!("操作回执未能保存，请先核对实际状态，不要重复提交：{error}"))?;
     // The action's response is already durable and is what replay returns.
     // The activity feed cannot undo that receipt or report a different result.
     if let Err(error) = journal(
@@ -1397,16 +1422,24 @@ mod jvm_preference_tests {
         let base = latest["jvmArgs"].clone();
         let mut draft = latest.clone();
         latest["showBackups"] = false.into();
-        svc.dispatch(json!({"op":"savePreferences","id":id,"preferences":latest})).unwrap();
+        svc.dispatch(json!({"op":"savePreferences","id":id,"preferences":latest}))
+            .unwrap();
         draft["jvmArgs"] = "-Xmx4097M -Dscope=isolated-fixture".into();
-        let save = json!({"op":"savePreferences","id":id,"expectedJvmArgs":base,"preferences":draft});
+        let save =
+            json!({"op":"savePreferences","id":id,"expectedJvmArgs":base,"preferences":draft});
         svc.dispatch(save.clone()).unwrap();
         let actual = svc.dispatch(json!({"op":"preferences","id":id})).unwrap();
         assert_eq!(actual["jvmArgs"], draft["jvmArgs"]);
         assert_eq!(actual["showBackups"], false);
         assert!(svc.dispatch(save).is_err());
-        assert_eq!(svc.dispatch(json!({"op":"preferences","id":id})).unwrap(), actual);
-        assert_eq!(svc.dispatch(json!({"op":"status","id":id})).unwrap()["state"], "stopped");
+        assert_eq!(
+            svc.dispatch(json!({"op":"preferences","id":id})).unwrap(),
+            actual
+        );
+        assert_eq!(
+            svc.dispatch(json!({"op":"status","id":id})).unwrap()["state"],
+            "stopped"
+        );
     }
 }
 

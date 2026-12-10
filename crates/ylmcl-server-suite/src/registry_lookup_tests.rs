@@ -12,7 +12,10 @@ fn status_rechecks_registration_after_waiting_for_the_server_lock() {
         let id = "test-server";
         store(&file, &json!([{"id":id, "root":"old-root"}])).unwrap();
         let request = json!({"op":"status","id":id});
-        assert_eq!(service.dispatch(request.clone()).unwrap()["state"], "stopped");
+        assert_eq!(
+            service.dispatch(request.clone()).unwrap()["state"],
+            "stopped"
+        );
         let server = Arc::clone(&service.servers.lock().unwrap()[id]);
         std::thread::scope(|scope| {
             let locked = server.lock().unwrap();
@@ -24,8 +27,8 @@ fn status_rechecks_registration_after_waiting_for_the_server_lock() {
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert_eq!(Arc::strong_count(&server), 3);
-            let new_registry = replacement_root
-                .map_or_else(|| json!([]), |root| json!([{"id":id, "root":root}]));
+            let new_registry =
+                replacement_root.map_or_else(|| json!([]), |root| json!([{"id":id, "root":root}]));
             store(&file, &new_registry).unwrap();
             drop(locked);
             let error = pending.join().unwrap().unwrap_err();

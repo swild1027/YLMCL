@@ -1,3 +1,5 @@
+// Modified by YLMCL from gpui-pre 0.3.15; see YLMCL-PATCH.md and LICENSE-APACHE.
+
 // todo("windows"): remove
 #![cfg_attr(windows, allow(dead_code))]
 

@@ -57,7 +57,11 @@ impl CatalogScope {
     fn matches(self, file: &File, game: &str, loader: Option<&str>) -> bool {
         match self {
             Self::Player => file.matches(game, loader),
-            Self::ServerDataPack => !file.is_server_pack && file.file_name.to_ascii_lowercase().ends_with(".zip") && file.matches(game, None),
+            Self::ServerDataPack => {
+                !file.is_server_pack
+                    && file.file_name.to_ascii_lowercase().ends_with(".zip")
+                    && file.matches(game, None)
+            }
             Self::ServerMod => file.server_mod_candidate() && file.matches(game, loader),
             // This class identifies a Bukkit-family plugin; untagged files do not
             // attest a specific core. Retain explicit platform constraints if supplied.
@@ -274,11 +278,7 @@ impl<'a> Api<'a> {
         if let Some(game) = &query.game_version {
             params.push(("gameVersion", game.clone()));
         }
-        if let Some(loader) = query
-            .loader
-            .as_ref()
-            .filter(|_| scope.uses_mod_loader())
-        {
+        if let Some(loader) = query.loader.as_ref().filter(|_| scope.uses_mod_loader()) {
             params.push(("modLoaderType", loader_id(loader)?.to_string()));
         }
         let page: Page<Project> = self.get("/mods/search", &params).await?;
@@ -317,11 +317,7 @@ impl<'a> Api<'a> {
             ("index", request.page.offset.to_string()),
             ("pageSize", request.page.limit.to_string()),
         ];
-        if let Some(loader) = request
-            .loader
-            .as_ref()
-            .filter(|_| scope.uses_mod_loader())
-        {
+        if let Some(loader) = request.loader.as_ref().filter(|_| scope.uses_mod_loader()) {
             params.push(("modLoaderType", loader_id(loader)?.to_string()));
         }
         let path = format!("/mods/{id}/files");
@@ -370,9 +366,7 @@ impl<'a> Api<'a> {
             source_id: SOURCE_ID.into(),
             project_id: request.project_id,
             game_version: request.game_version,
-            loader: request
-                .loader
-                .filter(|_| scope.uses_mod_loader()),
+            loader: request.loader.filter(|_| scope.uses_mod_loader()),
             available_loaders,
             page: info,
             empty_reason: files
@@ -1131,7 +1125,10 @@ mod tests {
     #[test]
     fn server_data_packs_reuse_the_player_class_without_a_mod_loader_constraint() {
         let scope = CatalogScope::server(Some("datapack")).unwrap();
-        assert_eq!(scope.class(Category::Mod).unwrap(), class_id(Category::DataPack).unwrap());
+        assert_eq!(
+            scope.class(Category::Mod).unwrap(),
+            class_id(Category::DataPack).unwrap()
+        );
         assert!(!scope.uses_mod_loader());
         let mut file = release();
         file.file_name = "world.ZIP".into();

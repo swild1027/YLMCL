@@ -171,7 +171,11 @@ pub fn md5_batch(inputs: &[&[u8]], outputs: &mut [[u8; 16]]) {
 /// SHA-1 for cache/report identity and the source-declared hash share one pass.
 /// Murmur2 alone needs a length pass because its seed includes filtered length.
 pub async fn hash_file(path: &Path, algorithm: HashAlgorithm) -> Result<FileHashes, StorageError> {
-    let ReadHashes { value, alternate_sha1, .. } = hash_on_worker(path, algorithm).await?;
+    let ReadHashes {
+        value,
+        alternate_sha1,
+        ..
+    } = hash_on_worker(path, algorithm).await?;
     let sha1 = alternate_sha1.unwrap_or_else(|| value.clone());
     Ok(FileHashes { value, sha1 })
 }

@@ -389,11 +389,21 @@ impl DownloadRuntime {
     ) {
         let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
         let mut maintenance = self.maintenance.lock().unwrap();
-        if maintenance.worker.as_ref().is_some_and(|task| !task.is_finished()) {
+        if maintenance
+            .worker
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
             return;
         }
-        maintenance.recent.retain(|_, (_, last)| last.elapsed() < CACHE_SWEEP_INTERVAL);
-        if maintenance.recent.get(&cache).is_some_and(|(previous, _)| *previous == policy) {
+        maintenance
+            .recent
+            .retain(|_, (_, last)| last.elapsed() < CACHE_SWEEP_INTERVAL);
+        if maintenance
+            .recent
+            .get(&cache)
+            .is_some_and(|(previous, _)| *previous == policy)
+        {
             return;
         }
         let owner = Arc::downgrade(&self.maintenance);
@@ -402,10 +412,16 @@ impl DownloadRuntime {
             match &result {
                 Ok(report) if !report.skipped_in_use => {
                     if let Some(owner) = owner.upgrade() {
-                        owner.lock().unwrap().recent.insert(cache, (policy, Instant::now()));
+                        owner
+                            .lock()
+                            .unwrap()
+                            .recent
+                            .insert(cache, (policy, Instant::now()));
                     }
                 }
-                Err(error) => ylmcl_storage::diagnostic!("warning: download cache gc failed: {error}"),
+                Err(error) => {
+                    ylmcl_storage::diagnostic!("warning: download cache gc failed: {error}")
+                }
                 _ => {}
             }
             result

@@ -107,7 +107,9 @@ async fn all_distribution_adapters_start_a_real_jvm() {
     server.set("/configs.zip", component.clone());
     let cache = temp.path().join("cache");
     let downloads = ylmcl_download::DownloadManager::new(Default::default()).unwrap();
-    let cache_use = ylmcl_download::hold_cache_use(&cache, &Default::default()).await.unwrap();
+    let cache_use = ylmcl_download::hold_cache_use(&cache, &Default::default())
+        .await
+        .unwrap();
     downloads
         .cache_artifact(
             &cache_use,
@@ -204,29 +206,50 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 "ok"
             );
             if format == "client" && !with_icon {
-                for name in ["Builder_One","ExplorerTwo"] {
+                for name in ["Builder_One", "ExplorerTwo"] {
                     let accounts = app.create_offline_account(name).unwrap();
-                    let mut request = LaunchRequest::new("","");
+                    let mut request = LaunchRequest::new("", "");
                     request.instance_id = Some(id.clone());
                     request.account_id = accounts.selected_account_id;
                     request.wait = true;
                     request.timeout_ms = Some(30000);
-                    fs::rename(report.game_dir.join("compat-witness.txt"),report.game_dir.join(format!("before-{name}.txt"))).unwrap();
+                    fs::rename(
+                        report.game_dir.join("compat-witness.txt"),
+                        report.game_dir.join(format!("before-{name}.txt")),
+                    )
+                    .unwrap();
                     let result = app.launch(request).await.unwrap();
-                    assert_eq!(result.exit_code,Some(0));
-                    let actual = fs::read_to_string(result.game_dir.join("identity-witness.txt")).unwrap();
-                    assert_eq!(actual,format!("{name}\n{}\nlegacy",ylmcl_core::offline_uuid(name).replace('-', "")));
+                    assert_eq!(result.exit_code, Some(0));
+                    let actual =
+                        fs::read_to_string(result.game_dir.join("identity-witness.txt")).unwrap();
+                    assert_eq!(
+                        actual,
+                        format!(
+                            "{name}\n{}\nlegacy",
+                            ylmcl_core::offline_uuid(name).replace('-', "")
+                        )
+                    );
                 }
                 app.clear_account_selection().unwrap();
                 println!("two named offline identities verified by the same instance JVM");
-                let read_settings = || app.version_settings(&ylmcl_contract::GetVersionSettingsRequest {
-                    instance_id: id.clone(),
-                }).unwrap().settings;
+                let read_settings = || {
+                    app.version_settings(&ylmcl_contract::GetVersionSettingsRequest {
+                        instance_id: id.clone(),
+                    })
+                    .unwrap()
+                    .settings
+                };
                 let baseline = read_settings();
                 let mut draft = baseline.clone();
                 draft.auto_join_server = Some("normal-play.invalid:25565".into());
-                let saved = app.save_instance_launch_options(&id, &baseline, &draft).unwrap().settings;
-                for (port, endpoint) in [(Some(25566), "127.0.0.1:25566"), (None, "normal-play.invalid:25565")] {
+                let saved = app
+                    .save_instance_launch_options(&id, &baseline, &draft)
+                    .unwrap()
+                    .settings;
+                for (port, endpoint) in [
+                    (Some(25566), "127.0.0.1:25566"),
+                    (None, "normal-play.invalid:25565"),
+                ] {
                     let mut request = LaunchRequest::for_instance(id.clone());
                     request.local_server_port = port;
                     request.wait = true;
@@ -234,8 +257,15 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                     fs::remove_file(report.game_dir.join("compat-witness.txt")).unwrap();
                     let result = app.launch(request).await.unwrap();
                     assert_eq!(result.exit_code, Some(0));
-                    assert_eq!(fs::read_to_string(result.game_dir.join("connect-witness.txt")).unwrap(), endpoint);
-                    assert_eq!(read_settings(), saved, "a server test connection must not persist");
+                    assert_eq!(
+                        fs::read_to_string(result.game_dir.join("connect-witness.txt")).unwrap(),
+                        endpoint
+                    );
+                    assert_eq!(
+                        read_settings(),
+                        saved,
+                        "a server test connection must not persist"
+                    );
                 }
                 println!("loopback launch override and the unchanged ordinary endpoint verified by a real JVM");
             }

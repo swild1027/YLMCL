@@ -133,7 +133,13 @@ impl AtomicFile {
         // and the newly created temporary path is still unlinked.
         tokio::task::spawn_blocking(move || Self::open_on_disk(target, integrity, require_sha1))
             .await
-            .map_err(|error| io_error("create_temp_worker", &diagnostic, std::io::Error::other(error)))?
+            .map_err(|error| {
+                io_error(
+                    "create_temp_worker",
+                    &diagnostic,
+                    std::io::Error::other(error),
+                )
+            })?
     }
 
     fn open_on_disk(
@@ -164,7 +170,9 @@ impl AtomicFile {
         // AsyncWriteExt::write_all can write a prefix before yielding or failing.
         // Keep the object unusable until the byte count and digest cover that write.
         self.write_incomplete = true;
-        self.stage.file.write_all(bytes)
+        self.stage
+            .file
+            .write_all(bytes)
             .await
             .map_err(|source| io_error("write_temp", self.temp_path(), source))?;
         if let Some(hasher) = self.hasher.as_mut() {
@@ -235,7 +243,9 @@ impl AtomicFile {
 
     async fn publish(mut self) -> Result<Option<String>, StorageError> {
         self.ensure_complete_write()?;
-        self.stage.file.flush()
+        self.stage
+            .file
+            .flush()
             .await
             .map_err(|source| io_error("flush_temp", self.temp_path(), source))?;
 
@@ -292,7 +302,9 @@ pub fn write_atomic_blocking(target: impl AsRef<Path>, bytes: &[u8]) -> Result<(
     let target = absolute_path(target.as_ref())?;
     create_parent(&target)?;
     let mut stage = StagedFile::open(target, StageAccess::Inherited)?;
-    stage.file.write_all(bytes)
+    stage
+        .file
+        .write_all(bytes)
         .map_err(|source| io_error("write_temp", &*stage.temp, source))?;
     stage.publish()
 }
@@ -312,12 +324,18 @@ pub fn write_json_atomic_blocking<T: serde::Serialize + ?Sized>(
             path: stage.target.clone(),
             source,
         })?;
-        writer.flush().map_err(|source| io_error("flush_temp", &*stage.temp, source))?;
+        writer
+            .flush()
+            .map_err(|source| io_error("flush_temp", &*stage.temp, source))?;
     }
     stage.publish()
 }
 
-fn sync_and_publish(file: std::fs::File, temp: TempPath, target: &Path) -> Result<(), StorageError> {
+fn sync_and_publish(
+    file: std::fs::File,
+    temp: TempPath,
+    target: &Path,
+) -> Result<(), StorageError> {
     let synced = file
         .sync_all()
         .map_err(|source| io_error("sync_temp", &*temp, source));
@@ -329,8 +347,10 @@ fn sync_and_publish(file: std::fs::File, temp: TempPath, target: &Path) -> Resul
 /// Publish an already synced, closed, same-directory stage. The background
 /// job takes ownership of cleanup when submitted, even if its waiter goes away.
 pub async fn publish_staged(temp: TempPath, target: &Path) -> Result<(), StorageError> {
-    replace_in_background(target.to_owned(), move |target| publish_staged_blocking(temp, target))
-        .await
+    replace_in_background(target.to_owned(), move |target| {
+        publish_staged_blocking(temp, target)
+    })
+    .await
 }
 
 fn publish_staged_blocking(mut temp: TempPath, target: &Path) -> Result<(), StorageError> {
@@ -358,8 +378,10 @@ async fn replace_in_background(
 /// existing file atomically when the paths are on the same volume.
 pub async fn atomic_replace(temp: &Path, target: &Path) -> Result<(), StorageError> {
     let temp = temp.to_owned();
-    replace_in_background(target.to_owned(), move |target| atomic_replace_blocking(&temp, target))
-        .await
+    replace_in_background(target.to_owned(), move |target| {
+        atomic_replace_blocking(&temp, target)
+    })
+    .await
 }
 
 /// Blocking form of [`atomic_replace`] for synchronous callers.
@@ -428,7 +450,10 @@ mod tests {
     }
 
     fn check_cancelled_waiter(already_synced: bool) {
-        use std::{future::{poll_fn, Future}, task::Poll};
+        use std::{
+            future::{poll_fn, Future},
+            task::Poll,
+        };
         use tokio::sync::oneshot;
 
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -461,7 +486,9 @@ mod tests {
                     file.publish_background().await
                 }
             });
-            assert!(poll_fn(|cx| Poll::Ready(publishing.as_mut().poll(cx))).await.is_pending());
+            assert!(poll_fn(|cx| Poll::Ready(publishing.as_mut().poll(cx)))
+                .await
+                .is_pending());
             drop(publishing);
             release.send(()).unwrap();
             blocker.await.unwrap();

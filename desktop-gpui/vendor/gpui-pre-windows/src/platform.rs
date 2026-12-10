@@ -1,3 +1,5 @@
+// Modified by YLMCL from gpui-pre-windows 0.3.15; see YLMCL-NOTES.md and LICENSE-APACHE.
+
 use std::{
     cell::{Cell, RefCell},
     ffi::{OsStr, OsString},

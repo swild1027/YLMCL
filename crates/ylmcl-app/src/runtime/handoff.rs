@@ -26,10 +26,19 @@ pub struct DesktopSessionControl {
 
 impl DesktopSessionControl {
     pub(crate) fn observe(finished: oneshot::Sender<()>) -> Self {
-        Self { finished, exit: None, capture_console: true }
+        Self {
+            finished,
+            exit: None,
+            capture_console: true,
+        }
     }
 
-    pub(super) fn split(self) -> (Option<oneshot::Sender<()>>, Option<oneshot::Receiver<SessionExit>>) {
+    pub(super) fn split(
+        self,
+    ) -> (
+        Option<oneshot::Sender<()>>,
+        Option<oneshot::Receiver<SessionExit>>,
+    ) {
         (Some(self.finished), self.exit)
     }
 }
@@ -75,7 +84,10 @@ pub(super) fn observe_identity(
 }
 
 fn failed(error: impl std::fmt::Display) -> CommandError {
-    CommandError::new(ErrorCode::InstallFailed, format!("无法移交游戏会话：{error}"))
+    CommandError::new(
+        ErrorCode::InstallFailed,
+        format!("无法移交游戏会话：{error}"),
+    )
 }
 
 pub(super) async fn commit(
@@ -83,11 +95,14 @@ pub(super) async fn commit(
     child: &mut Child,
     scope: &SessionScope,
     record: &mut SessionRecord,
-    log: &Path,
-    secrets: &[String],
-    java: Option<&crate::java::JavaRuntimeLease>,
-    data: Option<&Path>,
+    resources: HandoffResources<'_>,
 ) -> Result<bool, CommandError> {
+    let HandoffResources {
+        log,
+        secrets,
+        java,
+        data,
+    } = resources;
     // Don't reap here: the original monitor must collect the exit outcome.
     #[cfg(windows)]
     if let Some(created) = record.process_created {
@@ -117,7 +132,9 @@ pub(super) async fn commit(
         use ylmcl_session::{windows::identity, ProcessIdentity, Transfer, VERSION};
         let game = ProcessIdentity {
             pid: child.id(),
-            created: record.process_created.ok_or_else(|| failed("缺少 Java 进程身份"))?,
+            created: record
+                .process_created
+                .ok_or_else(|| failed("缺少 Java 进程身份"))?,
         };
         let transfer = Transfer {
             protocol: VERSION,
@@ -127,7 +144,9 @@ pub(super) async fn commit(
             record: super::session_path(scope, &record.session_id),
             log: log.to_path_buf(),
             java_lock: java.map(|lease| lease.path.clone()),
-            data: data.ok_or_else(|| failed("缺少启动器资料目录"))?.to_path_buf(),
+            data: data
+                .ok_or_else(|| failed("缺少启动器资料目录"))?
+                .to_path_buf(),
             secrets: secrets.to_vec(),
         };
         let mut supervisor = match tokio::task::spawn_blocking(move || windows::prepare(transfer))
@@ -135,7 +154,12 @@ pub(super) async fn commit(
             .map_err(failed)?
         {
             Ok(supervisor) => supervisor,
-            Err(_) if matches!(observe_identity(game.pid, Some(game.created), &super::observe_process), ProcessObservation::Exited) => {
+            Err(_)
+                if matches!(
+                    observe_identity(game.pid, Some(game.created), &super::observe_process),
+                    ProcessObservation::Exited
+                ) =>
+            {
                 return Ok(false)
             }
             Err(error) => return Err(failed(error)),
@@ -167,6 +191,13 @@ pub(super) async fn commit(
         let _ = (child, log, secrets, java, data);
         Err(failed("该平台暂不支持独立会话监控"))
     }
+}
+
+pub(super) struct HandoffResources<'a> {
+    pub log: &'a Path,
+    pub secrets: &'a [String],
+    pub java: Option<&'a crate::java::JavaRuntimeLease>,
+    pub data: Option<&'a Path>,
 }
 
 #[cfg(windows)]
@@ -226,23 +257,33 @@ mod windows {
         };
         let mut pipe = child.stdin.take().expect("piped stdin");
         let mut output = child.stdout.take().expect("piped stdout");
-        let mut prepared = Prepared { child, pipe: None, identity, committed: false };
+        let mut prepared = Prepared {
+            child,
+            pipe: None,
+            identity,
+            committed: false,
+        };
         let (send, receive) = mpsc::sync_channel(1);
-        std::thread::Builder::new().name("session-handoff".into()).spawn(move || {
-            let result = (|| -> io::Result<ChildStdin> {
-                serde_json::to_writer(&mut pipe, &transfer)?;
-                pipe.write_all(b"\n")?;
-                let mut ready = [0];
-                output.read_exact(&mut ready)?;
-                if ready != [READY] {
-                    return Err(io::Error::other("监控程序未确认会话"));
-                }
-                Ok(pipe)
-            })();
-            let _ = send.send(result);
-        })?;
-        prepared.pipe = Some(receive.recv_timeout(Duration::from_secs(5))
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "等待监控程序超时"))??);
+        std::thread::Builder::new()
+            .name("session-handoff".into())
+            .spawn(move || {
+                let result = (|| -> io::Result<ChildStdin> {
+                    serde_json::to_writer(&mut pipe, &transfer)?;
+                    pipe.write_all(b"\n")?;
+                    let mut ready = [0];
+                    output.read_exact(&mut ready)?;
+                    if ready != [READY] {
+                        return Err(io::Error::other("监控程序未确认会话"));
+                    }
+                    Ok(pipe)
+                })();
+                let _ = send.send(result);
+            })?;
+        prepared.pipe = Some(
+            receive
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "等待监控程序超时"))??,
+        );
         Ok(prepared)
     }
 }
@@ -254,7 +295,11 @@ mod tests {
         ensure_previous_session_is_settled, new_coordination, start_recorded_session, BusyOwner,
         GameWriteGuard,
     };
-    use std::{fs::File, os::windows::process::CommandExt, process::{Command, Stdio}};
+    use std::{
+        fs::File,
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
 
     #[tokio::test]
     async fn intentional_detach_still_protects_the_running_game_directory() {
@@ -262,17 +307,23 @@ mod tests {
         let scope = SessionScope::for_game_dir(dir.path());
         let coordination = new_coordination();
         let id = "s-detach-fixture";
-        let guard = GameWriteGuard::acquire(
-            &coordination,
-            scope.clone(),
-            BusyOwner::Session(id.into()),
-        ).unwrap();
+        let guard =
+            GameWriteGuard::acquire(&coordination, scope.clone(), BusyOwner::Session(id.into()))
+                .unwrap();
         let log = dir.path().join("game.log");
         File::create(&log).unwrap();
         let mut command = Command::new("powershell.exe");
-        command.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 15"])
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 15",
+            ])
             .creation_flags(0x08000000)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         let session = start_recorded_session(command, guard, id.into(), log).unwrap();
         struct Fixture(Child);
         impl Drop for Fixture {
@@ -283,8 +334,20 @@ mod tests {
         }
         let mut game = Fixture(session.child);
         let mut record = session.record;
-        assert!(commit(false, &mut game.0, &scope, &mut record, &session.log_path, &[], None, None)
-            .await.unwrap());
+        assert!(commit(
+            false,
+            &mut game.0,
+            &scope,
+            &mut record,
+            HandoffResources {
+                log: &session.log_path,
+                secrets: &[],
+                java: None,
+                data: None,
+            },
+        )
+        .await
+        .unwrap());
         drop(session.guard);
         assert_eq!(record.handoff, Some(ReceiptOwner::Detached));
         assert!(ensure_previous_session_is_settled(&new_coordination(), &scope).is_err());

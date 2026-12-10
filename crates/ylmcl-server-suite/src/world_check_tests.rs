@@ -75,11 +75,9 @@ fn trial_world_check_requires_readiness_and_keeps_other_runs_and_notes_separate(
         record("1700000000000001", "核对出生点\n核对建筑").unwrap(),
         note
     );
-    assert!(
-        record("1700000000000001", "不应覆盖")
-            .unwrap_err()
-            .contains("保留原记录")
-    );
+    assert!(record("1700000000000001", "不应覆盖")
+        .unwrap_err()
+        .contains("保留原记录"));
     assert_eq!(status(true)["trialEvidence"]["Ok"]["checkedInGame"], note);
 
     seed_run("1700000000000002");
@@ -119,7 +117,9 @@ fn launch_evidence_recovers_only_the_matching_generation_after_an_interrupted_wr
         &json!({"generation":"200", "stage":"validating_instance", "lastLaunch":old}),
     )
     .unwrap();
-    assert!(crate::duty::run_evidence(dir).unwrap_err().contains("上一代"));
+    assert!(crate::duty::run_evidence(dir)
+        .unwrap_err()
+        .contains("上一代"));
 
     // The compatibility projection survived but the final attempt write did
     // not. It supplies launch facts for this exact generation, not readiness.

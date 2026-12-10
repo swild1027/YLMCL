@@ -172,20 +172,18 @@ fn aggregate_with(
 impl Output {
     fn ingest(&mut self, (text, channel): LogRecord) -> Option<(PathBuf, u64)> {
         let message = text.split_once("]: ").map_or(text.as_str(), |(_, msg)| msg);
-        let pending_ready = if !self.ready
-            && message.starts_with("Done (")
-            && message.contains(")! For help")
-        {
-            self.ready = true;
-            self.log_paths.as_ref().map(|paths| {
-                (
-                    paths[0].with_file_name(format!("{}-ready.json", self.generation)),
-                    crate::service::now(),
-                )
-            })
-        } else {
-            None
-        };
+        let pending_ready =
+            if !self.ready && message.starts_with("Done (") && message.contains(")! For help") {
+                self.ready = true;
+                self.log_paths.as_ref().map(|paths| {
+                    (
+                        paths[0].with_file_name(format!("{}-ready.json", self.generation)),
+                        crate::service::now(),
+                    )
+                })
+            } else {
+                None
+            };
         if let Some((nonce, reply)) = &self.permission {
             if let Some(value) = message
                 .strip_prefix("[YlmclPermissions] YLMCL_PERMISSION ")
@@ -799,7 +797,11 @@ mod tests {
                 let output = runtime.output.lock().unwrap();
                 if output.closed {
                     assert!(output.ready);
-                    assert!(output.capture_error.as_deref().unwrap().contains("injected"));
+                    assert!(output
+                        .capture_error
+                        .as_deref()
+                        .unwrap()
+                        .contains("injected"));
                     break;
                 }
             }
@@ -881,7 +883,10 @@ mod tests {
         let output = Arc::new(Mutex::new(Output::default()));
         let (records, received) = crossbeam_channel::bounded(1);
         consume(InterruptOnce(None), None, output.clone(), records);
-        assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap().0, DONE);
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(5)).unwrap().0,
+            DONE
+        );
         assert!(output.lock().unwrap().capture_error.is_none());
     }
 
@@ -904,7 +909,10 @@ mod tests {
         assert!(matches!(runtime.baseline, ReadyBaseline::RetryAfter(at) if at > Instant::now()));
         fs::remove_dir(&warnings).unwrap();
         runtime.remember_run(dir.path());
-        assert!(!warnings.exists(), "do not retry a broken destination on every poll");
+        assert!(
+            !warnings.exists(),
+            "do not retry a broken destination on every poll"
+        );
 
         runtime.baseline = ReadyBaseline::RetryAfter(Instant::now());
         runtime.remember_run(dir.path());

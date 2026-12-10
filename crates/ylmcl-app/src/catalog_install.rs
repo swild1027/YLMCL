@@ -357,7 +357,11 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = Url::parse(&format!("http://{}/archive", listener.local_addr().unwrap())).unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/archive",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
         let source = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -375,17 +379,27 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let job = Job::new("tiny-archive".into(), temp.path().to_owned(), "archive".into());
+        let job = Job::new(
+            "tiny-archive".into(),
+            temp.path().to_owned(),
+            "archive".into(),
+        );
         job.enter_stage("downloading");
         let file = temp.path().join("archive.zip");
-        tokio::time::timeout(std::time::Duration::from_secs(5), archive(&service, &job, &url, &file))
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            archive(&service, &job, &url, &file),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         source.await.unwrap();
         assert_eq!(tokio::fs::read(&file).await.unwrap(), b"data");
         let stages = job.stages.lock().unwrap();
-        let download = stages.iter().find(|stage| stage.id == "downloading").unwrap();
+        let download = stages
+            .iter()
+            .find(|stage| stage.id == "downloading")
+            .unwrap();
         assert_eq!((download.completed, download.total), (Some(4), Some(4)));
     }
 

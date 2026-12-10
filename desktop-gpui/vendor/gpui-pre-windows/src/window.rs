@@ -1,3 +1,5 @@
+// Modified by YLMCL from gpui-pre-windows 0.3.15; see YLMCL-NOTES.md and LICENSE-APACHE.
+
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::{

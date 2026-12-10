@@ -1,3 +1,5 @@
+> Modified by YLMCL from gpui-pre 0.3.15; see [YLMCL-PATCH.md](YLMCL-PATCH.md) and [LICENSE-APACHE](LICENSE-APACHE).
+
 # Welcome to GPUI!
 
 GPUI is a hybrid immediate and retained mode, GPU accelerated, UI framework

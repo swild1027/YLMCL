@@ -20,24 +20,22 @@ pub use java::{
 };
 mod mods;
 mod server_creation;
-mod settings;
 pub mod server_jvm;
+mod settings;
 pub use server_creation::{
-    HangarPluginRelease, HangarPluginSelection, HangarSavedExtension, ServerExtensionChoice, ServerPackChoice, ServerPackCompanion, ServerPackDownload, ServerShelfChoice,
+    HangarPluginRelease, HangarPluginSelection, HangarSavedExtension, ServerExtensionChoice,
+    ServerPackChoice, ServerPackCompanion, ServerPackDownload, ServerShelfChoice,
 };
 mod tasks;
 mod versions;
 pub use tasks::{
-    ActiveDownloads, CatalogPackDownloadRequest, CatalogPackRelease, DownloadAttempt, DownloadExecutionDetails, DownloadOriginActivity,
-    DownloadRecipe, DownloadStage, DownloadStageState, DownloadTaskList, DownloadTaskPage,
-    DownloadTaskSnapshot, DownloadTaskState, DownloadTaskSummary, LocalPackDownloadRequest,
-    OnlinePackDownloadRequest, PackDownloadResult, UrlDownloadRequest, UrlDownloadResult,
-    UrlVerification,
+    ActiveDownloads, CatalogPackDownloadRequest, CatalogPackRelease, DownloadAttempt,
+    DownloadExecutionDetails, DownloadOriginActivity, DownloadRecipe, DownloadStage,
+    DownloadStageState, DownloadTaskList, DownloadTaskPage, DownloadTaskSnapshot,
+    DownloadTaskState, DownloadTaskSummary, LocalPackDownloadRequest, OnlinePackDownloadRequest,
+    PackDownloadResult, UrlDownloadRequest, UrlDownloadResult, UrlVerification,
 };
 
-/// M5-2A frozen acquisition wire shapes: categories/capabilities, query,
-/// concrete files, targets, change preview, task references and failures.
-pub use ylmcl_core::environment::{EnvironmentSnapshot, FileAction, FileDifference, GroupPlan};
 pub use acquisition::{
     AcquisitionAvailability, AcquisitionCategory, AcquisitionError, AcquisitionFailureReason,
     CatalogSnapshot, CategoryAvailability, CategoryCapability, ComponentCatalogEntry,
@@ -90,8 +88,7 @@ pub use mods::{
 };
 pub use settings::{
     DownloadSettings, LauncherSettings, PortableSettings, SetLauncherSettingsRequest,
-    CONCURRENCY_MIN, CONCURRENCY_MAX,
-    SourcePreference, SourceSettings, SpeedLimit,
+    SourcePreference, SourceSettings, SpeedLimit, CONCURRENCY_MAX, CONCURRENCY_MIN,
 };
 pub use versions::{
     validate_memory_mb, AddVersionRootRequest, CancelVersionScanRequest, CancelVersionScanResponse,
@@ -109,6 +106,9 @@ pub use versions::{
     VERSION_SCAN_STATUS_COMMAND, VERSION_SETTINGS_GET_COMMAND, VERSION_SETTINGS_SET_COMMAND,
     WINDOW_TITLE_MAX,
 };
+/// M5-2A frozen acquisition wire shapes: categories/capabilities, query,
+/// concrete files, targets, change preview, task references and failures.
+pub use ylmcl_core::environment::{EnvironmentSnapshot, FileAction, FileDifference, GroupPlan};
 pub use ylmcl_core::IsolationPolicy;
 
 // ---------------------------------------------------------------------------

@@ -62,7 +62,10 @@ fn cancelling_creation_before_receiving_the_file_does_not_leave_a_temp() {
             let pending = poll_fn(|cx| Poll::Ready(create.as_mut().poll(cx).is_pending())).await;
             release.send(()).unwrap();
             blocker.await.unwrap();
-            assert!(pending, "filesystem operation must be pending at this checkpoint");
+            assert!(
+                pending,
+                "filesystem operation must be pending at this checkpoint"
+            );
             tokio::task::spawn_blocking(|| ()).await.unwrap();
             temp = std::fs::read_dir(dir.path())
                 .unwrap()
@@ -74,7 +77,10 @@ fn cancelling_creation_before_receiving_the_file_does_not_leave_a_temp() {
         }
         let temp = temp.expect("the blocking open must have created a temporary file");
         drop(create);
-        assert!(!temp.exists(), "orphan temp after open was cancelled: {temp:?}");
+        assert!(
+            !temp.exists(),
+            "orphan temp after open was cancelled: {temp:?}"
+        );
         assert_eq!(std::fs::read(&target).unwrap(), b"previous");
         only_target(dir.path(), "previous").await;
     });

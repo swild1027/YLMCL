@@ -91,10 +91,7 @@ impl Lookup {
             drop(memo);
             return resolve_rows(&decode(&bytes)?, id);
         }
-        if let Some(cached) = memo
-            .as_mut()
-            .filter(|entry| entry.bytes == bytes)
-        {
+        if let Some(cached) = memo.as_mut().filter(|entry| entry.bytes == bytes) {
             drop(bytes);
             return cached.root(id);
         }
@@ -308,11 +305,17 @@ mod tests {
             .unwrap();
         let replacement = fs::metadata(&path).unwrap();
         assert_eq!(replacement.len(), original.len());
-        assert_eq!(replacement.modified().unwrap(), original.modified().unwrap());
+        assert_eq!(
+            replacement.modified().unwrap(),
+            original.modified().unwrap()
+        );
         assert_eq!(lookup.resolve("river").unwrap(), Path::new("new-root"));
 
         fs::write(&path, b"[malformed").unwrap();
-        assert!(lookup.resolve("river").is_err(), "must not serve an old root");
+        assert!(
+            lookup.resolve("river").is_err(),
+            "must not serve an old root"
+        );
         fs::remove_file(&path).unwrap();
         assert_eq!(lookup.resolve("river").unwrap_err(), UNKNOWN_SERVER);
         assert!(lookup.snapshot.lock().unwrap().is_none());
@@ -324,13 +327,15 @@ mod tests {
         let data = scratch.path();
         let file = data.join("instances.json");
         let lookup = Lookup::new(data);
-        let rows = |extra: String| json!([
-            null,
-            ["a legacy non-object"],
-            {"id":"duplicate","root":false},
-            {"id":"duplicate","root":"must-not-be-selected"},
-            {"id":"valid","root":"server","extra":extra},
-        ]);
+        let rows = |extra: String| {
+            json!([
+                null,
+                ["a legacy non-object"],
+                {"id":"duplicate","root":false},
+                {"id":"duplicate","root":"must-not-be-selected"},
+                {"id":"valid","root":"server","extra":extra},
+            ])
+        };
         super::super::service::store(&file, &rows(String::new())).unwrap();
         assert_eq!(lookup.resolve("valid"), resolve(data, "valid"));
         assert_eq!(lookup.resolve("duplicate"), resolve(data, "duplicate"));

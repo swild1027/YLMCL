@@ -45,7 +45,9 @@ fn a_json_encoder_that_fails_after_writing_does_not_publish_a_prefix() {
     }
 
     let dir = test_dir();
-    let target = std::path::absolute(dir.path()).unwrap().join("settings.json");
+    let target = std::path::absolute(dir.path())
+        .unwrap()
+        .join("settings.json");
     let old = br#"{"previous":true}"#;
     std::fs::write(&target, old).unwrap();
     assert!(matches!(
@@ -83,9 +85,15 @@ fn a_locked_json_target_keeps_its_previous_document() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let dir = test_dir();
-    let target = std::path::absolute(dir.path()).unwrap().join("settings.json");
+    let target = std::path::absolute(dir.path())
+        .unwrap()
+        .join("settings.json");
     write_json_atomic_blocking(&target, &false).unwrap();
-    let hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(&target).unwrap();
+    let hold = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&target)
+        .unwrap();
     assert!(matches!(
         write_json_atomic_blocking(&target, &true),
         Err(StorageError::AtomicReplace { target: path, .. }) if path == target

@@ -1417,19 +1417,33 @@ async fn dropping_the_waiting_caller_does_not_stop_or_lose_the_started_game() {
     assert!(matches!(outcome, JobOutcome::Succeeded(_)), "{outcome:?}");
 
     let set_pre_launch = |command| {
-        service.set_version_settings(ylmcl_contract::SetVersionSettingsRequest {
-            instance_id: instance.id.clone(),
-            settings: ylmcl_contract::VersionSettingsOverrides {
-                pre_launch_command: command,
-                pre_launch_wait: Some(true),
-                ..Default::default()
-            },
-        }).unwrap();
+        service
+            .set_version_settings(ylmcl_contract::SetVersionSettingsRequest {
+                instance_id: instance.id.clone(),
+                settings: ylmcl_contract::VersionSettingsOverrides {
+                    pre_launch_command: command,
+                    pre_launch_wait: Some(true),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
     };
-    set_pre_launch(Some(if cfg!(windows) { "exit /b 7" } else { "exit 7" }.into()));
-    let error = service.launch(LaunchRequest::for_instance(&instance.id)).await.unwrap_err();
-    assert!(error.message.contains("pre-launch command failed"), "{error}");
-    assert!(service.list_instance_sessions(&instance.id).unwrap().sessions.is_empty());
+    set_pre_launch(Some(
+        if cfg!(windows) { "exit /b 7" } else { "exit 7" }.into(),
+    ));
+    let error = service
+        .launch(LaunchRequest::for_instance(&instance.id))
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.contains("pre-launch command failed"),
+        "{error}"
+    );
+    assert!(service
+        .list_instance_sessions(&instance.id)
+        .unwrap()
+        .sessions
+        .is_empty());
     set_pre_launch(None);
 
     let mut request = LaunchRequest::for_instance(&instance.id);
@@ -1445,21 +1459,30 @@ async fn dropping_the_waiting_caller_does_not_stop_or_lose_the_started_game() {
     });
     let running = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let sessions = service.list_instance_sessions(&instance.id).unwrap().sessions;
-            if let Some(session) = sessions.into_iter().find(|s| {
-                s.state == SessionState::Started && s.process_alive == Some(true)
-            }) {
+            let sessions = service
+                .list_instance_sessions(&instance.id)
+                .unwrap()
+                .sessions;
+            if let Some(session) = sessions
+                .into_iter()
+                .find(|s| s.state == SessionState::Started && s.process_alive == Some(true))
+            {
                 break session;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 
     waiting.abort();
     assert!(waiting.await.unwrap_err().is_cancelled());
     let error = service.start_instance_install(&instance.id).unwrap_err();
     assert!(error.message.contains(&running.session_id), "{error}");
-    tokio::time::timeout(Duration::from_secs(10), finished).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), finished)
+        .await
+        .unwrap()
+        .unwrap();
     let ended = wait_for_settled_exit(&service, &instance.id, &running.session_id).await;
     assert_eq!(ended.pid, running.pid);
     assert_eq!(ended.reason, Some(SessionEndReason::NaturalExit));

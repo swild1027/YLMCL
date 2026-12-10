@@ -99,6 +99,8 @@ mod tests {
     fn extension_snapshot_comparison_treats_hex_case_as_the_same_digest() {
         let local = json!({"components":[],"files":{"mods/mod.jar":"ab".repeat(20)}});
         let pasted = json!({"components":[],"files":{"mods/mod.jar":"AB".repeat(20)}});
-        assert!(compare_extension_snapshots(&pasted, &local, &pasted).unwrap().is_empty());
+        assert!(compare_extension_snapshots(&pasted, &local, &pasted)
+            .unwrap()
+            .is_empty());
     }
 }

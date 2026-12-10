@@ -8,7 +8,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use ylmcl_app::{AppService, ExtensionTransferControl};
-use ylmcl_contract::{HangarPluginSelection, HangarSavedExtension, ServerExtensionChoice, ServerShelfChoice};
+use ylmcl_contract::{
+    HangarPluginSelection, HangarSavedExtension, ServerExtensionChoice, ServerShelfChoice,
+};
 use ylmcl_storage::{sha1_file, FileLease};
 
 #[derive(Default)]
@@ -165,7 +167,12 @@ fn key_for(choice: &ServerExtensionChoice) -> Result<String, String> {
 }
 fn hangar_key(selection: &HangarPluginSelection) -> Result<String, String> {
     let bytes = serde_json::to_vec(selection).map_err(err)?;
-    Ok(hex::encode(Sha256::new().chain_update(b"hangar-paper\0").chain_update(bytes).finalize()))
+    Ok(hex::encode(
+        Sha256::new()
+            .chain_update(b"hangar-paper\0")
+            .chain_update(bytes)
+            .finalize(),
+    ))
 }
 
 fn shelf_key(choice: &ServerShelfChoice) -> Result<String, String> {
@@ -207,8 +214,7 @@ fn receipt(root: &Path, key: &str) -> Result<(Value, PathBuf), String> {
     }
     let row: Value =
         serde_json::from_slice(&fs::read(dir.join("receipt.json")).map_err(err)?).map_err(err)?;
-    let choice: ServerShelfChoice =
-        serde_json::from_value(row["choice"].clone()).map_err(err)?;
+    let choice: ServerShelfChoice = serde_json::from_value(row["choice"].clone()).map_err(err)?;
     if shelf_key(&choice)? != key
         || row["key"] != key
         || !matches!(
@@ -317,16 +323,23 @@ pub async fn handle(
                 .await
                 .map_err(err)??;
             // Older WebView builds only know the original shelf receipt shape.
-            if let Some(items) = rows["items"].as_array_mut().filter(|_| req["includeHangar"] != true) {
+            if let Some(items) = rows["items"]
+                .as_array_mut()
+                .filter(|_| req["includeHangar"] != true)
+            {
                 items.retain(|row| row["choice"].get("hangar").is_none());
             }
             transfers.annotate(&mut rows)?;
             Ok(rows)
         }
         Some("extensionAcquireHangar") => {
-            let selection: HangarPluginSelection = serde_json::from_value(req["selection"].clone()).map_err(err)?;
+            let selection: HangarPluginSelection =
+                serde_json::from_value(req["selection"].clone()).map_err(err)?;
             let key = hangar_key(&selection)?;
-            let transfer = transfers.begin_key(key.clone(), format!("{} · {}", selection.project_id, selection.version))?;
+            let transfer = transfers.begin_key(
+                key.clone(),
+                format!("{} · {}", selection.project_id, selection.version),
+            )?;
             let result = async {
                 let _lease = item_lease(&root, &key).await?;
                 let row = acquire_hangar(service, &root, selection, &transfer).await?;
@@ -335,10 +348,12 @@ pub async fn handle(
                     let (_, path) = receipt(&root, &key)?;
                     let saved = serde_json::from_value(row["choice"].clone()).map_err(err)?;
                     stage_hangar(service, data, req["id"].clone(), saved, path)
-                        .await.map_err(|e| format!("文件已下载，但未加入维护：{e}"))?;
+                        .await
+                        .map_err(|e| format!("文件已下载，但未加入维护：{e}"))?;
                 }
                 Ok::<Value, String>(row)
-            }.await;
+            }
+            .await;
             if transfer.control.is_cancelled() {
                 return Ok(json!({"cancelled":true}));
             }
@@ -382,10 +397,13 @@ pub async fn handle(
                 remove_download(&root, key, &row, &path).await?;
                 return Ok(Value::Null);
             }
-            let choice: ServerShelfChoice = serde_json::from_value(row["choice"].clone()).map_err(err)?;
+            let choice: ServerShelfChoice =
+                serde_json::from_value(row["choice"].clone()).map_err(err)?;
             let mut choice = match choice {
                 ServerShelfChoice::Hangar(choice) => {
-                    if req["game"].as_str().is_none() || req["game"].as_str() != choice.hangar.game_version.as_deref() {
+                    if req["game"].as_str().is_none()
+                        || req["game"].as_str() != choice.hangar.game_version.as_deref()
+                    {
                         return Err("此 Hangar 记录没有核对过目标 Minecraft 版本，请在发现资源中按目标版本重新选择。".into());
                     }
                     return stage_hangar(service, data, req["id"].clone(), choice, path).await;
@@ -447,23 +465,47 @@ async fn stage(data: PathBuf, id: Value, choice: Value, path: PathBuf) -> Result
     .await
     .map_err(err)?
 }
-async fn stage_hangar(service: &AppService, data: PathBuf, id: Value, choice: HangarSavedExtension, path: PathBuf) -> Result<Value, String> {
-    service.check_hangar_shelf_choice(&choice).await.map_err(err)?;
+async fn stage_hangar(
+    service: &AppService,
+    data: PathBuf,
+    id: Value,
+    choice: HangarSavedExtension,
+    path: PathBuf,
+) -> Result<Value, String> {
+    service
+        .check_hangar_shelf_choice(&choice)
+        .await
+        .map_err(err)?;
     tokio::task::spawn_blocking(move || {
         let _lease = FileLease::try_acquire(&suite_install::lease_path(&data), true)
-            .map_err(err)?.ok_or("套件正在切换")?;
-        relay(&data, json!({"op":"stageHangarFile","id":id,"jar":path,"choice":choice}))
-    }).await.map_err(err)?
+            .map_err(err)?
+            .ok_or("套件正在切换")?;
+        relay(
+            &data,
+            json!({"op":"stageHangarFile","id":id,"jar":path,"choice":choice}),
+        )
+    })
+    .await
+    .map_err(err)?
 }
 
 async fn acquire_hangar(
-    service: &AppService, root: &Path, selection: HangarPluginSelection, transfer: &Transfer<'_>,
+    service: &AppService,
+    root: &Path,
+    selection: HangarPluginSelection,
+    transfer: &Transfer<'_>,
 ) -> Result<Value, String> {
     let key = &transfer.key;
-    let original = if root.join(key).exists() { Some(receipt(root, key)?) } else { None };
+    let original = if root.join(key).exists() {
+        Some(receipt(root, key)?)
+    } else {
+        None
+    };
     if let Some((row, path)) = &original {
         if path.try_exists().map_err(err)? {
-            let digest = ylmcl_storage::hash_file(path, ylmcl_storage::HashAlgorithm::Sha256).await.map_err(err)?;
+            let digest = ylmcl_storage::hash_file(path, ylmcl_storage::HashAlgorithm::Sha256)
+                .await
+                .map_err(err)?;
             if row["choice"]["sha256"] != digest.value || row["choice"]["sha1"] != digest.sha1 {
                 return Err("文件已被修改，未使用。请先移走损坏文件。".into());
             }
@@ -494,18 +536,25 @@ async fn acquire_hangar(
     };
     transfer.seal().await?;
     if let Some((row, path)) = original {
-        if row["choice"]["sha256"] != saved.sha256 || row["choice"]["file_name"] != saved.file_name {
+        if row["choice"]["sha256"] != saved.sha256 || row["choice"]["file_name"] != saved.file_name
+        {
             return Err("Hangar 的原发行文件已变化，不会覆盖原下载回执。".into());
         }
         tempfile::TempPath::try_from_path(tmp.path().join(&saved.file_name))
-            .map_err(err)?.persist_noclobber(&path).map_err(err)?;
+            .map_err(err)?
+            .persist_noclobber(&path)
+            .map_err(err)?;
         return Ok(row);
     }
     let row = json!({
         "key":key, "title":format!("{} · {}", selection.project_id, selection.version),
         "choice":saved, "at":SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_secs()
     });
-    fs::write(tmp.path().join("receipt.json"), serde_json::to_vec(&row).map_err(err)?).map_err(err)?;
+    fs::write(
+        tmp.path().join("receipt.json"),
+        serde_json::to_vec(&row).map_err(err)?,
+    )
+    .map_err(err)?;
     fs::rename(tmp.path(), root.join(key)).map_err(err)?;
     Ok(row)
 }

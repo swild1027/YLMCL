@@ -9,7 +9,7 @@ use crate::values::{
     args_array, get_bool, get_java_major, get_str, get_str_opt, has_own_client, legacy_java_major,
     offline_uuid, safe_name,
 };
-use serde::{Deserialize, Deserializer, de};
+use serde::{de, Deserialize, Deserializer};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1524,10 +1524,11 @@ pub fn apply_asset_index_bytes(
 }
 
 fn asset_index_id(plan: &InstallPlan) -> &str {
-    plan
-        .asset_index
+    plan.asset_index
         .as_ref()
-        .map_or(plan.identity.assets_index.as_str(), |index| index.id.as_str())
+        .map_or(plan.identity.assets_index.as_str(), |index| {
+            index.id.as_str()
+        })
 }
 
 fn replace_assets(plan: &mut InstallPlan, assets: AssetPlan, warnings: Vec<PlanWarning>) {
@@ -1604,7 +1605,13 @@ impl IndexDocument<'_> {
         let mut objects = Vec::with_capacity(self.objects.len());
         let mut warnings = Vec::new();
         for (path, ObjectOnly(entry)) in self.objects {
-            append_asset(&mut objects, &mut warnings, Cow::Owned(path), &entry.hash, entry.size);
+            append_asset(
+                &mut objects,
+                &mut warnings,
+                Cow::Owned(path),
+                &entry.hash,
+                entry.size,
+            );
         }
         (AssetPlan { layout, objects }, warnings)
     }
@@ -1612,7 +1619,11 @@ impl IndexDocument<'_> {
 
 fn parse_asset_plan(index: &Value, assets_id: &str) -> (AssetPlan, Vec<PlanWarning>) {
     let mut warnings = Vec::new();
-    let layout = asset_layout(get_bool(index, "virtual"), get_bool(index, "map_to_resources"), assets_id);
+    let layout = asset_layout(
+        get_bool(index, "virtual"),
+        get_bool(index, "map_to_resources"),
+        assets_id,
+    );
     let mut objects = Vec::new();
     if let Some(entries) = index.get("objects").and_then(Value::as_object) {
         for (virtual_path, entry) in entries {
@@ -1620,7 +1631,10 @@ fn parse_asset_plan(index: &Value, assets_id: &str) -> (AssetPlan, Vec<PlanWarni
                 continue;
             };
             append_asset(
-                &mut objects, &mut warnings, Cow::Borrowed(virtual_path), hash,
+                &mut objects,
+                &mut warnings,
+                Cow::Borrowed(virtual_path),
+                hash,
                 entry.get("size").and_then(Value::as_u64),
             );
         }
@@ -1645,7 +1659,11 @@ fn append_asset(
             hash: hash.to_owned(),
         });
     } else {
-        objects.push(AssetObject { sha1, size, virtual_path: virtual_path.into_owned() });
+        objects.push(AssetObject {
+            sha1,
+            size,
+            virtual_path: virtual_path.into_owned(),
+        });
     }
 }
 fn build_logging(merged: &MergedVersion) -> Result<Option<LoggingPlan>, PlanError> {

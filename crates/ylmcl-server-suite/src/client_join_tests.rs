@@ -151,13 +151,16 @@ fn an_unwritable_launch_projection_does_not_turn_a_live_jvm_into_a_failed_start(
         .open(&projection)
         .unwrap();
 
-    let start = json!({"op":"start","id":id,"java":java,"jar":"fixture.jar","requestId":"03".repeat(16)});
+    let start =
+        json!({"op":"start","id":id,"java":java,"jar":"fixture.jar","requestId":"03".repeat(16)});
     let reply = svc.dispatch(start.clone());
     let status = || svc.dispatch(json!({"op":"status","id":id}));
     let until = Instant::now() + Duration::from_secs(6);
     let observed = loop {
         let current = status();
-        if !current.as_ref().is_ok_and(|value| value["state"] == "starting")
+        if !current
+            .as_ref()
+            .is_ok_and(|value| value["state"] == "starting")
             || Instant::now() >= until
         {
             break current;
@@ -168,7 +171,9 @@ fn an_unwritable_launch_projection_does_not_turn_a_live_jvm_into_a_failed_start(
     let evidence_until = Instant::now() + Duration::from_secs(3);
     let evidence = loop {
         let record = svc.dispatch(json!({"op":"runEvidence","id":id}));
-        if !record.as_ref().is_ok_and(|value| value["readyAt"].is_null())
+        if !record
+            .as_ref()
+            .is_ok_and(|value| value["readyAt"].is_null())
             || Instant::now() >= evidence_until
         {
             break record;
@@ -198,7 +203,10 @@ fn an_unwritable_launch_projection_does_not_turn_a_live_jvm_into_a_failed_start(
     assert_eq!(run["pid"], observed["pid"]);
     assert!(run["readyAt"].as_u64().is_some());
     assert_eq!(stopped.unwrap()["state"], "stopped");
-    assert!(lease_released.unwrap(), "stopping releases the runtime lease");
+    assert!(
+        lease_released.unwrap(),
+        "stopping releases the runtime lease"
+    );
     assert!(
         invalid.unwrap_err().contains("missing.jar"),
         "a missing launch target must still fail"

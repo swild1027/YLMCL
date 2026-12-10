@@ -163,7 +163,10 @@ impl Activity {
     }
 
     fn network_bytes(&self) -> u64 {
-        self.network.iter().map(|counter| counter.load(Ordering::Relaxed)).sum()
+        self.network
+            .iter()
+            .map(|counter| counter.load(Ordering::Relaxed))
+            .sum()
     }
 }
 
@@ -539,7 +542,10 @@ impl Job {
     }
 
     pub(crate) fn is_settled(&self) -> bool {
-        self.terminal.borrow().as_ref().is_some_and(|terminal| terminal.settled)
+        self.terminal
+            .borrow()
+            .as_ref()
+            .is_some_and(|terminal| terminal.settled)
     }
 
     pub(crate) fn restore_completed_result(&self, result: Arc<serde_json::Value>) {
@@ -585,7 +591,10 @@ impl Job {
         }
         drop(delivery);
         self.terminal.send_modify(|terminal| {
-            terminal.as_mut().expect("published terminal outcome").settled = true;
+            terminal
+                .as_mut()
+                .expect("published terminal outcome")
+                .settled = true;
         });
     }
 

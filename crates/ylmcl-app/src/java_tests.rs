@@ -355,7 +355,9 @@ async fn desktop_downloads_missing_java_then_launches_and_selects_offline_after_
         FileHash::new("sha256", &fixture.sha256).unwrap(),
         Some(fixture.size),
     );
-    let cache_use = ylmcl_download::hold_cache_use(&cache, &Default::default()).await.unwrap();
+    let cache_use = ylmcl_download::hold_cache_use(&cache, &Default::default())
+        .await
+        .unwrap();
     manager
         .cache_artifact(
             &cache_use,

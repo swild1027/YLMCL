@@ -291,20 +291,36 @@ async fn idle_exit_waits_for_download_without_interrupting_it() {
     let task = fx.start(fx.server.url("/slow"), &fx.output, None);
     let idle = fx.app.wait_for_idle_exit();
     tokio::pin!(idle);
-    assert!(tokio::time::timeout(Duration::from_millis(120), &mut idle).await.is_err());
-    assert_eq!(fx.app.download_status(&task.task_id).unwrap().state, State::Running);
-    let permit = tokio::time::timeout(Duration::from_secs(6), &mut idle).await.unwrap().unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(120), &mut idle)
+        .await
+        .is_err());
+    assert_eq!(
+        fx.app.download_status(&task.task_id).unwrap().state,
+        State::Running
+    );
+    let permit = tokio::time::timeout(Duration::from_secs(6), &mut idle)
+        .await
+        .unwrap()
+        .unwrap();
     let completed = fx.wait(&task.task_id).await;
     assert_eq!(completed.execution_id, task.execution_id);
-    assert_eq!(std::fs::read(result(completed).path).unwrap(), vec![7; 131072]);
+    assert_eq!(
+        std::fs::read(result(completed).path).unwrap(),
+        vec![7; 131072]
+    );
     assert_eq!(fx.server.slow_requests.load(Ordering::Relaxed), 1);
 
-    let another = || DownloadRecipe::Url(UrlDownloadRequest {
-        url: Some(fx.server.url("/artifact")),
-        directory: fx.output.clone(),
-        sha1: None,
-    });
-    assert!(fx.app.start_download(another()).is_err(), "sealed admission must remain idle");
+    let another = || {
+        DownloadRecipe::Url(UrlDownloadRequest {
+            url: Some(fx.server.url("/artifact")),
+            directory: fx.output.clone(),
+            sha1: None,
+        })
+    };
+    assert!(
+        fx.app.start_download(another()).is_err(),
+        "sealed admission must remain idle"
+    );
     drop(permit); // A failed handoff or a restored UI reopens admission.
     let next = fx.app.start_download(another()).unwrap();
     assert_eq!(fx.wait(&next.task_id).await.state, State::Succeeded);
@@ -318,11 +334,27 @@ async fn idle_exit_does_not_disturb_a_manually_paused_download() {
         while fx.app.download_status(&task.task_id).unwrap().network_bytes == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.unwrap();
-    assert!(fx.app.control_download(&task.task_id, DownloadAction::Pause).unwrap());
-    assert!(tokio::time::timeout(Duration::from_secs(2), fx.app.wait_for_idle_exit()).await.unwrap().is_err());
-    assert_eq!(fx.app.download_status(&task.task_id).unwrap().state, State::Paused);
-    assert!(fx.app.control_download(&task.task_id, DownloadAction::Resume).unwrap());
+    })
+    .await
+    .unwrap();
+    assert!(fx
+        .app
+        .control_download(&task.task_id, DownloadAction::Pause)
+        .unwrap());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), fx.app.wait_for_idle_exit())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(
+        fx.app.download_status(&task.task_id).unwrap().state,
+        State::Paused
+    );
+    assert!(fx
+        .app
+        .control_download(&task.task_id, DownloadAction::Resume)
+        .unwrap());
     assert_eq!(fx.wait(&task.task_id).await.state, State::Succeeded);
 }
 
@@ -401,16 +433,26 @@ async fn successful_download_notifications_are_batched_without_replaying_history
     for name in ["one", "two"] {
         let dir = f.output.join(name);
         std::fs::create_dir(&dir).unwrap();
-        let task = f.app.start_download(DownloadRecipe::Url(UrlDownloadRequest {
-            url: Some(f.server.url("/artifact")), directory: dir, sha1: None,
-        })).unwrap();
+        let task = f
+            .app
+            .start_download(DownloadRecipe::Url(UrlDownloadRequest {
+                url: Some(f.server.url("/artifact")),
+                directory: dir,
+                sha1: None,
+            }))
+            .unwrap();
         ids.push(task.task_id);
     }
     for id in &ids {
-        assert_eq!(f.app.wait_download(id).await.unwrap().state, State::Succeeded);
+        assert_eq!(
+            f.app.wait_download(id).await.unwrap().state,
+            State::Succeeded
+        );
     }
     let (next, events) = f.app.download_successes_since(cursor);
     assert_eq!(events.len(), 2);
-    assert!(events.iter().all(|row| row.kind == "url" && ids.contains(&row.task_id)));
+    assert!(events
+        .iter()
+        .all(|row| row.kind == "url" && ids.contains(&row.task_id)));
     assert!(f.app.download_successes_since(next).1.is_empty());
 }

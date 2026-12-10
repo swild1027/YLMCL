@@ -418,6 +418,9 @@ struct InstallerSourceRequest<'a> {
     version_source: SourcePreference,
 }
 
+/// (version ID, version JSON, embedded universal JAR, JAR SHA-1).
+type LegacyForgeDocument = (String, Value, Vec<u8>, String);
+
 /// Older Forge installers carry versionInfo and an embedded universal JAR instead
 /// of a processor profile. The verified installer still supplies both the
 /// version metadata and the authoritative checksum.
@@ -425,7 +428,7 @@ pub(crate) fn legacy_forge_document(
     installer: &[u8],
     installer_url: &str,
     game_version: &str,
-) -> Result<Option<(String, Value, Vec<u8>, String)>, CommandError> {
+) -> Result<Option<LegacyForgeDocument>, CommandError> {
     const INSTALL: &str = ylmcl_orchestrator::installer_package::INSTALL_PROFILE_ENTRY;
     let fail = |detail: &str| {
         CommandError::new(

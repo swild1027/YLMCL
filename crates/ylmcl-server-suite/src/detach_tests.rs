@@ -60,12 +60,10 @@ fn local_detach_preserves_files_and_saved_records_for_same_directory_reentry() {
         fs::read(two.join("world/level.dat")).unwrap(),
         b"unmodified world fixture"
     );
-    assert!(
-        server_record
-            .join("backups")
-            .join(backup["id"].as_str().unwrap())
-            .is_dir()
-    );
+    assert!(server_record
+        .join("backups")
+        .join(backup["id"].as_str().unwrap())
+        .is_dir());
     assert_eq!(register(&one), a);
     assert_eq!(rpc("pending").unwrap(), draft);
     assert_eq!(rpc("latestBackup").unwrap()["id"], backup["id"]);

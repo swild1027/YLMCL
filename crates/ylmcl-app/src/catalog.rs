@@ -740,7 +740,9 @@ async fn probe_maven_candidates(
             // gets its full configured budget, and an observed official 403 is final.
             match tokio::time::timeout(Duration::from_secs(7), fetch).await {
                 Ok(result) => result,
-                Err(_) => Err(bad_manifest(format!("{name} catalog source response timed out"))),
+                Err(_) => Err(bad_manifest(format!(
+                    "{name} catalog source response timed out"
+                ))),
             }
         } else {
             fetch.await
@@ -838,15 +840,27 @@ async fn maven_component(
 
     let version_details = if neo {
         // NeoForged documents -beta and -alpha; other qualifiers are unknown.
-        versions.iter().filter_map(|version| {
-            let channel = match version.split_once('-').map(|(_, tag)| tag) {
-                Some("beta") => "beta",
-                Some(tag) if tag == "alpha" || tag.starts_with("alpha.") => "alpha",
-                None if version.split('.').all(|part| !part.is_empty() && part.bytes().all(|v| v.is_ascii_digit())) => "release",
-                _ => return None,
-            };
-            Some(ComponentVersionInfo { version:version.clone(), published_at:None, release_channel:Some(channel.to_string()) })
-        }).collect()
+        versions
+            .iter()
+            .filter_map(|version| {
+                let channel = match version.split_once('-').map(|(_, tag)| tag) {
+                    Some("beta") => "beta",
+                    Some(tag) if tag == "alpha" || tag.starts_with("alpha.") => "alpha",
+                    None if version.split('.').all(|part| {
+                        !part.is_empty() && part.bytes().all(|v| v.is_ascii_digit())
+                    }) =>
+                    {
+                        "release"
+                    }
+                    _ => return None,
+                };
+                Some(ComponentVersionInfo {
+                    version: version.clone(),
+                    published_at: None,
+                    release_channel: Some(channel.to_string()),
+                })
+            })
+            .collect()
     } else {
         Vec::new()
     };

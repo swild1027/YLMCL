@@ -19,7 +19,11 @@ pub fn request_existing(
     mut message: Value,
     deadline: std::time::Instant,
 ) -> Result<Option<Value>, String> {
-    if !data.join("server-suite/program/current").try_exists().map_err(|e| e.to_string())? {
+    if !data
+        .join("server-suite/program/current")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
         return Ok(None);
     }
     let _lease = FileLease::try_acquire(&suite_install::lease_path(data), true)
@@ -28,8 +32,13 @@ pub fn request_existing(
     let dir = suite_install::current(data)?;
     message["protocol"] = json!(1);
     ylmcl_suite_ipc::request_existing(
-        &data.join("server-suite/data"), &dir.join("ylmcl-server-suite.exe"), &message, deadline,
-    )?.map(decode_reply).transpose()
+        &data.join("server-suite/data"),
+        &dir.join("ylmcl-server-suite.exe"),
+        &message,
+        deadline,
+    )?
+    .map(decode_reply)
+    .transpose()
 }
 
 fn decode_reply(result: Value) -> Result<Value, String> {

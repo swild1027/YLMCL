@@ -38,6 +38,4 @@ pub use manager::{
     PART_META_SUFFIX, PART_SUFFIX,
 };
 pub use mirror::{expand_sources, mirror_url, DownloadSourceMode, BMCLAPI_BASE};
-pub use progress::{
-    download_progress_channel, DownloadProgressObserver, DownloadProgressReceiver,
-};
+pub use progress::{download_progress_channel, DownloadProgressObserver, DownloadProgressReceiver};

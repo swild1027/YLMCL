@@ -218,7 +218,9 @@ pub struct ServerRequirementDeclaration {
 impl ServerRequirementDeclaration {
     pub fn parse(text: &str) -> Result<Self, crate::CommandError> {
         if text.len() > 2 * 1024 * 1024 {
-            return Err(crate::CommandError::invalid_argument("入服声明超过 2 MiB。"));
+            return Err(crate::CommandError::invalid_argument(
+                "入服声明超过 2 MiB。",
+            ));
         }
         let record: Self = serde_json::from_str(text).map_err(|_| {
             crate::CommandError::invalid_argument("未读到完整的入服声明，请让服主重新复制。")
@@ -229,7 +231,9 @@ impl ServerRequirementDeclaration {
 
     pub fn validate(&self) -> Result<(), crate::CommandError> {
         if self.format != 1 || self.source != "operator_declaration" {
-            return Err(crate::CommandError::invalid_argument("这不是可核对的服主入服声明。"));
+            return Err(crate::CommandError::invalid_argument(
+                "这不是可核对的服主入服声明。",
+            ));
         }
         ServerRule::validate_all(&self.requirements)
     }

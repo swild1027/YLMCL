@@ -727,7 +727,10 @@ pub(crate) fn runtime_lease(
         if !path.is_file() {
             return Err(error("Java 可执行文件已被移除，请重新选择。"));
         }
-        return Ok(Some(JavaRuntimeLease { path: lock_path, _lease: lease }));
+        return Ok(Some(JavaRuntimeLease {
+            path: lock_path,
+            _lease: lease,
+        }));
     };
     let id = relative
         .components()
@@ -742,7 +745,10 @@ pub(crate) fn runtime_lease(
     if !path.is_file() {
         return Err(error("Java 可执行文件已被移除，请重新选择。"));
     }
-    Ok(Some(JavaRuntimeLease { path: lock_path, _lease: lease }))
+    Ok(Some(JavaRuntimeLease {
+        path: lock_path,
+        _lease: lease,
+    }))
 }
 
 pub(crate) fn external_lease(
@@ -757,7 +763,9 @@ fn external_lease_path(data: &Path, executable: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     let resolved = key(executable);
     let id = Sha256::digest(resolved.as_os_str().as_encoded_bytes());
-    root(data).join("leases").join(format!("external-{id:x}.lease"))
+    root(data)
+        .join("leases")
+        .join(format!("external-{id:x}.lease"))
 }
 
 fn acquire_external_lease(path: &Path, shared: bool) -> Result<FileLease, CommandError> {

@@ -47,7 +47,10 @@ pub(super) fn picture(root: &Path, name: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-pub(super) fn platform_origin(instances: &Path, id: &str) -> Option<ylmcl_contract::PlatformPackOrigin> {
+pub(super) fn platform_origin(
+    instances: &Path,
+    id: &str,
+) -> Option<ylmcl_contract::PlatformPackOrigin> {
     serde_json::from_str(&config(instances, &format!("{id}/platform-pack.json"))?).ok()
 }
 
@@ -295,15 +298,23 @@ mod artwork_tests {
         assert_eq!(discover(root), None);
         put(root,"config/packmenu.cfg",b"general {\nB:\"Folder Pack\"=true\n B:\"Draw Panorama\"=false\n}\nlogo {\nB:\"Enable Logo\"=false\n}\n");
         assert_eq!(discover(root), None);
-        let logo = put(root, "packmenu/resources/assets/example/textures/brand.png", PNG);
-        put(root, "config/packmenu.cfg", br#"general {
+        let logo = put(
+            root,
+            "packmenu/resources/assets/example/textures/brand.png",
+            PNG,
+        );
+        put(
+            root,
+            "config/packmenu.cfg",
+            br#"general {
 B:"Folder Pack"=true
 }
 logo {
 B:"Enable Logo"=true
 S:"Texture Path"=example:textures/brand.png
 }
-"#);
+"#,
+        );
         assert_eq!(discover(root), Some(logo));
     }
 }

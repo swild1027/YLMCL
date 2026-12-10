@@ -257,7 +257,11 @@ impl TaskEntry {
                 ..
             }
         ) {
-            let result = record.facts.result.as_ref().expect("validated local completion");
+            let result = record
+                .facts
+                .result
+                .as_ref()
+                .expect("validated local completion");
             job.restore_completed_result(Arc::clone(result));
         }
         *job.task_record.lock().unwrap() = Some(record);
@@ -333,7 +337,9 @@ impl ActiveTasks {
         if live && summary.state == State::Succeeded {
             state.success_sequence += 1;
             let sequence = state.success_sequence;
-            if state.successes.len() == 64 { state.successes.pop_front(); }
+            if state.successes.len() == 64 {
+                state.successes.pop_front();
+            }
             state.successes.push_back((sequence, summary.clone()));
         }
         if summary.kind == "java" && summary.state == State::Succeeded {
@@ -999,7 +1005,10 @@ fn recipe_identity(recipe: &DownloadRecipe) -> (String, String, Option<String>) 
         ),
         DownloadRecipe::CatalogPack(request) => (
             "pack".into(),
-            request.name.clone().unwrap_or_else(|| "在线目录整合包".into()),
+            request
+                .name
+                .clone()
+                .unwrap_or_else(|| "在线目录整合包".into()),
             None,
         ),
         DownloadRecipe::PreparePack(request) => (
@@ -1696,9 +1705,12 @@ impl AppService {
     /// subscription coalesces multiple terminal transitions into one wakeup.
     pub fn download_successes_since(&self, after: u64) -> (u64, Vec<DownloadTaskSummary>) {
         let state = self.tasks.active.state.lock().unwrap();
-        let completed = state.successes.iter()
+        let completed = state
+            .successes
+            .iter()
             .filter(|(sequence, _)| *sequence > after)
-            .map(|(_, row)| row.clone()).collect();
+            .map(|(_, row)| row.clone())
+            .collect();
         (state.success_sequence, completed)
     }
 
@@ -1902,9 +1914,9 @@ impl AppService {
                             .run_online_pack_import(&task_job, request.pack)
                             .await?,
                     ),
-                    DownloadRecipe::CatalogPack(request) => Some(
-                        crate::catalog_install::prepare(&service, &task_job, request).await?,
-                    ),
+                    DownloadRecipe::CatalogPack(request) => {
+                        Some(crate::catalog_install::prepare(&service, &task_job, request).await?)
+                    }
                     DownloadRecipe::PreparePack(request) => {
                         let result = crate::modpack::import_local(
                             &service,
@@ -1979,7 +1991,11 @@ impl AppService {
             if completed && job.transferred_network_bytes() > 0 {
                 if let Some(Some(cache)) = job.pinned_cache() {
                     if ylmcl_download::is_download_cache(&cache) {
-                        maintenance.schedule_cache_gc(cache, cleanup_config.cache_gc.clone(), Default::default());
+                        maintenance.schedule_cache_gc(
+                            cache,
+                            cleanup_config.cache_gc.clone(),
+                            Default::default(),
+                        );
                     }
                 }
             }
@@ -2228,9 +2244,11 @@ mod tests {
                 let tasks = Tasks::default();
                 let job = register(&root, &tasks);
                 let members = (0..8000)
-                    .map(|id| json!({"file":format!("test/archive/member-{id}.jar"),
+                    .map(|id| {
+                        json!({"file":format!("test/archive/member-{id}.jar"),
                         "sha1":"0000000000000000000000000000000000000000",
-                        "source":"synthetic", "size":123_456, "warnings":[]}))
+                        "source":"synthetic", "size":123_456, "warnings":[]})
+                    })
                     .collect::<Vec<_>>();
                 job.finish(completed(json!({"members":members})).unwrap());
                 tasks.release_completed_result(&job);
@@ -2253,7 +2271,10 @@ mod tests {
                 entry.snapshot().unwrap()
             }
         };
-        assert_eq!(query().result.unwrap()["members"].as_array().unwrap().len(), 8000);
+        assert_eq!(
+            query().result.unwrap()["members"].as_array().unwrap().len(),
+            8000
+        );
         let count = 64;
         let start = Instant::now();
         for _ in 0..count {
@@ -2412,7 +2433,9 @@ mod tests {
         let (send, returned) = mpsc::channel();
         let waiting_job = Arc::clone(&job);
         let waiter = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
             runtime.block_on(async {
                 let wait = waiting_job.wait();
                 tokio::pin!(wait);
@@ -2528,7 +2551,10 @@ mod tests {
         job.interrupt();
         assert!(!job.cancel.is_cancelled());
         assert!(!job.request_cancel());
-        assert!(!job.preserve_for_exit(), "shutdown did not win the publication gate");
+        assert!(
+            !job.preserve_for_exit(),
+            "shutdown did not win the publication gate"
+        );
         job.finish(JobOutcome::Failed(error("fixture publication error")));
         assert_eq!(job.task_snapshot().state, State::Failed);
     }

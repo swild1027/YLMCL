@@ -95,6 +95,8 @@ fn a_terminal_receipt_write_error_remains_unconfirmed_and_is_not_replayed() {
 
     assert!(result.unwrap_err().contains("核对实际状态"));
     assert!(read_optional(&pending).unwrap()["value"].is_null());
-    let replay = with_receipt(dir.path(), &request(), || panic!("uncertain action was repeated"));
+    let replay = with_receipt(dir.path(), &request(), || {
+        panic!("uncertain action was repeated")
+    });
     assert!(replay.unwrap_err().contains("中断"));
 }

@@ -333,7 +333,8 @@ async fn public_server_datapack_curseforge_verified_zip() {
     let app = AppService::new(AppConfig {
         data_dir: Some(temp.path().join("data")),
         ..Default::default()
-    }).unwrap();
+    })
+    .unwrap();
     let mut q = query();
     q.source = ResourceSource::CurseForge;
     q.category = AcquisitionCategory::DataPack;
@@ -354,21 +355,32 @@ async fn public_server_datapack_curseforge_verified_zip() {
             f.availability == AcquisitionAvailability::CompatibilityUnknown
                 && f.checksum.is_some()
                 && f.size_bytes.is_some_and(|n| n > 0 && n < 8 * 1024 * 1024)
-        }) else { continue; };
+        }) else {
+            continue;
+        };
         assert_eq!(file.loaders, ["datapack"]);
         let choice = ServerExtensionChoice {
-            source: ResourceSource::CurseForge, project_id: project.project_id,
-            file_id: file.file_id, file_name: file.file_name,
-            game_version: "1.21.1".into(), loader: "datapack".into(),
+            source: ResourceSource::CurseForge,
+            project_id: project.project_id,
+            file_id: file.file_id,
+            file_name: file.file_name,
+            game_version: "1.21.1".into(),
+            loader: "datapack".into(),
             sha1: file.checksum.unwrap().value,
         };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        match app.fetch_server_extension(&choice, temp.path(), tx, Default::default()).await {
-            Ok((title,path)) => {
+        match app
+            .fetch_server_extension(&choice, temp.path(), tx, Default::default())
+            .await
+        {
+            Ok((title, path)) => {
                 assert_eq!(ylmcl_storage::sha1_file(&path).await.unwrap(), choice.sha1);
-                println!("verified public CF datapack: {title} / {}", choice.file_name);
+                println!(
+                    "verified public CF datapack: {title} / {}",
+                    choice.file_name
+                );
                 return;
-            },
+            }
             Err(e) => failures.push(e.message),
         }
     }

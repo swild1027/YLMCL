@@ -88,199 +88,6 @@ fn plain(path: &Path) -> Result<fs::Metadata, CommandError> {
     Ok(meta)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::AppConfig;
-    use std::io::Read;
-    use tempfile::TempDir;
-    use ylmcl_contract::CreateInstanceRequest;
-
-    fn instance(tmp: &TempDir) -> (AppService, String, PathBuf) {
-        let app = AppService::new(AppConfig {
-            data_dir: Some(tmp.path().join("sender")),
-            ..AppConfig::default()
-        })
-        .unwrap();
-        let row = app
-            .create_instance(CreateInstanceRequest::new("迁出", "1.21.1"))
-            .unwrap();
-        let games = app.instance_directories(&row.id).unwrap().writable_dir;
-        (app, row.id, games)
-    }
-
-    #[test]
-    fn game_data_export_preserves_user_files_without_the_launcher_or_runtime() {
-        let temp = tempfile::tempdir().unwrap();
-        let (app, id, game) = instance(&temp);
-        fs::create_dir_all(game.join("saves/玩家的世界/data/empty")).unwrap();
-        fs::create_dir_all(game.join("mods")).unwrap();
-        fs::create_dir_all(game.join("config")).unwrap();
-        fs::create_dir_all(game.join("custom-map-data")).unwrap();
-        for (name, data) in [
-            ("saves/玩家的世界/level.dat", "my world"),
-            ("saves/玩家的世界/session.lock", "stale lock"),
-            ("mods/local.jar.disabled", "local mod"),
-            ("options.txt", "player options"),
-            ("config/hand-edited.cfg", "manual change"),
-            ("launcher_accounts.json", "not for export"),
-            ("custom-map-data/map.bin", "not automatically selected"),
-        ] {
-            fs::write(game.join(name), data).unwrap();
-        }
-        let target = temp.path().join("migration.zip");
-        let result = app.export_game_data(&id, &target).unwrap();
-        assert!(result.skipped.iter().any(|s| s == "custom-map-data"));
-        assert!(app.export_game_data(&id, &target).is_err());
-        assert_eq!(
-            fs::read(game.join("options.txt")).unwrap(),
-            b"player options"
-        );
-        drop(app);
-        fs::rename(temp.path().join("sender"), temp.path().join("offline")).unwrap();
-        let mut archive = zip::ZipArchive::new(fs::File::open(target).unwrap()).unwrap();
-        for (name, value) in [
-            ("saves/玩家的世界/level.dat", "my world"),
-            ("mods/local.jar.disabled", "local mod"),
-            ("options.txt", "player options"),
-            ("config/hand-edited.cfg", "manual change"),
-        ] {
-            let mut data = String::new();
-            archive
-                .by_name(name)
-                .unwrap()
-                .read_to_string(&mut data)
-                .unwrap();
-            assert_eq!(data, value);
-        }
-        assert!(archive
-            .by_name("saves/玩家的世界/data/empty/")
-            .unwrap()
-            .is_dir());
-        assert!(archive.by_name("saves/玩家的世界/session.lock").is_err());
-        assert!(archive.by_name("launcher_accounts.json").is_err());
-        assert!(archive.by_name("custom-map-data/map.bin").is_err());
-    }
-
-    #[test]
-    fn game_data_export_does_not_publish_a_locked_world_or_write_into_source() {
-        let temp = tempfile::tempdir().unwrap();
-        let (app, id, game) = instance(&temp);
-        let world = game.join("saves/active");
-        fs::create_dir_all(&world).unwrap();
-        let lock = fs::File::create(world.join("session.lock")).unwrap();
-        lock.try_lock().unwrap();
-        let target = temp.path().join("migration.zip");
-        assert!(app
-            .export_game_data(&id, &target)
-            .unwrap_err()
-            .message
-            .contains("世界正在使用"));
-        assert!(!target.exists());
-        assert!(app
-            .export_game_data(&id, &game.join("not-here.zip"))
-            .is_err());
-        drop(lock);
-        fs::write(world.join("level.dat"), b"stopped").unwrap();
-        assert!(app.export_game_data(&id, &target).is_ok());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "requires an isolated Minecraft world and the Windows tar tool"]
-    fn real_world_can_be_extracted_with_windows_tar() {
-        fn files(
-            root: &Path,
-            relative: &Path,
-            output: &mut std::collections::BTreeMap<PathBuf, String>,
-        ) {
-            for entry in fs::read_dir(root.join(relative)).unwrap() {
-                let entry = entry.unwrap();
-                let child = relative.join(entry.file_name());
-                if entry.file_type().unwrap().is_dir() {
-                    files(root, &child, output);
-                } else if entry.file_name() != "session.lock" {
-                    assert!(entry.file_type().unwrap().is_file());
-                    output.insert(
-                        child,
-                        ylmcl_storage::copy_hash::sha256_file(&entry.path()).unwrap(),
-                    );
-                }
-            }
-        }
-        let fixture = PathBuf::from(
-            std::env::var_os("YLMCL_EXIT_DRILL_WORLD").expect("isolated world directory"),
-        );
-        let temp = tempfile::tempdir().unwrap();
-        let (app, id, game) = instance(&temp);
-        let mut expected = std::collections::BTreeMap::new();
-        files(&fixture, Path::new(""), &mut expected);
-        assert!(expected.contains_key(Path::new("level.dat")));
-        assert!(expected
-            .keys()
-            .any(|name| name.extension().is_some_and(|ext| ext == "mca")));
-        let root = game.join("saves/原生世界");
-        for rel in expected.keys() {
-            let target = root.join(rel);
-            fs::create_dir_all(target.parent().unwrap()).unwrap();
-            fs::copy(fixture.join(rel), target).unwrap();
-        }
-        let receiver = temp.path().join("receiver");
-        fs::create_dir(&receiver).unwrap();
-        let target = receiver.join("migration.zip");
-        app.export_game_data(&id, &target).unwrap();
-        drop(app);
-        fs::rename(temp.path().join("sender"), temp.path().join("offline")).unwrap();
-        let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
-        assert!(std::process::Command::new(tar)
-            .current_dir(&receiver)
-            .arg("-xf")
-            .arg(&target)
-            .status()
-            .unwrap()
-            .success());
-        let mut recovered = std::collections::BTreeMap::new();
-        files(
-            &receiver.join("saves/原生世界"),
-            Path::new(""),
-            &mut recovered,
-        );
-        println!(
-            "standalone Windows tar: {} Minecraft files matched SHA-256",
-            recovered.len()
-        );
-        assert_eq!(recovered, expected);
-    }
-
-    #[test]
-    fn migration_includes_only_explicit_custom_directories_without_allowing_managed_or_missing_roots(
-    ) {
-        let temp = tempfile::tempdir().unwrap();
-        let (app, id, game) = instance(&temp);
-        for folder in ["journeymap", "serverutilities", "libraries", ".ylmcl"] {
-            let dir = game.join(folder);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("data.txt"), folder.as_bytes()).unwrap();
-        }
-        let target = temp.path().join("migration.zip");
-        for denied in ["Libraries", ".ylmcl", "../sender", "no-longer-here"] {
-            assert!(app
-                .export_game_data_with_directories(&id, &target, &[denied.into()])
-                .is_err());
-            assert!(!target.exists(), "{denied}");
-        }
-        let report = app
-            .export_game_data_with_directories(&id, &target, &["journeymap".into()])
-            .unwrap();
-        assert!(report.skipped.iter().any(|name| name == "serverutilities"));
-        let mut archive = zip::ZipArchive::new(fs::File::open(target).unwrap()).unwrap();
-        assert!(archive.by_name("journeymap/data.txt").is_ok());
-        assert!(archive.by_name("serverutilities/data.txt").is_err());
-        assert!(archive.by_name("libraries/data.txt").is_err());
-        assert!(archive.by_name(".ylmcl/data.txt").is_err());
-    }
-}
-
 fn same_name(name: &OsStr, known: &str) -> bool {
     name.eq_ignore_ascii_case(known)
 }
@@ -515,5 +322,198 @@ impl AppService {
             bytes,
             skipped,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AppConfig;
+    use std::io::Read;
+    use tempfile::TempDir;
+    use ylmcl_contract::CreateInstanceRequest;
+
+    fn instance(tmp: &TempDir) -> (AppService, String, PathBuf) {
+        let app = AppService::new(AppConfig {
+            data_dir: Some(tmp.path().join("sender")),
+            ..AppConfig::default()
+        })
+        .unwrap();
+        let row = app
+            .create_instance(CreateInstanceRequest::new("迁出", "1.21.1"))
+            .unwrap();
+        let games = app.instance_directories(&row.id).unwrap().writable_dir;
+        (app, row.id, games)
+    }
+
+    #[test]
+    fn game_data_export_preserves_user_files_without_the_launcher_or_runtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let (app, id, game) = instance(&temp);
+        fs::create_dir_all(game.join("saves/玩家的世界/data/empty")).unwrap();
+        fs::create_dir_all(game.join("mods")).unwrap();
+        fs::create_dir_all(game.join("config")).unwrap();
+        fs::create_dir_all(game.join("custom-map-data")).unwrap();
+        for (name, data) in [
+            ("saves/玩家的世界/level.dat", "my world"),
+            ("saves/玩家的世界/session.lock", "stale lock"),
+            ("mods/local.jar.disabled", "local mod"),
+            ("options.txt", "player options"),
+            ("config/hand-edited.cfg", "manual change"),
+            ("launcher_accounts.json", "not for export"),
+            ("custom-map-data/map.bin", "not automatically selected"),
+        ] {
+            fs::write(game.join(name), data).unwrap();
+        }
+        let target = temp.path().join("migration.zip");
+        let result = app.export_game_data(&id, &target).unwrap();
+        assert!(result.skipped.iter().any(|s| s == "custom-map-data"));
+        assert!(app.export_game_data(&id, &target).is_err());
+        assert_eq!(
+            fs::read(game.join("options.txt")).unwrap(),
+            b"player options"
+        );
+        drop(app);
+        fs::rename(temp.path().join("sender"), temp.path().join("offline")).unwrap();
+        let mut archive = zip::ZipArchive::new(fs::File::open(target).unwrap()).unwrap();
+        for (name, value) in [
+            ("saves/玩家的世界/level.dat", "my world"),
+            ("mods/local.jar.disabled", "local mod"),
+            ("options.txt", "player options"),
+            ("config/hand-edited.cfg", "manual change"),
+        ] {
+            let mut data = String::new();
+            archive
+                .by_name(name)
+                .unwrap()
+                .read_to_string(&mut data)
+                .unwrap();
+            assert_eq!(data, value);
+        }
+        assert!(archive
+            .by_name("saves/玩家的世界/data/empty/")
+            .unwrap()
+            .is_dir());
+        assert!(archive.by_name("saves/玩家的世界/session.lock").is_err());
+        assert!(archive.by_name("launcher_accounts.json").is_err());
+        assert!(archive.by_name("custom-map-data/map.bin").is_err());
+    }
+
+    #[test]
+    fn game_data_export_does_not_publish_a_locked_world_or_write_into_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let (app, id, game) = instance(&temp);
+        let world = game.join("saves/active");
+        fs::create_dir_all(&world).unwrap();
+        let lock = fs::File::create(world.join("session.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let target = temp.path().join("migration.zip");
+        assert!(app
+            .export_game_data(&id, &target)
+            .unwrap_err()
+            .message
+            .contains("世界正在使用"));
+        assert!(!target.exists());
+        assert!(app
+            .export_game_data(&id, &game.join("not-here.zip"))
+            .is_err());
+        drop(lock);
+        fs::write(world.join("level.dat"), b"stopped").unwrap();
+        assert!(app.export_game_data(&id, &target).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated Minecraft world and the Windows tar tool"]
+    fn real_world_can_be_extracted_with_windows_tar() {
+        fn files(
+            root: &Path,
+            relative: &Path,
+            output: &mut std::collections::BTreeMap<PathBuf, String>,
+        ) {
+            for entry in fs::read_dir(root.join(relative)).unwrap() {
+                let entry = entry.unwrap();
+                let child = relative.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    files(root, &child, output);
+                } else if entry.file_name() != "session.lock" {
+                    assert!(entry.file_type().unwrap().is_file());
+                    output.insert(
+                        child,
+                        ylmcl_storage::copy_hash::sha256_file(&entry.path()).unwrap(),
+                    );
+                }
+            }
+        }
+        let fixture = PathBuf::from(
+            std::env::var_os("YLMCL_EXIT_DRILL_WORLD").expect("isolated world directory"),
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let (app, id, game) = instance(&temp);
+        let mut expected = std::collections::BTreeMap::new();
+        files(&fixture, Path::new(""), &mut expected);
+        assert!(expected.contains_key(Path::new("level.dat")));
+        assert!(expected
+            .keys()
+            .any(|name| name.extension().is_some_and(|ext| ext == "mca")));
+        let root = game.join("saves/原生世界");
+        for rel in expected.keys() {
+            let target = root.join(rel);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(fixture.join(rel), target).unwrap();
+        }
+        let receiver = temp.path().join("receiver");
+        fs::create_dir(&receiver).unwrap();
+        let target = receiver.join("migration.zip");
+        app.export_game_data(&id, &target).unwrap();
+        drop(app);
+        fs::rename(temp.path().join("sender"), temp.path().join("offline")).unwrap();
+        let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
+        assert!(std::process::Command::new(tar)
+            .current_dir(&receiver)
+            .arg("-xf")
+            .arg(&target)
+            .status()
+            .unwrap()
+            .success());
+        let mut recovered = std::collections::BTreeMap::new();
+        files(
+            &receiver.join("saves/原生世界"),
+            Path::new(""),
+            &mut recovered,
+        );
+        println!(
+            "standalone Windows tar: {} Minecraft files matched SHA-256",
+            recovered.len()
+        );
+        assert_eq!(recovered, expected);
+    }
+
+    #[test]
+    fn migration_includes_only_explicit_custom_directories_without_allowing_managed_or_missing_roots(
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let (app, id, game) = instance(&temp);
+        for folder in ["journeymap", "serverutilities", "libraries", ".ylmcl"] {
+            let dir = game.join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("data.txt"), folder.as_bytes()).unwrap();
+        }
+        let target = temp.path().join("migration.zip");
+        for denied in ["Libraries", ".ylmcl", "../sender", "no-longer-here"] {
+            assert!(app
+                .export_game_data_with_directories(&id, &target, &[denied.into()])
+                .is_err());
+            assert!(!target.exists(), "{denied}");
+        }
+        let report = app
+            .export_game_data_with_directories(&id, &target, &["journeymap".into()])
+            .unwrap();
+        assert!(report.skipped.iter().any(|name| name == "serverutilities"));
+        let mut archive = zip::ZipArchive::new(fs::File::open(target).unwrap()).unwrap();
+        assert!(archive.by_name("journeymap/data.txt").is_ok());
+        assert!(archive.by_name("serverutilities/data.txt").is_err());
+        assert!(archive.by_name("libraries/data.txt").is_err());
+        assert!(archive.by_name(".ylmcl/data.txt").is_err());
     }
 }

@@ -1,3 +1,5 @@
+// Modified by YLMCL from gpui-pre-windows 0.3.15; see YLMCL-NOTES.md and LICENSE-APACHE.
+
 use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
 
 use anyhow::Context as _;

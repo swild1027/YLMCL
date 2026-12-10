@@ -702,8 +702,9 @@ pub enum SkipReason {
 
 type PublicationCheckpoint =
     dyn Fn(&ylmcl_storage::revision::RevisionHead) -> Result<(), String> + Send + Sync;
-type CommitAdmission =
-    dyn Fn() -> futures_util::future::BoxFuture<'static, Result<(), OrchestratorError>> + Send + Sync;
+type CommitAdmission = dyn Fn() -> futures_util::future::BoxFuture<'static, Result<(), OrchestratorError>>
+    + Send
+    + Sync;
 
 #[derive(Clone)]
 pub struct InstallOrchestrator {
@@ -1078,7 +1079,9 @@ impl InstallOrchestrator {
                 }
                 if let Some(journal) = natives_slot.take() {
                     if let Err(rollback) = journal.rollback() {
-                        ylmcl_storage::diagnostic!("warning: restoring the previous natives failed: {rollback}");
+                        ylmcl_storage::diagnostic!(
+                            "warning: restoring the previous natives failed: {rollback}"
+                        );
                     }
                 }
                 // Cancellation is a first-class terminal outcome, not a
@@ -1149,7 +1152,9 @@ impl InstallOrchestrator {
         let natives_root = input.plan.layout.cache_dir.join("natives");
         match natives::recover(&state_dir, &natives_root) {
             Ok(Some(natives::NativesRecovery::Committed)) => {
-                ylmcl_storage::diagnostic!("natives recovery: kept the tree the finished commit published");
+                ylmcl_storage::diagnostic!(
+                    "natives recovery: kept the tree the finished commit published"
+                );
             }
             Ok(Some(natives::NativesRecovery::RolledBack)) => {
                 ylmcl_storage::diagnostic!("natives recovery: restored the previous natives tree");
@@ -1298,33 +1303,35 @@ impl InstallOrchestrator {
                 bytes_downloaded += fetched.downloaded_bytes;
                 fetched.input
             } else {
-                let (blob, _) = self.ensure_blob(
-                    &cache_reader,
-                    BlobRequest {
-                        asset_object: false,
-                        critical_metadata: true,
-                        sha: &entry.sha,
-                        size: entry.size,
-                        sources: &entry.sources,
-                        mirror_allowed: entry.mirror_allowed,
-                        target: &entry.target,
-                    },
-                    options,
-                    &mut bytes_downloaded,
-                )
-                .await?;
+                let (blob, _) = self
+                    .ensure_blob(
+                        &cache_reader,
+                        BlobRequest {
+                            asset_object: false,
+                            critical_metadata: true,
+                            sha: &entry.sha,
+                            size: entry.size,
+                            sources: &entry.sources,
+                            mirror_allowed: entry.mirror_allowed,
+                            target: &entry.target,
+                        },
+                        options,
+                        &mut bytes_downloaded,
+                    )
+                    .await?;
                 StagingInput::Cache(blob)
             };
             if timing.is_some() {
                 hydrate_started = Some(Instant::now());
             }
-            let index_bytes = tokio::fs::read(blob.path())
-                .await
-                .map_err(|source| StorageError::Io {
-                    op: "read_asset_index",
-                    path: blob.path().to_owned(),
-                    source,
-                })?;
+            let index_bytes =
+                tokio::fs::read(blob.path())
+                    .await
+                    .map_err(|source| StorageError::Io {
+                        op: "read_asset_index",
+                        path: blob.path().to_owned(),
+                        source,
+                    })?;
             // The blob lock ends with ensure_blob; rehash the bytes actually
             // consumed so a local cache writer cannot swap the index in the
             // window between verification and parsing.
@@ -1335,11 +1342,11 @@ impl InstallOrchestrator {
                 }
             })?;
             apply_asset_index_bytes(&mut plan, &index_bytes).map_err(|source| {
-                    OrchestratorError::AssetIndex {
-                        url: entry.sources.first().cloned().unwrap_or_default(),
-                        reason: source.to_string(),
-                    }
-                })?;
+                OrchestratorError::AssetIndex {
+                    url: entry.sources.first().cloned().unwrap_or_default(),
+                    reason: source.to_string(),
+                }
+            })?;
             self.emit(
                 options,
                 InstallEvent::StateChanged(InstallState::HydratingAssets),
@@ -1384,7 +1391,10 @@ impl InstallOrchestrator {
         };
         let managed = if let Some(owner) = self.config.managed_instance.as_deref() {
             let transaction = transaction_slot.as_mut().expect("transaction open");
-            Some((owner, revision::review(transaction, owner, input, &view).await?))
+            Some((
+                owner,
+                revision::review(transaction, owner, input, &view).await?,
+            ))
         } else {
             None
         };
@@ -1596,18 +1606,19 @@ impl InstallOrchestrator {
                 .await?;
         }
         if let Some((owner, reviewed)) = managed {
-            let head = reviewed.stage(
-                transaction,
-                owner,
-                input,
-                &self.config,
-                revision::Counts {
-                    written: installed,
-                    reused: skipped,
-                    network_bytes: bytes_downloaded,
-                },
-            )
-            .await?;
+            let head = reviewed
+                .stage(
+                    transaction,
+                    owner,
+                    input,
+                    &self.config,
+                    revision::Counts {
+                        written: installed,
+                        reused: skipped,
+                        network_bytes: bytes_downloaded,
+                    },
+                )
+                .await?;
             if let Some(checkpoint) = &self.before_managed_publication {
                 checkpoint(&head).map_err(OrchestratorError::PublicationCheckpoint)?;
             }
@@ -2212,11 +2223,12 @@ impl InstallOrchestrator {
         match &fetched.input {
             StagingInput::Cache(artifact) => artifact.copy_to(&incoming).await,
             StagingInput::Local(path) => tokio::fs::copy(path, &incoming).await,
-        }.map_err(|source| StorageError::Io {
-                op: "copy_into_scratch",
-                path: incoming.clone(),
-                source,
-            })?;
+        }
+        .map_err(|source| StorageError::Io {
+            op: "copy_into_scratch",
+            path: incoming.clone(),
+            source,
+        })?;
         transaction
             .stage_part(
                 &entry.relative,
@@ -3070,7 +3082,10 @@ fn quarantine_transactions(dirs: &[PathBuf], destination: &Path) -> QuarantineRe
                 result.moved.push(target);
             }
             Err(error) => {
-                ylmcl_storage::diagnostic!("warning: cannot quarantine {}: {error}", source.display());
+                ylmcl_storage::diagnostic!(
+                    "warning: cannot quarantine {}: {error}",
+                    source.display()
+                );
                 result.left_behind.push(source.clone());
             }
         }

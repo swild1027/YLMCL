@@ -25,7 +25,10 @@ pub(crate) struct CatalogQueries(
 
 impl CatalogQueries {
     pub(crate) fn close(&self, window: &str) {
-        self.0.lock().unwrap().retain(|(label, _), _| label != window);
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|(label, _), _| label != window);
     }
 }
 
@@ -53,7 +56,9 @@ pub async fn query_component_catalog(
 ) -> Result<CatalogSnapshot, CommandError> {
     // A newer game cancels only the superseded lookup for the same loader.
     let lane = match request.component_ids.as_slice() {
-        [id] => ["fabric", "forge", "neoforge"].into_iter().find(|known| *known == id),
+        [id] => ["fabric", "forge", "neoforge"]
+            .into_iter()
+            .find(|known| *known == id),
         _ => None,
     };
     let (stop, cancelled) = tokio::sync::oneshot::channel();

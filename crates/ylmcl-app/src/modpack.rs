@@ -37,8 +37,8 @@ mod hmcl;
 mod packwiz;
 pub(crate) mod prism;
 mod reserve;
-pub use reserve::PackMaterialUsage;
 pub(crate) use reserve::recorded_public_mods;
+pub use reserve::PackMaterialUsage;
 mod solder;
 mod upgrade;
 
@@ -107,8 +107,7 @@ pub(crate) async fn import_local(
             .map_err(|error| CommandError::invalid_argument(format!("无法读取整合包：{error}")))
     };
     if let Some(index) = metadata(&mut archive, MODRINTH_INDEX_ENTRY)? {
-        return import_modrinth_index(service, job, data_dir, request, archive, &index, None)
-            .await;
+        return import_modrinth_index(service, job, data_dir, request, archive, &index, None).await;
     }
     let (format, pack) = if let Some(manifest) = metadata(&mut archive, "mcbbs.packmeta")? {
         (
@@ -194,8 +193,15 @@ pub(crate) async fn import(
             )
         })?;
     import_modrinth_index(
-        service, job, data_dir, request, archive, &index_bytes, Some(project_id.to_owned()),
-    ).await
+        service,
+        job,
+        data_dir,
+        request,
+        archive,
+        &index_bytes,
+        Some(project_id.to_owned()),
+    )
+    .await
 }
 
 async fn import_modrinth_index(
@@ -470,7 +476,10 @@ async fn import_plan(
                 if let Ok(Some(bytes)) = container.read_optional(&name, 8 * 1024 * 1024) {
                     if crate::version_pools::is_cover_image(&bytes) {
                         // Artwork is optional; a failure to retain it must not reject the pack.
-                        let _ = ylmcl_storage::write_atomic_blocking(instance.dir.join("pack-cover.png"), &bytes);
+                        let _ = ylmcl_storage::write_atomic_blocking(
+                            instance.dir.join("pack-cover.png"),
+                            &bytes,
+                        );
                         break;
                     }
                 }
@@ -480,7 +489,9 @@ async fn import_plan(
         // source bytes remains opt-in and is independent of that baseline.
         let materials = request
             .keep_repair_materials
-            .or_else(|| matches!(source, PackFormat::Modrinth { .. } | PackFormat::Prism).then_some(false))
+            .or_else(|| {
+                matches!(source, PackFormat::Modrinth { .. } | PackFormat::Prism).then_some(false)
+            })
             .map(|keep| reserve::ImportMaterials {
                 source: &request.path,
                 sha: &pack_sha1,
@@ -509,10 +520,20 @@ async fn import_plan(
             let lookup = async {
                 let url = match project_id {
                     Some(id) => {
-                        crate::resource_source::pack_icon_by_project(&service.client, &service.config, id).await?
+                        crate::resource_source::pack_icon_by_project(
+                            &service.client,
+                            &service.config,
+                            id,
+                        )
+                        .await?
                     }
                     None if !pack_cover.is_file() => {
-                        crate::resource_source::pack_icon_by_hash(&service.client, &service.config, &pack_sha1).await?
+                        crate::resource_source::pack_icon_by_hash(
+                            &service.client,
+                            &service.config,
+                            &pack_sha1,
+                        )
+                        .await?
                     }
                     None => return None,
                 };
@@ -623,8 +644,13 @@ async fn populate(
         policy.origin_concurrency = policy.origin_concurrency.min(3);
         policy.adaptive = None;
         policy.idle_timeout = policy.idle_timeout.max(std::time::Duration::from_secs(65));
-        policy.first_byte_timeout = policy.first_byte_timeout.max(std::time::Duration::from_secs(20));
-        let manager = service.download_runtime.manager(policy).map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+        policy.first_byte_timeout = policy
+            .first_byte_timeout
+            .max(std::time::Duration::from_secs(20));
+        let manager = service
+            .download_runtime
+            .manager(policy)
+            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
         job.track_download(&manager);
         manager
     } else {
@@ -1713,39 +1739,60 @@ mod tests {
         let app = AppService::new(AppConfig {
             data_dir: Some(sender.clone()),
             ..Default::default()
-        }).unwrap();
-        let imported = app.import_modpack(ImportModpackRequest {
-            path: old,
-            name: None,
-            java: None,
-            keep_repair_materials: None,
-            update_from: None,
-        }).await.unwrap();
+        })
+        .unwrap();
+        let imported = app
+            .import_modpack(ImportModpackRequest {
+                path: old,
+                name: None,
+                java: None,
+                keep_repair_materials: None,
+                update_from: None,
+            })
+            .await
+            .unwrap();
         let row = imported.instance;
-        let first = app.pack_update_preview(&row.id, next.clone()).await.unwrap();
+        let first = app
+            .pack_update_preview(&row.id, next.clone())
+            .await
+            .unwrap();
         assert!(first.compared_paths, "{:?}", first.merge_note);
-        let path = first.differences.iter()
+        let path = first
+            .differences
+            .iter()
             .find(|d| d.path.starts_with("config/") && d.action == FileAction::AuthorChanged)
-            .expect("real changed config common to the two versions").path.clone();
+            .expect("real changed config common to the two versions")
+            .path
+            .clone();
         let settings = row.game_dir.join(&path);
         let mut edit = std::fs::read(&settings).unwrap();
         edit.extend_from_slice(b"\n# YLMCL QA local edit\n");
         std::fs::write(&settings, &edit).unwrap();
         let review = app.pack_update_preview(&row.id, next).await.unwrap();
         assert!(review.merge_token.is_none());
-        assert!(review.differences.iter().any(|d| d.path == path && d.action == FileAction::Conflict));
+        assert!(review
+            .differences
+            .iter()
+            .any(|d| d.path == path && d.action == FileAction::Conflict));
         assert_eq!(std::fs::read(&settings).unwrap(), edit);
         let target = receiver.join("personal.zip");
         let receipt = app.export_game_data(&row.id, &target).unwrap();
         let mut expected = std::collections::BTreeMap::new();
-        fn digest_tree(root: &Path, relative: &Path, out: &mut std::collections::BTreeMap<PathBuf,String>) {
+        fn digest_tree(
+            root: &Path,
+            relative: &Path,
+            out: &mut std::collections::BTreeMap<PathBuf, String>,
+        ) {
             for item in std::fs::read_dir(root.join(relative)).unwrap() {
                 let item = item.unwrap();
                 let child = relative.join(item.file_name());
                 if item.file_type().unwrap().is_dir() {
                     digest_tree(root, &child, out);
                 } else {
-                    out.insert(child, ylmcl_storage::copy_hash::sha256_file(&item.path()).unwrap());
+                    out.insert(
+                        child,
+                        ylmcl_storage::copy_hash::sha256_file(&item.path()).unwrap(),
+                    );
                 }
             }
         }
@@ -1755,7 +1802,13 @@ mod tests {
         drop(app);
         std::fs::rename(&sender, temp.path().join("sender-offline")).unwrap();
         let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
-        assert!(std::process::Command::new(tar).current_dir(&receiver).arg("-xf").arg(&target).status().unwrap().success());
+        assert!(std::process::Command::new(tar)
+            .current_dir(&receiver)
+            .arg("-xf")
+            .arg(&target)
+            .status()
+            .unwrap()
+            .success());
         let mut recovered = std::collections::BTreeMap::new();
         for section in ["mods", "config"] {
             digest_tree(&receiver, Path::new(section), &mut recovered);
@@ -1763,13 +1816,16 @@ mod tests {
         assert_eq!(std::fs::read(receiver.join(&path)).unwrap(), edit);
         assert_eq!(expected, recovered);
         let mods = recovered.keys().filter(|p| p.starts_with("mods")).count();
-        println!("{}", serde_json::json!({
-            "same_upstream_paths": review.same_path, "total_differences": review.differences.len(),
-            "known_config_conflict": path, "migration_archive_bytes": receipt.bytes,
-            "migration_archive_entries": receipt.entries, "matching_mod_files": mods,
-            "matching_config_files": recovered.len()-mods, "unclassified_top_level": receipt.skipped,
-            "minecraft_started": false
-        }));
+        println!(
+            "{}",
+            serde_json::json!({
+                "same_upstream_paths": review.same_path, "total_differences": review.differences.len(),
+                "known_config_conflict": path, "migration_archive_bytes": receipt.bytes,
+                "migration_archive_entries": receipt.entries, "matching_mod_files": mods,
+                "matching_config_files": recovered.len()-mods, "unclassified_top_level": receipt.skipped,
+                "minecraft_started": false
+            })
+        );
     }
 
     #[cfg(windows)]
@@ -1777,26 +1833,41 @@ mod tests {
     #[ignore = "requires the official GTNH client ZIP, Java and official metadata/material network access"]
     async fn real_gtnh_cold_and_warm_install_drill() {
         let path = |key| PathBuf::from(std::env::var_os(key).expect(key));
-        let lab = tempfile::Builder::new().prefix("gtnh-install-").tempdir_in(path("YLMCL_GTNH_LAB")).unwrap();
+        let lab = tempfile::Builder::new()
+            .prefix("gtnh-install-")
+            .tempdir_in(path("YLMCL_GTNH_LAB"))
+            .unwrap();
         let profile = lab.path().join("profile");
         let app = AppService::new(AppConfig {
-            data_dir: Some(profile), cache: Some(lab.path().join("shared-cas")),
+            data_dir: Some(profile),
+            cache: Some(lab.path().join("shared-cas")),
             default_source_mode: ylmcl_contract::SourceMode::Official,
             ..Default::default()
-        }).unwrap();
+        })
+        .unwrap();
         let source = path("YLMCL_GTNH_CLIENT_ZIP");
-        let imported = app.import_modpack(ImportModpackRequest {
-            path: source, name: Some("GTNH cold and warm lab".into()), java: Some(path("YLMCL_GTNH_JAVA")),
-            keep_repair_materials: None, update_from: None,
-        }).await.unwrap();
+        let imported = app
+            .import_modpack(ImportModpackRequest {
+                path: source,
+                name: Some("GTNH cold and warm lab".into()),
+                java: Some(path("YLMCL_GTNH_JAVA")),
+                keep_repair_materials: None,
+                update_from: None,
+            })
+            .await
+            .unwrap();
         let attempt = |name: &'static str| {
             let app = &app;
             let id = &imported.instance.id;
             async move {
                 let start = std::time::Instant::now();
-                let job = app.start_install(ylmcl_contract::StartInstallRequest::for_instance(id)).unwrap();
+                let job = app
+                    .start_install(ylmcl_contract::StartInstallRequest::for_instance(id))
+                    .unwrap();
                 let result = app.wait(&job.job_id).await.unwrap();
-                let crate::JobOutcome::Succeeded(outcome) = result else { panic!("{name}: {result:?}") };
+                let crate::JobOutcome::Succeeded(outcome) = result else {
+                    panic!("{name}: {result:?}")
+                };
                 serde_json::json!({
                     "elapsed_ms":start.elapsed().as_millis(),"files_installed":outcome.files_installed,
                     "files_already_valid":outcome.skipped_by_reason.already_valid,"network_bytes":outcome.bytes_downloaded,
@@ -1817,7 +1888,11 @@ mod tests {
     #[ignore = "requires an isolated installed GTNH profile or an official GTNH client ZIP and saved GTNH world"]
     async fn export_actual_gtnh_world_for_an_independent_receiver() {
         fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, String> {
-            fn walk(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, String>) {
+            fn walk(
+                root: &Path,
+                dir: &Path,
+                out: &mut std::collections::BTreeMap<PathBuf, String>,
+            ) {
                 for row in std::fs::read_dir(dir).unwrap() {
                     let row = row.unwrap();
                     let kind = row.file_type().unwrap();
@@ -1827,7 +1902,10 @@ mod tests {
                         assert!(kind.is_file());
                         let rel = row.path().strip_prefix(root).unwrap().to_path_buf();
                         if rel != Path::new("session.lock") {
-                            out.insert(rel, ylmcl_storage::copy_hash::sha256_file(&row.path()).unwrap());
+                            out.insert(
+                                rel,
+                                ylmcl_storage::copy_hash::sha256_file(&row.path()).unwrap(),
+                            );
                         }
                     }
                 }
@@ -1841,30 +1919,47 @@ mod tests {
         std::fs::create_dir(&receiver).unwrap();
         let sender = tempfile::tempdir_in(receiver.parent().unwrap()).unwrap();
         let existing = std::env::var_os("YLMCL_GTNH_INSTALLED_PROFILE").map(PathBuf::from);
-        let profile = existing.clone().unwrap_or_else(|| sender.path().join("profile"));
+        let profile = existing
+            .clone()
+            .unwrap_or_else(|| sender.path().join("profile"));
         if existing.is_some() {
             let parent = receiver.parent().unwrap().canonicalize().unwrap();
             assert!(profile.canonicalize().unwrap().starts_with(parent));
         }
-        let app = AppService::new(AppConfig {data_dir: Some(profile.clone()), ..Default::default()}).unwrap();
+        let app = AppService::new(AppConfig {
+            data_dir: Some(profile.clone()),
+            ..Default::default()
+        })
+        .unwrap();
         let (row, world, save_name) = if existing.is_some() {
             let id = std::env::var("YLMCL_GTNH_INSTANCE").unwrap();
             let row = app.instance(&id).unwrap();
             let saved = std::env::var("YLMCL_GTNH_SAVE_NAME").unwrap();
-            assert!(saved == "IsolationLab", "use the designated test save, not a user save");
+            assert!(
+                saved == "IsolationLab",
+                "use the designated test save, not a user save"
+            );
             let world = row.game_dir.join("saves").join(&saved);
             (row, world, saved)
         } else {
-            let row = app.import_modpack(ImportModpackRequest {
-                path: path("YLMCL_GTNH_CLIENT_ZIP"),
-                name: Some("GTNH isolated migration drill".into()), java: None,
-                keep_repair_materials: None, update_from: None,
-            }).await.unwrap().instance;
+            let row = app
+                .import_modpack(ImportModpackRequest {
+                    path: path("YLMCL_GTNH_CLIENT_ZIP"),
+                    name: Some("GTNH isolated migration drill".into()),
+                    java: None,
+                    keep_repair_materials: None,
+                    update_from: None,
+                })
+                .await
+                .unwrap()
+                .instance;
             (row, path("YLMCL_GTNH_SAVED_WORLD"), "Transfer".to_owned())
         };
         let expected = files(&world);
         assert!(expected.contains_key(Path::new("level.dat")));
-        assert!(expected.keys().any(|file| file.extension().is_some_and(|ext| ext == "mca")));
+        assert!(expected
+            .keys()
+            .any(|file| file.extension().is_some_and(|ext| ext == "mca")));
         if existing.is_none() {
             let game_save = row.game_dir.join("saves").join(&save_name);
             for rel in expected.keys() {
@@ -1875,16 +1970,27 @@ mod tests {
         }
         let additional = ["journeymap", "serverutilities"];
         for name in additional {
-            assert!(row.game_dir.join(name).is_dir(), "this acceptance uses the official client layout");
+            assert!(
+                row.game_dir.join(name).is_dir(),
+                "this acceptance uses the official client layout"
+            );
         }
         let archive = receiver.join("gtnh-personal.zip");
-        let export = app.export_game_data_with_directories(&row.id, &archive, &additional.map(str::to_owned)).unwrap();
+        let export = app
+            .export_game_data_with_directories(&row.id, &archive, &additional.map(str::to_owned))
+            .unwrap();
         drop(app);
         if existing.is_none() {
             std::fs::rename(profile, sender.path().join("sender-offline")).unwrap();
         }
         let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
-        assert!(std::process::Command::new(tar).current_dir(&receiver).arg("-xf").arg(&archive).status().unwrap().success());
+        assert!(std::process::Command::new(tar)
+            .current_dir(&receiver)
+            .arg("-xf")
+            .arg(&archive)
+            .status()
+            .unwrap()
+            .success());
         assert_eq!(files(&receiver.join("saves").join(&save_name)), expected);
         let exclusive_file = receiver.join("accepted-migration.json");
         std::fs::write(&exclusive_file, serde_json::to_vec_pretty(&serde_json::json!({
@@ -1977,9 +2083,15 @@ mod tests {
             let reopened = AppService::new(config).unwrap();
             let materials = reopened.pack_material_usage(id).await.unwrap().unwrap();
             assert_eq!(materials.retain_requested, keep);
-            assert_eq!(materials.archive_bytes, keep.then_some(original_bytes.len() as u64));
+            assert_eq!(
+                materials.archive_bytes,
+                keep.then_some(original_bytes.len() as u64)
+            );
             assert!(materials.index_bytes > 0);
-            assert_eq!(materials.expected_blobs, 0, "the mods are in the original archive");
+            assert_eq!(
+                materials.expected_blobs, 0,
+                "the mods are in the original archive"
+            );
             let plan = reopened.pack_repair_preview(id).await.unwrap().unwrap();
             assert_eq!(plan.retained, keep);
             assert_eq!(plan.changed, ["mods/optional.jar"]);
@@ -2011,13 +2123,34 @@ mod tests {
                 );
                 // Even an empty explicit command is idempotent. Its request ID
                 // must never later authorize a different plan after a deletion.
-                let empty=reopened.pack_repair_preview(id).await.unwrap().unwrap();
-                assert_eq!(reopened.repair_pack_members(id,&empty.plan_token,"empty-repair").await.unwrap(),0);
+                let empty = reopened.pack_repair_preview(id).await.unwrap().unwrap();
+                assert_eq!(
+                    reopened
+                        .repair_pack_members(id, &empty.plan_token, "empty-repair")
+                        .await
+                        .unwrap(),
+                    0
+                );
                 std::fs::remove_file(game.join("mods/shared.jar")).unwrap();
-                let new_plan=reopened.pack_repair_preview(id).await.unwrap().unwrap();
-                assert_eq!(reopened.repair_pack_members(id,&empty.plan_token,"empty-repair").await.unwrap(),0);
-                assert!(reopened.repair_pack_members(id,&new_plan.plan_token,"empty-repair").await.is_err());
-                assert_eq!(reopened.repair_pack_members(id,&new_plan.plan_token,"repair-C").await.unwrap(),1);
+                let new_plan = reopened.pack_repair_preview(id).await.unwrap().unwrap();
+                assert_eq!(
+                    reopened
+                        .repair_pack_members(id, &empty.plan_token, "empty-repair")
+                        .await
+                        .unwrap(),
+                    0
+                );
+                assert!(reopened
+                    .repair_pack_members(id, &new_plan.plan_token, "empty-repair")
+                    .await
+                    .is_err());
+                assert_eq!(
+                    reopened
+                        .repair_pack_members(id, &new_plan.plan_token, "repair-C")
+                        .await
+                        .unwrap(),
+                    1
+                );
                 assert!(game.join("mods/optional.jar.disabled").is_file());
             } else {
                 assert_eq!(plan.unavailable, ["mods/shared.jar"]);

@@ -129,7 +129,9 @@ async fn fetch(uuid: &str, little: bool) -> Result<Option<(Vec<u8>, SkinModel)>,
             .read_info()
             .map_err(|_| problem("提供方返回的不是有效 PNG 皮肤"))?;
         let (w, h) = reader.info().size();
-        if w < 64 || w > 1024 || w % 64 != 0 || (h != w && (h != w / 2 || model == SkinModel::Slim))
+        if !(64..=1024).contains(&w)
+            || w % 64 != 0
+            || (h != w && (h != w / 2 || model == SkinModel::Slim))
         {
             return Err(problem(format!("不支持的皮肤尺寸 {w}×{h}")));
         }

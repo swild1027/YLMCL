@@ -326,7 +326,14 @@ async fn resource_publication_does_not_replace_a_file_that_appears_during_downlo
     let sha1 = sha1_of(&bytes);
     source.json(
         "/v2/version/ver-001",
-        &version_json("proj-example", "1.20.1", "fabric", &source.url("/slow/mod.jar"), &sha1, bytes.len()),
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url("/slow/mod.jar"),
+            &sha1,
+            bytes.len(),
+        ),
     );
     source.bytes("/slow/mod.jar", bytes);
     let task = tokio::spawn({
@@ -344,8 +351,14 @@ async fn resource_publication_does_not_replace_a_file_that_appears_during_downlo
     .await
     .unwrap();
     std::fs::write(&target, b"player's existing file").unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(8), task).await.unwrap().unwrap();
-    assert!(std::fs::read(&target).unwrap() == b"player's existing file", "the competing file must be preserved");
+    let result = tokio::time::timeout(Duration::from_secs(8), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        std::fs::read(&target).unwrap() == b"player's existing file",
+        "the competing file must be preserved"
+    );
     assert!(result.is_err());
     assert!(receipts(data.path()).is_empty());
 }
@@ -363,44 +376,87 @@ async fn interrupted_first_install_is_recognized_only_after_matching_bytes_are_i
     let route = "/repo/mod.jar";
     source.json(
         "/v2/version/ver-001",
-        &version_json("proj-example", "1.20.1", "fabric", &source.url(route), &sha1, bytes.len()),
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url(route),
+            &sha1,
+            bytes.len(),
+        ),
     );
     source.bytes(route, bytes.to_vec());
     let req = request(&instance.id, Some(sha1));
     let start = app.start_download(DownloadRecipe::Resource(req)).unwrap();
     let task_id = start.task_id;
     let result = app.wait_download(&task_id).await.unwrap().result.unwrap();
-    let installed = serde_json::from_value::<ResourceInstallResponse>(result).unwrap().receipt;
+    let installed = serde_json::from_value::<ResourceInstallResponse>(result)
+        .unwrap()
+        .receipt;
     let target = instance.game_dir.join(&installed.relative_path);
     let receipt_file = receipts(data.path()).pop().unwrap();
     // Leave the exact disk shape of a first placement whose final receipt
     // was not compacted. Observe both sides of the file commit point.
-    std::fs::write(&receipt_file, json!({"pending_install":installed}).to_string()).unwrap();
-    let task_file = data.path().join("acquisition/tasks").join(format!("{task_id}.json"));
-    let mut checkpoint: Value = serde_json::from_slice(&std::fs::read(&task_file).unwrap()).unwrap();
+    std::fs::write(
+        &receipt_file,
+        json!({"pending_install":installed}).to_string(),
+    )
+    .unwrap();
+    let task_file = data
+        .path()
+        .join("acquisition/tasks")
+        .join(format!("{task_id}.json"));
+    let mut checkpoint: Value =
+        serde_json::from_slice(&std::fs::read(&task_file).unwrap()).unwrap();
     checkpoint["facts"]["state"] = json!("running");
     checkpoint["facts"]["phase"] = json!("installing_resource");
     checkpoint["facts"]["result"] = Value::Null;
     std::fs::write(task_file, checkpoint.to_string()).unwrap();
     std::fs::remove_file(&target).unwrap();
     let reopened = service(&source, data.path());
-    let observed = || reopened.list_installed_resources(&instance.id).unwrap().receipts;
-    assert!(observed().is_empty(), "intent alone is not an installed resource");
+    let observed = || {
+        reopened
+            .list_installed_resources(&instance.id)
+            .unwrap()
+            .receipts
+    };
+    assert!(
+        observed().is_empty(),
+        "intent alone is not an installed resource"
+    );
     std::fs::write(&target, vec![9; bytes.len()]).unwrap();
-    assert!(observed().is_empty(), "matching length is not matching content");
+    assert!(
+        observed().is_empty(),
+        "matching length is not matching content"
+    );
     std::fs::write(&target, bytes).unwrap();
-    assert_eq!(observed(), [installed.clone()]);
+    assert_eq!(observed().as_slice(), std::slice::from_ref(&installed));
 
-    assert_eq!(reopened.download_status(&task_id).unwrap().state, DownloadTaskState::RequiresResume);
+    assert_eq!(
+        reopened.download_status(&task_id).unwrap().state,
+        DownloadTaskState::RequiresResume
+    );
     reopened.retry_download(&task_id).unwrap();
-    let result = reopened.wait_download(&task_id).await.unwrap().result.unwrap();
+    let result = reopened
+        .wait_download(&task_id)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
     let retry: ResourceInstallResponse = serde_json::from_value(result).unwrap();
     assert!(retry.reused);
     assert_eq!(retry.receipt, installed);
-    assert_eq!(source.hits(route), 1, "no second download after a committed placement");
+    assert_eq!(
+        source.hits(route),
+        1,
+        "no second download after a committed placement"
+    );
     let settled: Value = serde_json::from_slice(&std::fs::read(receipt_file).unwrap()).unwrap();
     assert!(settled.get("pending_install").is_none());
-    assert_eq!(serde_json::from_value::<ResourceReceipt>(settled).unwrap(), installed);
+    assert_eq!(
+        serde_json::from_value::<ResourceReceipt>(settled).unwrap(),
+        installed
+    );
 }
 
 fn receipts(data_dir: &Path) -> Vec<std::path::PathBuf> {
@@ -451,7 +507,10 @@ async fn display_naming_is_applied_to_new_bytes_not_existing_receipts() {
     req.file_label = Some(label);
     let receipt = app.install_resource(req.clone()).await.unwrap().receipt;
     assert_eq!(receipt.file_name, name);
-    assert_eq!(receipt.project_icon_url.as_deref(), Some("https://cdn.modrinth.com/data/fixture/icon.png"));
+    assert_eq!(
+        receipt.project_icon_url.as_deref(),
+        Some("https://cdn.modrinth.com/data/fixture/icon.png")
+    );
     assert_eq!(
         std::fs::read(instance.game_dir.join(&receipt.relative_path)).unwrap(),
         content
@@ -461,10 +520,9 @@ async fn display_naming_is_applied_to_new_bytes_not_existing_receipts() {
             instance_id: instance.id.clone(),
         })
         .unwrap();
-    assert!(listing
-        .rows
-        .iter()
-        .any(|r| r.file_name == name && r.metadata.name == "Moonlight" && r.project_icon_url == receipt.project_icon_url));
+    assert!(listing.rows.iter().any(|r| r.file_name == name
+        && r.metadata.name == "Moonlight"
+        && r.project_icon_url == receipt.project_icon_url));
     req.file_label = None;
     let again = app.install_resource(req).await.unwrap();
     assert!(again.reused);
@@ -753,18 +811,27 @@ async fn a_reopened_launcher_checks_the_game_before_mutating_resources() {
         enabled: false,
     };
     assert_eq!(
-        reopened.list_installed_resources(&toggle.instance_id).unwrap().receipts,
-        [fixture.receipt.clone()]
+        reopened
+            .list_installed_resources(&toggle.instance_id)
+            .unwrap()
+            .receipts
+            .as_slice(),
+        std::slice::from_ref(&fixture.receipt)
     );
     let error = reopened.set_resource_enabled(toggle.clone()).unwrap_err();
     assert!(error.message.contains("s-prior-live"), "{error}");
-    let error = reopened.remove_resource(ResourceHandleRequest {
-        instance_id: toggle.instance_id.clone(),
-        receipt_id: toggle.receipt_id.clone(),
-    }).unwrap_err();
+    let error = reopened
+        .remove_resource(ResourceHandleRequest {
+            instance_id: toggle.instance_id.clone(),
+            receipt_id: toggle.receipt_id.clone(),
+        })
+        .unwrap_err();
     assert!(error.message.contains("s-prior-live"), "{error}");
     let before = fixture.source.hits("/v2/version/ver-001");
-    let error = reopened.install_resource(request(&toggle.instance_id, None)).await.unwrap_err();
+    let error = reopened
+        .install_resource(request(&toggle.instance_id, None))
+        .await
+        .unwrap_err();
     assert!(error.message.contains("s-prior-live"), "{error}");
     assert_eq!(fixture.source.hits("/v2/version/ver-001"), before);
     let local_jar = fixture.data.path().join("player.jar");
@@ -776,10 +843,13 @@ async fn a_reopened_launcher_checks_the_game_before_mutating_resources() {
     };
     let error = reopened.install_local_mod(local.clone()).unwrap_err();
     assert!(error.message.contains("s-prior-live"), "{error}");
-    let error = reopened.launch(LaunchRequest::new(
-        "missing-fixture-version",
-        fixture.game_dir.clone(),
-    )).await.unwrap_err();
+    let error = reopened
+        .launch(LaunchRequest::new(
+            "missing-fixture-version",
+            fixture.game_dir.clone(),
+        ))
+        .await
+        .unwrap_err();
     assert!(error.message.contains("s-prior-live"), "{error}");
     let live_file = fixture.game_dir.join(&fixture.receipt.relative_path);
     assert_eq!(std::fs::read(&live_file).unwrap(), OLD_MOD);
@@ -790,12 +860,18 @@ async fn a_reopened_launcher_checks_the_game_before_mutating_resources() {
     assert!(!live_file.exists());
     let manual = reopened.install_local_mod(local).unwrap();
     assert!(manual.disk_path.exists());
-    let removed = reopened.remove_local_mod(RemoveLocalModRequest {
-        instance_id: fixture.update.instance_id.clone(),
-        row_id: fixture.update.row_id.clone(),
-    }).unwrap();
+    let removed = reopened
+        .remove_local_mod(RemoveLocalModRequest {
+            instance_id: fixture.update.instance_id.clone(),
+            row_id: fixture.update.row_id.clone(),
+        })
+        .unwrap();
     assert!(removed.removed);
-    assert!(reopened.list_installed_resources(&fixture.update.instance_id).unwrap().receipts.is_empty());
+    assert!(reopened
+        .list_installed_resources(&fixture.update.instance_id)
+        .unwrap()
+        .receipts
+        .is_empty());
     assert!(manual.disk_path.exists());
 }
 
@@ -803,15 +879,23 @@ async fn a_reopened_launcher_checks_the_game_before_mutating_resources() {
 async fn a_conflicting_disabled_copy_does_not_partially_remove_the_installed_resource() {
     let fixture = ModUpdateFixture::new().await;
     let active = fixture.game_dir.join(&fixture.receipt.relative_path);
-    let disabled = fixture.game_dir.join(format!("{}.disabled", fixture.receipt.relative_path));
+    let disabled = fixture
+        .game_dir
+        .join(format!("{}.disabled", fixture.receipt.relative_path));
     std::fs::write(&disabled, b"player's different disabled copy").unwrap();
-    let error = fixture.app.remove_resource(ResourceHandleRequest {
-        instance_id: fixture.update.instance_id.clone(),
-        receipt_id: fixture.receipt.receipt_id.clone(),
-    }).unwrap_err();
+    let error = fixture
+        .app
+        .remove_resource(ResourceHandleRequest {
+            instance_id: fixture.update.instance_id.clone(),
+            receipt_id: fixture.receipt.receipt_id.clone(),
+        })
+        .unwrap_err();
     assert!(error.message.contains("no longer matches"), "{error}");
     assert_eq!(std::fs::read(active).unwrap(), OLD_MOD);
-    assert_eq!(std::fs::read(disabled).unwrap(), b"player's different disabled copy");
+    assert_eq!(
+        std::fs::read(disabled).unwrap(),
+        b"player's different disabled copy"
+    );
     assert_eq!(fixture.current_receipt(), fixture.receipt);
 }
 
@@ -958,7 +1042,11 @@ async fn resource_publication_does_not_adopt_a_pending_receipt_for_a_different_s
     unrelated["file_id"] = json!("another-file");
     record["pending_update"] = unrelated;
     std::fs::write(path, record.to_string()).unwrap();
-    std::fs::write(fixture.game_dir.join(&fixture.receipt.relative_path), NEW_MOD).unwrap();
+    std::fs::write(
+        fixture.game_dir.join(&fixture.receipt.relative_path),
+        NEW_MOD,
+    )
+    .unwrap();
     assert_eq!(fixture.current_receipt(), fixture.receipt);
 }
 
@@ -998,15 +1086,23 @@ async fn an_update_with_identical_bytes_only_changes_the_receipt() {
     let mut request = fixture.update.clone();
     request.expected_sha1 = fixture.receipt.sha1.clone();
     let mut release = version_json(
-        "proj-example", "1.20.1", "fabric", &fixture.source.url(UPDATE_ROUTE),
-        &request.expected_sha1, OLD_MOD.len(),
+        "proj-example",
+        "1.20.1",
+        "fabric",
+        &fixture.source.url(UPDATE_ROUTE),
+        &request.expected_sha1,
+        OLD_MOD.len(),
     );
     release["id"] = json!("ver-002");
     release["files"][0]["filename"] = json!(&request.file_name);
     fixture.source.json("/v2/version/ver-002", &release);
     fixture.source.bytes(UPDATE_ROUTE, OLD_MOD.to_vec());
     let installed = fixture.game_dir.join(&fixture.receipt.relative_path);
-    let locked = std::fs::File::options().read(true).share_mode(1).open(&installed).unwrap();
+    let locked = std::fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&installed)
+        .unwrap();
     fixture.app.apply_local_mod_update(request).await.unwrap();
     drop(locked);
     assert_eq!(std::fs::read(installed).unwrap(), OLD_MOD);
@@ -1661,7 +1757,10 @@ async fn concurrent_online_imports_share_one_verified_container_download() {
     // Neither the archive nor this mock catalog supplied an icon. The UI can
     // still reuse previously seen art by exact identity even for a renamed copy.
     assert_eq!(
-        app.version_cover(&first.instance.id).unwrap().platform.as_ref(),
+        app.version_cover(&first.instance.id)
+            .unwrap()
+            .platform
+            .as_ref(),
         Some(&origin)
     );
     assert!(

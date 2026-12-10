@@ -334,7 +334,9 @@ async fn prepare(
             });
             match crate::instances::load_registry(&data) {
                 Ok(registry) => dirs.extend(registry.instances.iter().map(|i| i.game_dir())),
-                Err(e) => ylmcl_storage::diagnostic!("cannot read instance asset roots: {}", e.message),
+                Err(e) => {
+                    ylmcl_storage::diagnostic!("cannot read instance asset roots: {}", e.message)
+                }
             }
             ylmcl_download::materials::AssetObjectSources::from_game_dirs(dirs)
         })
