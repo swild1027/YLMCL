@@ -33,7 +33,15 @@ use ylmcl_storage::sha1_hex;
 use crate::OrchestratorError;
 
 mod receipt;
-pub(crate) use receipt::{check_reuse, record_tree, NativeInput, NativeTree};
+pub(crate) use receipt::{
+    check_reuse, publication_cutoff, record_tree, NativeInput, NativeTree, ReceiptUpdate,
+};
+
+pub(crate) enum Publication {
+    Unchanged,
+    Receipt(ReceiptUpdate),
+    Swap(StagedTree),
+}
 
 const JOURNAL_NAME: &str = "natives-pending.json";
 

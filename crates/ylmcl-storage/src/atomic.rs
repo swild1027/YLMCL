@@ -245,6 +245,87 @@ impl AtomicFile {
         Ok(self.written - start)
     }
 
+    /// Verify an explicitly known cryptographic digest against the bytes
+    /// written to this private file, without a second pass or a weak alias.
+    pub async fn copy_checked_digest<R: AsyncRead + Unpin>(
+        &mut self,
+        reader: &mut R,
+        expected: &crate::FileHash,
+        size: u64,
+    ) -> Result<u64, StorageError> {
+        use crate::HashAlgorithm;
+        use sha2::{Sha256, Sha512};
+        if self.written != 0 {
+            return Err(StorageError::TransactionState {
+                id: self.temp_path().display().to_string(),
+                state: "nonempty stage",
+                expected: "empty stage before checking the whole material",
+            });
+        }
+        match expected.algorithm {
+            HashAlgorithm::Sha256 => {
+                self.copy_exact_digest(reader, Sha256::new(), &expected.value, size)
+                    .await
+            }
+            HashAlgorithm::Sha512 => {
+                self.copy_exact_digest(reader, Sha512::new(), &expected.value, size)
+                    .await
+            }
+            _ => Err(StorageError::InvalidChecksum {
+                value: expected.algorithm.name().into(),
+            }),
+        }
+    }
+
+    async fn copy_exact_digest<R: AsyncRead + Unpin, H: Digest>(
+        &mut self,
+        reader: &mut R,
+        mut hash: H,
+        expected: &str,
+        size: u64,
+    ) -> Result<u64, StorageError> {
+        self.ensure_complete_write()?;
+        let mut copied = 0;
+        let mut buffer = vec![0; COPY_BUFFER];
+        let mut bounded = reader.take(size.saturating_add(1));
+        loop {
+            let n = match bounded.read(&mut buffer).await {
+                Ok(n) => n,
+                Err(e) => {
+                    self.write_incomplete = true;
+                    return Err(io_error("read_source", self.target_path(), e));
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            copied += n as u64;
+            if copied > size {
+                break;
+            }
+            self.write_all(&buffer[..n]).await?;
+            hash.update(&buffer[..n]);
+        }
+        if copied != size {
+            self.write_incomplete = true;
+            return Err(StorageError::SizeMismatch {
+                target: self.target_path().into(),
+                expected: size,
+                actual: copied,
+            });
+        }
+        let actual = hex::encode(hash.finalize());
+        if actual != expected {
+            self.write_incomplete = true;
+            return Err(StorageError::ChecksumMismatch {
+                target: self.target_path().into(),
+                expected: expected.into(),
+                actual,
+            });
+        }
+        Ok(copied)
+    }
+
     pub async fn commit(self) -> Result<(), StorageError> {
         self.publish().await.map(|_| ())
     }

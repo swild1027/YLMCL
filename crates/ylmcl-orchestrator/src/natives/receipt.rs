@@ -63,6 +63,12 @@ pub(crate) enum NativeTree {
     Reusable(Reused),
 }
 
+pub(crate) struct ReceiptUpdate {
+    pub(crate) relative: PathBuf,
+    pub(crate) previous: String,
+    pub(crate) document: serde_json::Value,
+}
+
 fn platform() -> String {
     format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH)
 }
@@ -114,38 +120,10 @@ pub(crate) fn check_reuse(
             "the native cache target is not a plain directory",
         ));
     }
-    let path = destination.join(NAME);
-    let Some(meta) = observe(
-        &path,
-        "inspect the native receipt",
-        fs::symlink_metadata(&path),
-    )?
-    else {
+    let Some((receipt, _)) = read_receipt(destination)? else {
         return Ok(NativeTree::Untracked);
     };
-    if !meta.is_file() || is_link(&meta) || meta.len() > MAX_RECEIPT_BYTES {
-        return Ok(NativeTree::Untracked);
-    }
-    let Some(file) = observe(&path, "open the native receipt", File::open(&path))? else {
-        return Ok(NativeTree::Untracked);
-    };
-    let mut bytes = Vec::new();
-    file.take(MAX_RECEIPT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| natives_io_error(&path, "read the native receipt", e))?;
-    if bytes.len() as u64 > MAX_RECEIPT_BYTES {
-        return Ok(NativeTree::Untracked);
-    }
-    let Ok(receipt) = serde_json::from_slice::<Receipt>(&bytes) else {
-        return Ok(NativeTree::Untracked);
-    };
-    if receipt.recipe != RECIPE {
-        return Ok(NativeTree::Untracked);
-    }
-    if receipt.platform != platform()
-        || receipt.inputs != inputs
-        || receipt.outputs.len() > MAX_OUTPUTS
-    {
+    if receipt.inputs != inputs {
         return Ok(NativeTree::Changed);
     }
     let Some(outputs) = observe_outputs(destination, Some(&receipt.outputs), cancel)? else {
@@ -160,6 +138,83 @@ pub(crate) fn check_reuse(
     Ok(NativeTree::Reusable(Reused { files, bytes }))
 }
 
+fn read_receipt(root: &Path) -> Result<Option<(Receipt, Vec<u8>)>, OrchestratorError> {
+    let path = root.join(NAME);
+    let Some(meta) = observe(
+        &path,
+        "inspect the native receipt",
+        fs::symlink_metadata(&path),
+    )?
+    else {
+        return Ok(None);
+    };
+    if !meta.is_file() || is_link(&meta) || meta.len() > MAX_RECEIPT_BYTES {
+        return Ok(None);
+    }
+    let Some(file) = observe(&path, "open the native receipt", File::open(&path))? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_RECEIPT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| natives_io_error(&path, "read the native receipt", e))?;
+    if bytes.len() as u64 > MAX_RECEIPT_BYTES {
+        return Ok(None);
+    }
+    let Ok(receipt) = serde_json::from_slice::<Receipt>(&bytes) else {
+        return Ok(None);
+    };
+    if receipt.recipe != RECIPE
+        || receipt.platform != platform()
+        || receipt.outputs.len() > MAX_OUTPUTS
+    {
+        return Ok(None);
+    }
+    Ok(Some((receipt, bytes)))
+}
+
+/// A changed producer ran, but every logical output is the same. Verify
+/// the current consumer target as well before suppressing its tree swap.
+pub(crate) fn publication_cutoff(
+    live: &Path,
+    staged: &Path,
+    transaction_root: &Path,
+    cancel: &CancelToken,
+) -> Result<Option<ReceiptUpdate>, OrchestratorError> {
+    let Ok(relative) = live.strip_prefix(transaction_root) else {
+        return Ok(None);
+    };
+    let Some(meta) = observe(
+        live,
+        "inspect tree before publication cutoff",
+        fs::symlink_metadata(live),
+    )?
+    else {
+        return Ok(None);
+    };
+    if !meta.is_dir() || is_link(&meta) {
+        return Ok(None);
+    }
+    let Some((prior, prior_bytes)) = read_receipt(live)? else {
+        return Ok(None);
+    };
+    let Some((next, next_bytes)) = read_receipt(staged)? else {
+        return Ok(None);
+    };
+    if prior.inputs == next.inputs
+        || prior.outputs != next.outputs
+        || observe_outputs(live, Some(&prior.outputs), cancel)?.is_none()
+    {
+        return Ok(None);
+    }
+    let document = serde_json::from_slice(&next_bytes).map_err(|e| natives_error(staged, e))?;
+    Ok(Some(ReceiptUpdate {
+        relative: relative.join(NAME),
+        previous: ylmcl_storage::sha1_hex(&prior_bytes),
+        document,
+    }))
+}
+
 /// Called only on the freshly generated private tree, before it can be
 /// published. A native archive containing the reserved name still installs,
 /// but cannot create a reusable receipt for that tree.
@@ -167,7 +222,7 @@ pub(crate) fn record_tree(
     staged: &Path,
     inputs: Vec<NativeInput>,
     cancel: &CancelToken,
-) -> Result<(), OrchestratorError> {
+) -> Result<bool, OrchestratorError> {
     let path = staged.join(NAME);
     if observe(
         &path,
@@ -176,10 +231,10 @@ pub(crate) fn record_tree(
     )?
     .is_some()
     {
-        return Ok(());
+        return Ok(false);
     }
     let Some(outputs) = observe_outputs(staged, None, cancel)? else {
-        return Ok(());
+        return Ok(false);
     };
     let receipt = Receipt {
         recipe: RECIPE,
@@ -189,13 +244,14 @@ pub(crate) fn record_tree(
     };
     let data = serde_json::to_vec(&receipt).map_err(|e| natives_error(&path, e))?;
     if data.len() as u64 > MAX_RECEIPT_BYTES {
-        return Ok(());
+        return Ok(false);
     }
     let mut out = File::create_new(&path)
         .map_err(|e| natives_io_error(&path, "create the staged native receipt", e))?;
     out.write_all(&data)
         .and_then(|()| out.sync_all())
-        .map_err(|e| natives_io_error(&path, "write the staged native receipt", e))
+        .map_err(|e| natives_io_error(&path, "write the staged native receipt", e))?;
+    Ok(true)
 }
 
 fn observe_outputs(

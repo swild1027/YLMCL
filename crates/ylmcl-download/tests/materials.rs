@@ -7,6 +7,71 @@ use ylmcl_download::{materials, DownloadConfig, DownloadRuntime, DownloadSpec};
 use ylmcl_storage::sha1_hex;
 
 #[tokio::test]
+async fn installed_material_revalidates_the_requested_strong_digest_without_persisting_a_blob() {
+    use ylmcl_download::DownloadOptions;
+    use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm};
+    let dir = tempfile::tempdir().unwrap();
+    let donor = dir.path().join("installed");
+    let relative = std::path::PathBuf::from("libraries/real.jar");
+    fs::create_dir_all(donor.join("libraries")).unwrap();
+    let bytes = b"verified bytes shared between digest protocols";
+    let witness = FileHash::new("sha512", hash_bytes(bytes, HashAlgorithm::Sha512)).unwrap();
+    let sha1 = FileHash::sha1(sha1_hex(bytes));
+    let source = donor.join(&relative);
+    fs::write(&source, bytes).unwrap();
+    let config = DownloadConfig {
+        max_attempts: 1,
+        ..Default::default()
+    };
+    let mgr = DownloadRuntime::new(&config)
+        .unwrap()
+        .manager(config)
+        .unwrap();
+    let options = DownloadOptions {
+        installed_artifacts: materials::InstalledArtifacts::from_receipts([(
+            donor,
+            vec![(witness.clone(), relative.clone()), (sha1, relative)],
+        )]),
+        ..Default::default()
+    };
+    let spec = DownloadSpec::with_checksum(
+        ["http://127.0.0.1:1/offline"],
+        witness,
+        Some(bytes.len() as u64),
+    );
+    let cache = dir.path().join("cache");
+    let target = dir.path().join("installed-copy.jar");
+    mgr.copy_cached(
+        &cache,
+        &spec,
+        &target,
+        options.clone(),
+        std::time::Duration::from_secs(1),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    assert!(fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .all(|item| item.path().extension().is_none_or(|e| e != "blob")));
+    fs::write(source, vec![0x55; bytes.len()]).unwrap();
+    assert!(mgr
+        .copy_cached(
+            &cache,
+            &spec,
+            &target,
+            options,
+            std::time::Duration::from_secs(1),
+            false
+        )
+        .await
+        .is_err());
+    assert_eq!(fs::read(target).unwrap(), bytes);
+}
+
+#[tokio::test]
 async fn whole_donor_is_read_only_and_disappears_for_the_next_task_after_forget() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("other");

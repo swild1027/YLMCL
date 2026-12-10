@@ -1888,6 +1888,102 @@ fn extracted(events: &[InstallEvent]) -> usize {
 }
 
 #[tokio::test]
+async fn changed_native_archive_cuts_off_publication_when_the_verified_winning_tree_is_equal() {
+    let (_dir, root, _) = temp_root();
+    let home = root.clone(); // desktop install layout: both targets share a transaction root
+    let server = MockServer::start().await;
+    server.set_body("/client", b"client");
+    let upstream = stored_zip("shared.dll", b"old loser");
+    let changed = stored_zip("shared.dll", b"new loser");
+    let later = stored_zip("shared.dll", b"winner");
+    server.set_body("/old-loser", upstream.clone());
+    server.set_body("/new-loser", changed.clone());
+    server.set_body("/winner", later.clone());
+    let destination = home.join("cache/natives/test");
+    let receipt = destination.join(".ylmcl-native-tree.json");
+    let payload = destination.join("shared.dll");
+    let native = |name, route, bytes: &[u8]| NativePlan {
+        archive: planned(
+            FileRole::NativeArchive,
+            TargetRoot::LibrariesDir,
+            name,
+            &server.url(route),
+            bytes,
+        ),
+        extract_to: destination.clone(),
+        excludes: Vec::new(),
+    };
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.natives = vec![
+        native("first.jar", "/old-loser", &upstream),
+        native("last.jar", "/winner", &later),
+    ];
+    let engine = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            verify_existing: true,
+            ..Default::default()
+        },
+    );
+    let mut input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+    let (_, cold) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&cold), 2);
+    let prior = std::fs::read(&receipt).unwrap();
+    let old_mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&payload)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+    input.plan.natives[0] = native("first.jar", "/new-loser", &changed);
+    let (_, changed_events) = run_native_case(&engine, &input).await;
+    assert_eq!(
+        extracted(&changed_events),
+        2,
+        "the changed producer must execute"
+    );
+    assert_eq!(std::fs::read(&payload).unwrap(), b"winner");
+    assert_eq!(
+        std::fs::metadata(&payload).unwrap().modified().unwrap(),
+        old_mtime,
+        "the downstream directory swap must not replace the existing payload"
+    );
+    assert_ne!(
+        std::fs::read(&receipt).unwrap(),
+        prior,
+        "the refreshed receipt names the new input"
+    );
+    let (_, after) = run_native_case(&engine, &input).await;
+    assert_eq!(
+        extracted(&after),
+        0,
+        "the new input has a committed receipt"
+    );
+
+    // An equal memoized result is not permission to leave a damaged target.
+    std::fs::write(&payload, b"broken").unwrap();
+    input.plan.natives[0] = native("first.jar", "/old-loser", &upstream);
+    let (_, repair) = run_native_case(&engine, &input).await;
+    assert_eq!(extracted(&repair), 2);
+    assert_eq!(std::fs::read(&payload).unwrap(), b"winner");
+}
+
+#[tokio::test]
 async fn native_tree_reuse_proves_outputs_and_preserves_ordered_input_semantics() {
     let (_dir, root, home) = temp_root();
     let server = MockServer::start().await;

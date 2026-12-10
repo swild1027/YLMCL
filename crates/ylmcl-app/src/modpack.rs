@@ -839,10 +839,9 @@ async fn populate(
     let cache = service.configured_file_cache(Some(job))?.map(Arc::new);
     let installed = service
         .installed_artifact_sources(
-            plan.files
-                .iter()
-                .filter(|file| file.hash_format.eq_ignore_ascii_case("sha1"))
-                .map(|file| file.hash.as_str()),
+            plan.files.iter().filter_map(|file| {
+                ylmcl_storage::FileHash::new(&file.hash_format, &file.hash).ok()
+            }),
             cache.as_deref().map(PathBuf::as_path),
             hints.predecessor,
             game_dir,

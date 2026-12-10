@@ -54,6 +54,9 @@ struct Member {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<String>,
     sha1: String,
+    /// Alternative cryptographic identity verified during the same import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verified_upstream: Option<ylmcl_storage::FileHash>,
     size: u64,
     archive_entry: Option<String>,
 }
@@ -233,12 +236,22 @@ pub(super) async fn retain(
                 .cloned()
         });
         let identity = input.identities.get(&relative).cloned();
+        let verified_upstream = declared
+            .get(relative.as_str())
+            .and_then(|file| ylmcl_storage::FileHash::new(&file.hash_format, &file.hash).ok())
+            .filter(|hash| {
+                matches!(
+                    hash.algorithm,
+                    ylmcl_storage::HashAlgorithm::Sha256 | ylmcl_storage::HashAlgorithm::Sha512
+                )
+            });
         index.members.insert(
             relative,
             Member {
                 public_url,
                 identity,
                 sha1: sha,
+                verified_upstream,
                 size,
                 archive_entry: entry,
             },
@@ -335,8 +348,8 @@ pub(super) fn read_index(
 /// edition, replaying pending player choices or inspecting the files yet.
 pub(crate) fn donor_hints(
     instance: &instances::LoadedInstance,
-    wanted: &BTreeSet<String>,
-) -> Vec<(String, PathBuf)> {
+    wanted: &BTreeSet<ylmcl_storage::FileHash>,
+) -> Vec<(ylmcl_storage::FileHash, PathBuf)> {
     use std::io::Read as _;
     let Some(index) = (|| {
         let path = checked(&instance.dir, "pack-materials/index.json").ok()?;
@@ -356,8 +369,13 @@ pub(crate) fn donor_hints(
     index
         .members
         .into_iter()
-        .filter(|(path, member)| wanted.contains(&member.sha1) && eligible(path))
-        .map(|(path, member)| (member.sha1, PathBuf::from(path)))
+        .filter(|(path, _)| eligible(path))
+        .flat_map(|(path, member)| {
+            std::iter::once(ylmcl_storage::FileHash::sha1(member.sha1))
+                .chain(member.verified_upstream)
+                .filter(|hash| wanted.contains(hash))
+                .map(move |hash| (hash, PathBuf::from(&path)))
+        })
         .collect()
 }
 

@@ -987,6 +987,29 @@ impl DownloadManager {
             if let Some(hash) = spec
                 .checksum
                 .as_ref()
+                .filter(|h| h.can_identify_installed_material())
+            {
+                if let Some(report) = self
+                    .installed_copy(
+                        &options.installed_artifacts,
+                        hash,
+                        crate::materials::Assembly {
+                            sha: &hash.value,
+                            size: spec.size,
+                            maximum: max_bytes,
+                            source: &sources[0],
+                            destination: &destination,
+                        },
+                        &options.cancel.clone().unwrap_or_default(),
+                    )
+                    .await?
+                {
+                    return Ok(report);
+                }
+            }
+            if let Some(hash) = spec
+                .checksum
+                .as_ref()
                 .filter(|h| h.algorithm == HashAlgorithm::Sha1)
             {
                 let query = crate::materials::Assembly {
@@ -996,16 +1019,6 @@ impl DownloadManager {
                     source: &sources[0],
                     destination: &destination,
                 };
-                if let Some(report) = self
-                    .installed_copy(
-                        &options.installed_artifacts,
-                        query,
-                        &options.cancel.clone().unwrap_or_default(),
-                    )
-                    .await?
-                {
-                    return Ok(report);
-                }
                 if let Some(report) = self
                     .assemble_material(
                         query,

@@ -108,7 +108,7 @@ pub struct InstalledArtifacts(Option<Arc<InstalledIndex>>);
 
 #[derive(Debug)]
 struct InstalledIndex {
-    paths: BTreeMap<String, Vec<InstalledArtifact>>,
+    paths: BTreeMap<ylmcl_storage::FileHash, Vec<InstalledArtifact>>,
     readers: tokio::sync::Semaphore,
 }
 
@@ -122,19 +122,17 @@ impl InstalledArtifacts {
     /// Indexed hints from an explicitly registered/install-owned root. The
     /// caller enumerates receipt entries, not files on disk.
     pub fn from_receipts(
-        receipts: impl IntoIterator<Item = (PathBuf, Vec<(String, PathBuf)>)>,
+        receipts: impl IntoIterator<Item = (PathBuf, Vec<(ylmcl_storage::FileHash, PathBuf)>)>,
     ) -> Self {
-        let mut by_sha = BTreeMap::<String, Vec<InstalledArtifact>>::new();
+        let mut by_sha = BTreeMap::<ylmcl_storage::FileHash, Vec<InstalledArtifact>>::new();
         for (root, entries) in receipts {
             let Ok(root) = std::fs::canonicalize(root) else {
                 continue;
             };
             let root = Arc::new(root);
             for (sha, relative) in entries {
-                if sha.len() != 40
-                    || !sha
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                let Ok(sha) = sha.normalized() else { continue };
+                if !sha.can_identify_installed_material()
                     || !relative
                         .components()
                         .all(|c| matches!(c, std::path::Component::Normal(_)))
@@ -207,13 +205,14 @@ impl crate::DownloadManager {
     pub(crate) async fn installed_copy(
         &self,
         sources: &InstalledArtifacts,
+        expected: &ylmcl_storage::FileHash,
         q: Assembly<'_>,
         token: &crate::CancelToken,
     ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
         let Some(index) = &sources.0 else {
             return Ok(None);
         };
-        let Some(paths) = index.paths.get(q.sha) else {
+        let Some(paths) = index.paths.get(expected) else {
             return Ok(None);
         };
         let abort = self.abort_handle();
@@ -236,6 +235,12 @@ impl crate::DownloadManager {
                 root: candidate.root.clone(),
                 size: meta.len(),
             };
+            if expected.algorithm != ylmcl_storage::HashAlgorithm::Sha1 {
+                if let Some(report) = self.copy_strong_donor(&donor, expected, q, token).await? {
+                    return Ok(Some(report));
+                }
+                continue;
+            }
             let mut network_bytes = 0;
             if let Some(report) = self
                 .assemble_from(q, token, &mut network_bytes, Some(&donor), None)
@@ -245,6 +250,60 @@ impl crate::DownloadManager {
             }
         }
         Ok(None)
+    }
+
+    async fn copy_strong_donor(
+        &self,
+        donor: &DonorFile,
+        expected: &ylmcl_storage::FileHash,
+        q: Assembly<'_>,
+        token: &crate::CancelToken,
+    ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
+        use crate::DownloadError;
+        use ylmcl_storage::{atomic::AtomicFile, Integrity, StorageError};
+        let size = donor.size;
+        if q.size.is_some_and(|value| value != size) || q.maximum.is_some_and(|limit| size > limit)
+        {
+            return Ok(None);
+        }
+        let Ok(mut source) = donor.open().await else {
+            return Ok(None);
+        };
+        let started = std::time::Instant::now();
+        let mut staged = AtomicFile::create_with_sha1(q.destination, Integrity::None).await?;
+        let abort = self.abort_handle();
+        let written = tokio::select! {
+            biased;
+            _ = abort.wait() => return Err(DownloadError::CircuitOpen { url: "installed-material".into() }),
+            _ = token.wait() => return Err(DownloadError::Cancelled { url: "installed-material".into() }),
+            result = staged.copy_checked_digest(&mut source, expected, size) => result,
+        };
+        match written {
+            Ok(_) => {}
+            Err(
+                StorageError::ChecksumMismatch { .. }
+                | StorageError::SizeMismatch { .. }
+                | StorageError::Io {
+                    op: "read_source", ..
+                },
+            ) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        self.material_ready(token).await?;
+        let sha1 = staged.commit_with_sha1().await?;
+        Ok(Some(crate::DownloadReport {
+            source_index: 0,
+            attempts: 0,
+            resumed_from: 0,
+            bytes: size,
+            network_bytes: 0,
+            sha1,
+            elapsed: started.elapsed(),
+            source_url: "local-material".into(),
+            switched_slow_tail: false,
+            body_timing: None,
+            suggested_file_name: None,
+        }))
     }
 
     pub(crate) async fn assemble_material(

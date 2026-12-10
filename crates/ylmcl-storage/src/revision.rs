@@ -166,6 +166,48 @@ pub fn confirms_publication(
     Ok(true)
 }
 
+/// Read just the last committed material manifest, with a fixed discovery
+/// budget. A pending head does not advertise its outputs as donor hints.
+pub fn current_materials(
+    root: &Path,
+    owner: &str,
+) -> Result<Option<BTreeMap<String, Material>>, StorageError> {
+    use std::io::Read;
+    let Some(head) = read_head(root, owner)? else {
+        return Ok(None);
+    };
+    if matches!(
+        crate::install::transaction_commit_state(
+            &crate::install::state_dir_for(root),
+            &head.publication
+        )?,
+        Some(crate::install::CommitState::Uncommitted)
+    ) {
+        return Ok(None);
+    }
+    let path = root.join(manifest_path(owner, &head.publication)?);
+    let file = std::fs::File::open(&path).map_err(|source| StorageError::Io {
+        op: "open_material_manifest",
+        path: path.clone(),
+        source,
+    })?;
+    const MAX: u64 = 16 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| StorageError::Io {
+            op: "read_material_manifest",
+            path: path.clone(),
+            source,
+        })?;
+    if bytes.len() as u64 > MAX {
+        return Ok(None);
+    }
+    let data: Revision =
+        serde_json::from_slice(&bytes).map_err(|source| StorageError::Json { path, source })?;
+    Ok((data.head == head).then_some(data.materials))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

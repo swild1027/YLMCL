@@ -700,10 +700,10 @@ impl AppService {
     ) -> Result<(), CommandError> {
         let download = self.file_downloader(job)?;
         let cache = self.configured_file_cache(job)?;
-        if spec.checksum.algorithm == ylmcl_storage::HashAlgorithm::Sha1 {
+        if spec.checksum.can_identify_installed_material() {
             options.installed_artifacts = self
                 .installed_artifact_sources(
-                    [&spec.checksum.value[..]],
+                    [spec.checksum.clone()],
                     cache.as_deref(),
                     None,
                     destination,

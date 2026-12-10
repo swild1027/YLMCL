@@ -1585,7 +1585,7 @@ impl InstallOrchestrator {
         );
         let natives_final = plan.layout.natives_dir.clone();
         let native_started = timing.as_ref().map(|_| Instant::now());
-        let (native_stage, native_downloads) = self
+        let (native_publication, native_downloads) = self
             .prepare_native_tree(&plan, &sidecars, &view, &cache_reader, options)
             .await?;
         if let (Some(timing), Some(started)) = (&timing, native_started) {
@@ -1598,6 +1598,17 @@ impl InstallOrchestrator {
             InstallEvent::StateChanged(InstallState::StagingMarker),
         );
         let transaction = transaction_slot.as_mut().expect("transaction open");
+        let native_stage = match native_publication {
+            natives::Publication::Unchanged => None,
+            natives::Publication::Swap(stage) => Some(stage),
+            natives::Publication::Receipt(update) => {
+                transaction.require_current(&update.relative, Some(update.previous))?;
+                transaction
+                    .stage_metadata(&update.relative, &update.document)
+                    .await?;
+                None
+            }
+        };
         if let Some(cache) = &self.processor_products {
             let rel = PathBuf::from(".ylmcl/installers")
                 .join(format!("{}.products.json", cache.fingerprint));
@@ -2040,7 +2051,7 @@ impl InstallOrchestrator {
         inventory: &InventoryView<'_>,
         cache: &CacheUse,
         options: &InstallOptions,
-    ) -> Result<(Option<natives::StagedTree>, u64), OrchestratorError> {
+    ) -> Result<(natives::Publication, u64), OrchestratorError> {
         let archives = plan
             .natives
             .iter()
@@ -2071,11 +2082,13 @@ impl InstallOrchestrator {
                         },
                     );
                 }
-                return Ok((None, 0));
+                return Ok((natives::Publication::Unchanged, 0));
             }
             // No declared native inputs: keep legacy/unowned paths alone,
             // but retire a previously recorded nonempty tree transactionally.
-            natives::NativeTree::Untracked if archives.is_empty() => return Ok((None, 0)),
+            natives::NativeTree::Untracked if archives.is_empty() => {
+                return Ok((natives::Publication::Unchanged, 0))
+            }
             _ => {}
         }
 
@@ -2150,8 +2163,22 @@ impl InstallOrchestrator {
             );
         }
         check_cancelled(options)?;
-        natives::record_tree(staged.path(), inputs, &options.cancel)?;
-        Ok((Some(staged), downloaded))
+        let root = plan.layout.root_game_dir.clone();
+        let live = plan.layout.natives_dir.clone();
+        let cancel = options.cancel.clone();
+        let publication = tokio::task::spawn_blocking(move || {
+            let cutoff = if natives::record_tree(staged.path(), inputs, &cancel)? {
+                natives::publication_cutoff(&live, staged.path(), &root, &cancel)?
+            } else {
+                None
+            };
+            if let Some(update) = cutoff {
+                ylmcl_storage::diagnostic!("native publication cutoff: ordered inputs changed, verified output tree unchanged");
+                return Ok::<_, OrchestratorError>(natives::Publication::Receipt(update));
+            }
+            Ok(natives::Publication::Swap(staged))
+        }).await.map_err(|e| OrchestratorError::TaskPanicked(e.to_string()))??;
+        Ok((publication, downloaded))
     }
 
     /// Fetch one entry into the content-addressed cache. This half never
@@ -2210,17 +2237,9 @@ impl InstallOrchestrator {
     ) -> Result<(), OrchestratorError> {
         // The fetched input owns its cache lease through the entire read.
         // Verify the bytes as they become the independent transaction file.
-        let path = fetched.input.path();
-        let mut source = tokio::fs::File::open(path)
-            .await
-            .map_err(|source| StorageError::Io {
-                op: "open_staging_source",
-                path: path.to_owned(),
-                source,
-            })?;
         let integrity = Integrity::sha1(entry.sha.as_str(), entry.size)?;
         transaction
-            .stage_file(&entry.relative, &mut source, integrity)
+            .stage_path(&entry.relative, fetched.input.path(), integrity, None)
             .await?;
         self.emit(
             options,

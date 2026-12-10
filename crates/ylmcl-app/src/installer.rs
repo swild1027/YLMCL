@@ -69,11 +69,6 @@ pub(crate) async fn run(
         material,
         installer_java,
     } = job;
-    let acquisition = InstallerAcquisition {
-        download,
-        cache: download_cache,
-        config,
-    };
     let profile = InstallerProfile::parse(&material.install_profile).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -92,6 +87,27 @@ pub(crate) async fn run(
     // later repair reuses them instead of downloading them again.
     let tools = profile_libraries(&material.install_profile)?;
     let has_processors = !profile.steps_for(InstallerSide::Client).is_empty();
+    let client = has_processors
+        .then(|| base_client(&material.base_document))
+        .transpose()?;
+    let installed = if let Some((_, sha, _)) = &client {
+        let hashes = tools
+            .iter()
+            .filter(|tool| tool.url.as_deref().is_some_and(|url| !url.is_empty()))
+            .filter_map(|tool| tool.sha1.as_ref().map(ylmcl_storage::FileHash::sha1))
+            .chain(std::iter::once(ylmcl_storage::FileHash::sha1(sha)));
+        service
+            .installed_artifact_sources(hashes, Some(download_cache), None, live_root)
+            .await
+    } else {
+        Default::default()
+    };
+    let acquisition = InstallerAcquisition {
+        download,
+        cache: download_cache,
+        config,
+        installed,
+    };
     for tool in &tools {
         let target = libraries.join(safe_relative(&tool.path)?);
         let url = tool.url.as_deref().filter(|url| !url.is_empty());
@@ -218,7 +234,8 @@ pub(crate) async fn run(
         .join("versions")
         .join(&base)
         .join(format!("{base}.jar"));
-    let (client_url, client_sha1, client_size) = base_client(&material.base_document)?;
+    let (client_url, client_sha1, client_size) =
+        client.expect("only processors need the base client");
     acquisition
         .ensure_downloaded(&client_url, &client_sha1, client_size, &base_jar, cancel)
         .await?;
@@ -471,6 +488,7 @@ struct InstallerAcquisition<'a> {
     download: &'a DownloadManager,
     cache: &'a Path,
     config: &'a AppConfig,
+    installed: ylmcl_download::materials::InstalledArtifacts,
 }
 impl InstallerAcquisition<'_> {
     async fn ensure_downloaded(
@@ -496,6 +514,7 @@ impl InstallerAcquisition<'_> {
                 target,
                 DownloadOptions {
                     cancel: Some(cancel.clone()),
+                    installed_artifacts: self.installed.clone(),
                     ..DownloadOptions::default()
                 },
                 self.config.cache_lock_timeout,

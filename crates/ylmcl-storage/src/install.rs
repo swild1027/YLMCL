@@ -136,6 +136,12 @@ pub struct InstallTransaction {
     state: TxnState,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Materialization {
+    IndependentCopy,
+    RefsBlockClone,
+}
+
 /// The per-target state directory: locks and transaction directories live
 /// inside the target root, never beside it.
 pub fn state_dir_for(target_root: &Path) -> PathBuf {
@@ -362,6 +368,69 @@ impl InstallTransaction {
     ) -> Result<(), StorageError> {
         self.stage_stream(relative, reader, integrity, Some(sha256))
             .await
+    }
+
+    /// Materialize a path into the transaction, optionally using independent
+    /// ReFS block cloning. Both outcomes verify bytes before being staged.
+    pub async fn stage_path(
+        &mut self,
+        relative: &Path,
+        source: &Path,
+        integrity: Integrity,
+        sha256: Option<&str>,
+    ) -> Result<Materialization, StorageError> {
+        self.ensure_staging()?;
+        validate_relative(relative, &self.target_root)?;
+        self.ensure_unique(relative)?;
+        let expected =
+            integrity
+                .expected_sha1()
+                .cloned()
+                .ok_or_else(|| StorageError::MissingChecksum {
+                    target: self.target_root.join(relative),
+                })?;
+        let target = self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|e| io_error("create_staging", parent, e))?;
+        }
+        let diagnostic = target.clone();
+        let input = source.to_owned();
+        let staged = target.clone();
+        let sha1 = expected.clone();
+        let strong = sha256.map(str::to_owned);
+        // If the waiter is dropped, the worker returns the temporary cleanup
+        // owner. No background copy can publish an entry on its own.
+        let prepared = tokio::task::spawn_blocking(move || {
+            crate::materialize::prepare(&input, &staged, &sha1, strong.as_deref())
+        })
+        .await
+        .map_err(|e| {
+            io_error(
+                "prepare_material_worker",
+                diagnostic,
+                std::io::Error::other(e),
+            )
+        })??;
+        match prepared {
+            crate::materialize::Prepared::Stream(file) => {
+                self.stage_stream(relative, &mut fs::File::from_std(file), integrity, sha256)
+                    .await?;
+                Ok(Materialization::IndependentCopy)
+            }
+            crate::materialize::Prepared::Cloned { file, bytes } => {
+                crate::atomic::publish_staged(file, &target).await?;
+                self.record_entry(Entry {
+                    relative: relative.to_owned(),
+                    sha1: expected.hex().into(),
+                    size: bytes,
+                    is_marker: false,
+                    remove: false,
+                });
+                Ok(Materialization::RefsBlockClone)
+            }
+        }
     }
 
     async fn stage_stream<R: AsyncRead + Unpin>(
@@ -1419,6 +1488,66 @@ mod tests {
         assert!(root.join(&paths[1]).is_dir());
         assert!(!root.join(&paths[2]).exists() && !root.join(&paths[3]).exists());
         assert!(!root.join("version.json").exists());
+    }
+
+    #[tokio::test]
+    async fn independent_path_stage_publishes_checked_bytes_that_can_be_modified_separately() {
+        let area = test_dir();
+        run_path_materialization(area.path(), false).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "needs an explicitly provided scratch directory on a real ReFS volume"]
+    async fn refs_path_stage_uses_blocks_but_preserves_independent_writes() {
+        let directory = std::env::var_os("YLMCL_REFS_TEST_ROOT").expect("ReFS scratch root");
+        run_path_materialization(Path::new(&directory), true).await;
+    }
+
+    async fn run_path_materialization(area: &Path, require_refs: bool) {
+        use sha2::{Digest, Sha256};
+        let scratch = tempfile::tempdir_in(area).unwrap();
+        let root = scratch.path().join("root");
+        let source = scratch.path().join("source");
+        let payload: Vec<_> = (0..4 * 1024 * 1024)
+            .scan(0x7d91_8ba4_u32, |state, _| {
+                *state ^= *state << 13;
+                *state ^= *state >> 17;
+                *state ^= *state << 5;
+                Some(*state as u8)
+            })
+            .collect();
+        std::fs::write(&source, &payload).unwrap();
+        let mut tx = InstallTransaction::begin(&root).await.unwrap();
+        let relative = Path::new("mods/check.jar");
+        let integrity = Integrity::sha1(sha1_hex(&payload), Some(payload.len() as u64)).unwrap();
+        let strong = format!("{:x}", Sha256::digest(&payload));
+        let wrong = format!("{:x}", Sha256::digest(b"bad"));
+        assert!(matches!(
+            tx.stage_path(relative, &source, integrity.clone(), Some(&wrong))
+                .await,
+            Err(StorageError::ChecksumMismatch { .. })
+        ));
+        let path = tx
+            .stage_path(relative, &source, integrity, Some(&strong))
+            .await
+            .unwrap();
+        if require_refs {
+            assert_eq!(
+                path,
+                Materialization::RefsBlockClone,
+                "the explicit ReFS probe must not accept a fallback"
+            );
+        }
+        println!("path materialization: {path:?}");
+        tx.stage_json("instance.json", &json!({"id":"refs-path"}))
+            .await
+            .unwrap();
+        tx.commit_retained().await.unwrap().cleanup().await.unwrap();
+        let target = root.join(relative);
+        assert_eq!(std::fs::read(&target).unwrap(), payload);
+        std::fs::write(target, b"new target content").unwrap();
+        assert_eq!(std::fs::read(source).unwrap(), payload);
     }
 
     #[tokio::test]

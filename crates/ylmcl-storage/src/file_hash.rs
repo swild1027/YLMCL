@@ -12,7 +12,7 @@ use tokio::sync::{oneshot, Semaphore};
 
 use crate::StorageError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HashAlgorithm {
     Sha1,
@@ -46,13 +46,19 @@ impl HashAlgorithm {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FileHash {
     pub algorithm: HashAlgorithm,
     pub value: String,
 }
 
 impl FileHash {
+    pub fn can_identify_installed_material(&self) -> bool {
+        matches!(
+            self.algorithm,
+            HashAlgorithm::Sha1 | HashAlgorithm::Sha256 | HashAlgorithm::Sha512
+        )
+    }
     pub fn sha1(value: impl Into<String>) -> Self {
         Self {
             algorithm: HashAlgorithm::Sha1,

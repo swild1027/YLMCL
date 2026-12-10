@@ -676,10 +676,10 @@ async fn stage(
     source: &Path,
     material: &Material,
 ) -> Result<(), CommandError> {
-    let mut input = tokio::fs::File::open(source).await.map_err(error)?;
     let integrity = Integrity::sha1(&material.sha1, Some(material.size)).map_err(error)?;
-    tx.stage_material(relative, &mut input, integrity, &material.sha256)
+    tx.stage_path(relative, source, integrity, Some(&material.sha256))
         .await
+        .map(|_| ())
         .map_err(error)
 }
 
@@ -693,6 +693,33 @@ pub(crate) fn claims(root: &Path) -> Result<(u64, BTreeSet<String>), CommandErro
             .flat_map(|l| l.members.into_keys().map(|p| p.to_lowercase()))
             .collect(),
     ))
+}
+
+/// Only independent material-store objects can be offered here, never the
+/// live view of a covered layer or a player's later pin.
+pub(crate) fn donor_hints(
+    root: &Path,
+    wanted: &BTreeSet<ylmcl_storage::FileHash>,
+) -> Vec<(ylmcl_storage::FileHash, PathBuf)> {
+    let Ok(index) = ledger(root) else {
+        return Vec::new();
+    };
+    let mut hints = Vec::new();
+    for material in index.materials() {
+        let Ok(path) = object(material) else { continue };
+        for hash in [
+            ylmcl_storage::FileHash::sha1(material.sha1.clone()),
+            ylmcl_storage::FileHash {
+                algorithm: ylmcl_storage::HashAlgorithm::Sha256,
+                value: material.sha256.clone(),
+            },
+        ] {
+            if wanted.contains(&hash) {
+                hints.push((hash, path.clone()));
+            }
+        }
+    }
+    hints
 }
 
 impl AppService {

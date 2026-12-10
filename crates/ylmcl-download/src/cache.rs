@@ -124,19 +124,28 @@ impl DownloadManager {
     ) -> Result<(), DownloadError> {
         let cancel = options.cancel.clone().unwrap_or_default();
         let cache = hold_cache_use(cache, &cancel).await?;
-        if spec.checksum.algorithm == HashAlgorithm::Sha1 {
-            let key = spec.checksum.normalized()?.value;
-            if self
-                .try_copy_canonical_hit(&cache, &key, spec, destination, &options, &cancel)
+        let expected = spec.checksum.normalized()?;
+        if expected.algorithm == HashAlgorithm::Sha1
+            && self
+                .try_copy_canonical_hit(
+                    &cache,
+                    &expected.value,
+                    spec,
+                    destination,
+                    &options,
+                    &cancel,
+                )
                 .await?
-            {
-                return Ok(());
-            }
+        {
+            return Ok(());
+        }
+        if expected.can_identify_installed_material() {
             if self
                 .installed_copy(
                     &options.installed_artifacts,
+                    &expected,
                     crate::materials::Assembly {
-                        sha: &key,
+                        sha: &expected.value,
                         size: spec.size,
                         maximum: options.max_bytes,
                         source: "",
