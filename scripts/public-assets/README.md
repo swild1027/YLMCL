@@ -7,6 +7,8 @@
 
 在 Python 3.13 环境安装 Pillow 12.2.0 后，运行 `python scripts/public-assets/generate.py --check` 可复核生成结果；不加 `--check` 才会重新写出素材。应用的日常构建直接读提交过的文件，不需要 Pillow，也不访问网络。
 
+`reviewed-media.json` 记录对此发布树确认过来源的图片及少量构建、测试二进制的 Git 内容指纹。改素材时同时提供来源和分发依据，核对后更新该清单；仅改文件名、用旧图覆盖同名文件或只提取旧分支的补丁，不会自动通过 CI。
+
 想在本机预览原版皮肤的玩家，可显式从自己的合法 Java 26.2 安装读取一张：
 
 ```powershell

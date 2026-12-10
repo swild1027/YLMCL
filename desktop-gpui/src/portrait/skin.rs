@@ -118,7 +118,7 @@ impl Skin {
                 VANILLA[i],
                 i < 9,
                 format!(
-                    "默认角色 · {}",
+                    "默认预览 · {}",
                     [
                         "alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"
                     ][i % 9]

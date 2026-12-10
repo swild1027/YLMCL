@@ -36,9 +36,13 @@ jobs:
         run: node scripts/check.mjs --scope repository
       - name: Public source shape
         run: |
-          node --test scripts/check-public-tree.test.mjs
+          node --test scripts/check-public-tree.test.mjs scripts/check-public-history.test.mjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/check-public-tree.mjs HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/check-public-history.mjs HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/public-assets/test-read-local-preview-skin.py
       - name: Cargo architecture boundaries
         run: node scripts/check.mjs --scope architecture
       - name: Rust tests and lint

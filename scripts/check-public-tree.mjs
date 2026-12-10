@@ -1,5 +1,6 @@
 // Validate a prospective source tree. This is not a history or license audit.
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const knownBinaries = new Set([
@@ -11,6 +12,14 @@ const knownBinaries = new Set([
   'fixtures/pack-auth/curseforge-minimal.zip',
   'fixtures/pack-auth/no-manifest.zip',
 ]);
+
+const reviewedBytes = JSON.parse(readFileSync(new URL('./public-assets/reviewed-media.json', import.meta.url), 'utf8'));
+const mediaFile = /\.(?:png|jpe?g|webp|gif|bmp|ico|svgz?|avif|mp[34]|webm|wav|ogg|ttf|otf|woff2?|jar|cso|zip|mrpack)$/i;
+
+export function mediaProblem(path, oid) {
+  return mediaFile.test(path) && reviewedBytes[path] !== oid
+    ? 'media bytes do not match the reviewed source inventory' : null;
+}
 
 export function problem(path, mode, size) {
   if (mode === '160000') return 'review the external submodule separately';
@@ -33,9 +42,9 @@ export function run(revision) {
   let failures = 0;
   for (const record of records) {
     const tab = record.indexOf('\t');
-    const [mode, , , size] = record.slice(0, tab).trim().split(/\s+/);
+    const [mode, , oid, size] = record.slice(0, tab).trim().split(/\s+/);
     const file = record.slice(tab + 1);
-    const reason = problem(file, mode, Number(size));
+    const reason = problem(file, mode, Number(size)) ?? mediaProblem(file, oid);
     if (reason) {
       console.error(`${JSON.stringify(file)}: ${reason}`);
       failures++;
