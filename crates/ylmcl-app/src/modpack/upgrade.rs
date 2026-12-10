@@ -356,6 +356,14 @@ fn coordinate(
             ylmcl_storage::revision::read_head_with_digest(&source.game_dir(), source.id())
                 .map_err(error)?
                 .map(|(_, digest)| digest);
+        // Prism's protected cohort is installed exactly as a clean trial. The
+        // archive SHA already binds it; do not require its ZIP spellings to be
+        // representable on the host (for example two case-only config paths).
+        let writable_candidate: BTreeMap<_, _> = next
+            .files
+            .iter()
+            .filter(|(p, _)| !prism || !core(p))
+            .collect();
         let evidence = (
             &binding.instance_id,
             &binding.previous_source,
@@ -363,7 +371,8 @@ fn coordinate(
             &effective,
             &upstream,
             local,
-            next,
+            &next.components,
+            writable_candidate,
             identities,
             revision,
         );
@@ -372,7 +381,6 @@ fn coordinate(
             &projection.choices,
             &projection.retained,
             &projection.placements,
-            &deferred,
             &apply,
             prism,
         );
@@ -455,7 +463,15 @@ pub(super) fn merge(
     let mut local = scan(&root)?;
     local.components = crate::environment::profile(source).components;
     let next = reserve::as_baseline(next_index).ok_or_else(|| error("候选缺少发行清单"))?;
-    if scan(&target)?.files != next.files {
+    let prism = is_prism(source) || is_prism(new_instance);
+    let observed = scan(&target)?;
+    let comparable = |p: &str| !prism || !core(p);
+    if !observed
+        .files
+        .iter()
+        .filter(|(p, _)| comparable(p))
+        .eq(next.files.iter().filter(|(p, _)| comparable(p)))
+    {
         return Err(error("候选的暂存文件与已校验清单不同，无法迁入。"));
     }
     let result = coordinate(
@@ -465,7 +481,7 @@ pub(super) fn merge(
         &next,
         &next_index.identities(),
         binding,
-        is_prism(source) || is_prism(new_instance),
+        prism,
     )?;
     if result.token.as_deref() != Some(expected) {
         return Err(error(
@@ -486,13 +502,19 @@ pub(super) fn merge(
         }
     }
     for path in result.projection.retained {
-        copy_from(&root, &target, &path, &local)?;
+        copy_from(&root, &target, &path, &local, false)?;
     }
     for change in result.apply {
         let to = reserve::checked(&target, &change.path)?;
         match change.action {
             FileAction::PlayerAdded | FileAction::PlayerChanged => {
-                copy_from(&root, &target, &change.path, &local)?;
+                copy_from(
+                    &root,
+                    &target,
+                    &change.path,
+                    &local,
+                    change.action == FileAction::PlayerChanged,
+                )?;
                 effective
                     .files
                     .insert(change.path.clone(), local.files[&change.path].clone());
@@ -513,6 +535,7 @@ fn copy_from(
     target: &Path,
     relative: &str,
     observed: &EnvironmentSnapshot,
+    replace: bool,
 ) -> Result<(), CommandError> {
     let from = reserve::checked(root, relative)?;
     let to = reserve::checked(target, relative)?;
@@ -528,7 +551,11 @@ fn copy_from(
         return Err(error("复制期间玩家文件改变，请重新比较"));
     }
     temp.as_file().sync_all().map_err(error)?;
-    temp.persist(to).map_err(error)?;
+    if replace {
+        temp.persist(to).map_err(error)?;
+    } else {
+        temp.persist_noclobber(to).map_err(error)?;
+    }
     Ok(())
 }
 

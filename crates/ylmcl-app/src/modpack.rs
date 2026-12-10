@@ -2045,6 +2045,8 @@ mod tests {
                 (&jar_path, &jar),
                 ("Pack/.minecraft/mods/.index/custom.pw.toml", descriptor.as_bytes()),
                 ("Pack/.minecraft/config/recipes.cfg", preset.as_bytes()),
+                ("Pack/.minecraft/config/lang/Dual.lang", b"release upper spelling"),
+                ("Pack/.minecraft/config/lang/dual.lang", b"release lower spelling"),
                 ("Pack/.minecraft/resourcepacks/conflict.zip", preset.as_bytes()),
             ])).unwrap();
             path
