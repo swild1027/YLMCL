@@ -21,6 +21,8 @@ pub(in crate::modpack) struct Selection {
     action: Choice,
     sha1: String,
     project: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::modpack) deferred: bool,
 }
 pub(in crate::modpack) type Choices = BTreeMap<String, Selection>;
 pub(in crate::modpack) type Identities = BTreeMap<String, String>;
@@ -157,7 +159,14 @@ pub(crate) fn prepare(
     let prior = index
         .members
         .get(path)
-        .map(|m| (m.sha1.clone(), m.public_url.as_deref().and_then(project)))
+        .map(|m| {
+            (
+                m.sha1.clone(),
+                m.identity
+                    .clone()
+                    .or_else(|| m.public_url.as_deref().and_then(project)),
+            )
+        })
         .or_else(|| {
             index
                 .choices
@@ -195,6 +204,7 @@ pub(crate) fn prepare(
             action: after,
             sha1,
             project,
+            deferred: false,
         },
     });
     publish_index(&instance, &index)?;
@@ -274,6 +284,7 @@ pub(in crate::modpack) fn project_choices(
                 target.clone(),
                 Selection {
                     sha1: hash.clone(),
+                    deferred: false,
                     ..choice.clone()
                 },
             )
@@ -313,7 +324,7 @@ pub(super) fn suppresses(index: &Reserve, path: &str) -> bool {
     index
         .choices
         .get(path)
-        .is_some_and(|choice| choice.action != Choice::Keep)
+        .is_some_and(|choice| !choice.deferred && choice.action != Choice::Keep)
 }
 
 pub(super) fn validate(index: &Reserve) -> Result<(), CommandError> {
@@ -360,6 +371,7 @@ mod tests {
                 action: Choice::Disabled,
                 sha1: "v1".into(),
                 project: Some(project_id.clone()),
+                deferred: false,
             },
         )]);
         let moved = project_choices(&old, &old, &new, &evidence, &choices).unwrap();
@@ -377,6 +389,7 @@ mod tests {
                 action: Choice::Removed,
                 sha1: "v1".into(),
                 project: None,
+                deferred: false,
             },
         )]);
         assert!(project_choices(

@@ -69,11 +69,12 @@ pub use instances::{
     CreateInstanceRequest, DownloadAction, ImportModpackRequest, ImportModpackResponse,
     InstanceComponent, InstanceIssue, InstanceJava, InstanceSource, InstanceSourceKind,
     InstanceSummary, LaunchAttempt, LaunchObservation, LauncherStateDto, ListInstancesResponse,
-    ListSessionsResponse, MaterialExplanation, OfflineIdentity, PackImportUpdate,
-    PackRepairPreview, PackReserveEstimate, PackUpdateBinding, PackUpdatePreview,
-    PlatformPackOrigin, RenameInstanceRequest, SelectInstanceRequest, SessionEndReason,
-    SessionReport, SessionState, SetInstanceIsolationRequest, SetInstanceLoaderRequest,
-    SetLauncherIsolationRequest, UpdateInstanceConfigRequest, INSTANCE_SCHEMA_VERSION,
+    ListSessionsResponse, MaterialExplanation, OfflineIdentity, PackDeferredChange,
+    PackImportUpdate, PackMemberTransition, PackRepairPreview, PackReserveEstimate,
+    PackUpdateBinding, PackUpdatePreview, PlatformPackOrigin, RenameInstanceRequest,
+    SelectInstanceRequest, SessionEndReason, SessionReport, SessionState,
+    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
+    UpdateInstanceConfigRequest, INSTANCE_SCHEMA_VERSION,
 };
 pub use mods::{
     CheckModUpdatesRequest, CheckModUpdatesResponse, ExportVersionLaunchScriptRequest,

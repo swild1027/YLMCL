@@ -303,6 +303,10 @@ pub struct PackUpdateBinding {
 pub struct PackUpdatePreview {
     pub merge_note: Option<String>,
     pub differences: Vec<ylmcl_core::environment::FileDifference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred: Vec<PackDeferredChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<PackMemberTransition>,
     pub merge_token: Option<String>,
     pub binding: PackUpdateBinding,
     pub previous_sha1: Option<String>,
@@ -312,6 +316,19 @@ pub struct PackUpdatePreview {
     pub absent: Vec<String>,
     pub same_path: usize,
     pub compared_paths: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackDeferredChange {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackMemberTransition {
+    pub from: String,
+    pub to: String,
+    pub evidence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

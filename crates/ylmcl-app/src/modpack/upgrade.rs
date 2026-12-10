@@ -7,7 +7,7 @@ use std::{
     fs,
     path::Path,
 };
-use ylmcl_contract::{CommandError, PackUpdateBinding};
+use ylmcl_contract::{CommandError, PackDeferredChange, PackUpdateBinding};
 use ylmcl_core::{
     environment::{EnvironmentSnapshot, FileAction, FileDifference},
     SafeRelativePath,
@@ -36,26 +36,37 @@ fn scan(root: &Path) -> Result<EnvironmentSnapshot, CommandError> {
     let mut out = EnvironmentSnapshot::default();
     let mut todo: Vec<String> = ROOTS.iter().map(|r| r.to_string()).collect();
     while let Some(rel) = todo.pop() {
-        let path = reserve::checked(root, &rel)?;
+        let Ok(path) = reserve::checked(root, &rel) else {
+            out.files.insert(rel, None);
+            continue;
+        };
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(error(e)),
+            Err(_) => {
+                out.files.insert(rel, None);
+                continue;
+            }
         };
         if meta.is_dir() {
-            for entry in fs::read_dir(path).map_err(error)? {
-                let name = entry
-                    .map_err(error)?
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| error("文件名不可表示，不能自动合并"))?;
-                todo.push(format!("{rel}/{name}"));
+            let children = fs::read_dir(path).ok().and_then(|entries| {
+                entries
+                    .map(|entry| {
+                        let name = entry.ok()?.file_name().into_string().ok()?;
+                        Some(format!("{rel}/{name}"))
+                    })
+                    .take(MAX_FILES + 1)
+                    .collect::<Option<Vec<_>>>()
+            });
+            if let Some(children) = children {
+                todo.extend(children);
+            } else {
+                out.files.insert(rel, None);
             }
         } else if meta.is_file() && tracked(&rel) {
-            out.files
-                .insert(rel, Some(sha1_file_blocking(&path).map_err(error)?));
+            out.files.insert(rel, sha1_file_blocking(&path).ok());
         } else {
-            return Err(error("发现不能自动比较的文件类型"));
+            out.files.insert(rel, None);
         }
         if out.files.len() + todo.len() > MAX_FILES {
             return Err(error("升级范围超过十万项"));
@@ -109,43 +120,9 @@ pub(super) fn candidate(
     Ok(out)
 }
 
-fn plan(
-    base: &EnvironmentSnapshot,
-    local: &EnvironmentSnapshot,
-    next: &EnvironmentSnapshot,
-    binding: &PackUpdateBinding,
-) -> Result<(Vec<FileDifference>, String), CommandError> {
-    // A differently cased path may identify the same target on Windows. Never publish
-    // two contradictory actions for such an alias.
-    let mut spellings = BTreeMap::new();
-    for key in base
-        .files
-        .keys()
-        .chain(local.files.keys())
-        .chain(next.files.keys())
-    {
-        if spellings
-            .insert(key.to_lowercase(), key)
-            .is_some_and(|old| old != key)
-        {
-            return Err(error("新旧包路径仅大小写不同，请使用独立纯试装"));
-        }
-    }
-    let token = ylmcl_storage::sha1_hex(
-        &serde_json::to_vec(&(
-            &binding.instance_id,
-            &binding.previous_source,
-            &binding.candidate_sha1,
-            base,
-            local,
-            next,
-        ))
-        .map_err(error)?,
-    );
-    Ok((EnvironmentSnapshot::differences(base, local, next), token))
-}
 pub(super) struct MergePreview {
     pub changes: Vec<FileDifference>,
+    pub deferred: Vec<PackDeferredChange>,
     pub token: Option<String>,
     pub note: Option<String>,
 }
@@ -162,19 +139,6 @@ pub(super) fn identities(files: &[ylmcl_core::PackFile]) -> Identities {
             ))
         })
         .collect()
-}
-
-/// Prism preview never authorizes a write. On Windows, compare the identity of
-/// a case-only rename across versions, but mark two names for the same
-/// path inside any one observation as ambiguous. One such file must not
-/// hide the other evidence in a large pack; no application token is issued.
-pub(super) fn prism_differences(
-    instance: &instances::LoadedInstance,
-    base: &EnvironmentSnapshot,
-    next: &EnvironmentSnapshot,
-) -> Result<Vec<FileDifference>, CommandError> {
-    let local = scan(&instance.game_dir())?;
-    Ok(compare_read_only(base, &local, next, cfg!(windows)))
 }
 
 fn compare_read_only(
@@ -211,38 +175,260 @@ fn compare_read_only(
     }
     differences
 }
+
+fn core(path: &str) -> bool {
+    matches!(
+        path.split('/').next(),
+        Some("mods" | "config" | "defaultconfigs")
+    )
+}
+
+fn player(action: FileAction) -> bool {
+    matches!(
+        action,
+        FileAction::PlayerAdded | FileAction::PlayerChanged | FileAction::PlayerRemoved
+    )
+}
+
+fn unsafe_difference(action: FileAction) -> bool {
+    matches!(action, FileAction::Conflict | FileAction::Unknown)
+}
+
+struct Coordinated {
+    projection: pack_intent::Projection,
+    changes: Vec<FileDifference>,
+    apply: Vec<FileDifference>,
+    deferred: Vec<PackDeferredChange>,
+    token: Option<String>,
+}
+
+/// Recompute the same decisions after population and bind them to the actual
+/// disk observation and candidate bytes before touching any migrated files.
+fn coordinate(
+    source: &instances::LoadedInstance,
+    prior: &reserve::Reserve,
+    local: &EnvironmentSnapshot,
+    next: &EnvironmentSnapshot,
+    identities: &Identities,
+    binding: &PackUpdateBinding,
+    prism: bool,
+) -> Result<Coordinated, CommandError> {
+    let upstream = reserve::as_baseline(prior).ok_or_else(|| error("旧版缺少发行清单"))?;
+    let effective = prior.effective().ok_or_else(|| error("旧版缺少生效基线"))?;
+    let component_change =
+        effective.components != local.components || effective.components != next.components;
+    // Previously approved local bytes in E do not become author defaults.
+    // Use U on those paths at the next upgrade as well. Explicit Mod commands
+    // are projected separately and may own both the active and disabled path.
+    let mut base = effective.clone();
+    for path in effective.files.keys().chain(upstream.files.keys()) {
+        let choice_path = path.strip_suffix(".disabled").unwrap_or(path);
+        if prior.choices().contains_key(choice_path) {
+            continue;
+        }
+        match upstream.files.get(path) {
+            Some(expected) if effective.files.get(path) != Some(expected) => {
+                base.files.insert(path.clone(), expected.clone());
+            }
+            None => {
+                base.files.remove(path);
+            }
+            _ => {}
+        }
+    }
+    let mut aliases = BTreeSet::new();
+    let mut spellings = BTreeMap::new();
+    for path in base
+        .files
+        .keys()
+        .chain(local.files.keys())
+        .chain(next.files.keys())
+    {
+        let key = path.to_lowercase();
+        if spellings
+            .insert(key.clone(), path)
+            .is_some_and(|old| old != path)
+        {
+            aliases.insert(key);
+        }
+    }
+    let mut hold_core = if component_change {
+        Some("游戏或加载器已变，保留新版的 Mod 与配置组合")
+    } else if prism {
+        Some("Prism 的 Mod、配置与启动补丁可能关联；保留新版组合")
+    } else if aliases.iter().any(|path| core(path)) {
+        Some("存在大小写别名，无法安全确定相关文件的写入位置")
+    } else {
+        None
+    };
+    let mut projected = None;
+    if hold_core.is_none() {
+        match pack_intent::project_choices(&upstream, local, next, identities, prior.choices()) {
+            Ok(p)
+                if !EnvironmentSnapshot::differences(&base, local, &p.effective)
+                    .iter()
+                    .any(|d| core(&d.path) && unsafe_difference(d.action)) =>
+            {
+                projected = Some(p)
+            }
+            Ok(_) => hold_core = Some("本机与新版同时修改了相关文件，保留新版的 Mod 与配置组合"),
+            Err(_) => hold_core = Some("有玩家选择无法对应到唯一新版成员，保留新版组合"),
+        }
+    }
+    let projection = projected.unwrap_or_else(|| pack_intent::Projection {
+        effective: next.clone(),
+        choices: prior
+            .choices()
+            .iter()
+            .map(|(p, c)| {
+                let mut choice = c.clone();
+                choice.deferred = true;
+                (p.clone(), choice)
+            })
+            .collect(),
+        placements: Vec::new(),
+        retained: Vec::new(),
+    });
+    let next_keys: BTreeSet<_> = next.files.keys().map(|path| path.to_lowercase()).collect();
+    let unknown: BTreeSet<_> = local
+        .files
+        .iter()
+        .filter_map(|(p, h)| h.is_none().then_some(p.to_lowercase()))
+        .collect();
+    let mut deferred = BTreeMap::new();
+    if let Some(reason) = hold_core {
+        deferred.extend(prior.choices().keys().map(|p| (p.clone(), reason)));
+        // Also report local edits whose bytes happen to equal the new
+        // defaults: this must not be mistaken for a persisted selection.
+        for d in EnvironmentSnapshot::differences(&base, local, &base) {
+            if core(&d.path) {
+                deferred.insert(d.path, reason);
+            }
+        }
+    }
+    let mut apply = Vec::new();
+    for d in EnvironmentSnapshot::differences(&base, local, &projection.effective) {
+        let folded = d.path.to_lowercase();
+        let subtree = format!("{folded}/");
+        let path_overlap = next_keys
+            .range(subtree.clone()..)
+            .next()
+            .is_some_and(|p| p.starts_with(&subtree))
+            || folded
+                .match_indices('/')
+                .any(|(i, _)| next_keys.contains(&folded[..i]));
+        let observation_missing = unknown.contains(&folded)
+            || folded
+                .match_indices('/')
+                .any(|(i, _)| unknown.contains(&folded[..i]));
+        if aliases.contains(&folded) || path_overlap {
+            deferred.insert(d.path, "大小写别名或文件与目录重叠");
+        } else if observation_missing {
+            deferred.insert(d.path, "未能读取本机文件或目录，不视为已删除");
+        } else if core(&d.path) && hold_core.is_some() {
+            continue;
+        } else if unsafe_difference(d.action) {
+            deferred.insert(d.path, "两侧均修改或缺少可验证的内容证据");
+        } else if player(d.action) {
+            if (component_change || prism) && d.action != FileAction::PlayerAdded {
+                deferred.insert(d.path, "仅迁入独立新增资源，不覆盖或移除新版文件");
+            } else {
+                apply.push(d);
+            }
+        }
+    }
+    let deferred: Vec<_> = deferred
+        .into_iter()
+        .map(|(path, reason)| PackDeferredChange {
+            path,
+            reason: reason.into(),
+        })
+        .collect();
+    let changes = compare_read_only(&base, local, &projection.effective, cfg!(windows));
+    let has_work = !apply.is_empty()
+        || !projection.placements.is_empty()
+        || !projection.retained.is_empty()
+        || (hold_core.is_none() && !projection.choices.is_empty());
+    let token = if !next.files.values().any(Option::is_none)
+        && (has_work || deferred.is_empty() && hold_core.is_none())
+    {
+        let revision =
+            ylmcl_storage::revision::read_head_with_digest(&source.game_dir(), source.id())
+                .map_err(error)?
+                .map(|(_, digest)| digest);
+        let evidence = (
+            &binding.instance_id,
+            &binding.previous_source,
+            &binding.candidate_sha1,
+            &effective,
+            &upstream,
+            local,
+            next,
+            identities,
+            revision,
+        );
+        let decision = (
+            prior.choices(),
+            &projection.choices,
+            &projection.retained,
+            &projection.placements,
+            &deferred,
+            &apply,
+            prism,
+        );
+        Some(ylmcl_storage::sha1_hex(
+            &serde_json::to_vec(&(evidence, decision)).map_err(error)?,
+        ))
+    } else {
+        None
+    };
+    Ok(Coordinated {
+        projection,
+        changes,
+        apply,
+        deferred,
+        token,
+    })
+}
+
+fn is_prism(instance: &instances::LoadedInstance) -> bool {
+    instance.document.source.adapter.as_deref() == Some(crate::source::PRISM_PACK_ADAPTER)
+}
+
 pub(super) fn preview(
     instance: &instances::LoadedInstance,
     index: &reserve::Reserve,
     next: &EnvironmentSnapshot,
     identities: &Identities,
     binding: &PackUpdateBinding,
+    prism: bool,
 ) -> Result<MergePreview, CommandError> {
-    let upstream = reserve::as_baseline(index).ok_or_else(|| error("旧版缺少发行清单"))?;
-    let base = index.effective().ok_or_else(|| error("旧版缺少生效基线"))?;
     let mut local = scan(&instance.game_dir())?;
     local.components = crate::environment::profile(instance).components;
-    let projection =
-        pack_intent::project_choices(&upstream, &local, next, identities, index.choices())?;
-    let (changes, token) = plan(&base, &local, &projection.effective, binding)?;
-    let token = bind_choices(token, index.choices(), &projection, instance)?;
-    let valid = !next.files.values().any(Option::is_none)
-        && !changes
-            .iter()
-            .any(|e| matches!(e.action, FileAction::Conflict | FileAction::Unknown));
-    if base.components != local.components || base.components != next.components {
-        return Ok(MergePreview {
-            changes,
-            token: None,
-            note: Some(
-                "游戏或加载器组件与原包不同，不能自动确认玩家改动仍兼容；请独立试装。".into(),
-            ),
-        });
-    }
+    let result = coordinate(
+        instance,
+        index,
+        &local,
+        next,
+        identities,
+        binding,
+        prism || is_prism(instance),
+    )?;
+    let note = if !result.deferred.is_empty() {
+        Some(format!(
+            "{} 项留待核对；新实例保留这些位置的发行版本，原实例不变。",
+            result.deferred.len()
+        ))
+    } else if result.token.is_none() && prism {
+        Some("没有可单独迁入的新增资源；可独立试装，原实例不变。".into())
+    } else {
+        None
+    };
     Ok(MergePreview {
-        changes,
-        token: valid.then_some(token),
-        note: None,
+        changes: result.changes,
+        deferred: result.deferred,
+        token: result.token,
+        note,
     })
 }
 pub(super) fn merge(
@@ -261,8 +447,6 @@ pub(super) fn merge(
     )?;
     let prior =
         reserve::read_index(source)?.ok_or_else(|| error("旧版缺少内容基线，请先独立试装"))?;
-    let upstream = reserve::as_baseline(&prior).ok_or_else(|| error("旧版缺少发行清单"))?;
-    let base = prior.effective().ok_or_else(|| error("旧版缺少生效基线"))?;
     let root = source.game_dir();
     let target = new_instance.game_dir();
     if root.canonicalize().map_err(error)? == target.canonicalize().map_err(error)? {
@@ -270,31 +454,26 @@ pub(super) fn merge(
     }
     let mut local = scan(&root)?;
     local.components = crate::environment::profile(source).components;
-    let mut next = scan(&target)?;
-    next.components = crate::environment::profile(new_instance).components;
-    if base.components != local.components || base.components != next.components {
-        return Err(error("游戏或加载器已变化，不能自动合并"));
+    let next = reserve::as_baseline(next_index).ok_or_else(|| error("候选缺少发行清单"))?;
+    if scan(&target)?.files != next.files {
+        return Err(error("候选的暂存文件与已校验清单不同，无法迁入。"));
     }
-    let projection = pack_intent::project_choices(
-        &upstream,
+    let result = coordinate(
+        source,
+        &prior,
         &local,
         &next,
         &next_index.identities(),
-        prior.choices(),
+        binding,
+        is_prism(source) || is_prism(new_instance),
     )?;
-    let (changes, token) = plan(&base, &local, &projection.effective, binding)?;
-    let token = bind_choices(token, prior.choices(), &projection, source)?;
-    if token != expected
-        || changes
-            .iter()
-            .any(|c| matches!(c.action, FileAction::Conflict | FileAction::Unknown))
-    {
+    if result.token.as_deref() != Some(expected) {
         return Err(error(
             "预览后原实例或候选材料已变化，请重新比较；原实例未改动。",
         ));
     }
-    let mut effective = projection.effective;
-    for (path, choice) in projection.placements {
+    let mut effective = result.projection.effective;
+    for (path, choice) in result.projection.placements {
         let active = reserve::checked(&target, &path)?;
         if choice == Choice::Disabled {
             let disabled = reserve::checked(&target, &format!("{path}.disabled"))?;
@@ -306,10 +485,10 @@ pub(super) fn merge(
             fs::remove_file(active).map_err(error)?;
         }
     }
-    for path in projection.retained {
+    for path in result.projection.retained {
         copy_from(&root, &target, &path, &local)?;
     }
-    for change in changes {
+    for change in result.apply {
         let to = reserve::checked(&target, &change.path)?;
         match change.action {
             FileAction::PlayerAdded | FileAction::PlayerChanged => {
@@ -322,25 +501,11 @@ pub(super) fn merge(
                 fs::remove_file(to).map_err(error)?;
                 effective.files.remove(&change.path);
             }
-            _ => {}
+            _ => unreachable!("the plan contains player actions only"),
         }
     }
-    next_index.settle_upgrade(effective, projection.choices);
+    next_index.settle_upgrade(effective, result.projection.choices);
     Ok(())
-}
-
-fn bind_choices(
-    token: String,
-    choices: &pack_intent::Choices,
-    projection: &pack_intent::Projection,
-    source: &instances::LoadedInstance,
-) -> Result<String, CommandError> {
-    let revision = ylmcl_storage::revision::read_head_with_digest(&source.game_dir(), source.id())
-        .map_err(error)?
-        .map(|(_, digest)| digest);
-    Ok(ylmcl_storage::sha1_hex(
-        &serde_json::to_vec(&(token, revision, choices, &projection.choices)).map_err(error)?,
-    ))
 }
 
 fn copy_from(

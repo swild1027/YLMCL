@@ -51,6 +51,8 @@ fn valid_hash(s: &str) -> bool {
 struct Member {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
     sha1: String,
     size: u64,
     archive_entry: Option<String>,
@@ -127,6 +129,7 @@ pub(super) struct ImportMaterials<'a> {
     pub sha: &'a str,
     pub keep: bool,
     pub archive_members: BTreeMap<String, String>,
+    pub identities: intent::Identities,
     pub plan: &'a ModpackPlan,
     pub components: usize,
     pub update_from: Option<ylmcl_contract::PackUpdateBinding>,
@@ -193,10 +196,12 @@ pub(super) async fn retain(
                 .find(|u| crate::recipe::public_url(u))
                 .cloned()
         });
+        let identity = input.identities.get(&relative).cloned();
         index.members.insert(
             relative,
             Member {
                 public_url,
+                identity,
                 sha1: sha,
                 size,
                 archive_entry: entry,
@@ -394,7 +399,10 @@ impl Reserve {
             .filter_map(|(path, member)| {
                 Some((
                     path.clone(),
-                    intent::project(member.public_url.as_deref()?)?,
+                    member
+                        .identity
+                        .clone()
+                        .or_else(|| intent::project(member.public_url.as_deref()?))?,
                 ))
             })
             .collect()
@@ -443,7 +451,10 @@ impl AppService {
                 Some(PackArchive::open_fingerprinted(&path).map_err(error)?)
             };
             let candidate_sha1 = match archive.as_ref() {
-                Some(archive) => archive.source_sha1().expect("fingerprinted candidate").to_owned(),
+                Some(archive) => archive
+                    .source_sha1()
+                    .expect("fingerprinted candidate")
+                    .to_owned(),
                 None => ylmcl_storage::sha1_file_blocking(&path).map_err(error)?,
             };
             let binding = ylmcl_contract::PackUpdateBinding {
@@ -455,6 +466,8 @@ impl AppService {
             let mut result = ylmcl_contract::PackUpdatePreview {
                 binding,
                 differences: Vec::new(),
+                deferred: Vec::new(),
+                transitions: Vec::new(),
                 merge_note: None,
                 merge_token: None,
                 same_archive: previous_sha1.as_ref() == Some(&candidate_sha1),
@@ -490,11 +503,22 @@ impl AppService {
                                     next.components
                                         .push((loader.id.clone(), loader.version.clone()));
                                 }
-                                super::upgrade::preview(&instance, &base, &next, &super::upgrade::identities(&target.files), &result.binding)
+                                let identities = super::upgrade::identities(&target.files);
+                                result.transitions =
+                                    super::lineage::moves(&base.identities(), &identities);
+                                super::upgrade::preview(
+                                    &instance,
+                                    &base,
+                                    &next,
+                                    &identities,
+                                    &result.binding,
+                                    false,
+                                )
                             })();
                             match merged {
                                 Ok(review) => {
                                     result.differences = review.changes;
+                                    result.deferred = review.deferred;
                                     result.merge_token = review.token;
                                     result.merge_note = review.note;
                                 }
@@ -526,34 +550,66 @@ impl AppService {
                     }
                 } else if let Some(candidate) = super::prism::identify(zip)? {
                     result.game = Some(candidate.plan.minecraft.clone());
-                    if let Some(base) = index.as_ref().and_then(Reserve::effective) {
+                    if let Some(base) = index
+                        .as_ref()
+                        .filter(|index| index.base_components.is_some())
+                    {
                         let reviewed = (|| {
-                            let next = super::upgrade::candidate(
+                            let mut next = super::upgrade::candidate(
                                 zip,
                                 &candidate.overrides,
                                 &candidate.plan.files,
                                 &serde_json::Value::Null,
                             )?;
-                            let changes = super::upgrade::prism_differences(&instance, &base, &next)?;
-                            Ok::<_, CommandError>((next, changes))
+                            next.components
+                                .push(("game".into(), candidate.plan.minecraft.clone()));
+                            if let Some(loader) = &candidate.plan.loader {
+                                next.components
+                                    .push((loader.id.clone(), loader.version.clone()));
+                            }
+                            let members = archive_members(Some(zip), &candidate.overrides);
+                            let identities = super::lineage::prism(zip, &members, || false);
+                            result.transitions =
+                                super::lineage::moves(&base.identities(), &identities);
+                            let review = super::upgrade::preview(
+                                &instance,
+                                base,
+                                &next,
+                                &identities,
+                                &result.binding,
+                                true,
+                            )?;
+                            Ok::<_, CommandError>((next, review))
                         })();
                         match reviewed {
-                            Ok((next, changes)) => {
-                                result.differences = changes;
-                                result.merge_note = Some(
-                                    "已比较内容。Prism 启动补丁及本地库可能变化，当前只提供只读对照，请安装到独立实例。".into()
-                                );
-                                let old: BTreeSet<_> = base.files.keys().filter(|n| eligible(n)).cloned().collect();
-                                let new: BTreeSet<_> = next.files.keys().filter(|n| eligible(n)).cloned().collect();
+                            Ok((next, review)) => {
+                                result.differences = review.changes;
+                                result.merge_token = review.token;
+                                result.deferred = review.deferred;
+                                result.merge_note = review.note;
+                                let old: BTreeSet<_> = base
+                                    .members
+                                    .keys()
+                                    .filter(|n| eligible(n))
+                                    .cloned()
+                                    .collect();
+                                let new: BTreeSet<_> =
+                                    next.files.keys().filter(|n| eligible(n)).cloned().collect();
                                 result.added = new.difference(&old).cloned().collect();
                                 result.absent = old.difference(&new).cloned().collect();
                                 result.same_path = old.intersection(&new).count();
                                 result.compared_paths = true;
                             }
-                            Err(e) => result.merge_note = Some(format!("未能核对本机改动：{}。仍可独立试装。", e.message)),
+                            Err(e) => {
+                                result.merge_note =
+                                    Some(format!("未能核对本机改动：{}。仍可独立试装。", e.message))
+                            }
                         }
                     } else {
-                        result.merge_note = Some("旧实例没有原包的内容记录，不会把当前磁盘猜作安装基线；请独立试装。".into());
+                        result.merge_note = Some(
+                            "旧实例没有原包的内容记录，不会把当前磁盘猜作安装基线；请独立试装。"
+                                .into(),
+                        );
                     }
                 }
             }

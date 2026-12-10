@@ -438,8 +438,8 @@ impl Update {
             ("这是原包的同一份文件".into(), "请选择另一份候选包。".into())
         } else if preview.merge_token.is_some() {
             (
-                "可在新实例中保留本机改动".into(),
-                "已核对旧包、本机与候选。原实例与存档保持不动。".into(),
+                if preview.deferred.is_empty() { "可在新实例中保留本机改动".into() } else { "可以迁入独立改动，待核对项保持新版内容".into() },
+                preview.merge_note.clone().unwrap_or_else(|| "已核对旧包、本机与候选。原实例与存档保持不动。".into()),
             )
         } else {
             let verdict = if review.conflicts > 0 {
@@ -496,7 +496,11 @@ impl Update {
                 |d| {
                     d.child(
                         Checkbox::new("carry-pack-edits")
-                            .label("在新实例保留本机 Mod、配置、材质包与光影的改动，不复制存档")
+                            .label(if preview.deferred.is_empty() {
+                                "迁入可确认的本机改动（不复制存档）"
+                            } else {
+                                "只迁入已确认的改动（不复制存档）"
+                            })
                             .checked(self.carry)
                             .disabled(self.busy())
                             .on_click(cx.listener(|s, v, _, cx| {
@@ -735,12 +739,29 @@ fn reviewed(path: PathBuf, mut data: PackUpdatePreview, space: String, cx: &mut 
         }
         groups.extend(evidence("pack-update-paths", title, lines, cx));
     }
+    if !data.deferred.is_empty() {
+        groups.extend(evidence(
+            "pack-update-deferred",
+            "暂不迁入 · 新实例保留发行版本",
+            data.deferred.iter().map(|item| format!("{} · {}", item.path, item.reason)),
+            cx,
+        ));
+    }
+    if !data.transitions.is_empty() {
+        groups.extend(evidence(
+            "pack-update-lineage",
+            "有继承依据的改名 · 不代表兼容",
+            data.transitions.iter().map(|item| format!("{} → {} · {}", item.from, item.to, item.evidence)),
+            cx,
+        ));
+    }
+    let held: std::collections::BTreeSet<_> = data.deferred.iter().map(|item| item.path.as_str()).collect();
     groups.extend(evidence(
         "pack-update-differences",
         "旧版、本机与候选的内容差异",
         std::mem::take(&mut data.differences)
             .into_iter()
-            .map(|v| format!("{} · {}", difference(v.action), v.path)),
+            .map(|v| format!("{} · {}", if held.contains(v.path.as_str()) { "暂不迁入" } else { difference(v.action) }, v.path)),
         cx,
     ));
     groups.extend(evidence(

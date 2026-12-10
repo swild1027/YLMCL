@@ -34,6 +34,7 @@ mod atlauncher;
 mod client;
 mod ftb;
 mod hmcl;
+mod lineage;
 mod packwiz;
 pub(crate) mod prism;
 mod reserve;
@@ -539,24 +540,43 @@ async fn import_plan(
         }
         // A digest-only baseline is enough to compare a future standard or Prism pack. Retaining
         // source bytes remains opt-in and is independent of that baseline.
-        let materials = request
-            .keep_repair_materials
-            .or_else(|| {
-                matches!(
-                    source,
-                    PackFormat::Modrinth(_) | PackFormat::CurseForge(_) | PackFormat::Prism
-                )
-                .then_some(false)
-            })
-            .map(|keep| reserve::ImportMaterials {
+        let keep_materials = request.keep_repair_materials.or_else(|| {
+            matches!(
+                source,
+                PackFormat::Modrinth(_) | PackFormat::CurseForge(_) | PackFormat::Prism
+            )
+            .then_some(false)
+        });
+        let mut materials = None;
+        if let Some(keep) = keep_materials {
+            let members = reserve::archive_members(archive.as_ref(), &overrides);
+            let (archive_members, identities) = if matches!(source, PackFormat::Prism) {
+                let mut container = archive.take().expect("Prism uses a ZIP");
+                let cancel = job.cancel.clone();
+                let (opened, members, identities) = tokio::task::spawn_blocking(move || {
+                    let identities =
+                        lineage::prism(&mut container, &members, || cancel.is_cancelled());
+                    (container, members, identities)
+                })
+                .await
+                .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
+                archive = Some(opened);
+                job.checkpoint().await?;
+                (members, identities)
+            } else {
+                (members, upgrade::identities(&plan.files))
+            };
+            materials = Some(reserve::ImportMaterials {
                 source: &request.path,
                 sha: &pack_sha1,
                 keep,
-                archive_members: reserve::archive_members(archive.as_ref(), &overrides),
+                archive_members,
+                identities,
                 plan: &plan,
                 components: overrides.archives.len(),
                 update_from: request.update_from.clone(),
             });
+        }
         let stats = populate(service, job, &game_dir, archive, overrides, &plan, &source).await?;
         let mut index = match materials {
             Some(materials) => Some(reserve::retain(&instance, materials, job).await?),
@@ -567,11 +587,29 @@ async fn import_plan(
             .as_ref()
             .and_then(|b| Some((b, b.merge_token.as_deref()?)))
         {
-            let prior = instances::load(data_dir, &binding.instance_id)?;
-            let index = index
-                .as_mut()
+            let mut materials = index
+                .take()
                 .ok_or_else(|| CommandError::invalid_argument("新版缺少内容清单"))?;
-            upgrade::merge(service, &prior, &instance, binding, token, index)?;
+            let service = service.clone();
+            let data = data_dir.to_owned();
+            let candidate = instance.clone();
+            let (binding, token) = (binding.clone(), token.to_owned());
+            index = Some(
+                tokio::task::spawn_blocking(move || {
+                    let prior = instances::load(&data, &binding.instance_id)?;
+                    upgrade::merge(
+                        &service,
+                        &prior,
+                        &candidate,
+                        &binding,
+                        &token,
+                        &mut materials,
+                    )?;
+                    Ok::<_, CommandError>(materials)
+                })
+                .await
+                .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))??,
+            );
         }
         job.checkpoint().await?;
         // An optional remote cover must not delay the first required file or its controls.
@@ -1982,6 +2020,150 @@ mod tests {
             .any(|d| d.action == FileAction::Conflict && d.path == "config/settings.txt"));
     }
 
+    #[tokio::test]
+    async fn prism_carries_independent_resources_across_two_generations_without_claiming_compatibility(
+    ) {
+        use ylmcl_contract::{ListLocalModsRequest, SetLocalModEnabledRequest};
+        use ylmcl_core::environment::FileAction;
+        let data = data_dir();
+        let app = AppService::new(AppConfig {
+            data_dir: Some(data.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let pack = |edition: u32| {
+            let jar_name = format!("custom-{edition}.jar");
+            let jar = zip(&[("owner.txt", format!("upstream {edition}").as_bytes())]);
+            let hash = ylmcl_storage::sha1_hex(&jar);
+            let descriptor = format!("filename = \"{jar_name}\"\n[download]\nhash-format = \"sha1\"\nhash = \"{hash}\"\n[update.curseforge]\nproject-id = 401\nfile-id = {edition}\n");
+            let jar_path = format!("Pack/.minecraft/mods/{jar_name}");
+            let preset = format!("edition {edition}");
+            let path = data.path().join(format!("edition-{edition}.zip"));
+            std::fs::write(&path, zip(&[
+                ("Pack/instance.cfg", b"name=Prism QA\n"),
+                ("Pack/mmc-pack.json", br#"{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.7.10"}]}"#),
+                (&jar_path, &jar),
+                ("Pack/.minecraft/mods/.index/custom.pw.toml", descriptor.as_bytes()),
+                ("Pack/.minecraft/config/recipes.cfg", preset.as_bytes()),
+                ("Pack/.minecraft/resourcepacks/conflict.zip", preset.as_bytes()),
+            ])).unwrap();
+            path
+        };
+        let request = |path, update_from| ImportModpackRequest {
+            path,
+            update_from,
+            java: None,
+            name: None,
+            keep_repair_materials: Some(false),
+        };
+        let old = app
+            .import_modpack(request(pack(1), None))
+            .await
+            .unwrap()
+            .instance;
+        let mods = app
+            .list_local_mods(ListLocalModsRequest {
+                instance_id: old.id.clone(),
+            })
+            .unwrap();
+        let row = mods
+            .rows
+            .iter()
+            .find(|r| r.file_name == "custom-1.jar")
+            .unwrap();
+        app.set_local_mod_enabled(SetLocalModEnabledRequest {
+            instance_id: old.id.clone(),
+            row_id: row.row_id.clone(),
+            enabled: false,
+        })
+        .unwrap();
+        std::fs::create_dir_all(old.game_dir.join("saves/world")).unwrap();
+        std::fs::write(old.game_dir.join("saves/world/level.dat"), b"not migrated").unwrap();
+        let mut prior = old.clone();
+        for generation in [2, 3] {
+            let path = pack(generation);
+            std::fs::write(prior.game_dir.join("config/recipes.cfg"), b"my change").unwrap();
+            std::fs::write(
+                prior.game_dir.join("resourcepacks/conflict.zip"),
+                b"local conflict",
+            )
+            .unwrap();
+            let independent = prior.game_dir.join("resourcepacks/independent.zip");
+            std::fs::write(&independent, b"my resource").unwrap();
+            let review = app
+                .pack_update_preview(&prior.id, path.clone())
+                .await
+                .unwrap();
+            assert!(review
+                .differences
+                .iter()
+                .any(|d| d.action == FileAction::Conflict));
+            assert!(review
+                .deferred
+                .iter()
+                .any(|d| d.path == "config/recipes.cfg"));
+            assert!(review
+                .deferred
+                .iter()
+                .any(|d| d.path == "resourcepacks/conflict.zip"));
+            assert_eq!(
+                &review.transitions[0].from,
+                &format!("mods/custom-{}.jar", generation - 1)
+            );
+            assert_eq!(
+                &review.transitions[0].to,
+                &format!("mods/custom-{generation}.jar")
+            );
+            let mut binding = review.binding;
+            if generation == 2 {
+                let clean = app
+                    .import_modpack(request(path.clone(), Some(binding.clone())))
+                    .await
+                    .unwrap()
+                    .instance;
+                assert!(!clean
+                    .game_dir
+                    .join("resourcepacks/independent.zip")
+                    .exists());
+            }
+            binding.merge_token = review.merge_token;
+            assert!(binding.merge_token.is_some());
+            let result = app
+                .import_modpack(request(path, Some(binding)))
+                .await
+                .unwrap()
+                .instance;
+            assert_eq!(
+                std::fs::read(result.game_dir.join("resourcepacks/independent.zip")).unwrap(),
+                b"my resource"
+            );
+            for protected in ["config/recipes.cfg", "resourcepacks/conflict.zip"] {
+                assert_eq!(
+                    std::fs::read_to_string(result.game_dir.join(protected)).unwrap(),
+                    format!("edition {generation}")
+                );
+            }
+            assert!(!result.game_dir.join("saves/world/level.dat").exists());
+            assert!(result
+                .game_dir
+                .join(format!("mods/custom-{generation}.jar"))
+                .exists());
+            let published = instances::load(data.path(), &result.id).unwrap();
+            let index: Value = serde_json::from_slice(
+                &std::fs::read(published.dir.join("pack-materials/index.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(index["choices"]["mods/custom-1.jar"]["action"], "disabled");
+            assert_eq!(index["choices"]["mods/custom-1.jar"]["deferred"], true);
+            prior = result;
+        }
+        assert!(old.game_dir.join("mods/custom-1.jar.disabled").exists());
+        assert_eq!(
+            std::fs::read(old.game_dir.join("saves/world/level.dat")).unwrap(),
+            b"not migrated"
+        );
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     #[ignore = "requires two official GTNH client ZIPs and Windows tar"]
@@ -2026,12 +2208,54 @@ mod tests {
         let mut edit = std::fs::read(&settings).unwrap();
         edit.extend_from_slice(b"\n# YLMCL QA local edit\n");
         std::fs::write(&settings, &edit).unwrap();
-        let review = app.pack_update_preview(&row.id, next).await.unwrap();
-        assert!(review.merge_token.is_none());
+        let extra = "resourcepacks/ylmcl-isolated-lineage-check.zip";
+        std::fs::create_dir_all(row.game_dir.join("resourcepacks")).unwrap();
+        let resource = zip(&[(
+            "pack.mcmeta",
+            br#"{"pack":{"pack_format":1,"description":"YLMCL isolated fixture"}}"#,
+        )]);
+        std::fs::write(row.game_dir.join(extra), &resource).unwrap();
+        let review = app
+            .pack_update_preview(&row.id, next.clone())
+            .await
+            .unwrap();
+        assert!(
+            !review.transitions.is_empty(),
+            "real GTNH has evidenced versioned Mod paths"
+        );
+        assert!(review.deferred.iter().any(|d| d.path == path));
         assert!(review
             .differences
             .iter()
             .any(|d| d.path == path && d.action == FileAction::Conflict));
+        let mut binding = review.binding;
+        binding.merge_token = Some(
+            review
+                .merge_token
+                .expect("isolated resource can be carried"),
+        );
+        let upgraded = app
+            .import_modpack(ImportModpackRequest {
+                path: next,
+                name: Some("GTNH reconciliation QA".into()),
+                java: None,
+                keep_repair_materials: Some(false),
+                update_from: Some(binding),
+            })
+            .await
+            .unwrap()
+            .instance;
+        assert_ne!(upgraded.game_dir, row.game_dir);
+        assert_ne!(std::fs::read(upgraded.game_dir.join(&path)).unwrap(), edit);
+        assert_eq!(
+            std::fs::read(upgraded.game_dir.join(extra)).unwrap(),
+            resource
+        );
+        println!(
+            "gt_nh_verified_lineage_moves={} held_paths={}",
+            review.transitions.len(),
+            review.deferred.len()
+        );
         assert_eq!(std::fs::read(&settings).unwrap(), edit);
         let target = receiver.join("personal.zip");
         let receipt = app.export_game_data(&row.id, &target).unwrap();
