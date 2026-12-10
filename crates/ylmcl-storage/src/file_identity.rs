@@ -3,15 +3,22 @@ use std::{fs::File, io, path::Path};
 
 /// Physical identity, not content evidence or permission to mutate a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Identity {
+pub struct Identity {
     volume: u64,
     id: [u8; 16],
+}
+
+impl Identity {
+    pub fn same_volume(self, other: Self) -> bool {
+        self.volume == other.volume
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Observation {
     pub identity: Identity,
     pub links: u64,
+    pub allocated: Option<u64>,
 }
 
 pub(crate) fn open(path: &Path, deny_write: bool) -> io::Result<File> {
@@ -81,6 +88,7 @@ pub(crate) fn observe(file: &File) -> io::Result<Observation> {
                     id: identity.FileId.Identifier,
                 },
                 links: u64::from(standard.NumberOfLinks),
+                allocated: u64::try_from(standard.AllocationSize).ok(),
             });
         }
         // Older/non-NTFS local volumes can lack FileIdInfo. The legacy
@@ -99,6 +107,7 @@ pub(crate) fn observe(file: &File) -> io::Result<Observation> {
                 id,
             },
             links: u64::from(legacy.nNumberOfLinks),
+            allocated: None,
         })
     }
 }
@@ -115,6 +124,7 @@ pub(crate) fn observe(file: &File) -> io::Result<Observation> {
             id,
         },
         links: meta.nlink(),
+        allocated: meta.blocks().checked_mul(512),
     })
 }
 

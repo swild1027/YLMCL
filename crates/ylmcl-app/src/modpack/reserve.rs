@@ -344,6 +344,49 @@ pub(super) fn read_index(
     Ok(Some(value))
 }
 
+/// Only published distribution members; no attachment, generated JAR or
+/// external user file is enrolled merely because it shares a name.
+type SharingRelease = (String, BTreeMap<String, (String, u64)>);
+
+pub(crate) fn sharing_release(
+    instance: &instances::LoadedInstance,
+) -> Result<SharingRelease, CommandError> {
+    let value = read_index(instance)?.ok_or_else(|| error("实例没有可验证的发行材料收据。"))?;
+    if !instances::pack_candidate::visible(instance)? || value.update_from.is_some() {
+        return Err(error("并排升级或尚未发布的候选不加入共享试点。"));
+    }
+    let files = value
+        .members
+        .iter()
+        .filter_map(|(path, member)| {
+            (crate::managed_sharing::member_path(path)
+                && member.archive_entry.is_some()
+                && !intent::suppresses(&value, path))
+            .then_some((path.clone(), (member.sha1.clone(), member.size)))
+        })
+        .collect();
+    Ok((value.source_sha1, files))
+}
+
+pub(crate) fn sharing_member(
+    instance: &instances::LoadedInstance,
+    path: &str,
+    release: &str,
+    sha: &str,
+    len: u64,
+) -> Result<String, CommandError> {
+    let value = read_index(instance)?.ok_or_else(|| error("缺少发行材料收据"))?;
+    if value.source_sha1 != release || !instances::pack_candidate::visible(instance)? {
+        return Err(error("该实例的发行来源已改变"));
+    }
+    value
+        .members
+        .get(path)
+        .filter(|m| m.sha1 == sha && m.size == len)
+        .and_then(|m| m.archive_entry.clone())
+        .ok_or_else(|| error("发行包没有可验证的原始成员"))
+}
+
 /// Look up potentially useful installed payloads without verifying the whole
 /// edition, replaying pending player choices or inspecting the files yet.
 pub(crate) fn donor_hints(

@@ -40,7 +40,12 @@ impl DonorFile {
         if !resolved.starts_with(self.root.as_path()) {
             return Err(io::Error::other("donor left its registered root"));
         }
-        let file = tokio::fs::File::open(resolved).await?;
+        let file = tokio::task::spawn_blocking(move || {
+            ylmcl_storage::deployment::open_independent_source(&resolved)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let file = tokio::fs::File::from_std(file);
         let meta = file.metadata().await?;
         if !meta.is_file() || meta.len() != self.size {
             return Err(io::Error::other("donor changed"));

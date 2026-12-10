@@ -43,6 +43,7 @@ pub(crate) use reserve::intent as pack_intent;
 pub(crate) use reserve::pack_origin;
 pub(crate) use reserve::recorded_public_mods;
 pub use reserve::PackMaterialUsage;
+pub(crate) use reserve::{sharing_member, sharing_release};
 mod solder;
 mod upgrade;
 
@@ -2767,6 +2768,116 @@ mod tests {
             assert!(game.join("mods/optional.jar.disabled").is_file());
             assert!(!game.join("mods/optional.jar").exists());
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn explicit_ntfs_deployment_keeps_player_files_independent_and_can_leave() {
+        use crate::SharingAction;
+        use ylmcl_storage::deployment::CheckedFile;
+
+        let data = data_dir();
+        let path = data.path().join("sharing.mrpack");
+        let index = serde_json::json!({"formatVersion":1,"game":"minecraft","versionId":"pilot","name":"Pilot",
+            "dependencies":{"minecraft":"1.20.1","fabric-loader":"0.16.9"},"files":[]});
+        std::fs::write(
+            &path,
+            zip(&[
+                (MODRINTH_INDEX_ENTRY, index.to_string().as_bytes()),
+                ("overrides/mods/distribution.jar", b"distribution bytes"),
+                ("overrides/config/private.txt", b"not a shared category"),
+            ]),
+        )
+        .unwrap();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut participants = Vec::new();
+        for name in ["left", "right"] {
+            participants.push(
+                service
+                    .import_modpack(ImportModpackRequest {
+                        path: path.clone(),
+                        name: Some(name.into()),
+                        java: None,
+                        keep_repair_materials: Some(false),
+                        update_from: None,
+                    })
+                    .await
+                    .unwrap()
+                    .instance,
+            );
+        }
+        let left = &participants[0];
+        let right = &participants[1];
+        let ld = &left.game_dir;
+        let rd = &right.game_dir;
+        let lf = ld.join("mods/distribution.jar");
+        let rf = rd.join("mods/distribution.jar");
+        let deploy = || SharingAction::Deploy {
+            left: left.id.clone(),
+            right: right.id.clone(),
+            archive: path.clone(),
+        };
+        assert!(service.managed_sharing(deploy()).await.is_err());
+        service
+            .managed_sharing(SharingAction::Enable)
+            .await
+            .unwrap();
+        let report = service.managed_sharing(deploy()).await.unwrap();
+        assert_eq!(report.projected, 2);
+        assert_eq!(report.remaining, 2);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        let identity = |p: &std::path::Path| CheckedFile::open(p).unwrap().state().unwrap().id;
+        assert_eq!(identity(&lf), identity(&rf));
+        assert_ne!(
+            identity(&ld.join("config/private.txt")),
+            identity(&rd.join("config/private.txt"))
+        );
+        assert!(std::fs::write(&lf, b"write through").is_err());
+        let validate = |game: &std::path::Path, id: &str| {
+            let instance = crate::instances::load(data.path(), id).unwrap();
+            crate::managed_sharing::validate_launch(Some(data.path()), Some(&instance), game)
+        };
+        validate(ld, &left.id).unwrap();
+        let unknown = ld.join("mods/unknown.jar");
+        std::fs::hard_link(&lf, &unknown).unwrap();
+        assert!(validate(rd, &right.id).is_err());
+        assert!(validate(ld, &left.id).is_err());
+        std::fs::remove_file(unknown).unwrap();
+        let update = ld.join("plain-replacement");
+        std::fs::write(&update, b"user replacement").unwrap();
+        ylmcl_storage::atomic::atomic_replace_blocking(&update, &lf).unwrap();
+        validate(ld, &left.id).unwrap();
+        let disabled = rd.join("mods/distribution.jar.disabled");
+        std::fs::rename(&rf, &disabled).unwrap();
+        let result = service
+            .managed_sharing(SharingAction::Repair {
+                instance: right.id.clone(),
+                file: "mods/distribution.jar".into(),
+                archive: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.detached, 1);
+        assert!(!rf.exists(), "repair must preserve disabled state");
+        assert_eq!(std::fs::read(&disabled).unwrap(), b"distribution bytes");
+        assert_eq!(std::fs::read(&lf).unwrap(), b"user replacement");
+        service
+            .managed_sharing(SharingAction::Disable)
+            .await
+            .unwrap();
+        service.managed_sharing(SharingAction::Drain).await.unwrap();
+        let collected = service
+            .managed_sharing(SharingAction::Collect)
+            .await
+            .unwrap();
+        assert_eq!(collected.remaining, 0);
+        assert_eq!(collected.reclaimed, 1);
+        assert!(collected.issues.is_empty(), "{:?}", collected.issues);
+        validate(rd, &right.id).unwrap();
     }
 
     #[tokio::test]

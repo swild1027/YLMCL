@@ -479,7 +479,19 @@ impl InstallTransaction {
         self.stage_file(relative, &mut fs::File::from_std(file), integrity)
             .await?;
         self.require_current(relative, Some(sha))?;
-        self.detach.insert(relative.to_owned(), observed.identity);
+        self.require_observed_file(relative, observed.identity)
+    }
+
+    /// A physical transition must replace this exact observed object, even
+    /// if the planned replacement has equal bytes.
+    pub fn require_observed_file(
+        &mut self,
+        relative: &Path,
+        identity: crate::deployment::Identity,
+    ) -> Result<(), StorageError> {
+        self.ensure_staging()?;
+        validate_relative(relative, &self.target_root)?;
+        self.detach.insert(relative.to_owned(), identity);
         Ok(())
     }
 

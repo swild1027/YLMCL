@@ -1280,9 +1280,12 @@ async fn launch_owned(
     });
     let runtime = tokio::runtime::Handle::current();
     let data = config.data_dir.clone();
+    let instance = target.instance;
+    let game_dir = prepared.game_dir.clone();
     // Once submitted, creating the process, writing its initial receipt and
     // handing it to the monitor belong to the worker, not the launch waiter.
     let record = tokio::task::spawn_blocking(move || {
+        crate::managed_sharing::validate_launch(data.as_deref(), instance.as_ref(), &game_dir)?;
         let session = start_recorded_session(command, guard, monitor_id, log_path)?;
         let record = session.record.clone();
         runtime.spawn(async move {

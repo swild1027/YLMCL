@@ -22,6 +22,7 @@ macro_rules! diagnostic {
 pub mod atomic;
 pub mod checksum;
 pub mod copy_hash;
+pub mod deployment;
 pub mod error;
 pub mod file_hash;
 mod file_identity;
