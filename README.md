@@ -23,6 +23,6 @@ YLMCL 是面向 Windows 的 **Minecraft: Java Edition 启动器**。玩家端管
 
 ## 许可与声明
 
-YLMCL 自有代码采用 [Apache-2.0](LICENSE)。第三方代码、依赖、素材和商标不因存放在本项目中而改用该许可证；见 [NOTICE](NOTICE) 和[第三方声明](THIRD-PARTY.md)。YLMCL 是独立项目，不隶属于 Mojang 或 Microsoft，也不受其认可或支持。
+YLMCL 当前组合程序及自有代码采用 [GPL-3.0-only](LICENSE)。此前按 [Apache-2.0](LICENSE-APACHE-2.0) 提供的版本和部分继续保留原授权。第三方代码、依赖、素材和商标不因存放在本项目中而改用该许可证；见 [NOTICE](NOTICE) 和[第三方声明](THIRD-PARTY.md)。YLMCL 是独立项目，不隶属于 Mojang 或 Microsoft，也不受其认可或支持。
 
 YLMCL is an independent Windows launcher and a separate local-server management suite for Minecraft: Java Edition. Its native desktop and CLI share a Rust application service. See the build and validation guide above for supported workflows and their limits.
