@@ -1,13 +1,11 @@
 YLMCL
 Copyright (c) YLMCL contributors
 
-YLMCL's current combined work and YLMCL-owned contributions are offered
-under GNU General Public License version 3 only (GPL-3.0-only).
-Previous releases and portions previously offered under Apache-2.0 retain
-that permission and their notices; see LICENSE-APACHE-2.0.
-This notice is not an assignment of copyright or a relicensing of
-third-party code, resources or trademarks. See THIRD-PARTY.md and the
-notices accompanying those files.
+YLMCL-owned code in the current source tree is licensed only under the
+GNU General Public License, version 3 (GPL-3.0-only); see LICENSE.
+Earlier grants of rights under Apache-2.0 are not revoked.
+Third-party code, resources and trademarks retain their original terms;
+see THIRD-PARTY.md, LICENSES/, and the notices accompanying those files.
 
 YLMCL is not an official Minecraft product and is not approved by or
 associated with Mojang or Microsoft.
