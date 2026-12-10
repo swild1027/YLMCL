@@ -99,8 +99,9 @@ mod windows {
         let mut strong_hash = strong.map(|_| Sha256::new());
         let mut buffer = vec![0; 128 * 1024];
         let mut bytes = 0_u64;
+        let mut bounded = (&mut *target_file).take(size.saturating_add(1));
         loop {
-            let n = target_file
+            let n = bounded
                 .read(&mut buffer)
                 .map_err(|e| io_error("read_clone", &path, e))?;
             if n == 0 {
@@ -123,6 +124,11 @@ mod windows {
         if let Some((expected, hash)) = strong.zip(strong_hash) {
             verify(target, expected, hex::encode(hash.finalize()))?;
         }
+        // The transaction publishes this path by rename; flush the verified
+        // clone first, just as AtomicFile does for streamed copies.
+        target_file
+            .sync_all()
+            .map_err(|e| io_error("sync_clone", &path, e))?;
         Ok(Some((temp.into_temp_path(), bytes)))
     }
 
