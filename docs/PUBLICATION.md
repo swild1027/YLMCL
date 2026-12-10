@@ -13,7 +13,7 @@
 | 测试整合包及版本元数据 | [夹具说明](../fixtures/README.md)、[锁定的 M4 来源](../fixtures/m4/sources.json) | 真实外部测试包走下载和摘要校验，不随源码出货。小型合成 ZIP 和包夹具保留；引用的第三方版本元数据单独核对，不因文件小而默认授权。 |
 | Rust / npm 依赖 | 根 Cargo 和 GPUI 锁文件；Tauri 与前端锁文件只作为退役记录。Rust 源头门禁在 CI 执行，锁定解析可用于按目标列清单 | 发布二进制前读实际许可文件并生成随包告知；注意 MPL-2.0（含 Symphonia、option-ext 等）等表达式的条件。软件包的许可信息不会给图像、模组或玩家数据授予权利。 |
 
-[素材对标与边界](ARTWORK-PROVENANCE.md)区分少量识别性界面素材、游戏原始资产、第三方原创图形与品牌。Minecraft 的品牌与内容应对照 [Minecraft EULA](https://www.minecraft.net/en-us/eula) 和 [Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines)。YLMCL 自有代码的许可证由权利人决定，不能替第三方授权。没有许可证时，不对外称已按开放源码许可证发布。
+[素材对标与边界](ARTWORK-PROVENANCE.md)区分少量识别性界面素材、游戏原始资产、第三方原创图形与品牌。Minecraft 的品牌与内容应对照 [Minecraft EULA](https://www.minecraft.net/en-us/eula) 和 [Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines)。YLMCL 自有代码采用 [Apache-2.0](../LICENSE)，不能替代[第三方授权](../THIRD-PARTY.md)。
 
 ## 推送前逐项核准
 

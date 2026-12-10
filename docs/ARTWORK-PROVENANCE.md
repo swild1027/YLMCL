@@ -1,5 +1,7 @@
 # 首发素材：识别用途和再分发权分开判断
 
+本页记录公开历史准备期间比较过的替代方案。当前 GitHub 基线 `f48b823` 恢复了原视觉，不能把下文关于替代素材的结论当作对现存原图的授权；见[第三方声明](../THIRD-PARTY.md)。
+
 以 [Minecraft EULA](https://www.minecraft.net/en-us/eula) 与 [Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines) 为起点。**写明兼容 Minecraft、在界面上标明加载器或呈现社区资源条目，不等于复制 Mojang 的位图、字形或品牌图。** 少量识别图标也要看具体来源和条款；不会只因它具有 Minecraft 视觉辨识度就删除，也不会只因其他启动器用了就视为授权。
 
 | 对照 | 观察与取舍 |
