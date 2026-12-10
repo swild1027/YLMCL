@@ -42,8 +42,14 @@ fn local_authorization() -> (String, std::thread::JoinHandle<()>) {
                     Err(e) => panic!("failed to accept local test request: {e}"),
                 }
             };
+            // Windows can inherit the listener's nonblocking mode in accept.
+            // Only the accept loop polls; reads/writes use socket deadlines.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
             let mut received = Vec::new();
             let mut buffer = [0; 1024];

@@ -14,10 +14,13 @@ const knownBinaries = new Set([
 ]);
 
 const reviewedBytes = JSON.parse(readFileSync(new URL('./public-assets/reviewed-media.json', import.meta.url), 'utf8'));
+// Pin precisely the original-look files already adopted on public main.
+// This is a checkout-integrity exception, not a media authorization decision.
+const firstPublicBytes = JSON.parse(readFileSync(new URL('./public-assets/first-public-media.json', import.meta.url), 'utf8'));
 const mediaFile = /\.(?:png|jpe?g|webp|gif|bmp|ico|svgz?|avif|mp[34]|webm|wav|ogg|ttf|otf|woff2?|jar|cso|zip|mrpack)$/i;
 
 export function mediaProblem(path, oid) {
-  return mediaFile.test(path) && reviewedBytes[path] !== oid
+  return mediaFile.test(path) && reviewedBytes[path] !== oid && firstPublicBytes[path] !== oid
     ? 'media bytes do not match the reviewed source inventory' : null;
 }
 
