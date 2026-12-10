@@ -478,7 +478,9 @@ pub async fn publish_staged(temp: TempPath, target: &Path) -> Result<(), Storage
     .await
 }
 
-fn publish_staged_blocking(mut temp: TempPath, target: &Path) -> Result<(), StorageError> {
+/// Blocking counterpart to publish a closed private stage, with the same
+/// Windows long-path behavior and ownership transfer.
+pub fn publish_staged_blocking(mut temp: TempPath, target: &Path) -> Result<(), StorageError> {
     // Keep std's Windows long-path handling. Disarm cleanup only after the
     // old name has moved, so no later Drop can remove a reused temp name.
     atomic_replace_blocking(&temp, target)?;

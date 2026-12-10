@@ -19,6 +19,7 @@ ylmcl-cli sharing collect --data-dir DATA
 - 两道持久边界分开：先记录本批的预期对象和路径，再记录实际已封存的对象身份，最后才通过命名的私有暂存链接和原子替换发布。中断后按实际身份核对，不把已记录路径等同于已建链。批量退出走原有安装事务的独立恢复路径。
 - 启动前检查仍在使用的部署对象身份、普通写入是否被阻止、已知别名数和 SHA-256。遇到污染或未知别名，不静默启动或继续复用。资源管理器正常替换成独立文件时，保留新文件，不自动把它写回锚。受管文件的禁用重命名仍只是重命名。
 - 若玩家希望保存异常对象当前的字节，明确对单文件使用 `detach --keep-changed`，这不会将它变成可信来源。若选择 `repair --instance ID --file mods/EXAMPLE.jar [--archive ORIGINAL.zip]`，从验证过的原包独立恢复，始终保留旧字节到实例内 `.ylmcl/sharing-preserved/`，且不覆盖已被外部替换或附加层接管的对象。禁用文件修复后仍保持禁用。
-- 监视只发生于发起操作或启动的短阶段，不引入驱动、常驻监控或游戏依赖的后台服务。正式默认策略仍需整包启停、实际写入反例与独立迁出的完整验证。
+- 监视只发生于发起操作或启动的短阶段，不引入驱动、常驻监控或游戏依赖的后台服务。显式 `status` 返回完整内容审计（`audited: true`）；部署和拆链返回已观测的物理关系和容量，不额外重读其他未修改 JAR。正式默认策略仍需整包启停、实际写入反例与独立迁出的完整验证。
+- 现代 Forge 兼容验收暴露了压缩包成员发布的旧 Win32 长路径问题。解包复用存储层现有的名称替换规则；超过 MAX_PATH 的普通 DOS 路径有独立回归。
 
 Windows 行为来源：[硬链接](https://learn.microsoft.com/en-us/windows/win32/fileio/hard-links-and-junctions)、[文件访问权限](https://learn.microsoft.com/en-us/windows/win32/fileio/file-security-and-access-rights)；真实兼容性警示：[Modrinth 原地补丁反例](https://github.com/modrinth/code/issues/7545)。既有容量基线见 [NTFS 写入边界](NTFS-MANAGED-SHARING-2026-12-10.md)。

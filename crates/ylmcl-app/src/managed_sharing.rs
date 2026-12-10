@@ -54,6 +54,7 @@ pub enum SharingAction {
 
 #[derive(Default, Serialize)]
 pub struct SharingReport {
+    pub audited: bool,
     pub enabled: bool,
     pub enrolled_instances: usize,
     pub projected: usize,
@@ -307,8 +308,9 @@ impl Store {
         Ok(seen.id)
     }
 
-    fn report(&self) -> Result<SharingReport, CommandError> {
+    fn report(&self, audit: bool) -> Result<SharingReport, CommandError> {
         let mut r = SharingReport {
+            audited: audit,
             enabled: self.ledger.enabled,
             enrolled_instances: self.ledger.instances.len(),
             free_bytes: deployment::available_space(&self.dir).map_err(failure)?,
@@ -346,8 +348,26 @@ impl Store {
             }
             r.instances.insert(instance.clone(), row);
         }
-        for key in self.ledger.objects.keys() {
-            if let Err(e) = self.verify(key) {
+        for (key, object) in &self.ledger.objects {
+            let allocation = (|| {
+                let seen = CheckedFile::open(&self.anchor(key)?)
+                    .and_then(|f| f.state())
+                    .map_err(failure)?;
+                let names = active.get(key.as_str()).copied().unwrap_or(0);
+                if object.identity != Some(seen.id)
+                    || object.size != seen.len
+                    || seen.links != names + 1
+                {
+                    return Err(failure(format!(
+                        "共享对象 {key} 的文件身份、长度或链接数不符"
+                    )));
+                }
+                if audit {
+                    self.verify(key)?;
+                }
+                Ok(seen.allocated)
+            })();
+            if let Err(e) = allocation {
                 let owners = self
                     .ledger
                     .instances
@@ -361,11 +381,7 @@ impl Store {
                     e.message,
                     owners.join(", ")
                 ));
-            } else if let Some(allocated) = CheckedFile::open(&self.anchor(key)?)
-                .and_then(|f| f.state())
-                .map_err(failure)?
-                .allocated
-            {
+            } else if let Ok(Some(allocated)) = allocation {
                 match active.get(key.as_str()) {
                     Some(count) => {
                         r.saved_file_allocation_bytes += count.saturating_sub(1) * allocated
@@ -577,7 +593,7 @@ fn project_pair(
         }
     }
     projected += commit_batch(store, &mut pending, &[&roots[0].1, &roots[1].1])?;
-    let mut report = store.report()?;
+    let mut report = store.report(false)?;
     report.projected = projected;
     Ok(report)
 }
@@ -712,7 +728,7 @@ fn collect(store: &mut Store) -> Result<SharingReport, CommandError> {
         store.ledger.objects.remove(&key);
     }
     store.save()?;
-    let mut report = store.report()?;
+    let mut report = store.report(false)?;
     report.reclaimed = reclaimed;
     Ok(report)
 }
@@ -758,7 +774,7 @@ async fn detach(
     store.save()?;
     store.settle_stages()?;
     if targets.is_empty() {
-        return store.report();
+        return store.report(false);
     }
     let _install = ylmcl_orchestrator::lock_client_root(&game)
         .await
@@ -811,7 +827,7 @@ async fn detach(
         row.files.remove(&name);
     }
     store.save()?;
-    let mut result = store.report()?;
+    let mut result = store.report(false)?;
     result.detached = detached;
     Ok(result)
 }
@@ -968,7 +984,7 @@ async fn repair(
     let row = store.ledger.instances.get_mut(id).unwrap();
     row.files.remove(&name);
     store.save()?;
-    let mut result = store.report()?;
+    let mut result = store.report(false)?;
     result.detached = 1;
     Ok(result)
 }
@@ -1083,7 +1099,7 @@ impl AppService {
                         detach(&data, &coordination, &id, None, false).await
                     } else {
                         Store::open(&data, false)?
-                            .map_or_else(|| Ok(SharingReport::default()), |s| s.report())
+                            .map_or_else(|| Ok(SharingReport::default()), |s| s.report(false))
                     }
                 }
                 SharingAction::Leave { instance } => {
@@ -1118,9 +1134,9 @@ impl AppService {
                             }
                             store.ledger.enabled = matches!(other, SharingAction::Enable);
                             store.save()?;
-                            store.report()
+                            store.report(false)
                         }
-                        SharingAction::Status => store.report(),
+                        SharingAction::Status => store.report(true),
                         SharingAction::Collect => collect(&mut store),
                         SharingAction::Resume { instance } => {
                             if !store.ledger.enabled {
@@ -1133,7 +1149,7 @@ impl AppService {
                                 .ok_or_else(|| failure("实例不在共享试点中"))?
                                 .enabled = true;
                             store.save()?;
-                            store.report()
+                            store.report(false)
                         }
                         SharingAction::Deploy {
                             left,

@@ -149,7 +149,8 @@ fn extract_reader<R: Read + Seek>(
             return Err(format!("uncompressed size mismatch for {name}"));
         }
         temp.flush().map_err(|e| e.to_string())?;
-        temp.persist(target).map_err(|e| e.to_string())?;
+        ylmcl_storage::atomic::publish_staged_blocking(temp.into_temp_path(), &target)
+            .map_err(|e| format!("{name}: {e}"))?;
         extracted += 1;
     }
     Ok(extracted)
@@ -305,6 +306,22 @@ mod tests {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
         std::fs::create_dir_all(&base).unwrap();
         tempfile::tempdir_in(base).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extraction_can_publish_an_installer_member_beyond_win32_max_path() {
+        let dir = temp_dir();
+        let destination = dir.path().join("installer").join("x".repeat(54));
+        let name = format!("maven/{}/{}/member.jar", "a".repeat(95), "b".repeat(95));
+        let output = destination.join(&name);
+        assert!(output.as_os_str().len() > 260);
+        let archive = zip_stored(&name, b"verified installer payload");
+        assert_eq!(extract_zip(&archive, &destination, &[]).unwrap(), 1);
+        assert_eq!(
+            std::fs::read(output).unwrap(),
+            b"verified installer payload"
+        );
     }
 
     #[test]
