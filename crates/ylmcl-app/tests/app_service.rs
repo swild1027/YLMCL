@@ -34,6 +34,7 @@ struct Route {
     status: u16,
     body: Vec<u8>,
     delay: Option<Duration>,
+    body_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 struct MockServer {
@@ -81,6 +82,7 @@ impl MockServer {
                 status,
                 body: body.into(),
                 delay: None,
+                body_gate: None,
             },
         );
     }
@@ -92,8 +94,20 @@ impl MockServer {
                 status: 200,
                 body: body.into(),
                 delay: Some(delay),
+                body_gate: None,
             },
         );
+    }
+
+    fn hold_body(&self, path: &str) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        self.routes
+            .lock()
+            .unwrap()
+            .get_mut(path)
+            .expect("fixture route exists")
+            .body_gate = Some(gate.clone());
+        gate
     }
 }
 
@@ -134,11 +148,12 @@ async fn handle(
             status: route.status,
             body: route.body.clone(),
             delay: route.delay,
+            body_gate: route.body_gate.clone(),
         })
     };
-    let (status, body, delay) = match route {
-        Some(route) => (route.status, route.body, route.delay),
-        None => (404, b"not found".to_vec(), None),
+    let (status, body, delay, gate) = match route {
+        Some(route) => (route.status, route.body, route.delay, route.body_gate),
+        None => (404, b"not found".to_vec(), None, None),
     };
     let head = format!(
         "HTTP/1.1 {status} {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -148,6 +163,9 @@ async fn handle(
     socket.write_all(head.as_bytes()).await?;
     if let Some(delay) = delay {
         tokio::time::sleep(delay).await;
+    }
+    if let Some(gate) = gate {
+        gate.notified().await;
     }
     socket.write_all(&body).await?;
     socket.flush().await
@@ -665,6 +683,7 @@ async fn cancellation_is_acknowledged_before_the_job_stops() {
     let dir = scratch_game_dir();
     let server = MockServer::start().await;
     serve_install(&server, "/client");
+    let gate = server.hold_body("/client");
     let service = AppService::new(config(&server)).expect("service starts");
     let mut events = service.subscribe();
 
@@ -674,6 +693,7 @@ async fn cancellation_is_acknowledged_before_the_job_stops() {
     // The acknowledgement is the request being accepted, not the terminal
     // state: the job is still running when cancel answers.
     let cancel = service.cancel(&started.job_id).unwrap();
+    gate.notify_one();
     assert!(cancel.cancelled);
     assert_eq!(cancel.job_id, started.job_id);
 
