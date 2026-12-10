@@ -36,7 +36,7 @@ Windows 本机构建 26300。安装的 Rust 1.100 `System` 实现通过 `GetProc
 - 整合改动和前置基线的双轮隐藏回放（两实例小资料、未装可选套件）未显示一致的静置下降。玩家冷开私有工作集两次为 29.48 → 27.76、29.37 → 29.38 MiB；玩家走过实例库、Java、诊断、下载任务再返回，35.60 → 35.95、35.55 → 35.75 MiB；服主未装套件的首页约 20–21 MiB，切回玩家约 29 MiB。该夹具并无大规模历史、终端数据或大量同图实例，因而不能拿它量出这些路径的收益，也不能把实现上的少分配宣称为默认首页内存降低。
 - 充分区分已完成、局部完成与仍须验证的项：航迹仍保留有未提交编辑/快速返回义务的编辑器与资源会话；已访问服主面板的草稿及首次返回所需数据仍留着。懒创建和渲染投影收敛不等于这些保留状态已拆成可恢复的轻快照。
 - 本轮没有替换 Direct3D、换 GPUI Fast、改深度/交换链/帧率，或把衣柜的第二套图形设备改成未经像素与动态交互证明的实现；没有为省内存延迟服务的原有启动反馈或降低运行并发。大图单份归属已在[上一批](GPUI-DUAL-TARGET-ARCHITECTURE-2026-12-08.md#实施批次-1首页图片的像素所有权2026-12-08)实测；关图是用户主动选择，不作等画面对照收益。
-- 仓外复现实证目录 `<workspace>/lab/diagnostics/runs/gpui-optimization-20261208/`：`allocator.jsonl`、`segment-results.jsonl`、`classic.exe.before.xml`、`classic.exe.embedded.xml`、`stable-40f90d2-mt.xml`、`heap-probe.log`、`integrated-memory.jsonl`、`dual-replay.json`、`app-tasks.log`、`app-export.log`，以及带 `gpui-tests-` 和 `gpui-build-` 的整合构建日志。分配器实验二进制不作为产品交付。
+- 仓外复现实证目录 `<lab>/diagnostics/runs/gpui-optimization-20261208/`：`allocator.jsonl`、`segment-results.jsonl`、`classic.exe.before.xml`、`classic.exe.embedded.xml`、`stable-40f90d2-mt.xml`、`heap-probe.log`、`integrated-memory.jsonl`、`dual-replay.json`、`app-tasks.log`、`app-export.log`，以及带 `gpui-tests-` 和 `gpui-build-` 的整合构建日志。分配器实验二进制不作为产品交付。
 
 ## 四、第二轮收尾：历史、工作坊与图形等价门
 
@@ -59,14 +59,14 @@ Windows 本机构建 26300。安装的 Rust 1.100 `System` 实现通过 `GetProc
 
 无回放功能、无 QA 公钥的 Release 构建和 Clippy 检查通过（4 条其他位置的 lint 警告）。本地候选 `ylmcl-gpui-closeout-local.exe` 在两个独立资料目录分别创建玩家、服主入口的窗口并正常退出；重新提取 PE 显示 `SegmentHeap`。这个无公钥候选不用于验证真实签名套件，签名链由独立的 QA 构建验证。
 
-原始依据位于 `<workspace>/lab/diagnostics/runs/gpui-closeout-20261208/`：`complete-replay.json`、`catalogue-return-crop.png`、`resource-lifecycle-a6e37890/resource-lifecycle.json`、`signed-workshop-complete.log`、`gpui-tests-complete.log`、`production-build.log`、`production-clippy.log`、`production-manifest.xml`、`production-smoke.jsonl`、`wardrobe-probe.log`、`resize-samples.jsonl`、`resize-pixels.jsonl`、`history-ab.jsonl`、`wardrobe-native-resize.jsonl`。本地候选、QA 公钥构建与回收实验副本均不替换稳定预览；未改 Segment Heap 策略。
+原始依据位于 `<lab>/diagnostics/runs/gpui-closeout-20261208/`：`complete-replay.json`、`catalogue-return-crop.png`、`resource-lifecycle-a6e37890/resource-lifecycle.json`、`signed-workshop-complete.log`、`gpui-tests-complete.log`、`production-build.log`、`production-clippy.log`、`production-manifest.xml`、`production-smoke.jsonl`、`wardrobe-probe.log`、`resize-samples.jsonl`、`resize-pixels.jsonl`、`history-ab.jsonl`、`wardrobe-native-resize.jsonl`。本地候选、QA 公钥构建与回收实验副本均不替换稳定预览；未改 Segment Heap 策略。
 
 ## 五、实机补测：任务管理器显示 144.8 MB
 
 - 用户实际运行的是本轮交付的玩家 Release（PID 24844、独立预览资料，无子进程），不是旧版。只读首次采样：私有工作集 147.65 MiB、私有提交 315.98 MiB、专用显存 88.33 MiB；可见窗口客户端 1920×1217 px、DPI 144。后续同时采样约 156–160 MiB 私有工作集。桌面窗口可见时的读数是真实使用案例，不是隐藏回放数字的另一种单位。
 - [VirtualQueryEx](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex) 与 [QueryWorkingSet 页标记](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-psapi_working_set_block)交叉抽样时，141.85 MiB 是驻留的私有匿名分配，另有 6.84 MiB 是映射为程序映像、但页已私有的驻留内存。只读扫描不读取或导出应用内存内容。103 个线程的入口在 NVIDIA 的 `nvwgf2umx.dll`，另观察到 GamePP 模块。线程入口与 GPU 计数让图形/进程内附加模块值得首先对照，但不能将匿名私有页归给特定模块；GPU 专用显存也不能从任务管理器的 RAM 中直接扣除。无窗口的 D3D11 设备对照约 11.29 MiB 私有工作集，不等价于正常的窗口呈现。
 - 空白隔离资料、同机、同名 EXE、同 DPI、同为隐藏原生窗口，按稳定→候选→候选→稳定顺序启动：20 秒时稳定版 38.94、39.47 MiB，候选 32.84、33.00 MiB，四次专用显存均约 11.61 MiB。只能证明此隐藏场景下降约 6 MiB，不支持可见窗口同样下降，更不能和早期 WebView2 的 120 MB 作同口径比较。正式验收应将正常可见、同页面/资料/尺寸/DPI 的旧新对照作为主结果。下一步用可见空 GPUI 窗口与完整首页划分基础呈现成本，再抓匿名私有分配的调用栈；不依赖关图、修剪工作集或改变用户窗口行为。
-- 原始证据位于 `<workspace>/lab/diagnostics/runs/gpui-visible-146-42dce891/`：`native-compare.jsonl`、`live-working-set.json`、各实验子目录的 `working-set.json` 与 `d3d11-device-only.log`。未关闭、交互操作或改写用户的预览进程和资料，未替换任何版本。
+- 原始证据位于 `<lab>/diagnostics/runs/gpui-visible-146-42dce891/`：`native-compare.jsonl`、`live-working-set.json`、各实验子目录的 `working-set.json` 与 `d3d11-device-only.log`。未关闭、交互操作或改写用户的预览进程和资料，未替换任何版本。
 
 ## 六、按层拆账：首次呈现、首页与用户高占用样本
 
@@ -84,7 +84,7 @@ Rust 列含经 Rust 全局分配器的应用和框架对象，不含原生库和
 
 - 实际高占用样本最大的十个私有分配组共有 116.55 MiB 驻留；它们是虚拟分配组，不代表十个独立的 Rust 对象。干净完整首页只复现约 63 MiB，仍有约 **85–95 MiB 工作集差额**未重现。用户进程加载了 GamePP 的 `GPP64.dll`，干净样本未加载它；两边均有 NVIDIA 用户态驱动和 RTSS 钩子。附加模块与操作历史均是待隔离的变量，不能把整笔差额直接归给其中任何一个。
 - 系统 [WPR VirtualAllocation](https://learn.microsoft.com/en-us/windows/apps/develop/performance/disk-memory) 返回 `0x80070005`，没有改系统注册表或权限。仓外用 [Microsoft Detours v4.0.1](https://github.com/microsoft/Detours/tree/v4.0.1) 只在实验 EXE 内捕获 NT 虚拟分配的指针、大小和返回地址，不读取页内容。完整窗口静置时逐页对应的匿名私有提交不到 3 MiB，约 125.5 MiB 没有经该探针记录到调用栈。仅确认少量 NVIDIA 驱动分配；不能用低覆盖率的记录给其余匿名内存归账。下一项有效验收需要正常可交互的高占用样本和从启动前开始的系统提交栈。
-- 证据位于 `<workspace>/lab/diagnostics/runs/gpui-visible-origin-542b9bf9/`：`candidate-visibility.log`、`candidate-top-empty.log`、`rust-ownership-summary.jsonl`、`traced-full-verified-beec150c/attribution.json`。实验程序及附加计数只构建在仓外；不修改交付 EXE、用户窗口、第三方模块或系统设置。
+- 证据位于 `<lab>/diagnostics/runs/gpui-visible-origin-542b9bf9/`：`candidate-visibility.log`、`candidate-top-empty.log`、`rust-ownership-summary.jsonl`、`traced-full-verified-beec150c/attribution.json`。实验程序及附加计数只构建在仓外；不修改交付 EXE、用户窗口、第三方模块或系统设置。
 
 ## 七、复现连续拖拽：逐尺寸同步重建交换链
 
@@ -103,7 +103,7 @@ Rust 列含经 Rust 全局分配器的应用和框架对象，不含原生库和
 
 跳过缓冲更新是用于界定因果的实验开关；中间帧不保证正确尺寸，**不是可交付修复**。候选架构应在 Windows 呈现所有者里分开客户区几何与交换链物理容量，保留拖动时的实时布局与裁切，只在必要时变更容量；用前台连续缩放、大小回到原点、DPI/跨屏、不同驱动及逐帧画面做验收。资料与这两个交付 EXE 未更改。
 
-原始记录：`<workspace>/lab/diagnostics/runs/gpui-high-footprint-9cf05353/`，其中 `live-vmmap.csv`、`drag-release-171aa725/`、`drag-counted-v2-8b7e7ef2/`、`phase-stock-active-343ecd63/` 与 `phase-no-live-buffers-6c16cf54/` 分别保存内存分类、逐尺寸压力与分阶段对照。DXGI 链路参见 [Microsoft DXGI 最佳实践](https://learn.microsoft.com/en-us/windows/win32/direct3darticles/dxgi-best-practices)；历史上游模态循环问题 [zed#10703](https://github.com/zed-industries/zed/issues/10703) 不是本机卡点归因的替代证据。
+原始记录：`<lab>/diagnostics/runs/gpui-high-footprint-9cf05353/`，其中 `live-vmmap.csv`、`drag-release-171aa725/`、`drag-counted-v2-8b7e7ef2/`、`phase-stock-active-343ecd63/` 与 `phase-no-live-buffers-6c16cf54/` 分别保存内存分类、逐尺寸压力与分阶段对照。DXGI 链路参见 [Microsoft DXGI 最佳实践](https://learn.microsoft.com/en-us/windows/win32/direct3darticles/dxgi-best-practices)；历史上游模态循环问题 [zed#10703](https://github.com/zed-industries/zed/issues/10703) 不是本机卡点归因的替代证据。
 
 ## 八、落地：Windows 原生缩放不再逐像素重建交换链
 

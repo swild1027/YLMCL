@@ -19,7 +19,7 @@ scripts/git-hooks/* text eol=lf
 # Preserve this upstream fixture's original trailing spaces.
 fixtures/m4/forge-1.20.1-47.2.0/version.json whitespace=-trailing-space
 
-# Exclude the downloadable test pack and the retired Forge probe's built JAR.
-# Product artwork and the embedded production adapter are build inputs.
+# Older tracked versions of these two local artifacts stay excluded from archives.
+# This affects git archive, not a Git push and not the history of these paths.
 /fixtures/m4/fabulously-optimized-5.4.1.mrpack export-ignore
 /server-adapters/forge-1.20.1/YLMCL-Forge-1.20.1.jar export-ignore

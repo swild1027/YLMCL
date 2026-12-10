@@ -63,7 +63,7 @@
 - **NT 内核进程/映像/VirtualAllocation 栈**：过往 WPR `VirtualAllocation` 在此身份下返回 `0x80070005`。必要时从启动前采集相同隔离前台轨迹，用映像事件和相同的 tick 时间轴区分尚存的堆段、图形提交及释放时点，复查真实用户会话中无法归属的持久大块。未再次触发 UAC。
 - **原生堆栈及 DxgKrnl 时间轴**：只有当剩余的匿名私有提交需要分解到堆/驱动时，才另开相应的受控会话；不把没有试过的工具一概称为不可用，也不从常驻模块推断分配大小。普通权限继续以进程内 Rust 活分配/峰值、VMMap 的区域分类、真实窗口计数和受控场景观察推进。
 
-当前原始证据：`<workspace>/lab/diagnostics/runs/gpui-idle-attribution-6b8bb659/` 的 `source-ownership-results.jsonl`、`scene-residency.json`、`before-*/samples.jsonl` 与 `branch-replay-*`。探针 EXE、源文件快照和样本文件均为仓外实验资产，不覆盖任何已有预览。
+当前原始证据：`<lab>/diagnostics/runs/gpui-idle-attribution-6b8bb659/` 的 `source-ownership-results.jsonl`、`scene-residency.json`、`before-*/samples.jsonl` 与 `branch-replay-*`。探针 EXE、源文件快照和样本文件均为仓外实验资产，不覆盖任何已有预览。
 
 ## 真实前台 ETW 对账（2026-12-09）
 
@@ -81,7 +81,7 @@
 
 这轮的生产优化判断：同设备衣柜对应真实前台的一条高收益、可移除的路径；首页先固定同样的画面、物理尺寸与窗口轨迹，分别对照注入模块在与不在时的 D3D11 提交和呈现。模块位于调用栈不等于独占整笔提交；未经等价对照不关闭叠层、IME 或 DirectComposition，不据此宣称分配器碎片、GPU 驱动泄漏或旧版与新版的可比差额。
 
-仓外取证目录：`<workspace>/lab/diagnostics/runs/foreground-etw-1209/`。重点文件：`counters.jsonl`、`marks.txt`、`stage-allocations.json`、`reconciled.jsonl`、`vmmap-late.csv`、`trace-statistics.txt`。原始 `foreground.etl` 含同次系统会话的其他事件，只在本地留存。
+仓外取证目录：`<lab>/diagnostics/runs/foreground-etw-1209/`。重点文件：`counters.jsonl`、`marks.txt`、`stage-allocations.json`、`reconciled.jsonl`、`vmmap-late.csv`、`trace-statistics.txt`。原始 `foreground.etl` 含同次系统会话的其他事件，只在本地留存。
 
 ## 同设备实现、前台验收和叠层对照（2026-12-09）
 
@@ -95,4 +95,4 @@
 
 上一轮前台 ETL 追加按同一主窗口图形设备的 DxgKrnl AdapterAllocation 建立/终止事件配对：开始、拖动高水位和松手回落的存活资源描述尺寸合计约 **85 / 124 / 69 MiB**，不是进程私有提交、WDDM 驱动内部的全量或显存驻留。拖动期间实际出现 1920×1280、2048×1536、2304×1792 三批大尺寸资源，而不是每个客户区尺寸都分配；新 1544×1131 目标在约 68.42 秒出现，旧 2304×1792 最大尺寸目标到约 68.48 秒释放，重叠约 60 ms。后续核对点没有留下这批旧目标。保留既有拖动扩容、松手延迟收紧和 DXGI 管理在途引用的策略；不添加强制 Flush、清缓存或强割帧频。
 
-原始证据均在 `<workspace>/lab/diagnostics/runs/production-wardrobe-1209/`：`front-summary.json`、`front-*/counters.jsonl`、`pixels-typed.jsonl`、`overlay-summary.jsonl` 和 `dxgi-lifetimes.json`。没有替换稳定版或改动默认渲染策略。
+原始证据均在 `<lab>/diagnostics/runs/production-wardrobe-1209/`：`front-summary.json`、`front-*/counters.jsonl`、`pixels-typed.jsonl`、`overlay-summary.jsonl` 和 `dxgi-lifetimes.json`。没有替换稳定版或改动默认渲染策略。

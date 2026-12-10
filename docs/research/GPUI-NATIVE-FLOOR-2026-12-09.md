@@ -6,7 +6,7 @@
 
 私有提交、私有工作集和进程峰值来自 [PROCESS_MEMORY_COUNTERS_EX2](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2)。图集与绘制数据缓冲的字节数根据创建／扩容／释放事件和资源描述符计算，不是全量驱动提交或物理显存。DXGI 的 local/non-local usage 另记，只在指定帧附近采样。渲染时间标记到 Present 返回，不代表看到画面的时间。隐藏项目回放只与同口径回放做对照，不与正常启动内存合计。
 
-仓外证据：<workspace>/lab/diagnostics/runs/gpui-floor-1209/。checkout.json 是插桩前的源文件清单；instrument.mjs、instrument-followup.mjs、prototype-initial-surface.mjs 记录原型；run-ladder.ps1、page-journey.mjs、visual-equivalence.mjs、summarize.mjs 是对照和汇总入口。summary.json 给出数据；每个样本的 external.json 和 internal.csv 分别保留进程计数及带阶段的资源记录。没有改正式运行路径或默认设置。
+仓外证据：<lab>/diagnostics/runs/gpui-floor-1209/。checkout.json 是插桩前的源文件清单；instrument.mjs、instrument-followup.mjs、prototype-initial-surface.mjs 记录原型；run-ladder.ps1、page-journey.mjs、visual-equivalence.mjs、summarize.mjs 是对照和汇总入口。summary.json 给出数据；每个样本的 external.json 和 internal.csv 分别保留进程计数及带阶段的资源记录。没有改正式运行路径或默认设置。
 
 ## 结果（MiB）
 

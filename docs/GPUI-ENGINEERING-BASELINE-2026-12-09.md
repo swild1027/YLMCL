@@ -34,7 +34,7 @@
 | 静态检查 | 仓库检查、Cargo 分层及边界测试通过；为会话 crate 补登记为无本地反向依赖的叶子层，并修复供应商 README 的两个相对链接。不把非致命 Clippy 警告当作已经清理 |
 | 崩溃取证 | 按指定 PID 和路径捕获合成快速失败的小型转储，错误路径被拒绝；[工具与用法](UI-VERIFICATION.md#windows-隔离窗口异常取证) |
 
-本机交付目录为 `<workspace>/lab/deliveries/GPUI-Engineering-Baseline-20261209/`。运行包 ZIP 逐文件校验，源提交与哈希见 `release-manifest.json`；复验摘要与原始取证的索引见 `VERIFICATION.md` 与 `evidence/INDEX.json`。不要把隐藏回放、隔离原生窗口、真实前台、合成转储或已经进入世界混成一个验收结果。
+本机交付目录为 `<lab>/deliveries/GPUI-Engineering-Baseline-20261209/`。运行包 ZIP 逐文件校验，源提交与哈希见 `release-manifest.json`；复验摘要与原始取证的索引见 `VERIFICATION.md` 与 `evidence/INDEX.json`。不要把隐藏回放、隔离原生窗口、真实前台、合成转储或已经进入世界混成一个验收结果。
 
 复建：在此基线源码上，用项目 Rust 版本执行 `pwsh -File scripts/gpui/build-windows-release.ps1 -Output <新的目录> -Preview`。普通运行包不启用 `ui-replay`；复验回放需单独构建 `--features ui-replay` 的 EXE，不把夹具版交给玩家。
 

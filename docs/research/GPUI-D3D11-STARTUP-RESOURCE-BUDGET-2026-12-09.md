@@ -66,4 +66,4 @@ GPUI 用 D3D11 `Map(WRITE_DISCARD)` 更新少量批参数；[Microsoft 的动态
 2. 第一次 159 MB 的根因仍未闭合。下一次真实复现要在进程创建之前开始一小段取证：候选 SHA/路径、真实焦点与窗口物理尺寸、初始及最终 backing 容量、首次 Present / 首次输入、加载模块及存活分配栈，再取同条件第二次。分开对应任务管理器的工作集和提交峰值。未捕捉到异常样本前，不用分配器或 GPU 切换追一个历史截图。
 3. 已有按需求建图集和首个有效窗口尺寸再分配的工作保留；现有证据不指向再给它们加新的容量策略。扩大产品首屏研究时，只把以阶段、资源描述和可见行为复核过的成本列为可消除项。
 
-证据目录（本机）：`<workspace>/lab/diagnostics/runs/gpui-native-startup-deep-1209/`。保留 `gpu-probe.cpp`、`build-native.cmd`、`probe-runs/*.jsonl`、`probe-summary.json` 和输入回放的脚本及 NDJSON：`ime-replay-cases-pass/`、`ime-replay-keyboard/`。原有前台 WPR 记录未覆写。
+证据目录（本机）：`<lab>/diagnostics/runs/gpui-native-startup-deep-1209/`。保留 `gpu-probe.cpp`、`build-native.cmd`、`probe-runs/*.jsonl`、`probe-summary.json` 和输入回放的脚本及 NDJSON：`ime-replay-cases-pass/`、`ime-replay-keyboard/`。原有前台 WPR 记录未覆写。

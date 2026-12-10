@@ -38,4 +38,4 @@ Win32 会给新窗口关联默认输入法上下文，即使当前还没有文�
 - [Windows 默认输入上下文](https://learn.microsoft.com/en-us/windows/win32/intl/input-context)解释了为何没有文本输入的窗口也可能在获得焦点时初始化输入法；[Qt Windows 输入实现](https://github.com/qt/qtbase/blob/dev/src/plugins/platforms/windows/qwindowsinputcontext.cpp)也按接受输入与否解除／恢复窗口关联。[Firefox 的第三方输入法报告](https://bugzilla.mozilla.org/show_bug.cgi?id=2098827)记录了相同的搜狗 TSF 模块出现在应用进程中，但报的是输入兼容性，不是相同的内存故障。
 - [Windows 应用启动预读](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-override_prefetch_parameter)解释了第一次与后续对磁盘页访问模式可以不同，不证明私有提交会固定相差近 100 MB。
 
-原始证据在本机 `<workspace>/lab/diagnostics/runs/gpui-startup-diff-1209/`：`measured-etw`（时间线、区间、栈），`fresh-matrix`（新映像与路径对照），`ime-native`（窗口关联探针），`ime-gpui-compare`（前台 A/B）。系统级 ETL 不外传。
+原始证据在本机 `<lab>/diagnostics/runs/gpui-startup-diff-1209/`：`measured-etw`（时间线、区间、栈），`fresh-matrix`（新映像与路径对照），`ime-native`（窗口关联探针），`ime-gpui-compare`（前台 A/B）。系统级 ETL 不外传。

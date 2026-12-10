@@ -30,6 +30,6 @@
 - **快速收窗重开。** 独立四次交错试验把无窗等待改为 120 ms；合用原型在恢复请求前仍约为 80 MiB，对照为 104–105 MiB。带背景图的 Present 返回为 18.3–18.8 ms（控制 18.2–19.3 ms）；每次两个真实下载文件均校验通过。在 8 秒与 120 ms 试验中分开判断；未覆盖同一进程连续多轮切换和异常重入。
 - 背后依据：[Qt Quick 对设备和可重建图形资源的分层](https://doc.qt.io/qt-6/qquickwindow.html#setPersistentGraphics)、[微软 IDXGIDevice3::Trim 的缓存重建与无窗适用边界](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgidevice3-trim)，以及 [GPUI 已有的原生 Windows 模式入口](https://github.com/zed-industries/zed/blob/main/crates/gpui_platform/src/gpui_platform.rs)。这些是设计参照，量和延时以本机对照为准。
 
-证据目录：<workspace>/lab/diagnostics/runs/gpui-windowless-1209/。source-manifest.json 记录快照；instrument.mjs、standby-instrument.mjs、reclaim-instrument.mjs、balanced-instrument.mjs 只修改仓外快照；start-isolated.ps1 与 run-loopback.mjs 启动实验，summary.json 汇总。每个目录内 phases.csv 对应一个进程，loopback.json 记录请求独立性，data/windowless-downloads 保存已完成的样本。
+证据目录：<lab>/diagnostics/runs/gpui-windowless-1209/。source-manifest.json 记录快照；instrument.mjs、standby-instrument.mjs、reclaim-instrument.mjs、balanced-instrument.mjs 只修改仓外快照；start-isolated.ps1 与 run-loopback.mjs 启动实验，summary.json 汇总。每个目录内 phases.csv 对应一个进程，loopback.json 记录请求独立性，data/windowless-downloads 保存已完成的样本。
 
 **当前判断**：优先做“无窗但设备保持就绪”的平台空闲态，最后一个原生渲染窗口确实结束才回收旧缓存并停掉刷新等待。保留收取系统事件的消息窗；游戏监督、后台下载和状态所有权仍是应用的，不应借平台切换和释放图形资源去迁移业务。彻底卸设备的空间更大，但暂不建议做成默认；需要真实且可靠的提前唤回依据，或用户明确接受延迟。首要正式验收缺口是前台接续、同进程反复收窗／重开、显卡设备丢失、平台异常恢复与混合显卡／驱动。无生产策略修改。

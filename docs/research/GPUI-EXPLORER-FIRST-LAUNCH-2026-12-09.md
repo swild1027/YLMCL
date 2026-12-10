@@ -26,4 +26,4 @@ GPU 与叠层有开销，但不是首开独有。经过 GamePP 的存活提交�
 
 结论是「新 Release 在隔离资料下从资源管理器首次打开」这个条件**尚不足以复现**旧的高占用。下一次出现高驻留，保留窗口原状并记录负载/显示尺寸和截图时点；只有抓到高样本，才能与这里的正常首开按栈和驻留页继续比较。这与减少已能重现的图形私有提交是两条不同的工作线。
 
-原始证据保存在 `<workspace>/lab/diagnostics/runs/gpui-real-window-ab-1209/`。手动试验以 `manual-first-open/explorer-paired-allocations.json`、`process-dump.csv`、`startup.etl` 与第一进程的 `counters.jsonl` 为准，不使用该目录里轮次错误的第二条计数器监控记录。自动对照位于 `final-startup/`，两缓冲不完整的对照在 `Foreground/`。ETL 不外传。
+原始证据保存在 `<lab>/diagnostics/runs/gpui-real-window-ab-1209/`。手动试验以 `manual-first-open/explorer-paired-allocations.json`、`process-dump.csv`、`startup.etl` 与第一进程的 `counters.jsonl` 为准，不使用该目录里轮次错误的第二条计数器监控记录。自动对照位于 `final-startup/`，两缓冲不完整的对照在 `Foreground/`。ETL 不外传。

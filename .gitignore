@@ -16,6 +16,8 @@ _netrc
 *.key
 *.keystore
 *.kdbx
+*.jks
+*.ppk
 
 # Native input methods may emit this into the working directory.
 /debug.log
@@ -23,6 +25,14 @@ _netrc
 # Local acceptance instances and WebView profiles (not source fixtures).
 /data-rust/
 /webview/
+/preview-data/
+/local-data/
+/.ylmcl/
+/lab/
+/publish/
+*.etl
+*.dmp
+*.jfr
 /.DS_Store
 Thumbs.db
 

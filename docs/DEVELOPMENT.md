@@ -1,5 +1,21 @@
 # 开发与验证
 
+## 干净检出：Windows x64
+
+安装 Visual Studio C++ Build Tools（MSVC 与 Windows SDK）、Rust **1.100.0**、Node **24** 和 pnpm **11.25.0**。GPUI 与根工作区不要求 Node 编译前端；Node 用于工程检查和回放脚本。Tauri 兼容入口额外需要 WebView2。首次恢复锁定依赖需要网络或已填充的本地包缓存，不需要项目作者的本机目录、账号或签名私钥。
+
+```powershell
+rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+rustup override set 1.100.0
+cargo build --locked --workspace
+cargo build --locked --manifest-path desktop-gpui/Cargo.toml --bin ylmcl-gpui
+cargo test --locked --manifest-path desktop-gpui/Cargo.toml --features ui-replay
+```
+
+可用 [Windows Release 构建脚本](../scripts/gpui/build-windows-release.ps1) 将 GPUI 主程序与最小会话监控器一同写入新的仓外目录。它不签名、不上传；`-Preview` 为隔离试用增加同目录资料标记。构建可重复执行，不等于已经证明跨机器产物逐字节相同。
+
+需要验证 Tauri 时，在 `frontend/` 执行 `pnpm install --frozen-lockfile` 与 `pnpm build:native`，再从根目录执行 `cargo test --locked --manifest-path frontend/src-tauri/Cargo.toml`。根测试使用 Nextest；`node scripts/prepare-test-fixtures.mjs` 会按锁定校验值取得未跟踪的上游测试包。真实 JVM 矩阵还需外部 JDK；签名套件的真窗验收另有独立入口。
+
 ## 选择检查
 
 `node scripts/check.mjs --scope <范围> --plan` 输出真实目录和命令；删除 `--plan` 执行。[CI 工作流](../.github/workflows/check.yml)是自动门禁的权威来源。`--scope all` 是本机组合，不代替真窗或实物验收。检查锁定依赖以及实际修改的入口；涉及 wire 时见[接口索引](INTERFACES.md)。

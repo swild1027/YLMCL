@@ -168,4 +168,4 @@
 
 首页 6 个定向测试通过，其中新增用例覆盖 6 种尺寸、0–16 全部档位和透明度，按旧运算顺序逐字节核对 102 组像素。GPUI 测试用较短的隔离临时根运行 74 通过、21 原有忽略；长临时根下，实例库深扫的候选按钮可被找到但不在可见区，单测也复现；本批未改该布局。Rustfmt 定向检查通过，Release Clippy 退出成功，仍报告 4 条风格警告。没有把隐藏窗的绝对工作集与正式可见窗口或旧版 WebView2 读数混在一起，也没有用不模糊场景预测开启模糊时的任务峰值。
 
-原始证据在 `<workspace>/lab/diagnostics/runs/gpui-photo-owner-20261208/`：`build-hashes.json`、`paired-summary.json`、`metrics.jsonl`、`pixel-pairs.json`、`visual.log`、`latency-summary.json`、`home-scene-tests.log`、`gpui-tests-short-fixture.log`、`discovery-long-path.log`；用户指定的稳定预览和用户资料没有被替换。
+原始证据在 `<lab>/diagnostics/runs/gpui-photo-owner-20261208/`：`build-hashes.json`、`paired-summary.json`、`metrics.jsonl`、`pixel-pairs.json`、`visual.log`、`latency-summary.json`、`home-scene-tests.log`、`gpui-tests-short-fixture.log`、`discovery-long-path.log`；用户指定的稳定预览和用户资料没有被替换。

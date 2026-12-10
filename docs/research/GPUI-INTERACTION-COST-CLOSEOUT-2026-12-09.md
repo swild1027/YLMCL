@@ -40,4 +40,4 @@
 - 将 [单进程异常转储采集](../UI-VERIFICATION.md#windows-隔离窗口异常取证)纳入项目工具。负例拒绝 PID 与路径不符的目标，正例通过合成 `0xC0000409` 进程捕获一个带对应 PID 的本地小型转储。不注册成系统调试器，不改全局崩溃策略。本轮三次前台缩放未异常退出；此前罕见退出仍未取得真实栈。
 - 默认仍是三缓冲；[双缓冲的高分辨率比较](GPUI-D3D11-FOREGROUND-BUFFER-AB-2026-12-09.md)、[场景缓冲复用原型](GPUI-D3D11-SCENE-REUSE-2026-12-09.md)和[159 MB 取证](GPUI-EXPLORER-FIRST-LAUNCH-2026-12-09.md)均保留，暂不扩大实施。
 
-原始证据在本机 `<workspace>/lab/diagnostics/runs/gpui-render-final-profile-1209/`：`phase-summary.json`、`present-inner-outer.json`、`Foreground/{layout-*,renderer-*}.csv`、`frames.csv`、回放日志和 `watcher-regression/`。正式渲染源码、默认设置与用户资料没有改动。
+原始证据在本机 `<lab>/diagnostics/runs/gpui-render-final-profile-1209/`：`phase-summary.json`、`present-inner-outer.json`、`Foreground/{layout-*,renderer-*}.csv`、`frames.csv`、回放日志和 `watcher-regression/`。正式渲染源码、默认设置与用户资料没有改动。

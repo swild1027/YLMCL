@@ -35,4 +35,4 @@
 2. **如果继续，先量「场景变了多少」。** 对真正每帧产生新场景的滚动，在准备批次时区分滚动位移、裁剪变化、行进出、和实际内容变化；量一下路径展开、排序、文本变换分别用了多少时间和字节。只有稳定批次足够多且位于交互慢帧上，才值得采用 Qt 类似的按批或子树更新所有权。避免把正常窗口静置当作性能主战场。
 3. **下次缩放异常时优先取得首个转储和栈。** 在那之前不以失焦、猜测性的设备丢失或更少缓冲来解释退出。
 
-本机证据：`<workspace>/lab/diagnostics/runs/gpui-scene-reuse-1209/`。保留 `instrument.mjs`、`pixel-proven/shots.json` 和 renderer CSV、`stable-front/frames.csv`、`active-pair/active-summary.json`、`crash-watch/Watch-Resize.ps1` 及合成转储。正式用户数据和默认配置均未改变。
+本机证据：`<lab>/diagnostics/runs/gpui-scene-reuse-1209/`。保留 `instrument.mjs`、`pixel-proven/shots.json` 和 renderer CSV、`stable-front/frames.csv`、`active-pair/active-summary.json`、`crash-watch/Watch-Resize.ps1` 及合成转储。正式用户数据和默认配置均未改变。

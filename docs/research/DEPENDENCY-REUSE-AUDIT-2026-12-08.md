@@ -41,4 +41,4 @@
 2. **CLI 选一个命令试 `clap`；Modrinth CPU 渲染做隔离对照。** 两者各自独立。衣柜只有在屏幕输出、性能、唤起和回收都等价/改善且依赖授权适用时才进入[总架构的图形资源阶段](GPUI-DUAL-TARGET-ARCHITECTURE-2026-12-08.md)。比较默认空闲和开关衣柜后的静置，不能用活跃峰值冒充首页收益。
 3. **公开包格式与领域算法做兼容样本。** 用 packwiz/Prism/Nitrolaunch 做外部差分；只承接计算出来的计划，不替它运行生产安装任务。未获得等价收益就留下试验而不是新运行时。
 
-隔离探针：`<workspace>/lab/diagnostics/runs/wheel-audit-20261208/{Cargo.toml,src/main.rs,src/actual_export_writer.rs,src/actual_properties.rs,Oracle.java,probe.log}`。复制现有写入核心，应用错误包装用最小桩；仅合成样本和 Java 标准类库，未启动 Minecraft 或签名管理器，未跑完整导出/导入、并发、真实存档或任何 RSS 对照。**本轮仅新增研究与隔离证据，没有改产品、依赖或签名包。**
+隔离探针：`<lab>/diagnostics/runs/wheel-audit-20261208/{Cargo.toml,src/main.rs,src/actual_export_writer.rs,src/actual_properties.rs,Oracle.java,probe.log}`。复制现有写入核心，应用错误包装用最小桩；仅合成样本和 Java 标准类库，未启动 Minecraft 或签名管理器，未跑完整导出/导入、并发、真实存档或任何 RSS 对照。**本轮仅新增研究与隔离证据，没有改产品、依赖或签名包。**

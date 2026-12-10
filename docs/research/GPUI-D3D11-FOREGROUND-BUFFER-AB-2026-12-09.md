@@ -35,4 +35,4 @@
 - 源码另见一个可测方向：GPUI 即使复呈同一个已有场景，Windows renderer 也进入 `render` 与 `upload_scene_buffers`。先按真实滚动／缩放／衣柜阶段计算「同一场景版本重复上传」的频率和字节。如果它不是帧尾的重要部分，不做缓存。若确有收益，失效边界必须包括场景更新、图集或原生表面替换、设备代际；不应为省拷贝牺牲这些所有权与生命周期。
 - 输入法独立纳入本地候选：`GPUI-IME-Release-Candidate-389e5d0` 保留已通过真实搜狗交互的实现，使用后来由用户两次双击验证的重新链接 EXE（SHA-256 `389E5D075110FF9EEAF66A7190FF8EF14D57E29F0A11466DBC3842D5F811A130`）。这不是新发布的稳定版；ZIP 项目不含任何资料目录。
 
-原始证据（本机）：`<workspace>/lab/diagnostics/runs/gpui-comparison-console-1209/` 的 `foreground-summary.json`、`Foreground/verdicts.jsonl`、`frames.csv`；`gpui-resize-ab-owned-focus-1209/` 的 `resize-summary.json` 与对应每轮采集；`gpui-resize-fastfail-diagnosis-1209/` 的 stderr 和退出记录。输入法与首开证据见 [Explorer 手动首开与重开取证](GPUI-EXPLORER-FIRST-LAUNCH-2026-12-09.md)。
+原始证据（本机）：`<lab>/diagnostics/runs/gpui-comparison-console-1209/` 的 `foreground-summary.json`、`Foreground/verdicts.jsonl`、`frames.csv`；`gpui-resize-ab-owned-focus-1209/` 的 `resize-summary.json` 与对应每轮采集；`gpui-resize-fastfail-diagnosis-1209/` 的 stderr 和退出记录。输入法与首开证据见 [Explorer 手动首开与重开取证](GPUI-EXPLORER-FIRST-LAUNCH-2026-12-09.md)。

@@ -1,0 +1,24 @@
+# 公开发布检查
+
+这是源码和工程基线的发布清单，不是对当前仓库或历史的再分发授权。第一次公开前分别审查**要公开的提交树、每个准备公开引用的全部祖先、发行附件**。源码归档和 Git 推送不同；文件从最新提交删除、加入 `.gitignore` 或设置 `export-ignore`，都不会改变祖先中的对象。
+
+## 第三方材料
+
+| 材料 | 目前可核对的来源 | 发布门禁 |
+| --- | --- | --- |
+| GPUI 两处本地补丁 | [gpui-pre](../desktop-gpui/vendor/gpui-pre/LICENSE-APACHE)、[gpui-pre-windows](../desktop-gpui/vendor/gpui-pre-windows/YLMCL-NOTES.md)，以锁定的 crates.io 版本为基线 | 保留 Apache-2.0 和上游归属，标明 YLMCL 修改；二进制包也要核对署名与许可文本。 |
+| 旧 Forge 回归探针 | [源码与 Advanced Backups 引用](../server-adapters/forge-1.20.1/README.md)，仓内有 BSD-3-Clause 文本 | 构建产物不跟踪；源码归属及涉及历史 JAR 的分发分别检查。 |
+| 通用 JVM 捕获组件与 D3D 着色器 | [Java 构建配方](../server-adapters/jvm/README.md)，HLSL 源码和运行时使用的编译输入同树 | 它们是构建依赖，不是成套游戏或第三方整合包；保留来源、编译命令和待核验的再构建记录，不声称跨机器字节一致。 |
+| Minecraft、加载器与 Java 品牌图 | [原版皮肤和字形图集的上游位置](../frontend/public/minecraft/SOURCES.md)，[PCL、HMCL 与 mc-assets 的封面来源](../frontend/src/assets/covers/SOURCES.md)；Temurin 图、应用图标与背景需逐项核对 | 来源指向不等同于再分发许可。需要可证明的许可，或以获准素材替换／改为由玩家本地合法安装取得，之后复验 UI。 |
+| 测试整合包及版本元数据 | [夹具说明](../fixtures/README.md)、[锁定的 M4 来源](../fixtures/m4/sources.json) | 真实外部测试包走下载和摘要校验，不随源码出货。小型合成 ZIP 和包夹具保留；引用的第三方版本元数据单独核对，不因文件小而默认授权。 |
+| Rust / npm 依赖 | 三套 Cargo 清单及锁文件、前端 pnpm 锁文件。Rust 源头门禁在 CI 执行，锁定解析可用于按目标列清单 | 发布二进制前读实际许可文件并生成随包告知；注意 MPL-2.0（含 Symphonia、option-ext 等）等表达式的条件。软件包的许可信息不会给图像、模组或玩家数据授予权利。 |
+
+Minecraft 的品牌与内容应对照 [Minecraft EULA](https://www.minecraft.net/en-us/eula) 和 [Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines)。YLMCL 自有代码的许可证由权利人决定，不能替第三方授权。没有许可证时，不对外称已按开放源码许可证发布。
+
+## 推送前逐项核准
+
+1. 确定候选 SHA、公开分支、标签以及准备保留的祖先。不要镜像推送本地协作、预览、归档或工具内部引用；不要复制现有工作区的 `.git` 到发布目录。
+2. 本地扫描选定引用的全部可达历史；检查作者和提交者身份、绝对路径、归档内成员与截图。凭证疑似命中时先核实；真实泄漏按 [GitHub 指南](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)撤销或轮换，不把凭证写进报告。
+3. 执行 `node scripts/check-public-tree.mjs HEAD`，检查常见危险路径及大对象。这个检查故意只覆盖**提交树**，不是凭证扫描、历史检查或授权证明。
+4. 核对上表每一类的公开权利，确认需要保留的归属和素材来源，再用[开发说明](DEVELOPMENT.md)在干净检出运行锁定构建与测试。源码、测试工件、带签名的发行件分别验收。
+5. 仓库所有者确认许可证（或仅公开源码供阅读）、历史与提交身份策略、公开仓库位置、安全报告入口和分支保护。首次实际推送、GitHub 可见性及发布附件是另外的操作。

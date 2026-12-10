@@ -22,7 +22,7 @@ Windows Segment Heap 下，独立前台无关的命令行 Release 进程，实�
 
 备份目录列表与恢复共用同一个清单读入口。正常路径仍逐项校验散列和安全路径，已规范的文件名无需重建第二张树。历史写法继续走原规范化与重复路径拒绝规则。以 Windows Release 和服主所用的 mimalloc 对 80,000 个标准路径做四轮交错，单独规范化中位时间 **46.26 → 23.36 ms**；独立进程峰值提交 **20.52 → 20.38 MiB**，不把这个小变化算成内存成果，也不把纯规范化时长当成整个页面耗时。
 
-原始运行在 `<workspace>/lab/diagnostics/runs/ownership-flow-249705a2/`。重点输出：`production-index-results.jsonl`、`official-fixtures.jsonl`、`backup-mimalloc-results.jsonl`。图像缩略裁剪、列表文案、版本描述、流式下载、事务验证与写入仍各由既有所有者负责。
+原始运行在 `<lab>/diagnostics/runs/ownership-flow-249705a2/`。重点输出：`production-index-results.jsonl`、`official-fixtures.jsonl`、`backup-mimalloc-results.jsonl`。图像缩略裁剪、列表文案、版本描述、流式下载、事务验证与写入仍各由既有所有者负责。
 
 ## 数据流筛查与选择边界
 
@@ -58,7 +58,7 @@ Windows Segment Heap 下，独立前台无关的命令行 Release 进程，实�
 
 借鉴 [Tokio JoinSet 的等待/取消约定](https://docs.rs/tokio/latest/tokio/task/struct.JoinSet.html)，但没有把全部下载任务塞进通用任务管理器，也没有在同步的 `Drop` 中阻塞等待。边界是运行时仍存活时的普通取消；进程被终止、运行时强退、发布已经跨过持久提交点，仍由原有的恢复和校验语义负责。缓存收尾不改变并发配额、恢复前缀、下载来源、已安装的文件或 UI 状态。
 
-原始失败与回归记录位于 `<workspace>/lab/diagnostics/runs/cache-scope-f12d5550/`。两项新测试在修复前分别证实缓存过早进入可回收状态、取消创建留下临时文件，修复后通过；预取测试还从非运行时线程丢弃预取对象，验证收尾走原运行时。本轮原子文件 13 项、预取 2 项、安装编排 58 项、下载与续传 44 项、URL 下载 5 项均通过；安装编排的 7 个专项保持忽略。下一步可沿同一思路检查“验证后的内容”和“可由外部改变的路径”之间的交接；先找可复现的失败，再决定是否引入更强的类型。
+原始失败与回归记录位于 `<lab>/diagnostics/runs/cache-scope-f12d5550/`。两项新测试在修复前分别证实缓存过早进入可回收状态、取消创建留下临时文件，修复后通过；预取测试还从非运行时线程丢弃预取对象，验证收尾走原运行时。本轮原子文件 13 项、预取 2 项、安装编排 58 项、下载与续传 44 项、URL 下载 5 项均通过；安装编排的 7 个专项保持忽略。下一步可沿同一思路检查“验证后的内容”和“可由外部改变的路径”之间的交接；先找可复现的失败，再决定是否引入更强的类型。
 
 ## 缓存交接：保留字节校验，减少文件调度
 
@@ -74,7 +74,7 @@ Windows Segment Heap 下，独立前台无关的命令行 Release 进程，实�
 | 12 × 16 MiB | 289.2 ms | 249.1 ms |
 | 6 × 64 MiB | 504.0 ms | 438.1 ms |
 
-小文件没有足够证据宣称提升。大文件在该实测中收益约 13–14%，不是实际下载或完整安装的承诺。“流式复制时直接算摘要”也试过，但会绕过 Windows 原生复制的元数据行为；不能把少读一次当成等价替换，不合入。可复现实验位于 `<workspace>/lab/diagnostics/runs/verified-handoff-d71cb07e/`。
+小文件没有足够证据宣称提升。大文件在该实测中收益约 13–14%，不是实际下载或完整安装的承诺。“流式复制时直接算摘要”也试过，但会绕过 Windows 原生复制的元数据行为；不能把少读一次当成等价替换，不合入。可复现实验位于 `<lab>/diagnostics/runs/verified-handoff-d71cb07e/`。
 
 另对 6 × 64 MiB 的独立测试进程各采样 7 轮，用 [Windows EX2 进程计数器](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2) 分开记账。轮次最大采样值的中位数：Private Commit 1.262 → 1.188 MiB、Private Working Set 0.871 → 0.801 MiB；进程生命周期 Peak Commit 1.262 → 1.203 MiB。量级不到 0.1 MiB，只适用于此无界面测试进程，不能外推到启动器静置、缩放或 GPU 驱动的私有提交。
 
@@ -98,7 +98,7 @@ Windows Segment Heap 下，独立前台无关的命令行 Release 进程，实�
 
 这是管理器内部分派的耗时，不含命名管道传输、实际 JVM 日志填充、窗口刷新或远程面板。单服基本持平；32 条下降约 11%，256 条下降约 48%。轮询始终指向当前选中的服务端，**登记数量不等于并发观察数量**；超过 16 个活跃查询 ID 会触发淘汰和重新解析，不能外推上述收益。
 
-内存对照分别交替采样 7 轮，口径是三组轮询的整个 Release 测试进程，包含合成登记夹具，用 [Windows EX2 进程计数器](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2) 取每轮最大采样值再取中位数。全表哈希索引和排序索引的 Peak Commit 分别比各自的基线高约 1.07 和 0.51 MiB，均未采用。最终按需方案：Private Commit / Peak Commit 均为 7.242 → 7.180 MiB，Private Working Set 为 2.523 → 2.090 MiB；该条件下未见提交量增加，不能解释 GPUI 或真实长跑管理器的驻留。工件目录为 `<workspace>/lab/diagnostics/runs/registry-observation-7f39adbe/`，含各方案的原始记录。
+内存对照分别交替采样 7 轮，口径是三组轮询的整个 Release 测试进程，包含合成登记夹具，用 [Windows EX2 进程计数器](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2) 取每轮最大采样值再取中位数。全表哈希索引和排序索引的 Peak Commit 分别比各自的基线高约 1.07 和 0.51 MiB，均未采用。最终按需方案：Private Commit / Peak Commit 均为 7.242 → 7.180 MiB，Private Working Set 为 2.523 → 2.090 MiB；该条件下未见提交量增加，不能解释 GPUI 或真实长跑管理器的驻留。工件目录为 `<lab>/diagnostics/runs/registry-observation-7f39adbe/`，含各方案的原始记录。
 
 Release 常规回归 55 项通过，另跑通已有 JDK 17 隔离测试：关联的玩家端只可使用同一已就绪代次的真实启动端口，停服后不可复用。这不是实际进入游戏世界的证据。新增回归验证等长且同修改时间替换、损坏/删除、队列等待期间解除或改绑、以及缓存淘汰和大文件兼容。
 
@@ -116,7 +116,7 @@ Release 常规回归 55 项通过，另跑通已有 JDK 17 隔离测试：关联
 
 对照 [systemd 的 Exec/Notify 语义](https://www.freedesktop.org/software/systemd/man/262/systemd.service.html) 区分创建进程和收到就绪信号，以及 [Kubernetes kubelet 的容器启动实现](https://github.com/kubernetes/kubernetes/blob/master/pkg/kubelet/kuberuntime/kuberuntime_container.go) 将启动 RPC 与事件记录分开。这里保留本机 Minecraft 的日志就绪约定和管理器原有协议，不引入新的进程协议。
 
-失败现场、修复后 JDK 回归及 Receipt 故障测试在 `<workspace>/lab/diagnostics/runs/suite-launch-boundary-0481d7a9/`。夹具验证进程生命周期及连接门控，不启动实际 Minecraft 世界。此次是失败语义与归属修复，没有测量或宣称前台内存变化。
+失败现场、修复后 JDK 回归及 Receipt 故障测试在 `<lab>/diagnostics/runs/suite-launch-boundary-0481d7a9/`。夹具验证进程生命周期及连接门控，不启动实际 Minecraft 世界。此次是失败语义与归属修复，没有测量或宣称前台内存变化。
 
 ### 日志收尾：实时观察、文件同步和退出判定不互相代替
 
@@ -125,7 +125,7 @@ Release 常规回归 55 项通过，另跑通已有 JDK 17 隔离测试：关联
 - 日志批次在共享锁内更新实时就绪、行、游标和指标；就绪证据的文件同步在释放锁后执行。验证同一阻塞期间，跟尾能读到已发布的就绪行；写失败后通过原有 `captureError` 返回原因，不清除已观察的就绪。没有增加常驻线程或队列；这一份文件仍由原聚合线程持有，磁盘卡住时可能拉长**后续**批次的处理，不宣称完整隔离了日志背压。玩家连接使用实时就绪；世界核对仍要求同代次的证据已经落盘。
 - 非主动、退出码为零、尚未见就绪且日志仍可能到达的退出，仅在管理器内进入待判定。OS 已确认退出后立刻清空 PID 与在线捕获代次，不会报告还在运行；用既有 `stopping` 状态表示收尾。收到就绪行即判正常；日志队列结束但无就绪，或从观察到退出起达到 250 ms，则按既有语义判失败。正常停服和非零退出都不增加这一等待。普通管道读中断先重试；真正的读取错误通过日志诊断暴露，队列关闭不表示原始日志一定完整。
 
-参照 [Rust 标准库的进程与管道生命周期](https://doc.rust-lang.org/stable/src/std/process.rs.html) 与 [systemd 的就绪通知同步语义](https://github.com/systemd/systemd/blob/main/man/systemd.service.xml)：进程退出与最后一条通知被消费是不同的事实。这里使用本机已有的有界日志通道，不让可能被后代进程继承的输出管道无限阻塞终态。实验证据在 `<workspace>/lab/diagnostics/runs/suite-output-settlement-a95c1b20/`；未修改协议和图形界面。
+参照 [Rust 标准库的进程与管道生命周期](https://doc.rust-lang.org/stable/src/std/process.rs.html) 与 [systemd 的就绪通知同步语义](https://github.com/systemd/systemd/blob/main/man/systemd.service.xml)：进程退出与最后一条通知被消费是不同的事实。这里使用本机已有的有界日志通道，不让可能被后代进程继承的输出管道无限阻塞终态。实验证据在 `<lab>/diagnostics/runs/suite-output-settlement-a95c1b20/`；未修改协议和图形界面。
 
 验证：默认及 Forge 可选配置各通过 64 项 Release 回归；另通过 2 项隔离的 JDK 17 测试。其中一项原先把“实时就绪即文件已同步”当作断言；现在分别等待实时状态和同代持久证据，两项都得到验证。未运行实际 Minecraft 世界、未测量 GPUI 前台帧时间或静置提交量。
 
@@ -146,7 +146,7 @@ Windows Release 慢观察者实验：读端停读、连续发布 50 万次计数
 | 发布 50 万次 | 13.2 ms | 57.9 ms |
 | 消费被保留的状态 | 10.4 ms | 0.025 ms |
 
-新通道在紧循环里的发布成本更高，不能把结构性内存上限误报为 CPU 提速。再用真实 `DownloadManager` 走本机 HTTP、校验、原子发布 32 MiB，交替各 9 轮，旧/新中位数 59.0/60.7 ms，分布重叠；观察者停读时分别积压 88/1 条。该对照没有显示明确的传输性能变化；模拟的 50 万条只是压力条件，不是普通用户下载或静置进程的内存数字。实验和原始数据：`<workspace>/lab/diagnostics/runs/download-progress-e63f8bb4/`。
+新通道在紧循环里的发布成本更高，不能把结构性内存上限误报为 CPU 提速。再用真实 `DownloadManager` 走本机 HTTP、校验、原子发布 32 MiB，交替各 9 轮，旧/新中位数 59.0/60.7 ms，分布重叠；观察者停读时分别积压 88/1 条。该对照没有显示明确的传输性能变化；模拟的 50 万条只是压力条件，不是普通用户下载或静置进程的内存数字。实验和原始数据：`<lab>/diagnostics/runs/download-progress-e63f8bb4/`。
 
 Release 回归：下载器 110 项、玩家端及资源相关入口 344 项、服主套件 65 项、桌面宿主 4 项通过。受控 HTTP 核对了暂停和已验证续传前缀；反例检查字节已到 100% 但摘要有误时不会覆盖原文件；建服夹具验证读取正文尚未结束时只更新进度，不发布目标或将任务标成完成。两项压力实验单独执行。未连接需要凭据的真实插件源，未重测 GPUI 界面或前台驻留。
 
@@ -157,7 +157,7 @@ Release 回归：下载器 110 项、玩家端及资源相关入口 344 项、�
 1. **等待者不再充当写入者的锁竞争者。** 原来的异步 `wait` 看见结果后会直接抢同步 `delivery` 锁；执行者持它完成检查点、归还任务/实例租约和登记终态。单线程运行时的受控测试中，旧版第一次 poll 就同步卡在锁上，直到外部释放保存屏障。现在同一 `watch` 状态先发布可观察的结果，再发布「写入已尝试、租约已释放、通知已登记」的收尾标记。等待者只订阅后者；不会因为检查点失败就伪造已保存，也不更改写入和现有并发控制的锁边界。对照 [Tokio 同步原语的执行器边界](https://docs.rs/tokio/latest/tokio/sync/)。
 2. **只读观察不重建执行对象。** 已压缩的成功历史项保留摘要和路径，不把大型结果放回常驻缓存。之前读取详情先反序列化记录、建立临时 `Job`，再做快照；临时 Job 仍持有 `Arc<Value>`，使最终转换深拷贝其结果。现在核对持久记录里的任务 ID、执行 ID 和终态，直接把所拥有的值转交给 DTO；参照 [Rust 的 `Arc::unwrap_or_clone`](https://doc.rust-lang.org/std/sync/struct.Arc.html#method.unwrap_or_clone)。读取中遇到另一次执行或非终态时直接拒绝，不替恢复或重试路径改写文件。运行中和外部活跃记录的原有投影、查询字段和命令接口不变。
 
-实验及回归输出：`<workspace>/lab/diagnostics/runs/task-observation-a6fc3821/`。本轮没有改变桌面轮询周期，也没有隐藏磁盘读取；不同查询仍会观察当前记录字节，防止以缓存掩盖已移除、被替换或不可读的记录。
+实验及回归输出：`<lab>/diagnostics/runs/task-observation-a6fc3821/`。本轮没有改变桌面轮询周期，也没有隐藏磁盘读取；不同查询仍会观察当前记录字节，防止以缓存掩盖已移除、被替换或不可读的记录。
 
 对照由同一个 Windows Release 测试程序交替执行：用相同的 1,112,068 字节合成回执，每轮热读 64 次，旧式临时 Job 投影和直接投影各 9 轮。耗时中位数 711.4 → 403.0 ms（降约 43%）；轮次采样最大值的中位数：Private Commit 16.21 → 10.00 MiB，Private Working Set 14.95 → 9.21 MiB；生命周期 Peak Commit 16.34 → 10.36 MiB。这只证明大结果查询期间少建对象、少复制，不是启动器静置或实际 UI 渲染的降幅。
 
@@ -171,7 +171,7 @@ Release 回归：下载器 110 项、玩家端及资源相关入口 344 项、�
 - 预取未用的工作先结算，natives 文件和校验材料先准备好；发布准入位于替换正式 natives 和提交游戏文件之前。暂停不换正式目录，不写实例标记。取消准入时保留旧树、收回本次暂存；越过准入后原有事务日志、回滚和重启恢复仍负责文件提交结果。
 - 用同一个控制决策表示开放、已进入发布、因退出停止、用户取消。只有赢得门的操作转发取消信号；用户明确取消仍优先于此前的退出中断。已进入发布的任务由关机等待收尾，实际发布失败保留原失败，不改写成可重试中断。暂停条件直接检查阶段与门，不为问一个布尔值构造整个活动快照。对照 [Tokio 的优雅退出说明](https://tokio.rs/tokio/topics/shutdown)：停止请求的信号和真正停止完成是不同条件。
 
-范围是两条已有发布路径及共用任务控制，不改变资源安装各自的本地暂存/收据协议或服主套件协议。受控证据在 `<workspace>/lab/diagnostics/runs/publication-admission-18c29e51/`；不据此声称内存或下载速度有所提升。
+范围是两条已有发布路径及共用任务控制，不改变资源安装各自的本地暂存/收据协议或服主套件协议。受控证据在 `<lab>/diagnostics/runs/publication-admission-18c29e51/`；不据此声称内存或下载速度有所提升。
 
 Release 回归：编排 121 项、应用及受影响入口 361 项、服主套件 65 项通过。最终的暂停夹具同时验证版本标记未发布、已有 natives 未替换，恢复后两者均能正常提交；原有的提交失败恢复旧 natives 测试也通过。任务用例另验证“发布获准后退出不算取消”“进度事件不能关闭门”“已接受的用户取消不被关机覆盖”。
 
@@ -189,7 +189,7 @@ Release 回归：编排 121 项、应用及受影响入口 361 项、服主套�
 
 借鉴 [SQLite 的先记录再修改](https://sqlite.org/atomiccommit.html) 和 [Git 的暂存文件与发布分离](https://git-scm.com/docs/api-lockfile.html)，保留已有实例租约和收据布局；没有引入数据库、通用事务框架或新的后台扫描。旧普通收据及 `pending_update` 格式仍可读。这里保证的是资源落盘与收据可识别；若上次任务因进程中断没有结算，仍走现有的显式重试，不凭看到文件自动认领任务成功。强制终止可能遗留非活动的私有暂存文件，不会自动清理无法确认归属的路径。
 
-根因复现、重开应用的恢复夹具及回归日志：`<workspace>/lab/diagnostics/runs/resource-publication-5b29d61e/`。验证用本地 HTTP 和生成的资源，不操作玩家真实实例，不用吞吐数字代替恢复证据。
+根因复现、重开应用的恢复夹具及回归日志：`<lab>/diagnostics/runs/resource-publication-5b29d61e/`。验证用本地 HTTP 和生成的资源，不操作玩家真实实例，不用吞吐数字代替恢复证据。
 
 Release 回归：应用及受影响入口 357 项、下载器 110 项、服主套件 65 项通过。恢复测试保留待收敛收据以及未结算的任务记录，重开后确认任务为“等待继续”，再通过该任务的原有重试入口取得成功回执；资源 HTTP 正文请求次数仍为 1。另用真实续传夹具核对断点请求继续使用旧逻辑文件的 Range 前缀，完成的内容先到暂存、不会提前出现在正式目标。
 
@@ -202,7 +202,7 @@ Release 回归：应用及受影响入口 357 项、下载器 110 项、服主�
 
 会话兼容层仍按已有操作系统探测保守判断，没有引入 PID 世代字段，不把旧记录的同一 PID 误称为已证实是同一个 JVM。Windows 的 [进程句柄与 PID 生命周期](https://learn.microsoft.com/en-us/windows/win32/procthread/process-handles-and-identifiers) 解释了为什么实际锁、一个曾经写下的 PID 及一份终态是不同的证据。没有更改已启动 JVM 的托管或应用退出约定。
 
-受控复现与回归：`<workspace>/lab/diagnostics/runs/game-write-scope-bf09e462/`。应用集成测试使用真实的本机进程探测与模拟的旧会话归属记录；随后补写测试会话终态，核对资源启停、手工 Mod 导入及从 Mod 页移除受管文件能够继续，且无关的本地 JAR 不被删除。
+受控复现与回归：`<lab>/diagnostics/runs/game-write-scope-bf09e462/`。应用集成测试使用真实的本机进程探测与模拟的旧会话归属记录；随后补写测试会话终态，核对资源启停、手工 Mod 导入及从 Mod 页移除受管文件能够继续，且无关的本地 JAR 不被删除。
 
 最终验证：407 项 Release 常规回归通过，另用真实 JDK 17 走通 10 种导入适配各两组的「导入 → 安装 → 启动 → 正常退出」夹具，还核对了两种离线身份和本机联机参数。启动测试等待已保存的退出结果和监控器释放归属，不把操作系统先观察到的退出当成可写许可。没有运行实际 Minecraft 世界、修改界面或覆盖稳定版。
 
@@ -219,7 +219,7 @@ Release 回归：应用及受影响入口 357 项、下载器 110 项、服主�
 
 依据 [Rust 的子进程句柄语义](https://doc.rust-lang.org/std/process/struct.Child.html)、[Tokio 任务句柄的分离语义](https://docs.rs/tokio/latest/tokio/task/struct.JoinHandle.html) 和 [阻塞任务的取消边界](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html)：实际副作用的所有者必须和工作一起移动。阻塞工作放在阻塞线程，正确性不依赖哪个窗口正在等结果。启动诊断仍独立于运行记录；此改动针对正常完成、调用方丢弃及可注入失败，不保证宿主在创建进程与写记录之间被强杀时已经有记录，也不改变用户非等待脚本的策略。
 
-原始复现及最终回归目录：`<workspace>/lab/diagnostics/runs/launch-ownership-4c179dfa/`。
+原始复现及最终回归目录：`<lab>/diagnostics/runs/launch-ownership-4c179dfa/`。
 
 最终 Release 常规回归 404 项通过。新增夹具覆盖未创建进程时丢弃等待者、已提交但创建工作仍在队列中时丢弃等待者，以及真正安装之后启动、丢弃等待者、仍观察到同一进程自然退出、再允许安装；其中途加入可重现的启动前命令报错，确认旧的失败结果也仍然正确。JDK 17 单独验证 10 种整合包导入适配各两组的导入、安装、真实 JVM 启动和正常退出；没有进入实际世界、修改 UI 或更新交付包。
 
@@ -231,7 +231,7 @@ Release 回归：应用及受影响入口 357 项、下载器 110 项、服主�
 
 平台对照：[Rust File 锁的 API 和平台语义](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock)、[Windows 字节范围锁不允许重叠独占](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)、[Windows 打开文件的重命名共享位](https://doc.rust-lang.org/std/os/windows/fs/trait.OpenOptionsExt.html#tymethod.share_mode)。Windows 实验分别验证：新版运行时和旧版拒绝共享的打开方式双向互斥；新版安装租约与旧版首字节独占范围双向互斥；正在持有的新版安装锁不能被改名，放开后可改名。Unix 不再是安装锁空操作，但本轮 Windows 主机没有 Unix 运行回归，也不能让不遵循文件锁的旧非 Windows 安装者突然具备互斥能力。
 
-工件：`<workspace>/lab/diagnostics/runs/shared-file-leases-6b3b14ce/`。仅移除等价的重复互斥实现，没有为了统一而合并运行会话、提交事务、缓存保护或各自的恢复日志。
+工件：`<lab>/diagnostics/runs/shared-file-leases-6b3b14ce/`。仅移除等价的重复互斥实现，没有为了统一而合并运行会话、提交事务、缓存保护或各自的恢复日志。
 
 Windows Release 常规回归 584 项通过。命令行的独立进程夹具实际遇到旧 Windows 方式占住的实例锁，明确拒绝安装；存储进程夹具验证持有者退出后可从原锁文件重新获得租约。原来的会话互斥、安装提交期间持锁和更新/恢复测试仍通过。
 
@@ -245,7 +245,7 @@ Windows Release 常规回归 584 项通过。命令行的独立进程夹具实�
 
 参照 [Git 的准备/替换分界](https://git-scm.com/docs/api-lockfile.html)、[Tokio 后台阻塞工作的取消语义](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html) 与 [TempPath 的清理所有权](https://docs.rs/tempfile/3.27.0/tempfile/struct.TempPath.html)。现有 SHA-1、大小校验、写到一半不可提交以及已有写入者的租约均保留，没有新增全局写队列。替换仍走 Rust 标准库的 `rename`，沿用已有 Windows 长路径支持；不直接调用 tempfile 3.27 的 `persist`，它在 Windows 侧直接把传入的名字转为宽字符串并交给 Win32。
 
-受控复现与回归在 `<workspace>/lab/diagnostics/runs/shared-atomic-writes-42d8eec1/`。覆盖两种异步交接（包括下载器已同步的暂存）、编码部分失败、Windows 目标拒绝替换、超过 260 字符的路径、以及目录不存在时内部 JSON 不会复建目录。资料库删除索引的同一条测试，较早程序通过 24/24，迁移试验中直接用 `TempPath::persist` 的构建通过 0/24（Windows 拒绝访问），保留标准库替换的构建通过 6/6。这是保留替换原语的实测理由，不给所有暂时性权限错误新增重试。
+受控复现与回归在 `<lab>/diagnostics/runs/shared-atomic-writes-42d8eec1/`。覆盖两种异步交接（包括下载器已同步的暂存）、编码部分失败、Windows 目标拒绝替换、超过 260 字符的路径、以及目录不存在时内部 JSON 不会复建目录。资料库删除索引的同一条测试，较早程序通过 24/24，迁移试验中直接用 `TempPath::persist` 的构建通过 0/24（Windows 拒绝访问），保留标准库替换的构建通过 6/6。这是保留替换原语的实测理由，不给所有暂时性权限错误新增重试。
 
 最终 Windows Release：共享存储、下载、安装编排、服主套件与套件通信 368 项通过（下载串行运行），玩家应用 393 项通过。另跑 3 项真实 JDK 夹具：两项服主启动/加入与玩家十种输入各有无图标的一项矩阵测试。真实 JVM 是进程启动、参数和就绪协作的证据，不代表已进入正式 Minecraft 世界。依赖墙钟的旧选源测试曾在改前和修改中的程序上出现同一条并行失败，最终串行通过；不据此推断下载提速。
 
@@ -255,7 +255,7 @@ Windows Release 常规回归 584 项通过。命令行的独立进程夹具实�
 
 下载缓存的 `CacheUse` 是一次批处理共享的内核租约，预取工作和返回的 `CachedArtifact` 持有同一份保护，不为每个文件额外加锁。安装调度区分缓存材料和本地文件：缓存材料交给下游后仍不能被清理器删除，已提交的暂存拷贝也把保护带给实际执行拷贝的工作线程，即使等待方取消。独立材料校验、缓存回收策略、下载源和断点续传没有改。缓存租约防的是合作的清理器，不代表本机其他软件不能修改文件。
 
-实测和故障证据位于 `<workspace>/lab/diagnostics/runs/rollback-cache-ownership-1208/`。真实 Mod 文件只读，合成管理收据写入临时资料。Windows Release 热列表每种交错 16 次：ATM10（479 条）不带收据 121.59 ms，带 64 份收据 123.25 ms；GregTech Leisure（72 条）为 19.95 → 31.20 ms。每组 64 份中 16 份属于当前实例，其余属于别的实例。两组独立收据读取接口中位数为 12.61 / 10.60 ms；这说明正常使用下值得消除同一动作内的重复枚举，不足以采用全局索引、改磁盘布局或宣称所有列表都同等受益。
+实测和故障证据位于 `<lab>/diagnostics/runs/rollback-cache-ownership-1208/`。真实 Mod 文件只读，合成管理收据写入临时资料。Windows Release 热列表每种交错 16 次：ATM10（479 条）不带收据 121.59 ms，带 64 份收据 123.25 ms；GregTech Leisure（72 条）为 19.95 → 31.20 ms。每组 64 份中 16 份属于当前实例，其余属于别的实例。两组独立收据读取接口中位数为 12.61 / 10.60 ms；这说明正常使用下值得消除同一动作内的重复枚举，不足以采用全局索引、改磁盘布局或宣称所有列表都同等受益。
 
 因此只消除玩家 Mod 页启用/停用后的重复收据扫描。资源写入者本来就返回这次已保存的收据，返回行重新查看磁盘的活动/停用位置，再使用该收据；写入前的直接读取、依赖和冲突检查、保护及错误回退不变。GregTech Leisure 的 72 个真实 JAR 复制到专用临时实例，放入约 64 份模拟收据，走同一个 AppService 公共启用/停用入口，分别预热 3 次、测量 16 次。停用中位数 46.22 → 37.75 ms，启用 44.30 → 36.74 ms；对应 P90 49.61 → 43.09 ms、48.14 → 41.10 ms。这是单机后端路径，不包括 GPUI 绘制和用户等待的全部时间，也不是原始整合包已安装平台收据计数。可选 Release 夹具在 `crates/ylmcl-app/tests/receipt_profile.rs`；不默认读取真实实例。
 

@@ -1,34 +1,28 @@
 # YLMCL
 
-YLMCL is an independent, non-commercial Minecraft: Java Edition launcher for Windows. The desktop app and CLI share a Rust application service. The desktop UI uses Tauri and React.
+YLMCL 是面向 Windows 的 **Minecraft: Java Edition 启动器**。玩家端管理实例、下载安装和启动游戏；独立的服主套件负责本机服务器及世界的运维，不是玩家端默认内置的服务器。主桌面入口使用 Rust 与 GPUI；CLI 共用 Rust 业务服务，原 Tauri／React 入口保留作兼容验证和对照。
 
-## Project status
+## 当前已有
 
-The current development tree includes local instance discovery, Microsoft and offline accounts, a game and community resource catalog, modpack import, and Java discovery and installation. Installation and in-game results depend on the Minecraft, loader and Java combination. See the [current handoff](agents/CURRENT.md) for tested workflows and open items, and the [roadmap](docs/ROADMAP.md) for planned work.
+- **玩家端：**实例与版本管理、离线和在线账号入口、Java 发现与管理、游戏下载和整合包导入。游戏、加载器、Java 与整合包的兼容性以[验证矩阵](docs/COMPATIBILITY.md)为准，不以能启动 JVM 代替进入世界的证据。
+- **资源与实例：**同一资料范围的实例可以复用经校验的下载，安装结果保持独立可写。缓存丢失不会删除已安装文件。CLI 能盘点和预览共享缓存清理、检查实例修复材料；这些控制尚未接入桌面界面。[存储与回收的边界](docs/research/CAS-MAINTENANCE-2026-12-09.md)
+- **服主与数据迁出：**套件可在满足捕获条件的本机服务器上取得世界回退点，使用 rustic_core 去重保存；支持恢复到新目录和导出可由 restic 独立读取的加密历史。玩家迁出使用普通 ZIP，保留受支持的原生目录，不封装成只有 YLMCL 能读的格式。[迁出与验证边界](docs/ENVIRONMENT-PORTABILITY.md)
+- **Windows 原生桌面：**已有 UI 回放和真实窗口性能基线；原生资源按需创建、游戏运行时可按偏好保留或退出启动器。性能结果按版本和实验条件记录，不承诺一台机器的占用数字能推广到所有环境。[工程基线](docs/GPUI-ENGINEERING-BASELINE-2026-12-09.md)
 
-The **v0.1.0 early preview** shipped a portable Windows x64 desktop executable, CLI and SHA-256 checksums. Its [release report](docs/archive/README.md#history-7bff262859) identifies the artifacts, sampled combinations and verification limits for that release.
+## 设计原则与开发方向
 
-## Development
+用户始终拥有自己的游戏目录和世界。校验缓存回答「字节能否取到」，安装事务回答「什么实际发布了」，实例管理回答「哪些文件允许改」，备份回答「某个时点能否独立恢复」。四者共享证据，不共享写入权限。玩家改动不会仅因内容地址或旧记录就被自动收编。
 
-The Git repository is the source of truth. Clone the repository and work on `main`; install the documented toolchains and restore locked dependencies. Local SDKs, private server samples, signing keys, build caches and QA workspaces are not prerequisites for a normal build. No specific drive letter or user profile is required.
+后续重点是让真实整合包更新更准确地区分玩家修改、上游变化和磁盘观测，并扩大已验证的增量执行。完整的离线重建、全场景自动协调等不属于现有能力。
 
-- [Build, run and test](docs/DEVELOPMENT.md) — prerequisites, commands by change type and Windows desktop verification.
-- [Workspace and GitHub source snapshot](docs/WORKSPACE.md) — keep downloads and build outputs out of the source payload; review the build prerequisites for an exported snapshot.
-- [Architecture](docs/ARCHITECTURE.md) and [interfaces](docs/INTERFACES.md) — module ownership, shared contracts and entry points.
-- [Architecture research report](docs/ARCHITECTURE-REPORT.md) — proposed deployment engine, trade-offs, publication model and phased validation (Chinese).
-- [Compatibility](docs/COMPATIBILITY.md) and [sample support matrix](fixtures/m3/support-matrix.json) — design boundaries and evidence for specific combinations.
-- [Contributing](CONTRIBUTING.md) — local commits and pull requests. Issues and pull requests are welcome.
+## 开发与参与
 
-## License
+- [从干净检出构建和测试](docs/DEVELOPMENT.md)
+- [架构与关键工程取舍](docs/ARCHITECTURE.md) · [接口](docs/INTERFACES.md)
+- [参与开发](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [首次公开前检查与第三方来源](docs/PUBLICATION.md)
 
-No open-source license has been selected yet. The source is public for review and development; until a `LICENSE` file is added, default copyright rules apply and redistribution should be discussed with the maintainer. Third-party fixtures and assets remain subject to their own terms; see [fixtures/README.md](fixtures/README.md).
+## 许可与声明
 
-## Disclaimer
+YLMCL 自有代码尚未选定开源许可证。源码可见不等于授予开源许可；第三方组件、商标和素材继续适用其各自的条款。YLMCL 是独立项目，不隶属于 Mojang 或 Microsoft，也不受其认可或支持。
 
-YLMCL is an independent community project. It is not affiliated with, endorsed by, or supported by Mojang Studios or Microsoft. "Minecraft" is a trademark of Mojang Synergies AB.
-
-## 中文简介
-
-YLMCL 是面向 Windows 的 Minecraft Java 版启动器，提供游戏实例、账号、下载、整合包与 Java 管理。开发从[构建与验证](docs/DEVELOPMENT.md)开始，已验收的组合及待办见[当前交接](agents/CURRENT.md)。
-
-开工前的功能范围、架构和阶段验收见[客户端总工程计划书](docs/CLIENT-ROADMAP.md)与[服务端套件总工程计划书](docs/SERVER-ROADMAP.md)。
+YLMCL is an independent Windows launcher and a separate local-server management suite for Minecraft: Java Edition. Its native desktop and CLI share a Rust application service. See the build and validation guide above for supported workflows and their limits.
