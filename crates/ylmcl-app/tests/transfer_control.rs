@@ -129,21 +129,24 @@ async fn pack_pause_resume_cancel_stops_writers_before_removing_instance() {
         .unwrap(),
     );
     let (id, task) = running_pack(app.clone(), path).await;
-    let partial = tokio::time::timeout(Duration::from_secs(5), async {
+    let candidate = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let instances = app.list_instances().unwrap();
-            if let Some(instance) = instances.instances.first() {
-                break instance.game_dir.join("mods/slow.jar.part");
+            // The live task owns the path; unpublished packages do not appear
+            // as game instances merely because a transfer has begun.
+            if let Some(instance) = app.download_status(&id).unwrap().instance_id {
+                break data.path().join("instances").join(instance);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .unwrap();
+    let partial = candidate.join("game/mods/slow.jar.part");
     tokio::select! {
         _ = wait_for_bytes(&partial, 0) => {},
         _ = cover.accept() => panic!("optional cover lookup preceded the required file transfer"),
     }
+    assert!(app.list_instances().unwrap().instances.is_empty());
     assert!(app.control_download(&id, DownloadAction::Pause).unwrap());
     tokio::time::sleep(Duration::from_millis(80)).await;
     let paused_size = std::fs::metadata(&partial).unwrap().len();
@@ -166,7 +169,7 @@ async fn pack_pause_resume_cancel_stops_writers_before_removing_instance() {
     assert!(app.list_instances().unwrap().selected_instance_id.is_none());
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(
-        !partial.exists(),
+        !candidate.exists(),
         "a late writer recreated the cancelled instance"
     );
     server.abort();
