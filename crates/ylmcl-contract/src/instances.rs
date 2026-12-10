@@ -294,6 +294,8 @@ pub struct PackUpdateBinding {
     /// Present only when the player confirmed carrying edits into the new copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addons: Option<PackAddonSelection>,
     pub instance_id: String,
     pub previous_source: String,
     pub candidate_sha1: String,
@@ -302,6 +304,8 @@ pub struct PackUpdateBinding {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackUpdatePreview {
     pub merge_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addon_offers: Vec<PackAddonOffer>,
     pub differences: Vec<ylmcl_core::environment::FileDifference>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred: Vec<PackDeferredChange>,
@@ -316,6 +320,19 @@ pub struct PackUpdatePreview {
     pub absent: Vec<String>,
     pub same_path: usize,
     pub compared_paths: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackAddonSelection {
+    pub offers: Vec<PackAddonOffer>,
+    pub cover: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackAddonOffer {
+    pub id: u64,
+    pub name: String,
+    pub witness: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

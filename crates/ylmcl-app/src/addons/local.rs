@@ -1,23 +1,13 @@
-use super::{
-    destination, error, invalid, material, LocalAddonSource, Material, Members, MAX_PATHS,
-};
+use super::{destination, error, invalid, material, LocalAddonSource, Prepared, MAX_PATHS};
 use std::{
-    collections::BTreeMap,
     fs,
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 use ylmcl_contract::CommandError;
 use ylmcl_orchestrator::zip::PackArchive;
 
 const BUDGET: u64 = super::MAX_BYTES;
-
-#[derive(Default)]
-pub(super) struct Prepared {
-    _scratch: Option<tempfile::TempDir>,
-    pub(super) members: Members,
-    pub(super) files: BTreeMap<Material, PathBuf>,
-}
 
 pub(super) fn prepare(source: Option<&LocalAddonSource>) -> Result<Prepared, CommandError> {
     let Some(source) = source else {
@@ -38,7 +28,7 @@ pub(super) fn prepare(source: Option<&LocalAddonSource>) -> Result<Prepared, Com
         |path: &str, produce: &mut dyn FnMut(&Path, u64) -> Result<(), CommandError>| {
             let relative = destination(path)?;
             if content.members.len() >= MAX_PATHS || content.members.contains_key(&relative) {
-                return Err(invalid("内容超过 5,000 项，或多个条目映射到了同一路径。"));
+                return Err(invalid("内容超过 25,000 项，或多个条目映射到了同一路径。"));
             }
             let part = scratch.path().join(content.members.len().to_string());
             produce(&part, BUDGET - bytes)?;
@@ -106,7 +96,7 @@ pub(super) fn prepare(source: Option<&LocalAddonSource>) -> Result<Prepared, Com
                 .map(str::to_owned)
                 .collect();
             if names.len() > MAX_PATHS {
-                return Err(invalid("ZIP 中的内容超过 5,000 项。"));
+                return Err(invalid("ZIP 中的内容超过 25,000 项。"));
             }
             for name in names {
                 // Validate before concatenation. An invalid entry is not silently skipped.
@@ -133,11 +123,11 @@ pub(super) fn prepare(source: Option<&LocalAddonSource>) -> Result<Prepared, Com
         return Err(invalid("来源没有可安装的文件。"));
     }
     super::portable_slots(content.members.keys())?;
-    content._scratch = Some(scratch);
+    content.scratch = Some(scratch);
     Ok(content)
 }
 
-fn copy(source: &Path, target: &Path, limit: u64) -> Result<(), CommandError> {
+pub(super) fn copy(source: &Path, target: &Path, limit: u64) -> Result<(), CommandError> {
     let file = fs::File::open(source).map_err(error)?;
     if file.metadata().map_err(error)?.len() > limit {
         return Err(invalid("本次附加内容超过 1 GiB。"));

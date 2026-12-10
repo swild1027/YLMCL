@@ -132,6 +132,7 @@ pub struct InstallTransaction {
     staging_root: PathBuf,
     marker: Option<PathBuf>,
     entries: Vec<Entry>,
+    staged_paths: std::collections::HashSet<PathBuf>,
     state: TxnState,
 }
 
@@ -313,6 +314,7 @@ impl InstallTransaction {
             staging_root,
             marker: None,
             entries: Vec::new(),
+            staged_paths: Default::default(),
             state: TxnState::Staging,
         };
         // A transaction that has only staged payloads has not touched a single
@@ -366,7 +368,7 @@ impl InstallTransaction {
         let copied = file.copy_from(reader).await?;
         file.commit().await?;
 
-        self.entries.push(Entry {
+        self.record_entry(Entry {
             relative: relative.to_path_buf(),
             sha1: expected.hex().to_string(),
             size: copied,
@@ -419,7 +421,7 @@ impl InstallTransaction {
         }
         publish_part(&part, &staged, &target, &expected, &self.scratch_dir()).await?;
 
-        self.entries.push(Entry {
+        self.record_entry(Entry {
             relative: relative.to_path_buf(),
             sha1: expected.hex().to_string(),
             size,
@@ -467,7 +469,7 @@ impl InstallTransaction {
         validate_relative(relative, &self.target_root)?;
         self.ensure_unique(relative)?;
         self.require_current(relative, Some(sha1.clone()))?;
-        self.entries.push(Entry {
+        self.record_entry(Entry {
             relative: relative.to_owned(),
             sha1,
             size: 0,
@@ -534,7 +536,7 @@ impl InstallTransaction {
         let mut file = AtomicFile::create_with_sha1(&staged, Integrity::None).await?;
         file.write_all(bytes).await?;
         let sha1 = file.commit_with_sha1().await?;
-        self.entries.push(Entry {
+        self.record_entry(Entry {
             relative: relative.to_path_buf(),
             sha1,
             size: bytes.len() as u64,
@@ -812,12 +814,17 @@ impl InstallTransaction {
     }
 
     fn ensure_unique(&self, relative: &Path) -> Result<(), StorageError> {
-        if self.entries.iter().any(|entry| entry.relative == relative) {
+        if self.staged_paths.contains(relative) {
             return Err(StorageError::PathConflict {
                 path: self.target_root.join(relative),
             });
         }
         Ok(())
+    }
+
+    fn record_entry(&mut self, entry: Entry) {
+        self.staged_paths.insert(entry.relative.clone());
+        self.entries.push(entry);
     }
 
     fn manifest(&self) -> Manifest {

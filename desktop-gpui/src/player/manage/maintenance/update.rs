@@ -8,7 +8,8 @@ use gpui_kit::component::{
 use ylmcl_contract::{
     AcquisitionAvailability, DownloadRecipe, FileAction, ImportModpackRequest,
     LocalPackDownloadRequest, ModpackInstallRequest, OnlinePackDownloadRequest, PackUpdatePreview,
-    PageRequest, PlatformPackOrigin, ResourceFile, ResourceFilesRequest, ResourceSource,
+    PackAddonSelection, PackUpdateBinding, PageRequest, PlatformPackOrigin, ResourceFile,
+    ResourceFilesRequest, ResourceSource,
 };
 
 struct LocalReview {
@@ -40,6 +41,8 @@ pub(super) struct Update {
     platform_review: Option<Box<LocalReview>>,
     keep: bool,
     carry: bool,
+    selected_addons: std::collections::BTreeSet<u64>,
+    cover_addons: bool,
     checking: Option<&'static str>,
     submitting: bool,
     error: Option<String>,
@@ -53,6 +56,7 @@ impl Update {
                 s.candidate = Some(Candidate::Platform(id.clone()));
                 s.platform_review = None;
                 s.carry = false;
+                s.reset_addons();
                 s.error = None;
                 cx.notify();
             }
@@ -81,6 +85,8 @@ impl Update {
             platform_review: None,
             keep: false,
             carry: false,
+            selected_addons: Default::default(),
+            cover_addons: false,
             checking: None,
             submitting: false,
             error: None,
@@ -94,6 +100,23 @@ impl Update {
     }
     fn busy(&self) -> bool {
         self.reading_origin || self.checking.is_some() || self.submitting
+    }
+
+    fn reset_addons(&mut self) {
+        self.selected_addons.clear();
+        self.cover_addons = false;
+    }
+
+    fn binding(&self, review: &LocalReview) -> PackUpdateBinding {
+        let mut binding = review.data.binding.clone();
+        binding.merge_token = self.carry.then(|| review.data.merge_token.clone()).flatten();
+        let offers: Vec<_> = review.data.addon_offers.iter()
+            .filter(|o| self.selected_addons.contains(&o.id)).cloned().collect();
+        binding.addons = (!offers.is_empty()).then_some(PackAddonSelection {
+            offers,
+            cover: self.cover_addons,
+        });
+        binding
     }
 
     fn read_origin(&mut self, cx: &mut Context<Self>) {
@@ -282,6 +305,7 @@ impl Update {
                         Ok(Some((path, data, space))) => {
                             s.keep = false;
                             s.carry = false;
+                            s.reset_addons();
                             s.candidate = Some(Candidate::Local(reviewed(path, data, space, cx)));
                             s.sync_picker(w, cx);
                         }
@@ -317,6 +341,7 @@ impl Update {
                 match result {
                     Ok(data) => {
                         s.carry = false;
+                        s.reset_addons();
                         s.platform_review = Some(reviewed(PathBuf::from(name), data, "平台试装不保留整包副本。".into(), cx));
                     }
                     Err(error) => s.error = Some(error),
@@ -355,12 +380,7 @@ impl Update {
         }
         match &self.candidate {
             Some(Candidate::Local(review)) if !review.data.same_archive => {
-                let mut binding = review.data.binding.clone();
-                binding.merge_token = if self.carry {
-                    review.data.merge_token.clone()
-                } else {
-                    None
-                };
+                let binding = self.binding(review);
                 Some(DownloadRecipe::ImportPack(LocalPackDownloadRequest {
                     pack: ImportModpackRequest {
                         path: review.path.clone(),
@@ -384,8 +404,7 @@ impl Update {
                     .filter(|v| v.algorithm.eq_ignore_ascii_case("sha1"))
                     .map(|v| v.value.clone());
                 let review = self.platform_review.as_ref().filter(|r| !r.data.same_archive)?;
-                let mut binding = review.data.binding.clone();
-                if !self.carry { binding.merge_token = None; }
+                let binding = self.binding(review);
                 let mut recipe = platform_recipe(origin, file.file_id.clone(), sha1, name);
                 if let DownloadRecipe::OnlinePack(pack) = &mut recipe { pack.pack.update_from = Some(binding); }
                 Some(recipe)
@@ -510,6 +529,32 @@ impl Update {
                     )
                 },
             )
+            .when(!preview.same_archive && !preview.addon_offers.is_empty(), |d| {
+                d.child(div().font_weight(FontWeight::SEMIBOLD).child("继承附加集合"))
+                    .child(quiet("保留所选集合的顺序，不携带它们下面的旧文件或后来的手动编辑。", cx))
+                    .children(preview.addon_offers.iter().map(|offer| {
+                        let id = offer.id;
+                        Checkbox::new(SharedString::from(format!("inherit-addon-{id}")))
+                            .label(offer.name.clone())
+                            .checked(self.selected_addons.contains(&id))
+                            .disabled(self.busy())
+                            .on_click(cx.listener(move |s, checked, _, cx| {
+                                if *checked { s.selected_addons.insert(id); }
+                                else { s.selected_addons.remove(&id); }
+                                cx.notify();
+                            }))
+                    }))
+                    .when(!self.selected_addons.is_empty(), |d| d.child(
+                        Checkbox::new("inherit-addon-cover")
+                            .label("允许覆盖新版同路径文件；已迁入的个人改动仍保留")
+                            .checked(self.cover_addons)
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|s, checked, _, cx| {
+                                s.cover_addons = *checked;
+                                cx.notify();
+                            }))
+                    ))
+            })
             .children(review.evidence.iter().cloned())
             .when(!preview.same_archive && matches!(self.candidate, Some(Candidate::Local(_))), |d| {
                 d.child(

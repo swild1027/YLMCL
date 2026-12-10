@@ -61,6 +61,301 @@ fn package(path: &Path, entries: &[(&str, &[u8])]) {
     zip.finish().unwrap();
 }
 
+fn reuse(source: &InstanceSummary, ids: Vec<u64>, cover: bool) -> AddonRequest {
+    edit(
+        AddonEdit::Reuse {
+            source_instance: source.id.clone(),
+            ids,
+        },
+        cover,
+    )
+}
+
+#[tokio::test]
+async fn addon_reuse_and_plain_exports_copy_owned_members_and_preserve_target_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = app(&dir.path().join("data"));
+    let from = instance(&service);
+    let to = instance(&service);
+    let a = dir.path().join("a.txt");
+    let zip = dir.path().join("b.zip");
+    fs::write(&a, b"A's own material").unwrap();
+    package(
+        &zip,
+        &[
+            ("config/common.txt", b"B's own material"),
+            ("config/b-only.txt", b"B"),
+        ],
+    );
+    let layer_a = &apply(
+        &service,
+        &from.id,
+        edit(
+            AddonEdit::Install {
+                name: "A".into(),
+                source: local(&a, "config/common.txt", false),
+            },
+            false,
+        ),
+    )
+    .await[0];
+    let layer_b = &apply(
+        &service,
+        &from.id,
+        edit(
+            AddonEdit::Install {
+                name: "B".into(),
+                source: local(&zip, "", true),
+            },
+            true,
+        ),
+    )
+    .await[0];
+    fs::write(
+        from.game_dir.join("config/common.txt"),
+        b"manual source edit",
+    )
+    .unwrap();
+    let base = to.game_dir.join("config/common.txt");
+    fs::create_dir_all(base.parent().unwrap()).unwrap();
+    fs::write(&base, b"target defaults").unwrap();
+
+    // Selecting only A does not carry the layer B that covers its path,
+    // nor the manual live edit on the source.
+    apply(&service, &to.id, reuse(&from, vec![layer_a.id], true)).await;
+    assert_eq!(fs::read(&base).unwrap(), b"A's own material");
+    let shared = apply(
+        &service,
+        &to.id,
+        reuse(&from, vec![layer_b.id, layer_a.id], true),
+    )
+    .await;
+    assert_eq!(shared.len(), 2);
+    assert_eq!(shared[0].identity, layer_b.identity);
+    assert_eq!(shared[1].identity, layer_a.identity);
+    assert_eq!(fs::read(&base).unwrap(), b"B's own material");
+    assert_eq!(
+        fs::read(from.game_dir.join("config/common.txt")).unwrap(),
+        b"manual source edit"
+    );
+    let export = dir.path().join("A-export.zip");
+    service
+        .export_addon(&from.id, layer_a.id, export.clone())
+        .await
+        .unwrap();
+    let mut opened = ylmcl_orchestrator::zip::PackArchive::open(&export).unwrap();
+    assert_eq!(opened.names().collect::<Vec<_>>(), ["config/common.txt"]);
+    assert_eq!(
+        opened.read("config/common.txt", 1_000).unwrap(),
+        b"A's own material"
+    );
+    assert!(
+        service
+            .export_addon(&from.id, layer_a.id, export)
+            .await
+            .is_err(),
+        "never overwrite an existing export"
+    );
+    // A's source form changes from a mapped single file to a ZIP by explicit
+    // replacement, rather than an inferred relation from a filename.
+    let next_zip = dir.path().join("a2.zip");
+    package(
+        &next_zip,
+        &[("config/common.txt", b"A after replacing its source")],
+    );
+    let request = reuse(&from, vec![layer_a.id], true);
+    let old_token = service
+        .preview_addon(&to.id, request.clone())
+        .await
+        .unwrap()
+        .token
+        .unwrap();
+    apply(
+        &service,
+        &from.id,
+        edit(
+            AddonEdit::Replace {
+                id: layer_a.id,
+                source: local(&next_zip, "", true),
+            },
+            false,
+        ),
+    )
+    .await;
+    assert!(service
+        .apply_addon(&to.id, request.clone(), old_token)
+        .await
+        .is_err());
+    let updated = apply(&service, &to.id, request.clone()).await;
+    assert_eq!(
+        updated[1].id, shared[1].id,
+        "same logical set keeps its local identity and slot"
+    );
+    assert_eq!(fs::read(&base).unwrap(), b"B's own material");
+    apply(
+        &service,
+        &to.id,
+        edit(AddonEdit::Remove { id: updated[0].id }, false),
+    )
+    .await;
+    assert_eq!(fs::read(&base).unwrap(), b"A after replacing its source");
+    fs::write(&base, b"manual target edit").unwrap();
+    apply(&service, &to.id, request).await;
+    apply(
+        &service,
+        &to.id,
+        edit(AddonEdit::Remove { id: updated[1].id }, false),
+    )
+    .await;
+    assert_eq!(fs::read(&base).unwrap(), b"manual target edit");
+}
+
+#[tokio::test]
+async fn selected_addons_survive_consecutive_parallel_pack_upgrades() {
+    use ylmcl_contract::{ImportModpackRequest, PackAddonSelection};
+    let dir = tempfile::tempdir().unwrap();
+    let service = app(&dir.path().join("data"));
+    let release = |n: u8| {
+        let p = dir.path().join(format!("release-{n}.mrpack"));
+        let index = format!(
+            r#"{{"formatVersion":1,"game":"minecraft","versionId":"{n}","name":"QA","dependencies":{{"minecraft":"1.7.10"}},"files":[]}}"#
+        );
+        package(
+            &p,
+            &[
+                ("modrinth.index.json", index.as_bytes()),
+                ("overrides/config/settings.txt", &[n]),
+            ],
+        );
+        p
+    };
+    let request = |path| ImportModpackRequest {
+        path,
+        name: None,
+        java: None,
+        keep_repair_materials: Some(false),
+        update_from: None,
+    };
+    let first = service
+        .import_modpack(request(release(1)))
+        .await
+        .unwrap()
+        .instance;
+    let file = dir.path().join("addon.txt");
+    fs::write(&file, b"addon1").unwrap();
+    let first_layer = &apply(
+        &service,
+        &first.id,
+        edit(
+            AddonEdit::Install {
+                name: "Chosen".into(),
+                source: local(&file, "config/settings.txt", false),
+            },
+            true,
+        ),
+    )
+    .await[0];
+    apply(
+        &service,
+        &first.id,
+        edit(
+            AddonEdit::Install {
+                name: "Do not inherit".into(),
+                source: local(&file, "config/excluded.txt", false),
+            },
+            false,
+        ),
+    )
+    .await;
+    let mut previous = first;
+    for n in [2, 3] {
+        let path = release(n);
+        let preview = service
+            .pack_update_preview(&previous.id, path.clone())
+            .await
+            .unwrap();
+        let selected = preview
+            .addon_offers
+            .into_iter()
+            .find(|o| o.name == "Chosen")
+            .unwrap();
+        let mut binding = preview.binding;
+        binding.addons = Some(PackAddonSelection {
+            offers: vec![selected.clone()],
+            cover: n == 3,
+        });
+        if n == 2 {
+            // Mutating the source between preview and publication invalidates
+            // the exact selected membership, not just the display name.
+            fs::write(&file, b"addon2 after preview").unwrap();
+            apply(
+                &service,
+                &previous.id,
+                edit(
+                    AddonEdit::Replace {
+                        id: selected.id,
+                        source: local(&file, "config/settings.txt", false),
+                    },
+                    false,
+                ),
+            )
+            .await;
+            assert!(service
+                .import_modpack(ImportModpackRequest {
+                    update_from: Some(binding.clone()),
+                    ..request(path.clone())
+                })
+                .await
+                .is_err());
+            assert_eq!(service.list_instances().unwrap().instances.len(), 1);
+            let offer = service
+                .pack_update_preview(&previous.id, path.clone())
+                .await
+                .unwrap()
+                .addon_offers
+                .into_iter()
+                .find(|o| o.name == "Chosen")
+                .unwrap();
+            binding.addons.as_mut().unwrap().offers = vec![offer];
+        }
+        let next = service
+            .import_modpack(ImportModpackRequest {
+                update_from: Some(binding),
+                ..request(path)
+            })
+            .await
+            .unwrap()
+            .instance;
+        let rows = service.addons(&next.id).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].identity, first_layer.identity);
+        assert_eq!(rows[0].deployed, usize::from(n == 3));
+        assert!(!next.game_dir.join("config/excluded.txt").exists());
+        if n == 2 {
+            assert_eq!(
+                fs::read(next.game_dir.join("config/settings.txt")).unwrap(),
+                &[2]
+            );
+        } else {
+            assert_eq!(
+                fs::read(next.game_dir.join("config/settings.txt")).unwrap(),
+                b"addon2 after preview"
+            );
+            apply(
+                &service,
+                &next.id,
+                edit(AddonEdit::Remove { id: rows[0].id }, false),
+            )
+            .await;
+            assert_eq!(
+                fs::read(next.game_dir.join("config/settings.txt")).unwrap(),
+                &[3]
+            );
+        }
+        previous = next;
+    }
+}
+
 #[tokio::test]
 async fn addon_layers_reveal_the_latest_lower_content_and_preserve_external_edits() {
     let temp = tempfile::tempdir().unwrap();
@@ -274,7 +569,7 @@ async fn edition_update_preserves_addon_ownership_instead_of_flattening_it_into_
     assert!(preview
         .merge_note
         .as_deref()
-        .is_some_and(|note| note.contains("附加集合留在原实例")));
+        .is_some_and(|note| note.contains("单独选择继承哪些集合")));
     let mut binding = preview.binding;
     binding.merge_token = Some(preview.merge_token.unwrap());
     let candidate = service
@@ -450,4 +745,139 @@ async fn gtnh_addon_layers_are_independent_of_the_release_and_world() {
         fs::read(game.game_dir.join("saves/witness/level.dat")).unwrap(),
         b"untouched isolated witness"
     );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires two official GTNH client ZIPs"]
+async fn gtnh_inherits_owned_layers_and_previews_its_large_txloader_tree() {
+    use ylmcl_contract::{ImportModpackRequest, PackAddonSelection};
+    let temp = tempfile::tempdir_in(std::env::var_os("YLMCL_ADDON_LAB").unwrap()).unwrap();
+    let zip = |key: &str| PathBuf::from(std::env::var_os(key).expect(key));
+    let old_zip = zip("YLMCL_GTNH_OLD");
+    let new_zip = zip("YLMCL_GTNH_NEW");
+    let service = app(&temp.path().join("data"));
+    let request = |path| ImportModpackRequest {
+        path,
+        name: None,
+        java: None,
+        keep_repair_materials: Some(false),
+        update_from: None,
+    };
+    let old = service
+        .import_modpack(request(old_zip))
+        .await
+        .unwrap()
+        .instance;
+    let config = "config/txloader/load/extrautils/lang/ru_Ru.lang";
+    let independent = "resourcepacks/ylmcl-inherited-test.zip";
+    let locale = temp.path().join("locale.zip");
+    package(
+        &locale,
+        &[
+            (config, b"separate translation"),
+            (independent, b"lower test resource"),
+        ],
+    );
+    let a = &apply(
+        &service,
+        &old.id,
+        edit(
+            AddonEdit::Install {
+                name: "GTNH test translation".into(),
+                source: local(&locale, "", true),
+            },
+            true,
+        ),
+    )
+    .await[0];
+    let patch = temp.path().join("override.zip");
+    package(
+        &patch,
+        &[(
+            "pack.mcmeta",
+            br#"{"pack":{"pack_format":1,"description":"YLMCL test"}}"#,
+        )],
+    );
+    let b = &apply(
+        &service,
+        &old.id,
+        edit(
+            AddonEdit::Install {
+                name: "GTNH test resource".into(),
+                source: local(&patch, independent, false),
+            },
+            true,
+        ),
+    )
+    .await[0];
+    let upstream_b = fs::read(&patch).unwrap();
+    fs::write(old.game_dir.join(independent), b"private outside change").unwrap();
+    let preview = service
+        .pack_update_preview(&old.id, new_zip.clone())
+        .await
+        .unwrap();
+    let mut binding = preview.binding;
+    binding.addons = Some(PackAddonSelection {
+        offers: preview.addon_offers,
+        cover: false,
+    });
+    let finish = service
+        .import_modpack(ImportModpackRequest {
+            update_from: Some(binding),
+            ..request(new_zip)
+        })
+        .await
+        .unwrap()
+        .instance;
+    let actual = service.addons(&finish.id).await.unwrap();
+    assert_eq!(
+        actual.iter().map(|x| &x.identity).collect::<Vec<_>>(),
+        [&b.identity, &a.identity]
+    );
+    assert_eq!(actual[1].deployed, 0);
+    assert_eq!(
+        fs::read(finish.game_dir.join(independent)).unwrap(),
+        upstream_b
+    );
+    assert_ne!(
+        fs::read(finish.game_dir.join(config)).unwrap(),
+        b"separate translation"
+    );
+    assert_eq!(
+        fs::read(old.game_dir.join(independent)).unwrap(),
+        b"private outside change"
+    );
+    apply(
+        &service,
+        &finish.id,
+        edit(AddonEdit::Remove { id: actual[0].id }, false),
+    )
+    .await;
+    assert_eq!(
+        fs::read(finish.game_dir.join(independent)).unwrap(),
+        b"lower test resource"
+    );
+
+    let review = service
+        .preview_addon(
+            &finish.id,
+            edit(
+                AddonEdit::Install {
+                    name: "Large real tree, preview only".into(),
+                    source: local(
+                        &finish.game_dir.join("config/txloader"),
+                        "qa-large-preview",
+                        false,
+                    ),
+                },
+                false,
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(review.token.is_some());
+    assert!(review.write.len() > 9_000);
+    assert!(!finish.game_dir.join("qa-large-preview").exists());
+    println!("real_gtnh_large_preview_paths={}", review.write.len());
 }

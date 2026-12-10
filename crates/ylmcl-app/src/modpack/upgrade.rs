@@ -463,7 +463,7 @@ pub(super) fn preview(
     };
     if addons != 0 {
         let message = note.get_or_insert_with(String::new);
-        message.push_str(" 附加集合留在原实例，不把它们的文件混入新发行版。");
+        message.push_str(" 附加集合与本机散落改动分开处理；可单独选择继承哪些集合。");
     }
     Ok(MergePreview {
         changes: result.changes,

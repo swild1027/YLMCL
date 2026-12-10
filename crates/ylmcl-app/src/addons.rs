@@ -1,6 +1,8 @@
 //! A per-root deployment ledger. Readers, selectors and archives are adapters,
 //! not authorities; the only writer is the observed, confirmed transaction.
 mod local;
+mod transfer;
+pub(crate) use transfer::offers;
 
 use crate::{instances, player::checked_under, runtime, AppService};
 use serde::{Deserialize, Serialize};
@@ -15,8 +17,8 @@ use ylmcl_storage::{install::InstallTransaction, Integrity};
 
 const INDEX: &str = ".ylmcl/addons/index.json";
 const STORE: &str = ".ylmcl/addons/objects";
-const MAX_RECEIPT: usize = 8 * 1024 * 1024;
-const MAX_PATHS: usize = 5000;
+const MAX_RECEIPT: usize = 32 * 1024 * 1024;
+const MAX_PATHS: usize = 25_000;
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +49,10 @@ pub enum AddonEdit {
     Remove {
         id: u64,
     },
+    Reuse {
+        source_instance: String,
+        ids: Vec<u64>,
+    },
 }
 
 impl AddonEdit {
@@ -54,7 +60,7 @@ impl AddonEdit {
         match self {
             Self::Install { source, .. } | Self::Replace { source, .. } => Some(source),
             Self::Revise { incoming, .. } => incoming.as_ref(),
-            Self::Remove { .. } => None,
+            Self::Remove { .. } | Self::Reuse { .. } => None,
         }
     }
 }
@@ -71,8 +77,10 @@ pub struct AddonRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddonSummary {
     pub id: u64,
+    pub identity: String,
     pub name: String,
     pub members: Vec<String>,
+    pub deployed: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,13 +108,32 @@ struct Ledger {
     layers: Vec<Layer>,
     underlay: Observations,
     pins: Observations,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    withheld: BTreeSet<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Layer {
     id: u64,
+    #[serde(default)]
+    identity: String,
     name: String,
     members: Members,
+}
+
+#[derive(Default)]
+struct Prepared {
+    scratch: Option<tempfile::TempDir>,
+    source_root: Option<PathBuf>,
+    members: Members,
+    files: BTreeMap<Material, PathBuf>,
+    layers: Vec<Layer>,
+}
+
+fn identity(root: &Path, id: u64) -> Result<String, CommandError> {
+    use sha2::Digest;
+    let key = serde_json::to_vec(&(root, id)).map_err(error)?;
+    Ok(format!("{:x}", sha2::Sha256::digest(key)))
 }
 
 impl Ledger {
@@ -117,22 +144,47 @@ impl Ledger {
             .find_map(|layer| layer.members.get(path))
     }
 
+    fn owner(&self, path: &str) -> Option<&str> {
+        self.layers
+            .iter()
+            .rev()
+            .find(|layer| layer.members.contains_key(path))
+            .map(|layer| layer.identity.as_str())
+    }
+
     fn value(&self, path: &str) -> Option<&Material> {
         if let Some(pinned) = self.pins.get(path) {
             return pinned.as_ref();
+        }
+        if self.withheld.contains(path) {
+            return self.underlay.get(path).and_then(Option::as_ref);
         }
         self.layer(path)
             .or_else(|| self.underlay.get(path).and_then(Option::as_ref))
     }
 
     fn summary(self) -> Vec<AddonSummary> {
+        let mut visible = BTreeSet::new();
         self.layers
             .into_iter()
             .rev()
-            .map(|layer| AddonSummary {
-                id: layer.id,
-                name: layer.name,
-                members: layer.members.into_keys().collect(),
+            .map(|layer| {
+                let deployed = layer
+                    .members
+                    .keys()
+                    .filter(|p| {
+                        !self.pins.contains_key(*p)
+                            && !self.withheld.contains(*p)
+                            && visible.insert((*p).clone())
+                    })
+                    .count();
+                AddonSummary {
+                    id: layer.id,
+                    identity: layer.identity,
+                    name: layer.name,
+                    members: layer.members.into_keys().collect(),
+                    deployed,
+                }
             })
             .collect()
     }
@@ -154,6 +206,7 @@ struct Plan {
     captured: BTreeMap<Material, String>,
     receipt: Option<String>,
     retired: Vec<Material>,
+    fresh_identity: bool,
 }
 
 fn invalid(message: impl Into<String>) -> CommandError {
@@ -277,7 +330,7 @@ fn read_ledger(root: &Path) -> Result<(Ledger, Option<String>), CommandError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Ledger::default(), None)),
         Err(e) => return Err(error(e)),
     };
-    let value: Ledger = serde_json::from_slice(&data).map_err(error)?;
+    let mut value: Ledger = serde_json::from_slice(&data).map_err(error)?;
     let mut ids = BTreeSet::new();
     if value
         .layers
@@ -286,11 +339,28 @@ fn read_ledger(root: &Path) -> Result<(Ledger, Option<String>), CommandError> {
     {
         return Err(invalid("附加内容记录中有无效的集合编号。"));
     }
+    let mut identities = BTreeSet::new();
+    let root = root.canonicalize().map_err(error)?;
+    for layer in &mut value.layers {
+        if layer.identity.is_empty() {
+            layer.identity = identity(&root, layer.id)?;
+        }
+        if layer.identity.len() != 64
+            || !layer
+                .identity
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || !identities.insert(layer.identity.clone())
+        {
+            return Err(invalid("附加内容记录包含重复或无效的来源身份。"));
+        }
+    }
     portable_slots(
         value
             .underlay
             .keys()
             .chain(value.pins.keys())
+            .chain(value.withheld.iter())
             .chain(value.layers.iter().flat_map(|l| l.members.keys())),
     )?;
     Ok((value, Some(ylmcl_storage::sha1_hex(&data))))
@@ -301,10 +371,15 @@ fn ledger(root: &Path) -> Result<Ledger, CommandError> {
 }
 
 fn revise(
+    root: &Path,
     old: &Ledger,
     request: &AddonRequest,
-    incoming: &Members,
+    input: &Prepared,
 ) -> Result<(Ledger, BTreeSet<String>), CommandError> {
+    if matches!(request.edit, AddonEdit::Reuse { .. }) {
+        return transfer::rebase_layers(old, &input.layers);
+    }
+    let incoming = &input.members;
     let mut next = old.clone();
     next.generation = old
         .generation
@@ -319,6 +394,7 @@ fn revise(
             }
             next.layers.push(Layer {
                 id: next.generation,
+                identity: identity(root, next.generation)?,
                 name: name.into(),
                 members: Members::new(),
             });
@@ -327,6 +403,7 @@ fn revise(
         AddonEdit::Replace { id, .. } | AddonEdit::Revise { id, .. } | AddonEdit::Remove { id } => {
             *id
         }
+        AddonEdit::Reuse { .. } => unreachable!("handled as a batch"),
     };
     let position = next
         .layers
@@ -367,17 +444,13 @@ fn revise(
             touched.extend(layer.members.keys().chain(incoming.keys()).cloned());
             layer.members.clone_from(incoming);
         }
+        AddonEdit::Reuse { .. } => unreachable!("handled as a batch"),
     }
     if touched.len() > MAX_PATHS
         || touched.is_empty() && !matches!(request.edit, AddonEdit::Remove { .. })
     {
-        return Err(invalid("请选择有内容的来源；一次最多协调 5,000 个文件。"));
+        return Err(invalid("请选择有内容的来源；一次最多协调 25,000 个文件。"));
     }
-    portable_slots(
-        old.underlay
-            .keys()
-            .chain(next.layers.iter().flat_map(|l| l.members.keys())),
-    )?;
     Ok((next, touched))
 }
 
@@ -386,9 +459,18 @@ fn plan(
     old: &Ledger,
     receipt: Option<String>,
     request: &AddonRequest,
-    incoming: &Members,
+    input: &Prepared,
+    protected: Option<&BTreeSet<String>>,
 ) -> Result<Plan, CommandError> {
-    let (mut next, touched) = revise(old, request, incoming)?;
+    let (mut next, touched) = revise(root, old, request, input)?;
+    if touched.len() > MAX_PATHS {
+        return Err(invalid("一次最多协调 25,000 个文件。"));
+    }
+    portable_slots(
+        old.underlay
+            .keys()
+            .chain(next.layers.iter().flat_map(|l| l.members.keys())),
+    )?;
     let mut preview = AddonPreview {
         token: None,
         write: Vec::new(),
@@ -405,6 +487,7 @@ fn plan(
         if old.underlay.contains_key(&path) {
             if live.as_ref() != old.value(&path) {
                 next.pins.insert(path.clone(), live.clone());
+                next.withheld.remove(&path);
             }
         } else {
             if let Some(file) = &live {
@@ -412,8 +495,30 @@ fn plan(
             }
             next.underlay.insert(path.clone(), live.clone());
         }
-        let wanted = next.value(&path).cloned();
-        if next.pins.contains_key(&path) {
+        let review_cover = protected.is_none()
+            && !matches!(request.edit, AddonEdit::Remove { .. })
+            && next.withheld.contains(&path)
+            && next.layer(&path).is_some()
+            && next.layer(&path) != live.as_ref()
+            && !next.pins.contains_key(&path);
+        if review_cover {
+            if request.cover {
+                next.withheld.remove(&path);
+            } else {
+                preview.overlap.push(path.clone());
+            }
+        }
+        let mut wanted = next.value(&path).cloned();
+        if let Some(protected) = protected {
+            if live != wanted && protected.contains(&path.to_lowercase()) {
+                next.pins.insert(path.clone(), live.clone());
+                wanted = live.clone();
+            } else if live != wanted && !request.cover && live.is_some() {
+                next.withheld.insert(path.clone());
+                wanted = live.clone();
+            }
+        }
+        if next.pins.contains_key(&path) || next.withheld.contains(&path) {
             preview.preserved.push(path.clone());
         }
         if live != wanted {
@@ -426,8 +531,9 @@ fn plan(
                     .iter()
                     .any(|l| l.id == *id && l.members.contains_key(&path)),
                 AddonEdit::Remove { .. } => false,
+                AddonEdit::Reuse { .. } => old.owner(&path) != next.owner(&path),
             };
-            if introduces && live.is_some() && wanted.is_some() {
+            if (introduces || review_cover) && live.is_some() && wanted.is_some() {
                 preview.overlap.push(path.clone());
             }
             if wanted.is_some() {
@@ -440,6 +546,7 @@ fn plan(
         if next.layer(&path).is_none() {
             next.underlay.remove(&path);
             next.pins.remove(&path);
+            next.withheld.remove(&path);
         }
         observed.insert(path, live);
     }
@@ -465,6 +572,7 @@ fn plan(
         captured,
         receipt,
         retired,
+        fresh_identity: matches!(request.edit, AddonEdit::Install { .. }),
     })
 }
 
@@ -480,13 +588,28 @@ fn object(file: &Material) -> Result<PathBuf, CommandError> {
     Ok(Path::new(STORE).join(&file.sha256))
 }
 
-async fn publish(root: &Path, input: local::Prepared, plan: Plan) -> Result<(), CommandError> {
+async fn publish(root: &Path, input: Prepared, mut plan: Plan) -> Result<(), CommandError> {
+    if plan.fresh_identity {
+        // The preview's provisional key is deterministic; it does not
+        // identify a newly created collection until this publish.
+        let mut entropy = [0_u8; 32];
+        getrandom::fill(&mut entropy).map_err(error)?;
+        plan.next
+            .layers
+            .last_mut()
+            .expect("install appended one layer")
+            .identity = entropy.iter().map(|byte| format!("{byte:02x}")).collect();
+    }
     if serde_json::to_vec_pretty(&plan.next).map_err(error)?.len() > MAX_RECEIPT {
         return Err(invalid("修订后的记录超过安全大小，未修改实例。"));
     }
     let mut tx = InstallTransaction::begin(root).await.map_err(error)?;
     let staged = async {
-        let mut files = input.files;
+        let Prepared {
+            mut files,
+            scratch: _scratch,
+            ..
+        } = input;
         for (material, path) in plan.captured {
             files
                 .entry(material)
@@ -600,15 +723,22 @@ impl AppService {
         id: &str,
         request: AddonRequest,
     ) -> Result<AddonPreview, CommandError> {
+        let input = self.reused_input(id, &request, false).await?;
         let (root, guard) = self.addon_scope(id)?;
+        if input.as_ref().and_then(|input| input.source_root.as_ref()) == Some(&root) {
+            return Err(invalid("来源和目标不能共享同一个可写游戏目录。"));
+        }
         let publication = ylmcl_orchestrator::lock_client_root(&root)
             .await
             .map_err(error)?;
         tokio::task::spawn_blocking(move || {
             let (_guard, _publication) = (guard, publication);
-            let input = local::prepare(request.edit.source())?;
+            let input = match input {
+                Some(input) => input,
+                None => local::prepare(request.edit.source())?,
+            };
             let (old, receipt) = read_ledger(&root)?;
-            Ok(plan(&root, &old, receipt, &request, &input.members)?.preview)
+            Ok(plan(&root, &old, receipt, &request, &input, None)?.preview)
         })
         .await
         .map_err(error)?
@@ -624,16 +754,23 @@ impl AppService {
         let id = id.to_owned();
         // The scope and transaction outlive a closing window or caller.
         tokio::spawn(async move {
+            let input = service.reused_input(&id, &request, true).await?;
             let (root, _guard) = service.addon_scope(&id)?;
+            if input.as_ref().and_then(|input| input.source_root.as_ref()) == Some(&root) {
+                return Err(invalid("来源和目标不能共享同一个可写游戏目录。"));
+            }
             let _publication = ylmcl_orchestrator::lock_client_root(&root)
                 .await
                 .map_err(error)?;
             let (input, decision) = {
                 let root = root.clone();
                 tokio::task::spawn_blocking(move || {
-                    let input = local::prepare(request.edit.source())?;
+                    let input = match input {
+                        Some(input) => input,
+                        None => local::prepare(request.edit.source())?,
+                    };
                     let (old, receipt) = read_ledger(&root)?;
-                    let decision = plan(&root, &old, receipt, &request, &input.members)?;
+                    let decision = plan(&root, &old, receipt, &request, &input, None)?;
                     Ok::<_, CommandError>((input, decision))
                 })
                 .await

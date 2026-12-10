@@ -3944,6 +3944,7 @@ dependencies = [
  "crc32fast",
  "csv",
  "futures-util",
+ "getrandom 0.4.3",
  "hex",
  "percent-encoding",
  "png",

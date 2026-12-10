@@ -611,6 +611,32 @@ async fn import_plan(
                 .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))??,
             );
         }
+        if let Some((binding, addons)) = request
+            .update_from
+            .as_ref()
+            .and_then(|binding| Some((binding, binding.addons.as_ref()?)))
+        {
+            // Existing three-way edits are applied first, so a carried
+            // collection must not overwrite the resulting player intent.
+            let mut protected = std::collections::BTreeSet::new();
+            if let Some(base) = index.as_ref().filter(|_| binding.merge_token.is_some()) {
+                if let (Some(upstream), Some(effective)) =
+                    (reserve::as_baseline(base), base.effective())
+                {
+                    protected.extend(
+                        upstream
+                            .files
+                            .keys()
+                            .chain(effective.files.keys())
+                            .filter(|p| upstream.files.get(*p) != effective.files.get(*p))
+                            .map(|p| p.to_lowercase()),
+                    );
+                }
+            }
+            service
+                .inherit_addons(&binding.instance_id, &game_dir, addons, protected)
+                .await?;
+        }
         job.checkpoint().await?;
         // An optional remote cover must not delay the first required file or its controls.
         let pack_cover = instance.dir.join("pack-cover.png");

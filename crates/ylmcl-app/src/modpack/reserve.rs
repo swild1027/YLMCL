@@ -461,9 +461,16 @@ impl AppService {
                 instance_id: id,
                 previous_source: observed,
                 merge_token: None,
+                addons: None,
                 candidate_sha1: candidate_sha1.clone(),
             };
+            let (addon_offers, addons_unavailable) =
+                match crate::addons::offers(&instance.game_dir()) {
+                    Ok(offers) => (offers, false),
+                    Err(_) => (Vec::new(), true),
+                };
             let mut result = ylmcl_contract::PackUpdatePreview {
+                addon_offers,
                 binding,
                 differences: Vec::new(),
                 deferred: Vec::new(),
@@ -612,6 +619,10 @@ impl AppService {
                         );
                     }
                 }
+            }
+            if addons_unavailable {
+                let note = result.merge_note.get_or_insert_with(String::new);
+                note.push_str(" 无法核对附加集合，仍可独立试装。");
             }
             Ok(result)
         })

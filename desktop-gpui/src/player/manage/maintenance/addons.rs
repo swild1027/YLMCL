@@ -13,6 +13,7 @@ enum Mode {
     Replace(u64),
     Withdraw(u64),
     Remove(u64),
+    Reuse,
 }
 
 struct Review {
@@ -27,6 +28,10 @@ pub(super) struct Addons {
     mapping: Entity<InputState>,
     _inputs: [Subscription; 2],
     layers: Vec<AddonSummary>,
+    sources: Vec<InstanceSummary>,
+    reuse_source: Option<String>,
+    source_layers: Vec<AddonSummary>,
+    reuse_ids: std::collections::BTreeSet<u64>,
     mode: Mode,
     source: Option<PathBuf>,
     expand: bool,
@@ -57,6 +62,10 @@ impl Addons {
             mapping,
             _inputs: inputs,
             layers: Vec::new(),
+            sources: Vec::new(),
+            reuse_source: None,
+            source_layers: Vec::new(),
+            reuse_ids: Default::default(),
             mode: Mode::Install,
             source: None,
             expand: true,
@@ -118,6 +127,9 @@ impl Addons {
             return;
         }
         self.mode = mode;
+        self.reuse_source = None;
+        self.reuse_ids.clear();
+        self.source_layers.clear();
         self.source = None;
         self.cover = false;
         self.review = None;
@@ -126,6 +138,124 @@ impl Addons {
         self.mapping
             .update(cx, |input, cx| input.set_value("", w, cx));
         cx.notify();
+    }
+
+    fn open_reuse(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.set_mode(Mode::Reuse, w, cx);
+        let target = self.target.clone();
+        self.checking = true;
+        self.sources.clear();
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = target
+                .files
+                .run(move || {
+                    target
+                        .app
+                        .list_instances()
+                        .map(|r| {
+                            r.instances
+                                .into_iter()
+                                .filter(|row| row.id != target.instance.id)
+                                .collect()
+                        })
+                        .map_err(|e| e.message)
+                })
+                .await
+                .and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                s.checking = false;
+                match result {
+                    Ok(sources) => s.sources = sources,
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pick_source(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let target = self.target.clone();
+        self.checking = true;
+        self.reuse_source = Some(id.clone());
+        self.reuse_ids.clear();
+        self.source_layers.clear();
+        self.review = None;
+        self.cover = false;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = target
+                .files
+                .run_async(async move { target.app.addons(&id).await.map_err(|e| e.message) })
+                .await
+                .and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                s.checking = false;
+                match result {
+                    Ok(layers) => s.source_layers = layers,
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_layer(&mut self, layer: u64, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.checking = true;
+        self.error = None;
+        self.notice = None;
+        let target = self.target.clone();
+        let directory = target
+            .instance
+            .game_dir
+            .parent()
+            .unwrap_or(&target.instance.game_dir);
+        let dialog = cx.prompt_for_new_path(directory, Some("YLMCL-附加集合.zip"));
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let choice = dialog
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let result = match choice {
+                Ok(Some(path)) => target
+                    .files
+                    .run_async(async move {
+                        target
+                            .app
+                            .export_addon(&target.instance.id, layer, path)
+                            .await
+                            .map_err(|e| e.message)
+                    })
+                    .await
+                    .and_then(|r| r)
+                    .map(|_| true),
+                Ok(None) => Ok(false),
+                Err(e) => Err(e),
+            };
+            let _ = view.update(cx, |s, cx| {
+                s.checking = false;
+                match result {
+                    Ok(true) => s.notice = Some("已导出该集合的原始成员。".into()),
+                    Ok(false) => {}
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn choose(&mut self, directories: bool, cx: &mut Context<Self>) {
@@ -215,6 +345,11 @@ impl Addons {
                 }
             }
             Mode::Remove(id) => AddonEdit::Remove { id },
+            Mode::Reuse if !self.reuse_ids.is_empty() => AddonEdit::Reuse {
+                source_instance: self.reuse_source.clone()?,
+                ids: self.reuse_ids.iter().copied().collect(),
+            },
+            Mode::Reuse => return None,
         };
         Some(AddonRequest {
             edit,
@@ -351,7 +486,7 @@ impl Render for Addons {
             Mode::Install | Mode::Revise(_) | Mode::Replace(_)
         );
         let active = match self.mode {
-            Mode::Install => None,
+            Mode::Install | Mode::Reuse => None,
             Mode::Remove(id) | Mode::Revise(id) | Mode::Replace(id) | Mode::Withdraw(id) => {
                 self.layers.iter().find(|l| l.id == id)
             }
@@ -362,13 +497,17 @@ impl Render for Addons {
             Mode::Replace(_) => "完整替换",
             Mode::Withdraw(_) => "撤销指定路径",
             Mode::Remove(_) => "撤销整个集合",
+            Mode::Reuse => "从其他实例复用",
         };
         let body = div().flex().flex_col().gap_3()
             .child(quiet("集合越靠上，重叠文件的优先级越高。游戏仍读写普通文件；撤销不覆盖你后来编辑过的内容。", cx))
+            .when(self.mode != Mode::Reuse, |d| d.child(
+                Button::new("addon-reuse").outline().label("从其他实例复用").disabled(busy)
+                    .on_click(cx.listener(|s, _, w, cx| s.open_reuse(w, cx)))))
             .children(self.layers.iter().map(|layer| {
                 let id = layer.id;
                 div().flex().flex_col().gap_1()
-                    .child(format!("{} · {} 项", layer.name, layer.members.len()))
+                    .child(format!("{} · {} 项生效 / {} 项", layer.name, layer.deployed, layer.members.len()))
                     .child(div().flex().flex_wrap().gap_2().children([
                         ("更新", Mode::Revise(id)), ("完整替换", Mode::Replace(id)),
                         ("撤销路径", Mode::Withdraw(id)), ("撤销集合", Mode::Remove(id)),
@@ -376,7 +515,9 @@ impl Render for Addons {
                         Button::new(SharedString::from(format!("addon-{label}-{id}")))
                             .outline().label(label).disabled(busy)
                             .on_click(cx.listener(move |s, _, w, cx| s.set_mode(mode, w, cx)))
-                    })))
+                    })).child(Button::new(SharedString::from(format!("addon-export-{id}")))
+                        .ghost().label("导出 ZIP").disabled(busy)
+                        .on_click(cx.listener(move |s, _, _, cx| s.export_layer(id, cx)))))
             }))
             .when(self.mode != Mode::Install, |d| d.child(Button::new("addon-new")
                 .ghost().label("新建附加集合").disabled(busy)
@@ -385,6 +526,28 @@ impl Render for Addons {
                 Some(l) => format!("{} · {title}", l.name),
                 None => title.into(),
             }))
+            .when(self.mode == Mode::Reuse, |d| {
+                d.when(self.sources.is_empty() && !busy, |d| d.child(quiet("没有其他可选择的实例。", cx)))
+                    .children(self.sources.iter().map(|source| {
+                        let id = source.id.clone();
+                        Button::new(SharedString::from(format!("addon-source-{id}")))
+                            .outline().label(source.name.clone()).disabled(busy || self.reuse_source.as_ref() == Some(&id))
+                            .on_click(cx.listener(move |s, _, _, cx| s.pick_source(id.clone(), cx)))
+                    }))
+                    .when(self.reuse_source.is_some() && self.source_layers.is_empty() && !busy, |d| d.child(quiet("此实例没有可复用的附加集合。", cx)))
+                    .children(self.source_layers.iter().map(|l| {
+                        let id = l.id;
+                        Checkbox::new(SharedString::from(format!("addon-reuse-layer-{id}")))
+                            .label(format!("{} · {} 项", l.name, l.members.len()))
+                            .checked(self.reuse_ids.contains(&id)).disabled(busy)
+                            .on_click(cx.listener(move |s, checked, _, cx| {
+                                if *checked { s.reuse_ids.insert(id); } else { s.reuse_ids.remove(&id); }
+                                s.review = None;
+                                s.cover = false;
+                                cx.notify();
+                            }))
+                    }))
+            })
             .when(self.mode == Mode::Install, |d| d.child(quiet("集合名称", cx)).child(Input::new(&self.name)))
             .when(source_needed, |d| d
                 .child(div().flex().gap_2()

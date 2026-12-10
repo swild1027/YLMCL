@@ -69,6 +69,50 @@ fn open<T: Render + 'static>(
 }
 
 #[gpui_kit::test]
+async fn pack_upgrade_inherits_only_the_collection_checked_in_the_dialog(cx: &mut TestAppContext) {
+    use ylmcl_app::addons::{AddonEdit, AddonRequest, LocalAddonSource};
+    let temp = tempfile::tempdir().unwrap();
+    let svc = app(temp.path());
+    let runtime = rt();
+    let original = temp.path().join("first.mrpack");
+    let candidate = temp.path().join("second.mrpack");
+    fs::write(&original, ORIGINAL).unwrap();
+    fs::write(&candidate, CANDIDATE).unwrap();
+    let source = runtime.block_on(svc.import_modpack(import(original))).unwrap().instance;
+    for name in ["chosen", "omitted"] {
+        let file = temp.path().join(format!("{name}.zip"));
+        fs::write(&file, name.as_bytes()).unwrap();
+        let request = AddonRequest {
+            edit: AddonEdit::Install {
+                name: name.into(),
+                source: LocalAddonSource {
+                    path: file, target: format!("resourcepacks/{name}.zip"), unpack_zip: false,
+                },
+            },
+            cover: false,
+            together: false,
+        };
+        let preview = runtime.block_on(svc.preview_addon(&source.id, request.clone())).unwrap();
+        runtime.block_on(svc.apply_addon(&source.id, request, preview.token.unwrap())).unwrap();
+    }
+    let (window, form) = open(cx, svc.clone(), source, Update::new);
+    cx.wait_for(window.into(), WAIT, |w, _| w.try_find("pack-origin-local").is_some()).await;
+    cx.update_window(window.into(), |_, w, cx| w.click("choose-update-archive", cx)).unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![candidate]));
+    cx.wait_for(window.into(), WAIT, |w, _| w.try_find("inherit-addon-1").is_some()).await;
+    cx.update_window(window.into(), |_, w, cx| w.click("inherit-addon-1", cx)).unwrap();
+    let DownloadRecipe::ImportPack(task) = cx.update(|cx| form.read(cx).recipe(cx).unwrap()) else {
+        panic!("expected a local pack recipe");
+    };
+    let selection = task.pack.update_from.as_ref().unwrap().addons.as_ref().unwrap();
+    assert_eq!(selection.offers.len(), 1);
+    assert_eq!(selection.offers[0].name, "chosen");
+    let next = runtime.block_on(svc.import_modpack(task.pack)).unwrap().instance;
+    assert_eq!(fs::read(next.game_dir.join("resourcepacks/chosen.zip")).unwrap(), b"chosen");
+    assert!(!next.game_dir.join("resourcepacks/omitted.zip").exists());
+}
+
+#[gpui_kit::test]
 async fn addon_dialog_installs_a_chosen_file_and_then_withdraws_it(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let app = app(temp.path());

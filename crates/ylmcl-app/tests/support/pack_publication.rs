@@ -62,12 +62,13 @@ async fn pack_publication_child() {
 
 #[tokio::test]
 async fn pack_publication_recovers_without_modifying_its_predecessor() {
-    for (point, interrupted_cleanup) in [
-        ("material", false),
-        ("marker", false),
-        ("committed", false),
-        ("committed", true),
-        ("after-cleanup", false),
+    for (point, interrupted_cleanup, inherit_addon) in [
+        ("material", false, false),
+        ("marker", false, false),
+        ("committed", false, false),
+        ("committed", true, false),
+        ("after-cleanup", false, false),
+        ("committed", false, true),
     ] {
         let dir = scratch_game_dir();
         let root = dir.path();
@@ -87,12 +88,42 @@ async fn pack_publication_recovers_without_modifying_its_predecessor() {
         let world = previous.game_dir.join("saves/world/level.dat");
         fs::create_dir_all(world.parent().unwrap()).unwrap();
         fs::write(&world, b"source world").unwrap();
+        if inherit_addon {
+            use ylmcl_app::addons::{AddonEdit, AddonRequest, LocalAddonSource};
+            let source = root.join("addon.txt");
+            fs::write(&source, b"independent layer").unwrap();
+            let request = AddonRequest {
+                edit: AddonEdit::Install {
+                    name: "Inherited in fault lab".into(),
+                    source: LocalAddonSource {
+                        path: source,
+                        target: "resourcepacks/test-addon.zip".into(),
+                        unpack_zip: false,
+                    },
+                },
+                cover: false,
+                together: false,
+            };
+            let plan = app
+                .preview_addon(&previous.id, request.clone())
+                .await
+                .unwrap();
+            app.apply_addon(&previous.id, request, plan.token.unwrap())
+                .await
+                .unwrap();
+        }
         let review = app
             .pack_update_preview(&previous.id, next.clone())
             .await
             .unwrap();
         let mut binding = review.binding;
         binding.merge_token = Some(review.merge_token.unwrap());
+        if inherit_addon {
+            binding.addons = Some(ylmcl_contract::PackAddonSelection {
+                offers: review.addon_offers,
+                cover: false,
+            });
+        }
         fs::write(
             root.join("request.json"),
             serde_json::to_vec(&request(&next, Some(binding))).unwrap(),
@@ -131,7 +162,8 @@ async fn pack_publication_recovers_without_modifying_its_predecessor() {
         let metadata: Value =
             serde_json::from_slice(&fs::read(candidate.join("instance.json")).unwrap()).unwrap();
         let task = metadata["pack_candidate"]["task"].as_str().unwrap();
-        let committed = matches!(point, "committed" | "after-cleanup");
+        // A completed inner addon transaction is still not a public pack.
+        let committed = !inherit_addon && matches!(point, "committed" | "after-cleanup");
         if interrupted_cleanup {
             // Simulate the committed staging directory being partly removed.
             // The prepared marker may be hidden until recovery, but dismissal
@@ -171,6 +203,16 @@ async fn pack_publication_recovers_without_modifying_its_predecessor() {
         );
         assert!(!game.join("stale-private-attempt.txt").exists());
         assert!(!game.join("saves/world/level.dat").exists());
+        if inherit_addon {
+            assert_eq!(
+                fs::read(game.join("resourcepacks/test-addon.zip")).unwrap(),
+                b"independent layer"
+            );
+            assert_eq!(
+                app.addons(id).await.unwrap()[0].identity,
+                app.addons(&previous.id).await.unwrap()[0].identity
+            );
+        }
         assert_eq!(
             fs::read(game.join("config/local.txt")).unwrap(),
             if committed {
