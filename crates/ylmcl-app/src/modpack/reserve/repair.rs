@@ -286,6 +286,7 @@ async fn apply_confirmed(
             },
         ) in writes.into_iter().enumerate()
         {
+            let private_part = matches!(input, RepairSource::Archive(_));
             let material = match input {
                 RepairSource::Archive(entry) => {
                     if archive.is_none() {
@@ -322,18 +323,23 @@ async fn apply_confirmed(
                 }
                 RepairSource::Blob(path) => checked(&instance.dir, &path)?,
             };
-            let mut file = tokio::fs::File::open(material).await.map_err(error)?;
             tx.require_absent(Path::new(&format!("{relative}.disabled")))
                 .map_err(error)?;
             tx.require_current(Path::new(relative), None)
                 .map_err(error)?;
-            tx.stage_file(
-                relative,
-                &mut file,
-                Integrity::sha1(&item.sha1, Some(item.size)).map_err(error)?,
-            )
-            .await
-            .map_err(error)?;
+            let integrity = Integrity::sha1(&item.sha1, Some(item.size)).map_err(error)?;
+            if private_part {
+                // The extractor wrote this private file on the transaction
+                // volume. Check it and promote it without a second write.
+                tx.stage_part(relative, &material, integrity)
+                    .await
+                    .map_err(error)?;
+            } else {
+                let mut file = tokio::fs::File::open(material).await.map_err(error)?;
+                tx.stage_file(relative, &mut file, integrity)
+                    .await
+                    .map_err(error)?;
+            }
         }
         if count > 0 {
             tx.stage_metadata(

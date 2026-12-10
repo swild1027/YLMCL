@@ -38,6 +38,7 @@ mod lineage;
 mod packwiz;
 pub(crate) mod prism;
 mod reserve;
+pub(crate) use reserve::donor_hints;
 pub(crate) use reserve::intent as pack_intent;
 pub(crate) use reserve::pack_origin;
 pub(crate) use reserve::recorded_public_mods;
@@ -577,9 +578,31 @@ async fn import_plan(
                 update_from: request.update_from.clone(),
             });
         }
-        let stats = populate(service, job, &game_dir, archive, overrides, &plan, &source).await?;
+        let wanted = materials
+            .as_ref()
+            .map(|m| reserve::recordable_entries(&m.archive_members, &plan))
+            .unwrap_or_default();
+        let stats = populate(
+            service,
+            job,
+            &game_dir,
+            archive,
+            overrides,
+            &plan,
+            &source,
+            MaterializationHints {
+                predecessor: request
+                    .update_from
+                    .as_ref()
+                    .map(|binding| binding.instance_id.as_str()),
+                archive_entries: wanted,
+            },
+        )
+        .await?;
         let mut index = match materials {
-            Some(materials) => Some(reserve::retain(&instance, materials, job).await?),
+            Some(materials) => {
+                Some(reserve::retain(&instance, materials, &stats.extracted, job).await?)
+            }
             None => None,
         };
         if let Some((binding, token)) = request
@@ -741,6 +764,12 @@ pub(crate) fn pack_response(
 struct PopulateStats {
     files: usize,
     overrides: usize,
+    extracted: std::collections::BTreeMap<String, ylmcl_orchestrator::zip::ExtractedMember>,
+}
+
+struct MaterializationHints<'a> {
+    predecessor: Option<&'a str>,
+    archive_entries: std::collections::BTreeSet<String>,
 }
 
 /// Keep the runtime lock while removing content and the registration, then
@@ -771,6 +800,10 @@ struct ComponentArchive {
     size: Option<u64>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "acquisition hints are optional for this private import"
+)]
 async fn populate(
     service: &AppService,
     job: &crate::job::Job,
@@ -779,6 +812,7 @@ async fn populate(
     overrides: OverridesDir,
     plan: &ModpackPlan,
     source: &PackFormat,
+    hints: MaterializationHints<'_>,
 ) -> Result<PopulateStats, CommandError> {
     let token = job.cancel.child();
     job.checkpoint().await?;
@@ -803,6 +837,17 @@ async fn populate(
         service.file_downloader(Some(job))?
     };
     let cache = service.configured_file_cache(Some(job))?.map(Arc::new);
+    let installed = service
+        .installed_artifact_sources(
+            plan.files
+                .iter()
+                .filter(|file| file.hash_format.eq_ignore_ascii_case("sha1"))
+                .map(|file| file.hash.as_str()),
+            cache.as_deref().map(PathBuf::as_path),
+            hints.predecessor,
+            game_dir,
+        )
+        .await;
     let cache_lock_timeout = service.config.cache_lock_timeout;
     let keep_resumable_parts = service.config.keep_resumable_parts;
     let archives = overrides.archives;
@@ -812,19 +857,27 @@ async fn populate(
         components: archives.len(),
     });
     let destination = game_dir.to_path_buf();
-    let overrides_count = if let Some(mut archive) = archive {
+    // A component may overwrite an earlier member. Its producer is not this
+    // extraction, so it stays on the observed-file path.
+    let wanted = if archives.is_empty() {
+        hints.archive_entries
+    } else {
+        Default::default()
+    };
+    let (overrides_count, extracted) = if let Some(mut archive) = archive {
         job.import_update(&PackImportUpdate::ExtractingOverrides);
         let token = token.clone();
-        let count = tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             let staging = destination.join(format!(".import-{}", std::process::id()));
             let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
-            archive
-                .extract_controlled(
+            let mut receipts = archive
+                .extract_recorded(
                     Path::new(&overrides.dir),
                     &staging,
                     &overrides.exclude,
                     &overrides.mapped,
                     &mut remaining,
+                    &wanted,
                     &|| blocking_checkpoint(&token).map_err(|error| error.message),
                 )
                 .map_err(|error| {
@@ -837,13 +890,18 @@ async fn populate(
                     )
                 })?;
             let source = staging.join(&overrides.dir);
-            let count = if source.is_dir() {
+            let (count, copied) = if source.is_dir() {
                 merge_directory(&source, &destination, &token)?
             } else {
-                0
+                (0, false)
             };
+            // Only the successful same-volume rename carries the producer's
+            // proof unchanged. Unusual copy fallbacks are observed later.
+            if copied {
+                receipts.clear();
+            }
             let _ = std::fs::remove_dir_all(&staging);
-            Ok::<_, CommandError>(count)
+            Ok::<_, CommandError>((count, receipts))
         })
         .await
         .map_err(|error| {
@@ -853,9 +911,9 @@ async fn populate(
             )
         })??;
         job.finish_stage("extracting_overrides");
-        count
+        result
     } else {
-        0
+        (0, Default::default())
     };
 
     let total = plan.files.len();
@@ -881,6 +939,7 @@ async fn populate(
             let hash = file.hash.clone();
             let size = file.size;
             let sources = file.downloads.clone();
+            let installed = installed.clone();
             set.spawn(async move {
                 let checksum = ylmcl_storage::FileHash::new(&hash_format, hash)
                     .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
@@ -912,6 +971,7 @@ async fn populate(
                 let spec = DownloadSpec::with_checksum(sources, checksum, size);
                 let options = DownloadOptions {
                     cancel: Some(token),
+                    installed_artifacts: installed,
                     ..Default::default()
                 };
                 let result = if let Some(cache) = cache {
@@ -977,6 +1037,7 @@ async fn populate(
     Ok(PopulateStats {
         files: plan.files.len() + archive_count,
         overrides: overrides_count,
+        extracted,
     })
 }
 
@@ -1195,8 +1256,9 @@ fn merge_directory(
     source: &Path,
     destination: &Path,
     token: &CancelToken,
-) -> Result<usize, CommandError> {
+) -> Result<(usize, bool), CommandError> {
     let mut files = 0usize;
+    let mut copied = false;
     let entries = std::fs::read_dir(source).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -1228,7 +1290,9 @@ fn merge_directory(
                     )
                 })?;
             }
-            files += merge_directory(&from, &to, token)?;
+            let (sub, sub_copied) = merge_directory(&from, &to, token)?;
+            files += sub;
+            copied |= sub_copied;
         } else if metadata.is_file() {
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| {
@@ -1241,6 +1305,7 @@ fn merge_directory(
             match std::fs::rename(&from, &to) {
                 Ok(()) => files += 1,
                 Err(_) => {
+                    copied = true;
                     std::fs::copy(&from, &to).map_err(|error| {
                         CommandError::new(
                             ErrorCode::InstallFailed,
@@ -1252,7 +1317,7 @@ fn merge_directory(
             }
         }
     }
-    Ok(files)
+    Ok((files, copied))
 }
 
 fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> {

@@ -2208,33 +2208,19 @@ impl InstallOrchestrator {
         entry: &Entry,
         options: &InstallOptions,
     ) -> Result<(), OrchestratorError> {
-        // A cache path is not proof of immutable content. Create an independent
-        // copy on the staging volume, then verify that copy before staging it.
-        let scratch = transaction.scratch_dir();
-        tokio::fs::create_dir_all(&scratch)
+        // The fetched input owns its cache lease through the entire read.
+        // Verify the bytes as they become the independent transaction file.
+        let path = fetched.input.path();
+        let mut source = tokio::fs::File::open(path)
             .await
             .map_err(|source| StorageError::Io {
-                op: "create_scratch",
-                path: scratch.clone(),
+                op: "open_staging_source",
+                path: path.to_owned(),
                 source,
             })?;
-        let incoming = scratch.join(format!("{}-{}.blob", entry.sha, entry.id));
-        let _ = tokio::fs::remove_file(&incoming).await;
-        match &fetched.input {
-            StagingInput::Cache(artifact) => artifact.copy_to(&incoming).await,
-            StagingInput::Local(path) => tokio::fs::copy(path, &incoming).await,
-        }
-        .map_err(|source| StorageError::Io {
-            op: "copy_into_scratch",
-            path: incoming.clone(),
-            source,
-        })?;
+        let integrity = Integrity::sha1(entry.sha.as_str(), entry.size)?;
         transaction
-            .stage_part(
-                &entry.relative,
-                &incoming,
-                Integrity::sha1(entry.sha.as_str(), entry.size)?,
-            )
+            .stage_file(&entry.relative, &mut source, integrity)
             .await?;
         self.emit(
             options,

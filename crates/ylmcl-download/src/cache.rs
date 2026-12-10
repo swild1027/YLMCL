@@ -118,7 +118,7 @@ impl DownloadManager {
         cache: &Path,
         spec: &DownloadSpec,
         destination: &Path,
-        options: DownloadOptions,
+        mut options: DownloadOptions,
         lock_timeout: Duration,
         keep_resumable_parts: bool,
     ) -> Result<(), DownloadError> {
@@ -132,6 +132,26 @@ impl DownloadManager {
             {
                 return Ok(());
             }
+            if self
+                .installed_copy(
+                    &options.installed_artifacts,
+                    crate::materials::Assembly {
+                        sha: &key,
+                        size: spec.size,
+                        maximum: options.max_bytes,
+                        source: "",
+                        destination,
+                    },
+                    &cancel,
+                )
+                .await?
+                .is_some()
+            {
+                // The recipient is independently writable. An available donor
+                // does not by itself justify another long-lived cache copy.
+                return Ok(());
+            }
+            options.installed_artifacts = Default::default();
         }
         let (blob, _) = self
             .cache_artifact(&cache, spec, options, lock_timeout, keep_resumable_parts)

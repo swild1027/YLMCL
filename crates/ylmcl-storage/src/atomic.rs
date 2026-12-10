@@ -212,6 +212,39 @@ impl AtomicFile {
         Ok(self.written - start)
     }
 
+    pub(crate) async fn copy_with_sha256<R: AsyncRead + Unpin>(
+        &mut self,
+        reader: &mut R,
+        expected: &str,
+    ) -> Result<u64, StorageError> {
+        self.ensure_complete_write()?;
+        let start = self.written;
+        let mut strong = sha2::Sha256::new();
+        let mut buffer = vec![0_u8; COPY_BUFFER];
+        loop {
+            let n = reader
+                .read(&mut buffer)
+                .await
+                .map_err(|source| io_error("read_source", self.target_path(), source))?;
+            if n == 0 {
+                break;
+            }
+            strong.update(&buffer[..n]);
+            self.write_all(&buffer[..n]).await?;
+        }
+        let actual = format!("{:x}", strong.finalize());
+        if actual != expected {
+            // A caller must not publish after discarding this error.
+            self.write_incomplete = true;
+            return Err(StorageError::ChecksumMismatch {
+                target: self.target_path().to_owned(),
+                expected: expected.to_owned(),
+                actual,
+            });
+        }
+        Ok(self.written - start)
+    }
+
     pub async fn commit(self) -> Result<(), StorageError> {
         self.publish().await.map(|_| ())
     }

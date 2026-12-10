@@ -700,6 +700,153 @@ async fn configured_cache_reuses_one_resource_download_across_instances() {
     );
 }
 
+#[tokio::test]
+async fn installed_pack_material_serves_another_business_without_retaining_an_extra_cache_copy() {
+    use std::io::Write;
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let app = service(&source, &directory.path().join("data"));
+    let cache = directory.path().join("cache");
+    let mut settings = ylmcl_contract::LauncherSettings::default();
+    settings.download.cache_dir = Some(cache.clone());
+    app.set_launcher_settings(ylmcl_contract::SetLauncherSettingsRequest { settings })
+        .unwrap();
+    let bytes = b"verify the exact installed bytes";
+    let sha1 = sha1_of(bytes);
+    let route = "/files/example-mod.jar";
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url(route),
+            &sha1,
+            bytes.len(),
+        ),
+    );
+    source.bytes(route, bytes.to_vec());
+    let path = directory.path().join("donor.mrpack");
+    let mut zipped = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    let opts = zip::write::SimpleFileOptions::default();
+    zipped.start_file("modrinth.index.json", opts).unwrap();
+    write!(zipped, "{}", json!({
+        "formatVersion": 1, "game": "minecraft", "name": "local material donor", "versionId": "1",
+        "dependencies": {"minecraft": "1.20.1"}, "files": []
+    })).unwrap();
+    zipped
+        .start_file("overrides/mods/different-filename.jar", opts)
+        .unwrap();
+    zipped.write_all(bytes).unwrap();
+    zipped.finish().unwrap();
+    let donor = app
+        .import_modpack(ylmcl_contract::ImportModpackRequest {
+            path,
+            keep_repair_materials: Some(false),
+            name: None,
+            java: None,
+            update_from: None,
+        })
+        .await
+        .unwrap()
+        .instance;
+    let second = installed_instance(&app, mod_instance("Recipient", "1.20.1"));
+    let third = installed_instance(&app, mod_instance("Fallback", "1.20.1"));
+    let expected = second.game_dir.join("mods/example-mod.jar");
+    app.install_resource(request(&second.id, Some(sha1.clone())))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&expected).unwrap(), bytes);
+    assert_eq!(
+        source.hits(route),
+        0,
+        "pack-to-resource hit makes no payload request"
+    );
+    assert!(
+        !cache.join(format!("{sha1}.blob")).exists(),
+        "donation is not persistent duplication"
+    );
+    let origin = donor.game_dir.join("mods/different-filename.jar");
+    std::fs::write(&origin, vec![88; bytes.len()]).unwrap();
+    assert_eq!(
+        std::fs::read(&expected).unwrap(),
+        bytes,
+        "recipient must be independent"
+    );
+    std::fs::remove_file(expected).unwrap();
+    app.install_resource(request(&third.id, Some(sha1.clone())))
+        .await
+        .unwrap();
+    assert_eq!(
+        source.hits(route),
+        1,
+        "missing recipient and same-size donor mutation fall back"
+    );
+    assert_eq!(
+        std::fs::read(third.game_dir.join("mods/example-mod.jar")).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        std::fs::read(cache.join(format!("{sha1}.blob"))).unwrap(),
+        bytes
+    );
+    let review = app
+        .review_shared_cache(ylmcl_app::CacheCleanup::Completed)
+        .await
+        .unwrap()
+        .unwrap();
+    let ylmcl_app::CacheReview::Ready {
+        confirmation: Some(confirm),
+        ..
+    } = review.review
+    else {
+        panic!("completed cache should have an explicit cleanup plan");
+    };
+    app.clean_shared_cache(ylmcl_app::CacheCleanup::Completed, confirm)
+        .await
+        .unwrap();
+    assert!(!cache.join(format!("{sha1}.blob")).exists());
+
+    let next_path = directory.path().join("reuse-recorded-resource.mrpack");
+    let mut zipped = zip::ZipWriter::new(std::fs::File::create(&next_path).unwrap());
+    zipped.start_file("modrinth.index.json", opts).unwrap();
+    write!(
+        zipped,
+        "{}",
+        json!({
+            "formatVersion": 1, "game": "minecraft", "name": "resource receipt recipient",
+            "versionId": "2", "dependencies": {"minecraft": "1.20.1"},
+            "files": [{
+                "path": "mods/another-name.jar", "hashes": {"sha1": sha1},
+                "fileSize": bytes.len(), "downloads": [source.url(route)]
+            }]
+        })
+    )
+    .unwrap();
+    zipped.finish().unwrap();
+    let next = app
+        .import_modpack(ylmcl_contract::ImportModpackRequest {
+            path: next_path,
+            keep_repair_materials: Some(false),
+            name: None,
+            java: None,
+            update_from: None,
+        })
+        .await
+        .unwrap()
+        .instance;
+    assert_eq!(
+        source.hits(route),
+        1,
+        "clearing CAS does not remove the published resource donor"
+    );
+    assert_eq!(
+        std::fs::read(next.game_dir.join("mods/another-name.jar")).unwrap(),
+        bytes
+    );
+    assert!(!cache.join(format!("{sha1}.blob")).exists());
+}
+
 const OLD_MOD: &[u8] = b"original example mod";
 const NEW_MOD: &[u8] = b"updated example mod!";
 const UPDATE_ROUTE: &str = "/files/example-mod-v2.jar";

@@ -57,6 +57,7 @@ mod launch;
 mod launch_attempt;
 mod launch_settings;
 mod littleskin;
+mod material_sources;
 mod metadata;
 mod modpack;
 mod server_hangar;

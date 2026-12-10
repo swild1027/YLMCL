@@ -135,9 +135,26 @@ pub(super) struct ImportMaterials<'a> {
     pub update_from: Option<ylmcl_contract::PackUpdateBinding>,
 }
 
+pub(super) fn recordable_entries(
+    members: &BTreeMap<String, String>,
+    plan: &ModpackPlan,
+) -> BTreeSet<String> {
+    let declared: BTreeSet<_> = plan
+        .files
+        .iter()
+        .map(|file| file.path.to_lowercase())
+        .collect();
+    members
+        .iter()
+        .filter(|(path, _)| !declared.contains(&path.to_lowercase()))
+        .map(|(_, entry)| entry.clone())
+        .collect()
+}
+
 pub(super) async fn retain(
     instance: &instances::LoadedInstance,
     input: ImportMaterials<'_>,
+    extracted: &BTreeMap<String, ylmcl_orchestrator::zip::ExtractedMember>,
     job: &Job,
 ) -> Result<Reserve, CommandError> {
     let dir = checked(&instance.dir, "pack-materials")?;
@@ -169,6 +186,14 @@ pub(super) async fn retain(
     }
     let game = instance.game_dir();
     let mut blobs = BTreeSet::new();
+    let declared_folded: BTreeSet<_> = input
+        .plan
+        .files
+        .iter()
+        .map(|file| file.path.to_lowercase())
+        .collect();
+    let mut recorded_members = 0;
+    let mut recorded_bytes = 0u64;
     for (relative, entry) in origins {
         job.checkpoint().await?;
         let path = checked(&game, &relative)?;
@@ -182,6 +207,17 @@ pub(super) async fn retain(
                 return Err(error(format!("导入后文件已改变：{relative}")));
             }
             actual.sha1
+        } else if let Some(proof) = entry
+            .as_ref()
+            .and_then(|name| extracted.get(name))
+            .filter(|_| !declared_folded.contains(&relative.to_lowercase()))
+        {
+            if size != proof.size {
+                return Err(error(format!("导入后文件长度已改变：{relative}")));
+            }
+            recorded_members += 1;
+            recorded_bytes += size;
+            proof.sha1.clone()
         } else {
             sha1_file(&path).await.map_err(error)?
         };
@@ -223,6 +259,7 @@ pub(super) async fn retain(
         .await?;
         index.bytes = index.bytes.saturating_add(size);
     }
+    ylmcl_storage::diagnostic!("pack provenance: extracted_members={recorded_members} avoided_receipt_read_bytes={recorded_bytes}");
     job.checkpoint().await?;
     Ok(index)
 }
@@ -292,6 +329,36 @@ pub(super) fn read_index(
     intent::validate(&value)?;
     intent::observe_pending(instance, &mut value)?;
     Ok(Some(value))
+}
+
+/// Look up potentially useful installed payloads without verifying the whole
+/// edition, replaying pending player choices or inspecting the files yet.
+pub(crate) fn donor_hints(
+    instance: &instances::LoadedInstance,
+    wanted: &BTreeSet<String>,
+) -> Vec<(String, PathBuf)> {
+    use std::io::Read as _;
+    let Some(index) = (|| {
+        let path = checked(&instance.dir, "pack-materials/index.json").ok()?;
+        let file = std::fs::File::open(path).ok()?;
+        let mut bytes = Vec::new();
+        file.take(super::MAX_INDEX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() > super::MAX_INDEX_BYTES {
+            return None;
+        }
+        let index: Reserve = serde_json::from_slice(&bytes).ok()?;
+        (index.owner == instance.id()).then_some(index)
+    })() else {
+        return Vec::new();
+    };
+    index
+        .members
+        .into_iter()
+        .filter(|(path, member)| wanted.contains(&member.sha1) && eligible(path))
+        .map(|(path, member)| (member.sha1, PathBuf::from(path)))
+        .collect()
 }
 
 /// Observed logical lengths for the instance's own declared repair material.

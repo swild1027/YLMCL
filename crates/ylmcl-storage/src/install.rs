@@ -347,8 +347,31 @@ impl InstallTransaction {
         reader: &mut R,
         integrity: Integrity,
     ) -> Result<(), StorageError> {
+        self.stage_stream(relative.as_ref(), reader, integrity, None)
+            .await
+    }
+
+    /// Stage independent bytes against both the transaction's Minecraft
+    /// SHA-1 and a caller's stronger content identity in the same read.
+    pub async fn stage_material<R: AsyncRead + Unpin>(
+        &mut self,
+        relative: &Path,
+        reader: &mut R,
+        integrity: Integrity,
+        sha256: &str,
+    ) -> Result<(), StorageError> {
+        self.stage_stream(relative, reader, integrity, Some(sha256))
+            .await
+    }
+
+    async fn stage_stream<R: AsyncRead + Unpin>(
+        &mut self,
+        relative: &Path,
+        reader: &mut R,
+        integrity: Integrity,
+        sha256: Option<&str>,
+    ) -> Result<(), StorageError> {
         self.ensure_staging()?;
-        let relative = relative.as_ref();
         validate_relative(relative, &self.target_root)?;
         self.ensure_unique(relative)?;
         let Some(expected) = integrity.expected_sha1().cloned() else {
@@ -365,7 +388,11 @@ impl InstallTransaction {
         }
 
         let mut file = AtomicFile::create(&staged, Integrity::Sha1(expected.clone())).await?;
-        let copied = file.copy_from(reader).await?;
+        let copied = if let Some(sha256) = sha256 {
+            file.copy_with_sha256(reader, sha256).await?
+        } else {
+            file.copy_from(reader).await?
+        };
         file.commit().await?;
 
         self.record_entry(Entry {
@@ -1392,6 +1419,33 @@ mod tests {
         assert!(root.join(&paths[1]).is_dir());
         assert!(!root.join(&paths[2]).exists() && !root.join(&paths[3]).exists());
         assert!(!root.join("version.json").exists());
+    }
+
+    #[tokio::test]
+    async fn material_identity_is_checked_before_recording_an_independent_stage() {
+        use sha2::{Digest, Sha256};
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        let mut tx = InstallTransaction::begin(&root).await.unwrap();
+        let bytes = b"material";
+        let relative = Path::new("mods/addon.jar");
+        let legacy = Integrity::sha1(sha1_hex(bytes), Some(bytes.len() as u64)).unwrap();
+        let wrong = format!("{:x}", Sha256::digest(b"material of a different owner"));
+        assert!(matches!(
+            tx.stage_material(relative, &mut &bytes[..], legacy.clone(), &wrong)
+                .await,
+            Err(StorageError::ChecksumMismatch { .. })
+        ));
+        assert!(!root.join(relative).exists());
+        let correct = format!("{:x}", Sha256::digest(bytes));
+        tx.stage_material(relative, &mut &bytes[..], legacy, &correct)
+            .await
+            .unwrap();
+        tx.stage_json("instance.json", &json!({"id":"proof"}))
+            .await
+            .unwrap();
+        tx.commit_retained().await.unwrap().cleanup().await.unwrap();
+        assert_eq!(std::fs::read(root.join(relative)).unwrap(), bytes);
     }
 
     #[tokio::test]

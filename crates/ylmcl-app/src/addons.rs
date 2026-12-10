@@ -124,6 +124,10 @@ struct Layer {
 #[derive(Default)]
 struct Prepared {
     scratch: Option<tempfile::TempDir>,
+    source_lease: Option<(
+        runtime::GameWriteGuard,
+        ylmcl_orchestrator::LockedClientRoot,
+    )>,
     source_root: Option<PathBuf>,
     members: Members,
     files: BTreeMap<Material, PathBuf>,
@@ -608,6 +612,7 @@ async fn publish(root: &Path, input: Prepared, mut plan: Plan) -> Result<(), Com
         let Prepared {
             mut files,
             scratch: _scratch,
+            source_lease: _source_lease,
             ..
         } = input;
         for (material, path) in plan.captured {
@@ -673,7 +678,7 @@ async fn stage(
 ) -> Result<(), CommandError> {
     let mut input = tokio::fs::File::open(source).await.map_err(error)?;
     let integrity = Integrity::sha1(&material.sha1, Some(material.size)).map_err(error)?;
-    tx.stage_file(relative, &mut input, integrity)
+    tx.stage_material(relative, &mut input, integrity, &material.sha256)
         .await
         .map_err(error)
 }

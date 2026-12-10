@@ -103,6 +103,65 @@ impl MaterialLookup {
 #[derive(Clone, Debug, Default)]
 pub struct AssetObjectSources(Option<Arc<ObjectStores>>);
 
+#[derive(Clone, Debug, Default)]
+pub struct InstalledArtifacts(Option<Arc<InstalledIndex>>);
+
+#[derive(Debug)]
+struct InstalledIndex {
+    paths: BTreeMap<String, Vec<InstalledArtifact>>,
+    readers: tokio::sync::Semaphore,
+}
+
+#[derive(Debug)]
+struct InstalledArtifact {
+    root: Arc<PathBuf>,
+    path: PathBuf,
+}
+
+impl InstalledArtifacts {
+    /// Indexed hints from an explicitly registered/install-owned root. The
+    /// caller enumerates receipt entries, not files on disk.
+    pub fn from_receipts(
+        receipts: impl IntoIterator<Item = (PathBuf, Vec<(String, PathBuf)>)>,
+    ) -> Self {
+        let mut by_sha = BTreeMap::<String, Vec<InstalledArtifact>>::new();
+        for (root, entries) in receipts {
+            let Ok(root) = std::fs::canonicalize(root) else {
+                continue;
+            };
+            let root = Arc::new(root);
+            for (sha, relative) in entries {
+                if sha.len() != 40
+                    || !sha
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    || !relative
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                    || relative.to_str().is_none_or(|r| r.contains(':'))
+                    || relative.as_os_str().is_empty()
+                {
+                    continue;
+                }
+                let paths = by_sha.entry(sha).or_default();
+                let path = root.join(relative);
+                if paths.len() < 3 && !paths.iter().any(|p| p.path == path) {
+                    paths.push(InstalledArtifact {
+                        root: root.clone(),
+                        path,
+                    });
+                }
+            }
+        }
+        Self((!by_sha.is_empty()).then(|| {
+            Arc::new(InstalledIndex {
+                paths: by_sha,
+                readers: tokio::sync::Semaphore::new(4),
+            })
+        }))
+    }
+}
+
 #[derive(Debug)]
 struct ObjectStores {
     roots: Vec<Arc<PathBuf>>,
@@ -145,6 +204,49 @@ pub(crate) struct Assembly<'a> {
 }
 
 impl crate::DownloadManager {
+    pub(crate) async fn installed_copy(
+        &self,
+        sources: &InstalledArtifacts,
+        q: Assembly<'_>,
+        token: &crate::CancelToken,
+    ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
+        let Some(index) = &sources.0 else {
+            return Ok(None);
+        };
+        let Some(paths) = index.paths.get(q.sha) else {
+            return Ok(None);
+        };
+        let abort = self.abort_handle();
+        let _reader = tokio::select! {
+            biased;
+            _ = abort.wait() => return Err(crate::DownloadError::CircuitOpen { url: "installed-material".into() }),
+            _ = token.wait() => return Err(crate::DownloadError::Cancelled { url: "installed-material".into() }),
+            reader = index.readers.acquire() => reader.expect("the reader budget stays open"),
+        };
+        for candidate in paths {
+            self.material_ready(token).await?;
+            let Ok(meta) = tokio::fs::symlink_metadata(&candidate.path).await else {
+                continue;
+            };
+            if !meta.is_file() || !crate::access::ordinary(&meta) {
+                continue;
+            }
+            let donor = DonorFile {
+                path: candidate.path.clone(),
+                root: candidate.root.clone(),
+                size: meta.len(),
+            };
+            let mut network_bytes = 0;
+            if let Some(report) = self
+                .assemble_from(q, token, &mut network_bytes, Some(&donor), None)
+                .await?
+            {
+                return Ok(Some(report));
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) async fn assemble_material(
         &self,
         q: Assembly<'_>,

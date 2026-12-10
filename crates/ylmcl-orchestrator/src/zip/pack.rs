@@ -1,14 +1,23 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::sync::OnceLock;
 
+use sha1::{Digest, Sha1};
 use zip::ZipArchive;
 
 use super::safe_entry_path;
 
 pub const MAX_UNPACKED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+/// The bytes consumed by this extraction, only for requested archive entries.
+/// This describes the producer, not a subsequent observation of the target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedMember {
+    pub sha1: String,
+    pub size: u64,
+}
 
 /// A seekable archive keeps only its central directory in memory.
 pub struct PackArchive {
@@ -222,9 +231,16 @@ impl PackArchive {
             })
             .ok_or_else(|| format!("zip entry {name} not found"))?;
         let mut remaining = limit.min(MAX_UNPACKED_BYTES);
-        copy_entry(&mut self.zip, index, name, target, &mut remaining, &|| {
-            Ok(())
-        })
+        copy_entry(
+            &mut self.zip,
+            index,
+            name,
+            target,
+            &mut remaining,
+            false,
+            &|| Ok(()),
+        )
+        .map(|_| ())
     }
 
     /// Extract only the selected game tree to its staging directory.
@@ -259,6 +275,44 @@ impl PackArchive {
         remaining: &mut u64,
         checkpoint: &impl Fn() -> Result<(), String>,
     ) -> Result<(), String> {
+        self.extract_recorded(
+            prefix,
+            staging,
+            excludes,
+            mapped,
+            remaining,
+            &BTreeSet::new(),
+            checkpoint,
+        )
+        .map(|_| ())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the existing extraction inputs plus an explicit set of receipts"
+    )]
+    pub fn extract_recorded(
+        &mut self,
+        prefix: &Path,
+        staging: &Path,
+        excludes: &[String],
+        mapped: &[(String, String)],
+        remaining: &mut u64,
+        wanted: &BTreeSet<String>,
+        checkpoint: &impl Fn() -> Result<(), String>,
+    ) -> Result<BTreeMap<String, ExtractedMember>, String> {
+        let mut receipts = BTreeMap::new();
+        let mut placed = BTreeMap::<String, String>::new();
+        let mut overwritten = BTreeSet::new();
+        let mut claim = |target: &Path, entry: &str| {
+            if !wanted.is_empty() {
+                let key = target.to_string_lossy().replace('\\', "/").to_lowercase();
+                if let Some(prior) = placed.insert(key, entry.to_owned()) {
+                    overwritten.insert(prior);
+                    overwritten.insert(entry.to_owned());
+                }
+            }
+        };
         let names = sorted_names(&self.names, &self.zip);
         for (name, &index) in names {
             checkpoint()?;
@@ -272,23 +326,39 @@ impl PackArchive {
                 fs::create_dir_all(&target).map_err(|error| error.to_string())?;
                 continue;
             }
-            copy_entry(&mut self.zip, index, name, &target, remaining, checkpoint)?;
+            claim(&target, name);
+            if let Some(result) = copy_entry(
+                &mut self.zip,
+                index,
+                name,
+                &target,
+                remaining,
+                wanted.contains(name),
+                checkpoint,
+            )? {
+                receipts.insert(name.clone(), result);
+            }
         }
         for (source, target) in mapped {
             let index = names
                 .get(source)
                 .ok_or_else(|| format!("zip entry {source} not found"))?;
             let target = staging.join(prefix).join(safe_entry_path(target)?);
-            copy_entry(
+            claim(&target, source);
+            if let Some(result) = copy_entry(
                 &mut self.zip,
                 *index,
                 source,
                 &target,
                 remaining,
+                wanted.contains(source),
                 checkpoint,
-            )?;
+            )? {
+                receipts.insert(source.clone(), result);
+            }
         }
-        Ok(())
+        receipts.retain(|entry, _| !overwritten.contains(entry));
+        Ok(receipts)
     }
 }
 
@@ -298,8 +368,9 @@ fn copy_entry(
     name: &str,
     target: &Path,
     remaining: &mut u64,
+    record: bool,
     checkpoint: &impl Fn() -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<Option<ExtractedMember>, String> {
     let entry = zip.by_index(index).map_err(|error| error.to_string())?;
     if entry.enclosed_name().is_none() || entry.is_symlink() || !entry.is_file() {
         return Err(format!("unsafe zip entry: {name}"));
@@ -315,6 +386,7 @@ fn copy_entry(
     let mut input = entry.take(size + 1);
     let mut buffer = [0; 64 * 1024];
     let mut written = 0;
+    let mut hash = record.then(Sha1::new);
     loop {
         checkpoint()?;
         let count = input
@@ -326,10 +398,66 @@ fn copy_entry(
         output
             .write_all(&buffer[..count])
             .map_err(|error| format!("{name}: {error}"))?;
+        if let Some(hash) = &mut hash {
+            hash.update(&buffer[..count]);
+        }
         written += count as u64;
     }
     if written != size {
         return Err(format!("uncompressed size mismatch for {name}"));
     }
-    Ok(())
+    Ok(hash.map(|hash| ExtractedMember {
+        sha1: format!("{:x}", hash.finalize()),
+        size: written,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn producer_proof_records_written_bytes_but_never_claims_portable_aliases() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("pack.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, data) in [
+            ("overrides/mods/A.jar", b"winner uncertain".as_slice()),
+            ("overrides/mods/a.jar", b"other bytes".as_slice()),
+            ("overrides/config/stable.cfg", b"stable".as_slice()),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+        let mut pack = PackArchive::open(&path).unwrap();
+        let wanted = BTreeSet::from([
+            "overrides/mods/A.jar".into(),
+            "overrides/config/stable.cfg".into(),
+        ]);
+        let out = scratch.path().join("output");
+        let mut remaining = MAX_UNPACKED_BYTES;
+        let proof = pack
+            .extract_recorded(
+                Path::new("overrides"),
+                &out,
+                &[],
+                &[],
+                &mut remaining,
+                &wanted,
+                &|| Ok(()),
+            )
+            .unwrap();
+        // The second alias was not requested as evidence, but it still invalidates the first.
+        assert_eq!(proof.len(), 1);
+        assert_eq!(
+            proof["overrides/config/stable.cfg"].sha1,
+            ylmcl_storage::sha1_hex(b"stable")
+        );
+        assert_eq!(
+            fs::read(out.join("overrides/config/stable.cfg")).unwrap(),
+            b"stable"
+        );
+    }
 }

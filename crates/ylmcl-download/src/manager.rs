@@ -289,6 +289,9 @@ impl Default for DownloadConfig {
 pub struct DownloadOptions {
     /// Present only for content-addressed Minecraft asset objects.
     pub asset_objects: Option<crate::materials::AssetObjectSources>,
+    /// Opportunistic SHA-1 locations supplied by an installed receipt, never a
+    /// substitute for checking the bytes read into an independent destination.
+    pub installed_artifacts: crate::materials::InstalledArtifacts,
     /// Maximum response size, including when using the shared artifact cache.
     pub max_bytes: Option<u64>,
     /// Reject web pages when the caller is saving a user-selected artifact.
@@ -993,6 +996,16 @@ impl DownloadManager {
                     source: &sources[0],
                     destination: &destination,
                 };
+                if let Some(report) = self
+                    .installed_copy(
+                        &options.installed_artifacts,
+                        query,
+                        &options.cancel.clone().unwrap_or_default(),
+                    )
+                    .await?
+                {
+                    return Ok(report);
+                }
                 if let Some(report) = self
                     .assemble_material(
                         query,

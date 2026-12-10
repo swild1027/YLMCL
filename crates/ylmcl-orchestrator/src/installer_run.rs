@@ -166,15 +166,21 @@ pub async fn run_profile_observed(
     let mut report = InstallerRunReport::default();
     for (index, step) in steps.iter().enumerate() {
         let products = step_products(step, config);
+        let mut verified = BTreeMap::new();
         let already_valid = match &products {
-            Some(products) => {
-                if products_are_valid(products, config).await? {
+            Some(products) => match observe_products(products, config).await? {
+                Some(proof) => {
+                    verified = proof;
                     true
-                } else {
-                    seed_products(products, config).await?
-                        && products_are_valid(products, config).await?
                 }
-            }
+                None => match seed_products(products, config).await? {
+                    Some(proof) => {
+                        verified = proof;
+                        true
+                    }
+                    None => false,
+                },
+            },
             // A step with an unmappable declared output keeps the pre-existing
             // declared-only check; it is never skipped on a partial product set.
             None => outputs_are_valid(step, config).await?,
@@ -184,12 +190,10 @@ pub async fn run_profile_observed(
                 tool: step.tool.clone(),
                 ran: false,
                 log: None,
-                outputs: output_reports(step, config).await?,
+                outputs: output_reports(step, config, &verified).await?,
                 output_truncated: false,
             };
-            if let Some(products) = products.as_deref() {
-                record_products(products, config, &mut report.products).await?;
-            }
+            report.products.extend(verified);
             observe(&StepProgress {
                 index,
                 total: steps.len(),
@@ -237,19 +241,20 @@ pub async fn run_profile_observed(
             cancel,
         )
         .await?;
+        if let Some(products) = products.as_deref() {
+            record_products(products, config, &mut verified).await?;
+        }
         for output in &step.outputs {
-            verify_output(output, &step.tool, config).await?;
+            verify_output(output, &step.tool, config, &verified).await?;
         }
         let step_report = StepReport {
             tool: step.tool.clone(),
             ran: true,
             log: Some(log),
-            outputs: output_reports(step, config).await?,
+            outputs: output_reports(step, config, &verified).await?,
             output_truncated: truncated,
         };
-        if let Some(products) = products.as_deref() {
-            record_products(products, config, &mut report.products).await?;
-        }
+        report.products.extend(verified);
         observe(&StepProgress {
             index,
             total: steps.len(),
@@ -410,6 +415,10 @@ async fn outputs_are_valid(
                 Ok(actual) if actual.eq_ignore_ascii_case(expected) => {}
                 _ => return Ok(false),
             }
+        } else {
+            // The destination exists, but an unmapped and unchecksummed
+            // output does not have a prior product proof.
+            return Ok(false);
         }
     }
     Ok(!step.outputs.is_empty())
@@ -475,17 +484,18 @@ fn maven_product_relative(coordinate: &str) -> Option<PathBuf> {
 /// True only when every product exists with a declared or recorded SHA-1 that
 /// matches. A product without either hash keeps the step running: existence
 /// alone does not prove the bytes are the ones the installer intended.
-async fn products_are_valid(
+async fn observe_products(
     products: &[StepProduct],
     config: &InstallerRunConfig,
-) -> Result<bool, InstallerRunError> {
+) -> Result<Option<BTreeMap<PathBuf, String>>, InstallerRunError> {
     if products.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
+    let mut proof = BTreeMap::new();
     for product in products {
         let path = config.root.join(&product.relative);
         if !path.is_file() {
-            return Ok(false);
+            return Ok(None);
         }
         let expected = product.declared_sha1.as_deref().or_else(|| {
             config
@@ -494,16 +504,17 @@ async fn products_are_valid(
                 .map(String::as_str)
         });
         let Some(expected) = expected else {
-            return Ok(false);
+            return Ok(None);
         };
         let actual = sha1_file(&path)
             .await
             .map_err(|error| InstallerRunError::Io(error.to_string()))?;
         if !actual.eq_ignore_ascii_case(expected) {
-            return Ok(false);
+            return Ok(None);
         }
+        proof.insert(product.relative.clone(), actual);
     }
-    Ok(true)
+    Ok(Some(proof))
 }
 
 /// Copy recorded products from the previous install into staging. Returns true
@@ -512,40 +523,49 @@ async fn products_are_valid(
 async fn seed_products(
     products: &[StepProduct],
     config: &InstallerRunConfig,
-) -> Result<bool, InstallerRunError> {
+) -> Result<Option<BTreeMap<PathBuf, String>>, InstallerRunError> {
+    use ylmcl_storage::{atomic::AtomicFile, Integrity, StorageError};
     let Some(previous_root) = config.previous_root.as_deref() else {
-        return Ok(false);
+        return Ok(None);
     };
     if products.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
+    let mut proof = BTreeMap::new();
     for product in products {
         let Some(expected) = product
             .declared_sha1
             .as_ref()
             .or_else(|| config.recorded_products.get(&product.relative))
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let source = previous_root.join(&product.relative);
-        if !source.is_file() {
-            return Ok(false);
-        }
-        let actual = sha1_file(&source)
-            .await
-            .map_err(|error| InstallerRunError::Io(error.to_string()))?;
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Ok(false);
-        }
+        let mut source = match tokio::fs::File::open(&source).await {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(InstallerRunError::Io(e.to_string())),
+        };
         let target = config.root.join(&product.relative);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| InstallerRunError::Io(error.to_string()))?;
         }
-        std::fs::copy(&source, &target)
-            .map_err(|error| InstallerRunError::Io(error.to_string()))?;
+        let io = |e: StorageError| InstallerRunError::Io(e.to_string());
+        let integrity = Integrity::sha1(expected, None).map_err(io)?;
+        let mut output = AtomicFile::create(&target, integrity).await.map_err(io)?;
+        output.copy_from(&mut source).await.map_err(io)?;
+        match output.commit_with_sha1().await {
+            Ok(digest) => {
+                proof.insert(product.relative.clone(), digest);
+            }
+            Err(StorageError::ChecksumMismatch { .. } | StorageError::SizeMismatch { .. }) => {
+                return Ok(None)
+            }
+            Err(e) => return Err(io(e)),
+        }
     }
-    Ok(true)
+    Ok(Some(proof))
 }
 
 /// Hash every product the step left in staging, including restored ones, so the
@@ -572,6 +592,7 @@ async fn verify_output(
     output: &crate::installer::PlannedOutput,
     tool: &str,
     config: &InstallerRunConfig,
+    proof: &BTreeMap<PathBuf, String>,
 ) -> Result<(), InstallerRunError> {
     let path = output_path(
         &output.target,
@@ -585,9 +606,12 @@ async fn verify_output(
         });
     }
     if let Some(expected) = &output.sha1 {
-        let actual = sha1_file(&path)
-            .await
-            .map_err(|error| InstallerRunError::Io(error.to_string()))?;
+        let actual = match product_relative(&output.target, config).and_then(|p| proof.get(&p)) {
+            Some(digest) => digest.clone(),
+            None => sha1_file(&path)
+                .await
+                .map_err(|error| InstallerRunError::Io(error.to_string()))?,
+        };
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(InstallerRunError::BadOutput {
                 tool: tool.to_string(),
@@ -603,16 +627,21 @@ async fn verify_output(
 async fn output_reports(
     step: &PlannedStep,
     config: &InstallerRunConfig,
+    proof: &BTreeMap<PathBuf, String>,
 ) -> Result<Vec<OutputReport>, InstallerRunError> {
     let data_root = config.root.join(".ylmcl-installer");
     let mut reports = Vec::new();
     for output in &step.outputs {
         let path = output_path(&output.target, config, &data_root);
         let verified = match &output.sha1 {
-            Some(expected) => sha1_file(&path)
-                .await
-                .map(|actual| actual.eq_ignore_ascii_case(expected))
-                .unwrap_or(false),
+            Some(expected) => {
+                match product_relative(&output.target, config).and_then(|p| proof.get(&p)) {
+                    Some(actual) => actual.eq_ignore_ascii_case(expected),
+                    None => sha1_file(&path)
+                        .await
+                        .is_ok_and(|actual| actual.eq_ignore_ascii_case(expected)),
+                }
+            }
             None => path.is_file(),
         };
         reports.push(OutputReport {
@@ -1027,13 +1056,13 @@ mod tests {
         let config = config(data.path());
         let step = step_with_output(&target, Some(sha));
         assert!(outputs_are_valid(&step, &config).await.unwrap());
-        verify_output(&step.outputs[0], &step.tool, &config)
+        verify_output(&step.outputs[0], &step.tool, &config, &BTreeMap::new())
             .await
             .unwrap();
 
         std::fs::write(&target, b"bad").unwrap();
         assert!(!outputs_are_valid(&step, &config).await.unwrap());
-        let error = verify_output(&step.outputs[0], &step.tool, &config)
+        let error = verify_output(&step.outputs[0], &step.tool, &config, &BTreeMap::new())
             .await
             .unwrap_err();
         assert!(
@@ -1049,7 +1078,7 @@ mod tests {
         let config = config(data.path());
         let step = step_with_output(&target, None);
         assert!(!outputs_are_valid(&step, &config).await.unwrap());
-        let error = verify_output(&step.outputs[0], &step.tool, &config)
+        let error = verify_output(&step.outputs[0], &step.tool, &config, &BTreeMap::new())
             .await
             .unwrap_err();
         assert!(
@@ -1111,13 +1140,16 @@ mod tests {
             .recorded_products
             .insert(relative.clone(), ylmcl_storage::sha1_hex(b"patched"));
 
-        assert!(seed_products(&products, &config).await.unwrap());
+        let seeded = seed_products(&products, &config).await.unwrap().unwrap();
         assert_eq!(
             std::fs::read(staging.join(&relative)).unwrap(),
             b"patched",
             "a matching recorded product is restored into staging"
         );
-        assert!(products_are_valid(&products, &config).await.unwrap());
+        assert_eq!(
+            seeded,
+            observe_products(&products, &config).await.unwrap().unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1139,11 +1171,14 @@ mod tests {
             .insert(relative.clone(), ylmcl_storage::sha1_hex(b"different"));
 
         assert!(
-            !seed_products(&products, &config).await.unwrap(),
+            seed_products(&products, &config).await.unwrap().is_none(),
             "a hash mismatch must keep the step running"
         );
         assert!(!staging.join(&relative).exists());
-        assert!(!products_are_valid(&products, &config).await.unwrap());
+        assert!(observe_products(&products, &config)
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -1157,7 +1192,10 @@ mod tests {
         std::fs::write(staging.join(&relative), b"unverified").unwrap();
 
         let config = config(&staging);
-        assert!(!products_are_valid(&products, &config).await.unwrap());
+        assert!(observe_products(&products, &config)
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]

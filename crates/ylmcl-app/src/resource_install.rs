@@ -269,6 +269,56 @@ pub(crate) fn instance_receipts(
         .collect()
 }
 
+pub(crate) fn resource_donor_hints(
+    data: &Path,
+    roots: &std::collections::BTreeMap<String, PathBuf>,
+    wanted: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeMap<String, Vec<(String, PathBuf)>> {
+    use std::io::Read as _;
+    let mut result = std::collections::BTreeMap::<String, Vec<_>>::new();
+    let receipts = receipts_dir(data);
+    let Ok(entries) = std::fs::read_dir(&receipts) else {
+        return result;
+    };
+    for path in entries.take(512).flatten().map(|e| e.path()) {
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file.take(32769).read_to_end(&mut bytes).is_err() || bytes.len() > 32768 {
+            continue;
+        }
+        // Pending installs are not offered. If a replacement is in progress,
+        // the old receipt is a hint only and will miss if the bytes changed.
+        let Ok(DiskReceipt::Existing(row)) = serde_json::from_slice(&bytes) else {
+            continue;
+        };
+        let row = row.current;
+        if !wanted.contains(&row.sha1)
+            || path
+                .file_stem()
+                .is_none_or(|key| key != row.receipt_id.as_str())
+            || row.validate().is_err()
+        {
+            continue;
+        }
+        let Some(root) = roots.get(&row.instance_id) else {
+            continue;
+        };
+        let (actual, _) = placement_paths(root, &row);
+        if let Ok(relative) = actual.strip_prefix(root) {
+            result
+                .entry(row.instance_id)
+                .or_default()
+                .push((row.sha1, relative.to_owned()));
+        }
+    }
+    result
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Placement<'a> {
     New {
@@ -646,10 +696,21 @@ impl AppService {
         spec: &DownloadSpec,
         destination: &Path,
         resume_for: Option<&Path>,
-        options: DownloadOptions,
+        mut options: DownloadOptions,
     ) -> Result<(), CommandError> {
         let download = self.file_downloader(job)?;
-        let result = if let Some(cache) = self.configured_file_cache(job)? {
+        let cache = self.configured_file_cache(job)?;
+        if spec.checksum.algorithm == ylmcl_storage::HashAlgorithm::Sha1 {
+            options.installed_artifacts = self
+                .installed_artifact_sources(
+                    [&spec.checksum.value[..]],
+                    cache.as_deref(),
+                    None,
+                    destination,
+                )
+                .await;
+        }
+        let result = if let Some(cache) = cache {
             download
                 .copy_cached(
                     &cache,

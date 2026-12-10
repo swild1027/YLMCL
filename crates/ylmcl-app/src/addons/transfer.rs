@@ -1,5 +1,5 @@
 //! Carry ownership, not the composed filesystem. The retained objects are
-//! sealed into a bounded input before releasing the source's write scope.
+//! leased until the consumer has copied and verified their bytes.
 use super::*;
 use ylmcl_contract::{PackAddonOffer, PackAddonSelection};
 
@@ -67,7 +67,7 @@ fn prepare_selection(
     root: &Path,
     ids: &[u64],
     expected: Option<&[PackAddonOffer]>,
-    copy: bool,
+    provide_files: bool,
 ) -> Result<Prepared, CommandError> {
     let selection: BTreeSet<_> = ids.iter().copied().collect();
     if selection.is_empty() || ids.len() != selection.len() {
@@ -105,7 +105,6 @@ fn prepare_selection(
             "选中的集合合计超过本次 25,000 项或 1 GiB 材料上限，请分批复用。",
         ));
     }
-    let scratch = copy.then(tempfile::tempdir).transpose().map_err(error)?;
     let mut owned = BTreeMap::new();
     for file in files {
         let path = checked_under(root, &object(file)?)?;
@@ -113,21 +112,15 @@ fn prepare_selection(
         if !metadata.is_file() || metadata.len() != file.size {
             return Err(invalid("来源集合缺少完整的材料，不能使用游戏目录代替。"));
         }
-        if let Some(scratch) = &scratch {
-            let to = scratch.path().join(&file.sha256);
-            local::copy(&path, &to, file.size)?;
-            if material(&to)? != *file {
-                return Err(invalid("来源集合的材料校验失败。"));
-            }
-            owned.insert(file.clone(), to);
+        if provide_files {
+            owned.insert(file.clone(), path);
         }
     }
     Ok(Prepared {
-        scratch,
         source_root: Some(root.to_owned()),
         files: owned,
         layers,
-        members: Default::default(),
+        ..Default::default()
     })
 }
 
@@ -149,8 +142,13 @@ impl AppService {
             .await
             .map_err(error)?;
         tokio::task::spawn_blocking(move || {
-            let (_guard, _publication) = (guard, publication);
-            prepare_selection(&root, &ids, expected.as_deref(), copy)
+            let mut prepared = prepare_selection(&root, &ids, expected.as_deref(), copy)?;
+            if copy {
+                // The destination is a different root and both coordinators
+                // fail fast on contention; opposite transfers cannot deadlock.
+                prepared.source_lease = Some((guard, publication));
+            }
+            Ok(prepared)
         })
         .await
         .map_err(error)?
@@ -246,7 +244,8 @@ impl AppService {
             .await
             .map_err(error)?;
         tokio::task::spawn_blocking(move || {
-            use std::io::{copy, Write};
+            use sha2::Digest;
+            use std::io::{Read, Write};
             let (_guard, _publication) = (guard, publication);
             let parent = output
                 .parent()
@@ -264,11 +263,27 @@ impl AppService {
             let input = prepare_selection(&root, &[id], None, true)?;
             let mut file = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
             let mut zip = zip::ZipWriter::new(file.as_file_mut());
+            let mut buffer = vec![0_u8; 128 * 1024];
             for (path, member) in &input.layers[0].members {
                 zip.start_file(path, zip::write::SimpleFileOptions::default())
                     .map_err(error)?;
-                let mut from = fs::File::open(&input.files[member]).map_err(error)?;
-                copy(&mut from, &mut zip).map_err(error)?;
+                let mut from = fs::File::open(&input.files[member])
+                    .map_err(error)?
+                    .take(member.size + 1);
+                let mut hash = sha2::Sha256::new();
+                let mut copied = 0;
+                loop {
+                    let n = from.read(&mut buffer).map_err(error)?;
+                    if n == 0 {
+                        break;
+                    }
+                    hash.update(&buffer[..n]);
+                    zip.write_all(&buffer[..n]).map_err(error)?;
+                    copied += n as u64;
+                }
+                if copied != member.size || format!("{:x}", hash.finalize()) != member.sha256 {
+                    return Err(invalid("来源集合的材料校验失败，未发布导出文件。"));
+                }
             }
             zip.finish().map_err(error)?.flush().map_err(error)?;
             file.as_file().sync_all().map_err(error)?;
