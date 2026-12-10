@@ -11,6 +11,10 @@ use tokio::{
 };
 use ylmcl_download::{DownloadConfig, DownloadManager, DownloadOptions, DownloadSpec};
 const LARGE: usize = 512 * 1024;
+// Keep bulk training separate from tail behavior. A single body burst after a
+// few milliseconds can coalesce with the first chunk on a loaded Windows
+// runner, so the real downloader (correctly) cannot learn a bulk rate from it.
+const BULK_CHUNK: usize = LARGE / 4;
 struct Origin {
     url: String,
     hits: Arc<AtomicUsize>,
@@ -41,6 +45,7 @@ async fn reply(mut s: TcpStream, first: u64, body: u64, trickle: bool) -> std::i
     let mut line = String::new();
     reader.read_line(&mut line).await?;
     let tail_case = line.contains("/tail ") || line.contains("/fallback ");
+    let bulk_sample = line.contains("/large ");
     let decline = !trickle && line.contains("/fallback ");
     let size = if line.contains("/tiny ") { 1024 } else { LARGE };
     let mut from = 0;
@@ -85,7 +90,13 @@ async fn reply(mut s: TcpStream, first: u64, body: u64, trickle: bool) -> std::i
     left -= n;
     while left > 0 {
         tokio::time::sleep(Duration::from_millis(body)).await;
-        let n = if slow_now { left.min(8192) } else { left };
+        let n = if slow_now {
+            left.min(8192)
+        } else if bulk_sample {
+            left.min(BULK_CHUNK)
+        } else {
+            left
+        };
         s.write_all(&vec![42; n]).await?;
         left -= n;
     }
@@ -116,8 +127,8 @@ async fn fetch(
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn real_transfers_choose_a_quick_start_for_tiny_objects_and_a_fast_body_for_large_ones() {
-    let a = Origin::new(2, 220, false).await;
-    let b = Origin::new(95, 10, false).await;
+    let a = Origin::new(5, 260, false).await;
+    let b = Origin::new(260, 125, false).await;
     let dir = tempfile::tempdir().unwrap();
     let m = DownloadManager::new(DownloadConfig::default()).unwrap();
     for origin in [&a, &b] {
@@ -148,7 +159,7 @@ async fn real_transfers_choose_a_quick_start_for_tiny_objects_and_a_fast_body_fo
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_verified_alternative_can_finish_a_trickling_tail_from_its_checkpoint() {
     let a = Origin::new(2, 350, true).await;
-    let b = Origin::new(10, 15, false).await;
+    let b = Origin::new(10, 125, false).await;
     let dir = tempfile::tempdir().unwrap();
     let m = DownloadManager::new(DownloadConfig::default()).unwrap();
     for _ in 0..3 {
@@ -260,7 +271,7 @@ async fn a_redirected_hash_prefix_cannot_borrow_from_outside_the_registered_stor
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_missing_alternate_can_return_to_the_original_checkpoint_once() {
     let a = Origin::new(1, 350, true).await;
-    let b = Origin::new(20, 25, false).await;
+    let b = Origin::new(20, 125, false).await;
     let dir = tempfile::tempdir().unwrap();
     let m = DownloadManager::new(Default::default()).unwrap();
     for _ in 0..3 {
