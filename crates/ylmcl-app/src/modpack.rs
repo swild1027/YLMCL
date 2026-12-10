@@ -266,7 +266,7 @@ pub(crate) async fn import_curseforge(
         archive,
         &manifest,
         Some(origin),
-        || Ok(api),
+        || Ok(api.clone()),
     )
     .await
 }
@@ -283,12 +283,11 @@ async fn import_curseforge_manifest<'a>(
     archive: PackArchive,
     manifest: &[u8],
     origin: Option<ylmcl_contract::PlatformPackOrigin>,
-    api: impl FnOnce() -> Result<curseforge::Api<'a>, CommandError>,
+    api: impl Fn() -> Result<curseforge::Api<'a>, CommandError>,
 ) -> Result<ImportModpackResponse, CommandError> {
     job.import_update(&PackImportUpdate::ResolvingDependencies);
-    let api = api()?;
     let (plan, prefix) = job
-        .metadata(|| curseforge::pack::prepare(manifest, || Ok(api.clone())))
+        .metadata(|| curseforge::pack::prepare(manifest, &api))
         .await?;
     let overrides = checked_overrides_prefix(&prefix)?;
     import_plan(
