@@ -33,6 +33,7 @@ _netrc
 *.etl
 *.dmp
 *.jfr
+__pycache__/
 /.DS_Store
 Thumbs.db
 
@@ -50,4 +51,8 @@ Thumbs.db
 
 # Restored from source or upstream in exported source snapshots.
 /fixtures/m4/fabulously-optimized-5.4.1.mrpack
+/fixtures/m4/fo-5.4.1-index.json
+/fixtures/m4/forge-1.20.1-47.2.0/
+/fixtures/m4/neoforge-1.21.1-21.1.265/
+/fixtures/m4/.downloads/
 /server-adapters/forge-1.20.1/YLMCL-Forge-1.20.1.jar

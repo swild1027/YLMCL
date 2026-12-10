@@ -311,8 +311,14 @@ mod tests {
     use super::*;
 
     fn sample_index() -> Value {
-        serde_json::from_str(include_str!("../../../fixtures/m4/fo-5.4.1-index.json"))
-            .expect("frozen mrpack index")
+        serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/m4/fo-5.4.1-index.json"
+            ))
+            .expect("run node scripts/prepare-test-fixtures.mjs"),
+        )
+        .expect("frozen mrpack index")
     }
 
     #[test]

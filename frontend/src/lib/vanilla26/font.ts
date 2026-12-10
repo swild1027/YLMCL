@@ -17,7 +17,7 @@ export function imageAsset(source: string): Promise<HTMLImageElement> {
     const image = new Image();
     if (source.startsWith("http://raster.localhost/")) image.crossOrigin = "anonymous";
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("皮肤或原版字体资源未能加载。"));
+    image.onerror = () => reject(new Error("皮肤或预览字体资源未能加载。"));
     image.src = source;
   });
 }
@@ -25,7 +25,7 @@ export function vanillaFont() {
   return (pending ??= Promise.all([
     imageAsset("/minecraft/26.2/ascii.png"),
     fetch("/minecraft/26.2/ascii-provider.json").then((r) => {
-      if (!r.ok) throw new Error("原版字体配置未能读取。");
+      if (!r.ok) throw new Error("预览字体配置未能读取。");
       return r.json() as Promise<{
         chars: string[];
         ascent: number;

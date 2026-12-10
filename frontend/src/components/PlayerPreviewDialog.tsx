@@ -236,8 +236,8 @@ export default function PlayerPreviewDialog({
                   ? "账号缓存皮肤"
                   : "此身份的本地外观"
                 : account.type === "offline"
-                  ? "尚未设置本地皮肤，使用默认 Steve。"
-                  : "在线皮肤尚未同步，目前显示默认 Steve。"}
+                  ? "尚未设置本地皮肤，使用默认预览皮肤。"
+                  : "在线皮肤尚未同步，目前显示默认预览皮肤。"}
             </p>
           )}
           {!skinPanel && (

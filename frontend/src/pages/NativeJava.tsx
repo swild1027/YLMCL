@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { describeJava } from "../lib/launchDefaults";
 import Dialog from "../components/Dialog";
-import temurinLogo from "../assets/temurin-official.png";
+import javaRuntimeArt from "../assets/java-runtime.png";
 import { useDownloadTaskObservation } from "../lib/nativeTransferActivity";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import { getErrorMessage } from "../lib/gateway";
@@ -560,7 +560,7 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
         <summary>下载并安装 Java</summary>
         <div className="java-catalog-fields java-download-fields">
           <div className="java-download-brand">
-            <img src={temurinLogo} width={44} height={44} alt="" />
+            <img src={javaRuntimeArt} width={44} height={44} alt="" />
             <div>
               <strong>Eclipse Temurin</strong>
               <span>{major === null ? "OpenJDK 发行版" : "Java " + major}</span>

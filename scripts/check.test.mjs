@@ -4,18 +4,17 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checksFor } from './check.mjs';
 
-test('all checks cover both Rust workspaces, frontend and repository guards', () => {
+test('all checks cover the root and GPUI baseline, not the retired Tauri shell', () => {
   const tasks = checksFor('all');
   const rustTests = tasks.filter(t => t.command === 'cargo' && ['nextest', 'test'].includes(t.args[0]));
-  assert.equal(rustTests.length, 4);
-  for (const selector of ['--workspace', 'frontend/src-tauri/Cargo.toml']) {
-    const matching = rustTests.filter(t => t.args.includes(selector));
-    assert.equal(matching.length, 2);
-    assert.ok(matching.some(t => t.args[0] === 'nextest' && t.args[1] === 'run'
-      && t.args.includes('.config/nextest.toml') && !t.args.includes('--lib') && !t.args.includes('--doc')));
-    assert.ok(matching.some(t => t.args[0] === 'test' && t.args.includes('--doc')));
-  }
-  assert.ok(tasks.some(t => t.cwd === 'frontend' && t.args.includes('build:native')));
+  assert.equal(rustTests.length, 3);
+  const matching = rustTests.filter(t => t.args.includes('--workspace'));
+  assert.equal(matching.length, 2);
+  assert.ok(matching.some(t => t.args[0] === 'nextest' && t.args[1] === 'run'
+    && t.args.includes('.config/nextest.toml') && !t.args.includes('--lib') && !t.args.includes('--doc')));
+  assert.ok(matching.some(t => t.args[0] === 'test' && t.args.includes('--doc')));
+  assert.ok(rustTests.some(t => t.args.includes('desktop-gpui/Cargo.toml') && t.args.includes('ui-replay')));
+  assert.ok(!tasks.some(t => t.cwd === 'frontend' || t.args.includes('frontend/src-tauri/Cargo.toml')));
   assert.ok(tasks.some(t => t.args.includes('scripts/git-doctor.mjs')));
   if (process.platform === 'win32') {
     assert.ok(tasks.some(t => ['pwsh', 'powershell'].includes(t.command) && t.args.includes('scripts/stage-native.test.ps1')));
@@ -39,7 +38,8 @@ test('plan mode does not run builds; malformed arguments fail', () => {
   const script = fileURLToPath(new URL('./check.mjs', import.meta.url));
   const plan = spawnSync(process.execPath, [script, '--scope', 'all', '--plan'], { encoding: 'utf8' });
   assert.equal(plan.status, 0, plan.stderr);
-  assert.match(plan.stdout, /build:native/);
+  assert.match(plan.stdout, /desktop-gpui\/Cargo.toml --features ui-replay/);
+  assert.doesNotMatch(plan.stdout, /build:native|src-tauri/);
   const bad = spawnSync(process.execPath, [script, '--scope', 'rust', '--unexpected'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
   const duplicate = spawnSync(process.execPath, [script, '--scope', 'rust', '--scope', 'native', '--plan'], { encoding: 'utf8' });

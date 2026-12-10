@@ -13,7 +13,7 @@ export function resolveSkin(account: Account): PlayerSkin {
       source: DEFAULT_SKIN,
       model: "classic",
       origin: "local",
-      label: "默认 Steve 皮肤",
+      label: "默认经典预览",
     }
   );
 }

@@ -46,7 +46,9 @@ export function checksFor(scope, packageName) {
     task('cargo', ['clippy', ...sharedEngine.flatMap(name => ['-p', name]), '--lib', '--locked',
       '--', '-D', 'clippy::print_stdout', '-D', 'clippy::print_stderr']),
   ];
-  const groups = { repository, architecture, rust, launch, frontend, native, browser, all: [...repository, ...architecture, ...rust, ...frontend, ...native, jvm] };
+  const gpui = [task('cargo', ['test', '--locked', '--manifest-path', 'desktop-gpui/Cargo.toml', '--features', 'ui-replay'])];
+  // Individual Tauri scopes remain as legacy diagnostics, not the supported baseline.
+  const groups = { repository, architecture, rust, launch, gpui, frontend, native, browser, all: [...repository, ...architecture, ...rust, ...gpui, jvm] };
   if (!Object.hasOwn(groups, scope)) throw new Error(`Unknown scope: ${scope}`);
   return groups[scope];
 }
@@ -62,7 +64,7 @@ export function main(args) {
     plan = values.plan;
   } catch (error) {
     console.error(error.message);
-    console.error('Usage: node scripts/check.mjs --scope repository|architecture|rust|frontend|native|browser|launch|all [--package NAME (rust only)] [--plan]');
+    console.error('Usage: node scripts/check.mjs --scope repository|architecture|rust|gpui|launch|all [--package NAME (rust only)] [--plan]');
     return 2;
   }
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

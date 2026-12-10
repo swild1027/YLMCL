@@ -67,7 +67,7 @@ impl Catalog {
             jobs: HashMap::new(),
             logo: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
-                include_bytes!("../../../frontend/src/assets/temurin-official.png").to_vec(),
+                include_bytes!("../../../frontend/src/assets/java-runtime.png").to_vec(),
             )),
             _subs: subs,
         };

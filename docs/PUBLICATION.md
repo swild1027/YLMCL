@@ -9,11 +9,11 @@
 | GPUI 两处本地补丁 | [gpui-pre](../desktop-gpui/vendor/gpui-pre/YLMCL-PATCH.md)、[gpui-pre-windows](../desktop-gpui/vendor/gpui-pre-windows/YLMCL-NOTES.md)，以锁定的 crates.io 版本为基线 | 两个上游归档摘要均已核对；保留 Apache-2.0 和上游归属，逐文件标明 YLMCL 修改。二进制包也要核对署名与许可文本。 |
 | 旧 Forge 回归探针 | [源码与 Advanced Backups 引用](../server-adapters/forge-1.20.1/README.md)，仓内有 BSD-3-Clause 文本 | 构建产物不跟踪；源码归属及涉及历史 JAR 的分发分别检查。 |
 | 通用 JVM 捕获组件与 D3D 着色器 | [Java 构建配方](../server-adapters/jvm/README.md)，HLSL 源码和运行时使用的编译输入同树 | 通用捕获 JAR 用 javac 17.0.21.1 重建后与仓内文件逐字节一致；着色器仍需独立复建核验。两者都是构建依赖，不是成套游戏或第三方整合包。 |
-| Minecraft、加载器与 Java 品牌图 | [原版皮肤和字形图集的上游位置](../frontend/public/minecraft/SOURCES.md)，[PCL、HMCL 与 mc-assets 的封面来源](../frontend/src/assets/covers/SOURCES.md)；Temurin 图、应用图标与背景需逐项核对 | 来源指向不等同于再分发许可。需要可证明的许可，或以获准素材替换／改为由玩家本地合法安装取得，之后复验 UI。 |
+| 默认封面、皮肤、字形、背景及图标 | [原创生成器及来源](../scripts/public-assets/README.md)与 public-domain font8x8 | 不随包分发原始 Mojang 资源、第三方加载器图标或 Java 品牌图；原游戏及玩家自行使用的素材仍由其各自权利人管理。 |
 | 测试整合包及版本元数据 | [夹具说明](../fixtures/README.md)、[锁定的 M4 来源](../fixtures/m4/sources.json) | 真实外部测试包走下载和摘要校验，不随源码出货。小型合成 ZIP 和包夹具保留；引用的第三方版本元数据单独核对，不因文件小而默认授权。 |
-| Rust / npm 依赖 | 三套 Cargo 清单及锁文件、前端 pnpm 锁文件。Rust 源头门禁在 CI 执行，锁定解析可用于按目标列清单 | 发布二进制前读实际许可文件并生成随包告知；注意 MPL-2.0（含 Symphonia、option-ext 等）等表达式的条件。软件包的许可信息不会给图像、模组或玩家数据授予权利。 |
+| Rust / npm 依赖 | 根 Cargo 和 GPUI 锁文件；Tauri 与前端锁文件只作为退役记录。Rust 源头门禁在 CI 执行，锁定解析可用于按目标列清单 | 发布二进制前读实际许可文件并生成随包告知；注意 MPL-2.0（含 Symphonia、option-ext 等）等表达式的条件。软件包的许可信息不会给图像、模组或玩家数据授予权利。 |
 
-Minecraft 的品牌与内容应对照 [Minecraft EULA](https://www.minecraft.net/en-us/eula) 和 [Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines)。YLMCL 自有代码的许可证由权利人决定，不能替第三方授权。没有许可证时，不对外称已按开放源码许可证发布。
+[素材对标与边界](ARTWORK-PROVENANCE.md)区分少量识别性界面素材、游戏原始资产、第三方原创图形与品牌。Minecraft 的品牌与内容应对照 [Minecraft EULA](https://www.minecraft.net/en-us/eula) 和 [Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines)。YLMCL 自有代码的许可证由权利人决定，不能替第三方授权。没有许可证时，不对外称已按开放源码许可证发布。
 
 ## 推送前逐项核准
 

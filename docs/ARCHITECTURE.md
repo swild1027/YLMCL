@@ -2,7 +2,7 @@
 
 ## 依赖方向
 
-[Cargo 边界检查](../scripts/check-architecture.mjs)是 Rust 本地依赖方向的权威来源；CI 在根工作区、Tauri 和 GPUI 上执行它。传输入口到业务所有者的路径见[接口索引](INTERFACES.md)。
+[Cargo 边界检查](../scripts/check-architecture.mjs)是 Rust 本地依赖方向的权威来源；CI 在根工作区和 GPUI 上执行，Tauri 已退役。传输入口到业务所有者的路径见[接口索引](INTERFACES.md)。
 
 - [core](../crates/ylmcl-core/src/lib.rs)解释外部版本和加载器；[orchestrator](../crates/ylmcl-orchestrator/src/lib.rs)执行安装；[storage](../crates/ylmcl-storage/src/lib.rs)决定文件与事务何时发布。
 - [app](../crates/ylmcl-app/src/lib.rs)组合玩家用例；受签名套件管理的 JVM 和世界由[独立服主管理进程](../crates/ylmcl-server-suite/src/service.rs)拥有。不要把可读的共享世界模型误当作共享写权。

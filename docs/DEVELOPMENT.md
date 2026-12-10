@@ -2,7 +2,7 @@
 
 ## 干净检出：Windows x64
 
-安装 Visual Studio C++ Build Tools（MSVC 与 Windows SDK）、Rust **1.100.0**、Node **24** 和 pnpm **11.25.0**。GPUI 与根工作区不要求 Node 编译前端；Node 用于工程检查和回放脚本。Tauri 兼容入口额外需要 WebView2。首次恢复锁定依赖需要网络或已填充的本地包缓存，不需要项目作者的本机目录、账号或签名私钥。
+安装 Visual Studio C++ Build Tools（MSVC 与 Windows SDK）、Rust **1.100.0**、Node **24** 和 Python **3**。Node 与 Python 用于工程检查、夹具和回放脚本；GPUI 与根工作区的日常编译不要求 pnpm、WebView2 或安装 Tauri。首次恢复锁定依赖需要网络或已填充的本地包缓存，不需要项目作者的本机目录、账号或签名私钥。
 
 ```powershell
 rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
@@ -14,7 +14,7 @@ cargo test --locked --manifest-path desktop-gpui/Cargo.toml --features ui-replay
 
 可用 [Windows Release 构建脚本](../scripts/gpui/build-windows-release.ps1) 将 GPUI 主程序与最小会话监控器一同写入新的仓外目录。它不签名、不上传；`-Preview` 为隔离试用增加同目录资料标记。构建可重复执行，不等于已经证明跨机器产物逐字节相同。
 
-需要验证 Tauri 时，在 `frontend/` 执行 `pnpm install --frozen-lockfile` 与 `pnpm build:native`，再从根目录执行 `cargo test --locked --manifest-path frontend/src-tauri/Cargo.toml`。根测试使用 Nextest；`node scripts/prepare-test-fixtures.mjs` 会按锁定校验值取得未跟踪的上游测试包。真实 JVM 矩阵还需外部 JDK；签名套件的真窗验收另有独立入口。
+Tauri 桌面线路已退役，不属于首发构建与测试基线。根测试使用 Nextest；`node scripts/prepare-test-fixtures.mjs` 会按锁定校验值取得未跟踪的上游测试包，并用 Python 3 标准库提取需要的 JSON（可用 `YLMCL_FIXTURE_PYTHON` 指定解释器）。不运行下载的 JAR。真实 JVM 矩阵还需外部 JDK；签名套件的真窗验收另有独立入口。
 
 ## 选择检查
 
@@ -24,7 +24,6 @@ cargo test --locked --manifest-path desktop-gpui/Cargo.toml --features ui-replay
 | --- | --- |
 | `repository` / `architecture` | 文档和 Git；Cargo 边界和共享层的诊断输出 |
 | `rust` / `rust --package <包名>` | 根 Rust；可缩小到一个包 |
-| `frontend` / `native` / `browser` | 预览、独立 Tauri、浏览器交互分别运行 |
 | `launch` | 启动计划与真实测试 JVM |
 
 ### Rust 测试与诊断
@@ -41,7 +40,7 @@ cargo test --locked --manifest-path desktop-gpui/Cargo.toml --features ui-replay
 
 ## 安装与运行
 
-原生 Windows 构建使用 MSVC Rust 工具链、C++ Build Tools、Windows SDK 和 WebView2。前端工具版本和命令以 [package.json](../frontend/package.json) 为准；在 `frontend/` 执行锁定安装。需要私服、分发密钥或真的游戏时单独准备隔离验收资料。
+原生 Windows 基线使用 MSVC Rust 工具链、C++ Build Tools 与 Windows SDK。需要私服、分发密钥或真的游戏时单独准备隔离验收资料。
 
 ## Windows 原生验收
 

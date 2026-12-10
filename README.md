@@ -1,6 +1,6 @@
 # YLMCL
 
-YLMCL 是面向 Windows 的 **Minecraft: Java Edition 启动器**。玩家端管理实例、下载安装和启动游戏；独立的服主套件负责本机服务器及世界的运维，不是玩家端默认内置的服务器。主桌面入口使用 Rust 与 GPUI；CLI 共用 Rust 业务服务，原 Tauri／React 入口保留作兼容验证和对照。
+YLMCL 是面向 Windows 的 **Minecraft: Java Edition 启动器**。玩家端管理实例、下载安装和启动游戏；独立的服主套件负责本机服务器及世界的运维，不是玩家端默认内置的服务器。桌面入口使用 Rust 与 GPUI，CLI 共用 Rust 业务服务。原 Tauri／React 桌面线路已经退役，不是构建、发布或兼容性验收基线；部分素材和历史源码仍保留在树中。
 
 ## 当前已有
 

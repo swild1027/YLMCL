@@ -218,7 +218,7 @@ try {
   await page.getByText("预览与导入选项", {exact:true}).click();
   assert.equal(await toggle.isChecked(), false);
   await toggle.check();
-  await page.getByText("默认 Alex", { exact: true }).waitFor();
+  await page.getByText("默认纤细预览", { exact: true }).waitFor();
   await page.getByRole("button", { name: "账号管理", exact: true }).click();
   const rows = page.locator(".native-account-select");
   const littleRow = rows.filter({ hasText: "LittleSkin" });

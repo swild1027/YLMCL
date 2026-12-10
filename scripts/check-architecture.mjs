@@ -22,7 +22,7 @@ const allowed = {
   desktop: { normal: ['app', 'contract', 'desktop-host', 'storage', 'suite-ipc'] },
   gpui: { normal: ['app', 'contract', 'desktop-host', 'session', 'storage'] },
 };
-const manifests = ['Cargo.toml', 'frontend/src-tauri/Cargo.toml', 'desktop-gpui/Cargo.toml'];
+const manifests = ['Cargo.toml', 'desktop-gpui/Cargo.toml'];
 const fullName = role => 'ylmcl-' + role;
 const byName = new Map(Object.entries(allowed).map(([role, edges]) => [fullName(role), edges]));
 

@@ -1,5 +1,7 @@
 # 账号皮肤与 Java 26.2 第三人称预览
 
+**公开候选边界：** 下面的 2026-11-07 记录是历史验证；当前随包默认皮肤为原创预览纹理，字形来自 public-domain font8x8。未打包 Mojang 纹理或字形。模型、投影、UV、本地导入和在线皮肤接口未因此改变。[素材来源](../frontend/public/minecraft/SOURCES.md)
+
 ## 2026-11-07：左下物品栏人物
 
 左下人物已与下述世界预览分开：复用同一网格/纹理和渲染器，但使用官方26.2物品栏的正交投影、`atan(offset/40)`鼠标曲线、身体/相对头部20倍角度及头俯仰−20倍，移除世界名牌。屏幕坐标按 GUI 缩放归一化；位置变化只经过渲染器的一层 RAF，空闲不绘制。
@@ -10,7 +12,7 @@
 
 ## 原版规则与可复核依据
 
-来源为 Mojang 官方 26.2 client，SHA-1 `2dc72797acbc1b63fc16a11c4ac393605f453754`。检查官方 manifest 后下载并校验，检查未混淆类的字节码与客户端资源；未把完整客户端加入产品。`frontend/public/minecraft/26.2/evidence.json` 记录方法名与数值，`frontend/scripts/extract-vanilla26.py` 可离线校验四个随产品提供的小素材。
+来源为 Mojang 官方 26.2 client，SHA-1 `2dc72797acbc1b63fc16a11c4ac393605f453754`。检查官方 manifest 后下载并校验，检查未混淆类的字节码与客户端资源；未把完整客户端加入产品。`frontend/public/minecraft/26.2/evidence.json` 记录方法名与数值，原版素材核验曾用于内部对照；原始纹理与脚本不随公开候选分发。
 
 | 规则 | 当前实现 | 原版依据 |
 | --- | --- | --- |

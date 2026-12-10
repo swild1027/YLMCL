@@ -4,6 +4,11 @@ These fixtures lock the legacy WinForms launcher behavior before the Tauri/Rust
 rewrite. `golden/launch-plans.json` is generated from the old C# code, not from
 the Rust implementation.
 
+The public launch inputs below are normalized compatibility records: they
+retain launch arguments, version facts and integrity references, not original
+publisher comments, executable game code or resources. Exact upstream M4
+archive JSON is restored locally from digest-pinned inputs (see [M4](m4/README.md)).
+
 ## Scenarios
 
 | Scenario | Folder | What it covers |

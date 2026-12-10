@@ -43,7 +43,7 @@ export function appearanceAccount(
           source: snapshot.model === "slim" ? ALEX_SKIN : DEFAULT_SKIN,
           model: snapshot.model,
           origin: "local",
-          label: snapshot.model === "slim" ? "默认 Alex" : "默认 Steve",
+          label: snapshot.model === "slim" ? "默认纤细预览" : "默认经典预览",
         };
   return {
     name: snapshot.display_name,
