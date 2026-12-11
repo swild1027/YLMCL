@@ -1,8 +1,5 @@
 use super::*;
-use gpui_kit::{
-    assets::IconName,
-    component::{Icon, button::ButtonVariant},
-};
+use gpui_kit::{assets::IconName, component::Icon};
 use std::ops::Range;
 
 const ROW_HEIGHT: f32 = 68.0;
@@ -488,33 +485,65 @@ impl ModDesk {
                         .to_string_lossy()
                         .into_owned();
                     let owner = cx.weak_entity();
-                    w.open_alert_dialog(cx, move |d, _, _| {
+                    w.open_dialog(cx, move |d, w, cx| {
                         let owner = owner.clone();
                         let name = name.clone();
                         let row_id = row.row_id.clone();
                         let confirmation = target.confirmation.clone();
-                        d.confirm()
-                            .centered()
+                        d.centered()
+                            .w((w.viewport_size().width - px(36.)).min(px(460.)))
                             .title("删除 Mod 文件？")
-                            .description(format!(
-                                "将从当前实例删除「{name}」。若只想让它不参与游戏，请选择停用。"
-                            ))
-                            .ok_text("删除文件")
-                            .cancel_text("取消")
-                            .ok_variant(ButtonVariant::Danger)
-                            .on_ok(move |_, _, cx| {
-                                let _ = owner.update(cx, |s, cx| {
-                                    s.change(
-                                        Change::Remove {
-                                            row_id: row_id.clone(),
-                                            name: name.clone(),
-                                            confirmation: confirmation.clone(),
-                                        },
-                                        cx,
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .child(
+                                        div().font_weight(FontWeight::SEMIBOLD).child(name.clone()),
                                     )
-                                });
-                                true
-                            })
+                                    .child(muted(
+                                        "文件将从当前实例删除。若只是暂时不使用，可以选择停用。",
+                                        cx,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_end()
+                                            .gap_2()
+                                            .child(
+                                                Button::new("cancel-mod-removal")
+                                                    .outline()
+                                                    .label("取消")
+                                                    .on_click(|_, w, cx| w.close_dialog(cx)),
+                                            )
+                                            .child(
+                                                Button::new("confirm-mod-removal")
+                                                    .danger()
+                                                    .label("删除文件")
+                                                    .on_click(move |_, w, cx| {
+                                                        w.close_dialog(cx);
+                                                        let (owner, row_id, name, confirmation) = (
+                                                            owner.clone(),
+                                                            row_id.clone(),
+                                                            name.clone(),
+                                                            confirmation.clone(),
+                                                        );
+                                                        w.defer(cx, move |_, cx| {
+                                                            let _ = owner.update(cx, |s, cx| {
+                                                                s.change(
+                                                                    Change::Remove {
+                                                                        row_id,
+                                                                        name,
+                                                                        confirmation,
+                                                                    },
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        });
+                                                    }),
+                                            ),
+                                    ),
+                            )
                     });
                 });
             });

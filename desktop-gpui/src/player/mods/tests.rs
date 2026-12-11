@@ -155,13 +155,14 @@ async fn mod_desk_imports_filters_toggles_and_confirms_removal_in_the_selected_i
     cx.update_window(window.into(), |_, w, cx| w.click("ask-remove-mod", cx))
         .unwrap();
     cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
-        w.try_find("cancel").is_some_and(|b| b.visible())
+        w.try_find("cancel-mod-removal")
+            .is_some_and(|b| b.visible())
     })
     .await;
-    cx.update_window(window.into(), |_, w, cx| w.click("cancel", cx))
+    cx.update_window(window.into(), |_, w, cx| w.click("cancel-mod-removal", cx))
         .unwrap();
     cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
-        w.try_find("cancel").is_none()
+        w.try_find("cancel-mod-removal").is_none()
     })
     .await;
     assert!(first.join("imported.jar.disabled").is_file());
@@ -177,15 +178,22 @@ async fn mod_desk_imports_filters_toggles_and_confirms_removal_in_the_selected_i
         cx.update_window(window.into(), |_, w, cx| w.click("ask-remove-mod", cx))
             .unwrap();
         cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
-            w.try_find("ok").is_some_and(|b| b.visible())
+            w.try_find("confirm-mod-removal")
+                .is_some_and(|b| b.visible())
         })
         .await;
         if stale {
             let len = fs::metadata(&disabled).unwrap().len() as usize;
             fs::write(&disabled, vec![b'x'; len]).unwrap();
         }
-        cx.update_window(window.into(), |_, w, cx| w.click("ok", cx))
-            .unwrap();
+        // The confirmation is opened by a background preview and is first
+        // observed during its entry animation. Click its settled hit target.
+        cx.executor().advance_clock(Duration::from_millis(350));
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.click("confirm-mod-removal", cx);
+        })
+        .unwrap();
         cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
             if stale {
                 w.try_find("mods-error").is_some()

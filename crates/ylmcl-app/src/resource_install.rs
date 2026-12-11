@@ -1186,16 +1186,21 @@ impl AppService {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(storage(&candidate, "inspect", error)),
             };
-            let matches_receipt = if let Some((path, _, sha1)) = confirmed {
-                candidate == path && sha1.eq_ignore_ascii_case(&receipt.sha1)
-            } else {
-                file_sha1(&candidate).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&receipt.sha1))
+            let matches_receipt = || {
+                if let Some((path, _, sha1)) = confirmed {
+                    candidate == path && sha1.eq_ignore_ascii_case(&receipt.sha1)
+                } else {
+                    file_sha1(&candidate)
+                        .is_some_and(|sha1| sha1.eq_ignore_ascii_case(&receipt.sha1))
+                }
             };
+            // Do not open an untrusted path to hash it before checking its
+            // type and confinement, even on the unconfirmed receipt route.
             if !meta.is_file()
                 || !candidate
                     .canonicalize()
                     .is_ok_and(|path| path.starts_with(&root))
-                || !matches_receipt
+                || !matches_receipt()
             {
                 return Err(CommandError::new(
                     ErrorCode::InstallFailed,
