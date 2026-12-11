@@ -964,12 +964,18 @@ impl<'a> DependencySubject<'a> {
     }
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DependencyWarning {
+    pub(crate) dependent_path: String,
+    pub(crate) message: String,
+}
+
 #[derive(Default)]
 pub(crate) struct DependencyAssessment {
     pub dependencies: Vec<DependencyReport>,
     pub blocking: Option<CommandError>,
     pub unverified: bool,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<DependencyWarning>,
 }
 
 /// Evaluate only constraints affected by a single placement transition.
@@ -1165,10 +1171,13 @@ pub(crate) fn assess_observed_transition<'a>(
                         before.is_some_and(|r| observe_active(r) == Some(true))
                     })
                 {
-                    assessment.warnings.push(format!(
-                        "「{}」的原发行版声明需要 {}，但其本地文件已修改或无法用来源收据核验，不能确认该依赖是否仍然成立。",
-                        dependent.relative_path, target_label(rule)
-                    ));
+                    assessment.warnings.push(DependencyWarning {
+                        dependent_path: dependent.relative_path.into(),
+                        message: format!(
+                            "「{}」的原发行版声明需要 {}，但其本地文件已修改或无法用来源收据核验，不能确认该依赖是否仍然成立。",
+                            dependent.relative_path, target_label(rule)
+                        ),
+                    });
                 }
             }
         }
@@ -1310,7 +1319,10 @@ fn ensure_not_required(
     }
     let receipts = instance_receipts(data_dir, &receipt.instance_id, game_dir);
     let assessment = assess_dependency_transition(game_dir, &receipts, Some(receipt), None);
-    assessment.blocking.map_or(Ok(assessment.warnings), Err)
+    assessment.blocking.map_or_else(
+        || Ok(assessment.warnings.into_iter().map(|w| w.message).collect()),
+        Err,
+    )
 }
 
 impl AppService {
@@ -1567,7 +1579,7 @@ impl AppService {
                     observed.then_some(&receipt),
                     request.enabled.then(|| DependencySubject::from(&receipt)),
                 );
-                dependency_warnings = assessment.warnings;
+                dependency_warnings = assessment.warnings.into_iter().map(|w| w.message).collect();
                 if let Some(problem) = assessment.blocking {
                     // The local copy can have been edited while disabled.
                     // Its platform rules are not evidence about those new

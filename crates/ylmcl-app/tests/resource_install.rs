@@ -1580,6 +1580,10 @@ fn publish_dependent_pinned(source: &MockSource, kind: &str, release: &str) {
 }
 
 fn publish_dependent_declaration(source: &MockSource, dependencies: Value) {
+    publish_named_dependent(source, "dependent.jar", dependencies);
+}
+
+fn publish_named_dependent(source: &MockSource, name: &str, dependencies: Value) {
     let bytes = b"dependent mod";
     let mut version = version_json(
         "dependent",
@@ -1590,7 +1594,7 @@ fn publish_dependent_declaration(source: &MockSource, dependencies: Value) {
         bytes.len(),
     );
     version["id"] = json!("dependent-v1");
-    version["files"][0]["filename"] = json!("dependent.jar");
+    version["files"][0]["filename"] = json!(name);
     version["dependencies"] = dependencies;
     source.json("/v2/version/dependent-v1", &version);
     source.bytes("/files/dependent.jar", bytes.to_vec());

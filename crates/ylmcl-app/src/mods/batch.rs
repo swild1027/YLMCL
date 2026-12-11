@@ -4,9 +4,9 @@ use super::*;
 use crate::{
     instances,
     modpack::pack_intent::{BatchChoices, Choice},
-    resource_install::{self as resources, DependencySubject, ResourceDirs},
+    resource_install::{self as resources, DependencySubject, DependencyWarning, ResourceDirs},
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use ylmcl_contract::DependencyKind;
 
 #[derive(Debug)]
@@ -185,7 +185,7 @@ impl Relations {
         receipts: &[ResourceReceipt],
         enabled: bool,
         observe: impl FnMut(&ResourceReceipt) -> Option<bool>,
-    ) -> Result<Vec<String>, CommandError> {
+    ) -> Result<Vec<DependencyWarning>, CommandError> {
         let Some(n) = target.receipt else {
             return Ok(Vec::new());
         };
@@ -357,7 +357,7 @@ impl Batch<'_> {
         (order, rejected)
     }
 
-    fn apply(&mut self, at: usize) -> Result<Vec<String>, CommandError> {
+    fn apply(&mut self, at: usize) -> Result<Vec<DependencyWarning>, CommandError> {
         let target = &self.targets[at];
         self.confirm_source(target)?;
         let mut warnings = Vec::new();
@@ -414,7 +414,7 @@ impl Batch<'_> {
     fn execute(
         mut self,
         chosen: &BTreeSet<&str>,
-        mut results: HashMap<String, Result<Vec<String>, CommandError>>,
+        mut results: HashMap<String, Result<Vec<DependencyWarning>, CommandError>>,
     ) -> Result<ModBatchReport, CommandError> {
         let (order, rejected) = self.plan();
         for (i, reason) in rejected {
@@ -485,6 +485,14 @@ impl Batch<'_> {
                 })
                 .err()
         });
+        // A warning observed mid-batch is no longer relevant if its owner
+        // subsequently reached a confirmed disabled state in this batch.
+        let confirmed_disabled: HashSet<_> = self
+            .targets
+            .iter()
+            .filter(|t| !self.enabled && results.get(&t.row_id).is_some_and(Result::is_ok))
+            .filter_map(|t| t.receipt.map(|n| self.receipts[n].relative_path.as_str()))
+            .collect();
         Ok(ModBatchReport {
             outcomes: chosen
                 .iter()
@@ -492,7 +500,14 @@ impl Batch<'_> {
                     row_id: row_id.to_owned(),
                     result: results
                         .remove(row_id)
-                        .expect("every selected row gets an outcome"),
+                        .expect("every selected row gets an outcome")
+                        .map(|warnings| {
+                            warnings
+                                .into_iter()
+                                .filter(|w| !confirmed_disabled.contains(w.dependent_path.as_str()))
+                                .map(|w| w.message)
+                                .collect()
+                        }),
                 })
                 .collect(),
             intent_error,

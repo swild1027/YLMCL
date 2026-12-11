@@ -1260,7 +1260,7 @@ impl AppService {
                     dependencies: &file.dependencies,
                 }),
             );
-            dependency_warnings = assessment.warnings;
+            dependency_warnings = assessment.warnings.into_iter().map(|w| w.message).collect();
             if let Some(problem) = assessment.blocking {
                 return Err(problem);
             }

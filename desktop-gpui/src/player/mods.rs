@@ -189,10 +189,19 @@ fn modify(
             }
             let label = if enabled { "启用" } else { "停用" };
             if let Some(error) = report.intent_error {
-                failed.push(format!("文件状态与玩家意图记录需要核对：{}", error.message));
-                return Err(format!(
-                    "已确认{label} {succeeded} 项；意图记录尚未完成。\n{}",
-                    failed.join("\n")
+                let details = failed
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(with_dependency_warnings(
+                    format!(
+                        "已确认{label} {succeeded} 项，{} 项未完成；意图记录尚未结算：{}\n{details}",
+                        failed.len(),
+                        error.message
+                    ),
+                    warnings,
                 ));
             }
             if failed.is_empty() {

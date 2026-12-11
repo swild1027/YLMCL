@@ -184,3 +184,62 @@ async fn a_batch_reports_only_risks_from_dependents_still_active_at_the_actual_w
         edited
     );
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_risk_report_tracks_whether_its_edited_dependent_actually_stopped() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for block_dependent in [false, true] {
+        let (source, _temp, app, id, _) = installed_fixture().await;
+        // The provider sorts before this edited dependent. No verified edge
+        // orders the two writes, so a warning is observed while stopping B.
+        publish_named_dependent(
+            &source,
+            "z-dependent.jar",
+            json!([{"project_id":"proj-example","version_id":"ver-001","dependency_type":"required"}]),
+        );
+        let a = app
+            .install_resource(dependent_request(&id))
+            .await
+            .unwrap()
+            .receipt;
+        let game = app.instance(&id).unwrap().game_dir;
+        let a_path = game.join(&a.relative_path);
+        let edited = vec![b'!'; a.size_bytes as usize];
+        std::fs::write(&a_path, &edited).unwrap();
+        let _hold = block_dependent.then(|| {
+            std::fs::File::options()
+                .read(true)
+                .share_mode(1 | 2)
+                .open(&a_path)
+                .unwrap()
+        });
+        let selected = rows(&app, &id, &["example-mod.jar", "z-dependent.jar"]);
+        let result = app
+            .set_local_mods_enabled(&id, None, &selected, false)
+            .unwrap();
+        let provider = result
+            .outcomes
+            .iter()
+            .find(|row| row.row_id == selected[0])
+            .unwrap();
+        let warnings = provider.result.as_ref().unwrap();
+        assert_eq!(warnings.len(), usize::from(block_dependent));
+        if block_dependent {
+            assert!(warnings[0].contains("z-dependent.jar"));
+        }
+        let edited_result = result
+            .outcomes
+            .iter()
+            .find(|row| row.row_id == selected[1])
+            .unwrap();
+        assert_eq!(edited_result.result.is_err(), block_dependent);
+        assert!(game.join("mods/example-mod.jar.disabled").is_file());
+        let actual = if block_dependent {
+            a_path
+        } else {
+            game.join("mods/z-dependent.jar.disabled")
+        };
+        assert_eq!(std::fs::read(actual).unwrap(), edited);
+    }
+}
