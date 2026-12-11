@@ -13,7 +13,7 @@ $vhd = Join-Path $directory 'materialization.vhdx'
 $partScript = Join-Path $directory 'attach.txt'
 $original = @(Get-Disk | ForEach-Object Number)
 if (Test-Path -LiteralPath $vhd) { throw 'Existing virtual disk.' }
-@("create vdisk file=`"$vhd`" maximum=3072 type=expandable",
+@("create vdisk file=`"$vhd`" maximum=4096 type=expandable",
   "select vdisk file=`"$vhd`"",
   "attach vdisk") | Set-Content -LiteralPath $partScript -Encoding Ascii
 try {
@@ -28,7 +28,7 @@ try {
     $disk = $disks[0]
     if ($disk.IsBoot -or $disk.IsSystem -or $disk.Number -in $original -or $disk.PartitionStyle -ne 'RAW' -or
         $disk.BusType -notin @('File Backed Virtual','Virtual','FileBackedVirtual') -or
-        $disk.Size -ne 3GB) { throw 'Refusing to initialize a disk not proven to be the new virtual disk.' }
+        $disk.Size -ne 4GB) { throw 'Refusing to initialize a disk not proven to be the new virtual disk.' }
     $id = $disk.Number
     Initialize-Disk -InputObject $disk -PartitionStyle GPT
     if ((Get-DiskImage -ImagePath $vhd | Get-Disk).Number -ne $id) { throw 'Disk mapping changed.' }
@@ -69,7 +69,7 @@ try {
             }
         } finally { $zip.Dispose() }
     }
-    cargo +1.100.0 test --locked -p ylmcl-storage --test refs_pack_lab -- --ignored --nocapture
+    cargo +1.100.0 test --release --locked -p ylmcl-storage --test refs_pack_lab -- --ignored --nocapture
     exit $LASTEXITCODE
 } finally {
     if (Test-Path -LiteralPath $vhd -PathType Leaf) {

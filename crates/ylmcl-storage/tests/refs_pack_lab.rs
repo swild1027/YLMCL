@@ -88,10 +88,24 @@ async fn manifest(root: &Path) -> BTreeMap<String, Body> {
     out
 }
 fn free(root: &Path) -> u64 {
-    available_space(root).unwrap().unwrap()
+    let mut old = available_space(root).unwrap().unwrap();
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let value = available_space(root).unwrap().unwrap();
+        if value == old {
+            break;
+        }
+        old = value;
+    }
+    old
 }
 
-async fn trial(volume: &Path, cohort: &str, files: &[(&String, &Body)], clone: bool) {
+async fn trial(
+    volume: &Path,
+    cohort: &str,
+    files: &[(&String, &Body)],
+    clone: bool,
+) -> tempfile::TempDir {
     let temp = tempfile::tempdir_in(volume).unwrap();
     let root = temp.path().join("candidate");
     let before = free(volume);
@@ -133,7 +147,7 @@ async fn trial(volume: &Path, cohort: &str, files: &[(&String, &Body)], clone: b
         .unwrap();
     let publish_ms = before_publish.elapsed().as_secs_f64() * 1000.;
     let w2 = work();
-    let allocated = before.saturating_sub(free(volume));
+    let allocated = i128::from(before) - i128::from(free(volume));
     let total: u64 = files.iter().map(|(_, b)| b.len).sum();
     if clone {
         assert!(cloned > 0, "real application clone did not operate");
@@ -154,8 +168,8 @@ async fn trial(volume: &Path, cohort: &str, files: &[(&String, &Body)], clone: b
     f.sync_all().unwrap();
     drop(f);
     assert_eq!(sha256_file(&b.path).unwrap(), b.sha256);
-    fs::remove_file(target).unwrap();
     assert!(b.path.is_file());
+    temp
 }
 
 #[tokio::test]
@@ -171,9 +185,12 @@ async fn actual_gtnh_materialization_matrix() {
         .collect();
     assert_eq!(same.len(), 243);
     assert_eq!(cross.len(), 158);
+    // Do not let the delayed ReFS reclamation of the preceding trial change
+    // the free-space baseline of the next trial.
+    let mut outputs = Vec::new();
     for (name, files) in [("same", &same), ("cross", &cross)] {
         for enabled in [true, false, false, true] {
-            trial(&root, name, files, enabled).await;
+            outputs.push(trial(&root, name, files, enabled).await);
         }
     }
     let temp = tempfile::tempdir_in(&root).unwrap();
@@ -197,4 +214,33 @@ async fn actual_gtnh_materialization_matrix() {
         .sync_all()
         .unwrap();
     println!("PHASE sample_bytes={} clone_operation_ms={ioctl:.2} dual_digest_ms={hashing:.2} flush_ms={:.2}",largest.len,t.elapsed().as_secs_f64()*1000.);
+    fs::remove_file(&stage).unwrap();
+    assert!(largest.path.is_file());
+    let other = tempfile::tempdir_in(std::env::var_os("YLMCL_CLONE_PROBE_DST").unwrap()).unwrap();
+    let mut txn = InstallTransaction::begin(other.path()).await.unwrap();
+    let mode = txn
+        .stage_path(
+            Path::new("other.jar"),
+            &largest.path,
+            Integrity::sha1(&largest.sha1, Some(largest.len)).unwrap(),
+            Some(&largest.sha256),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mode, Materialization::IndependentCopy);
+    txn.stage_json("instance.json", &serde_json::json!({"cross_volume":true}))
+        .await
+        .unwrap();
+    txn.commit_retained()
+        .await
+        .unwrap()
+        .cleanup()
+        .await
+        .unwrap();
+    assert_eq!(
+        sha256_file(&other.path().join("other.jar")).unwrap(),
+        largest.sha256
+    );
+    println!("TXN cross-volume={mode:?} identity-and-content-verified");
+    drop(outputs);
 }
