@@ -266,7 +266,7 @@ pub async fn apply_cache_cleanup(
         let metadata_cleanup_error = if report.deleted.is_empty() {
             None
         } else {
-            prune_state(&cache, &uses, true)
+            prune_state(&cache, &uses)
                 .err()
                 .map(|error| error.to_string())
         };

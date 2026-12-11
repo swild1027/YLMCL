@@ -15,15 +15,17 @@ pub(crate) fn key(
     profile: &InstallerProfile,
     cancel: &CancelToken,
 ) -> Option<String> {
-    let reviewed = profile.steps_for(InstallerSide::Client).iter().all(|p| {
-        matches!(
-            p.jar.as_str(),
-            "net.minecraftforge:installertools:1.3.0"
-                | "net.minecraftforge:jarsplitter:1.1.4"
-                | "net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all"
-                | "net.minecraftforge:binarypatcher:1.1.1"
-        )
-    });
+    let steps = profile.steps_for(InstallerSide::Client);
+    let reviewed = !steps.is_empty()
+        && steps.iter().all(|p| {
+            matches!(
+                p.jar.as_str(),
+                "net.minecraftforge:installertools:1.3.0"
+                    | "net.minecraftforge:jarsplitter:1.1.4"
+                    | "net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all"
+                    | "net.minecraftforge:binarypatcher:1.1.1"
+            )
+        });
     if !reviewed
         || !cfg!(windows)
         || [

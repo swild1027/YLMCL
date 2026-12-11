@@ -392,7 +392,16 @@ pub(crate) fn apply(
         (false, true) => "beforeConfigRollback",
         _ => "beforeRollback",
     };
-    let safety = backup::snapshot(root, vault, trigger)?;
+    let safety = if scope.config && !scope.world {
+        let previous = steps
+            .iter()
+            .filter(|step| step.existed)
+            .map(|step| step.path.clone())
+            .collect::<Vec<_>>();
+        backup::snapshot_config(root, vault, &previous)?
+    } else {
+        backup::snapshot(root, vault, trigger)?
+    };
     let count = publish(root, data, stage, steps, &BTreeSet::new())?;
     Ok(json!({"backupId":id,"safetyBackupId":safety["id"],"count":count}))
 }
@@ -796,7 +805,32 @@ mod tests {
             config: true,
         };
         let token = plan(&vault, id, config).unwrap().token;
-        apply(&root, &data, &vault, id, config, &token).unwrap();
+        let result = apply(&root, &data, &vault, id, config, &token).unwrap();
+        let safety_config = vault.join(result["safetyBackupId"].as_str().unwrap());
+        assert_eq!(
+            fs::read(safety_config.join("files/server.properties")).unwrap(),
+            b"motd=new"
+        );
+        assert!(!safety_config.join("files/world").exists());
+        assert!(!safety_config
+            .join("files/plugins/foo/playerdata.yml")
+            .exists());
+        assert!(backup::latest(&vault).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .ends_with(|c: char| c.is_ascii_digit()));
+        let extracted = base.join("configuration-export");
+        backup::restore(
+            &vault,
+            result["safetyBackupId"].as_str().unwrap(),
+            &extracted,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(extracted.join("mods/core.jar")).unwrap(),
+            b"new mod"
+        );
         assert_eq!(read("server.properties"), "motd=old");
         assert_eq!(read("mods/core.jar"), "old mod");
         assert_eq!(read("plugins/foo/playerdata.yml"), "new plugin data");

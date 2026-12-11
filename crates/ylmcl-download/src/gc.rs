@@ -38,7 +38,7 @@ pub struct GcReport {
     /// number is that "a live holder kept this" is visible in the outcome
     /// instead of being silent.
     pub locked_kept: usize,
-    /// The cache lease was busy, so no entries were enumerated.
+    /// An active cache owner prevented collection.
     pub skipped_in_use: bool,
 }
 
@@ -90,23 +90,71 @@ pub(crate) fn collect_cache(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
         Err(error) => return Err(error),
     }
-    let Some(_collector) =
-        ylmcl_storage::FileLease::try_acquire(&cache_use_lease_path(cache), false)?
-    else {
+    let lease = cache_use_lease_path(cache);
+    let Some(idle) = ylmcl_storage::FileLease::try_acquire(&lease, false)? else {
+        report.skipped_in_use = true;
+        return Ok(report);
+    };
+    drop(idle);
+    // Reading directory metadata is advisory and does not need to exclude
+    // installers. A healthy, under-budget cache stops without a write pass.
+    let uses = crate::access::AccessTimes::load(cache, now)?;
+    let scan = scan(cache, &uses)?;
+    let mut total = 0_u64;
+    let mut evictable = false;
+    let mut expired = false;
+    for item in &scan.candidates {
+        total = total.saturating_add(item.bytes);
+        if !keep.contains(&item.sha) {
+            evictable = true;
+            expired |= now
+                .duration_since(item.mtime)
+                .is_ok_and(|age| age > policy.max_idle);
+        }
+    }
+    if !expired && (!evictable || total <= policy.max_bytes) {
+        report.kept = scan.candidates.len();
+        return Ok(report);
+    }
+    let Some(_collector) = ylmcl_storage::FileLease::try_acquire(&lease, false)? else {
         report.skipped_in_use = true;
         return Ok(report);
     };
     let uses = crate::access::AccessTimes::load(cache, now)?;
-    let scan = scan(cache, &uses)?;
     let mut remaining = scan.candidates.len();
     for_each_policy_candidate(scan.candidates, policy, keep, now, |candidate| {
+        if !still_candidate(candidate, &uses)? {
+            return Ok(false);
+        }
         let removed = delete_candidate(cache, candidate, &mut report)?;
         remaining -= usize::from(removed);
         Ok(removed)
     })?;
     report.kept = remaining;
-    prune_state(cache, &uses, !report.deleted.is_empty())?;
+    if !report.deleted.is_empty() {
+        prune_state(cache, &uses)?;
+    }
     Ok(report)
+}
+
+fn still_candidate(
+    candidate: &Candidate,
+    uses: &crate::access::AccessTimes,
+) -> std::io::Result<bool> {
+    let meta = match fs::symlink_metadata(&candidate.path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_file()
+        || !crate::access::ordinary(&meta)
+        || meta.len() != candidate.bytes
+        || meta.modified()? != candidate.modified
+    {
+        return Ok(false);
+    }
+    Ok(!candidate.completed
+        || uses.most_recent(&candidate.sha, candidate.modified) == candidate.mtime)
 }
 
 fn scan(cache: &Path, uses: &crate::access::AccessTimes) -> std::io::Result<Scan> {
@@ -197,16 +245,9 @@ fn for_each_policy_candidate(
     Ok(())
 }
 
-fn prune_state(
-    cache: &Path,
-    uses: &crate::access::AccessTimes,
-    prune_aliases: bool,
-) -> std::io::Result<()> {
+fn prune_state(cache: &Path, uses: &crate::access::AccessTimes) -> std::io::Result<()> {
     use std::io::Read;
     uses.prune_missing(cache)?;
-    if !prune_aliases {
-        return Ok(());
-    }
     // Aliases are disposable indexes. A missing canonical blob is a cache miss.
     let aliases = cache.join(".ylmcl/aliases");
     if !matches!(fs::symlink_metadata(&aliases), Ok(meta) if meta.is_dir() && crate::access::ordinary(&meta))
@@ -385,6 +426,22 @@ mod tests {
         let mut file = fs::File::create(path).unwrap();
         file.write_all(bytes).unwrap();
         file.set_modified(modified).unwrap();
+    }
+
+    #[test]
+    fn a_candidate_touched_after_the_advisory_scan_is_spared() {
+        let dir = cache_dir();
+        let now = SystemTime::now();
+        let key = sha('6');
+        let path = dir.path().join(format!("{key}.blob"));
+        write_file(&path, b"usable", now - Duration::from_secs(86400));
+        let before = crate::access::AccessTimes::load(dir.path(), now).unwrap();
+        let planned = scan(dir.path(), &before).unwrap().candidates.pop().unwrap();
+        assert!(still_candidate(&planned, &before).unwrap());
+        crate::access::mark(dir.path(), &key, now).unwrap();
+        let after = crate::access::AccessTimes::load(dir.path(), now).unwrap();
+        assert!(!still_candidate(&planned, &after).unwrap());
+        assert!(path.exists());
     }
 
     #[tokio::test]

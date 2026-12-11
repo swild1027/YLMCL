@@ -42,6 +42,7 @@ pub(crate) use reserve::donor_hints;
 pub(crate) use reserve::intent as pack_intent;
 pub(crate) use reserve::pack_origin;
 pub(crate) use reserve::recorded_public_mods;
+pub(crate) use reserve::repair::RepairAcquisition;
 pub use reserve::PackMaterialUsage;
 pub(crate) use reserve::{sharing_member, sharing_release};
 mod solder;
@@ -597,13 +598,12 @@ async fn import_plan(
                     .as_ref()
                     .map(|binding| binding.instance_id.as_str()),
                 archive_entries: wanted,
+                record_members: materials.is_some(),
             },
         )
         .await?;
         let mut index = match materials {
-            Some(materials) => {
-                Some(reserve::retain(&instance, materials, &stats.extracted, job).await?)
-            }
+            Some(materials) => Some(reserve::retain(&instance, materials, &stats, job).await?),
             None => None,
         };
         if let Some((binding, token)) = request
@@ -766,11 +766,13 @@ struct PopulateStats {
     files: usize,
     overrides: usize,
     extracted: std::collections::BTreeMap<String, ylmcl_orchestrator::zip::ExtractedMember>,
+    verified_files: std::collections::BTreeMap<String, (u64, String)>,
 }
 
 struct MaterializationHints<'a> {
     predecessor: Option<&'a str>,
     archive_entries: std::collections::BTreeSet<String>,
+    record_members: bool,
 }
 
 /// Keep the runtime lock while removing content and the registration, then
@@ -851,6 +853,14 @@ async fn populate(
     let cache_lock_timeout = service.config.cache_lock_timeout;
     let keep_resumable_parts = service.config.keep_resumable_parts;
     let archives = overrides.archives;
+    // Only the private candidate and a single final writer per Windows
+    // name qualify. An overlay following this transfer invalidates the proof.
+    let record_files = hints.record_members && archives.is_empty() && {
+        let mut names = std::collections::BTreeSet::new();
+        plan.files
+            .iter()
+            .all(|f| names.insert(f.path.to_lowercase()))
+    };
     job.import_update(&PackImportUpdate::FilesPlanned {
         extract_overrides: archive.is_some(),
         files: plan.files.len(),
@@ -926,6 +936,7 @@ async fn populate(
     let mut set = JoinSet::new();
     let mut files = plan.files.iter();
     let mut completed = 0;
+    let mut verified_files = std::collections::BTreeMap::new();
     let mut last_report = std::time::Instant::now();
     loop {
         while set.len() < download.work_window() {
@@ -938,6 +949,7 @@ async fn populate(
             let hash_format = file.hash_format.clone();
             let hash = file.hash.clone();
             let size = file.size;
+            let proof_path = record_files.then(|| file.path.clone());
             let sources = file.downloads.clone();
             let installed = installed.clone();
             set.spawn(async move {
@@ -950,7 +962,11 @@ async fn populate(
                     if let Ok(actual) = ylmcl_storage::hash_file(&target, checksum.algorithm).await
                     {
                         if actual.value == checksum.value {
-                            return Ok::<(), CommandError>(());
+                            return Ok::<_, CommandError>(
+                                proof_path
+                                    .zip(size)
+                                    .map(|(path, size)| (path, (size, actual.sha1))),
+                            );
                         }
                     }
                 }
@@ -968,6 +984,8 @@ async fn populate(
                         )
                     })?;
                 }
+                let known_sha = (checksum.algorithm == ylmcl_storage::HashAlgorithm::Sha1)
+                    .then(|| checksum.value.clone());
                 let spec = DownloadSpec::with_checksum(sources, checksum, size);
                 let options = DownloadOptions {
                     cancel: Some(token),
@@ -988,22 +1006,32 @@ async fn populate(
                 } else {
                     download.download(&spec, &target, options).await.map(|_| ())
                 };
-                result.map_err(|error| match error {
-                    DownloadError::Cancelled { .. } => {
-                        cancellation_error("while downloading a pack file")
-                    }
-                    other => CommandError::new(
-                        ErrorCode::InstallFailed,
-                        format!("cannot download pack file {}: {other}", target.display()),
-                    ),
-                })
+                result
+                    .map(|()| {
+                        proof_path
+                            .zip(size)
+                            .zip(known_sha)
+                            .map(|((path, size), sha)| (path, (size, sha)))
+                    })
+                    .map_err(|error| match error {
+                        DownloadError::Cancelled { .. } => {
+                            cancellation_error("while downloading a pack file")
+                        }
+                        other => CommandError::new(
+                            ErrorCode::InstallFailed,
+                            format!("cannot download pack file {}: {other}", target.display()),
+                        ),
+                    })
             });
         }
         let Some(joined) = set.join_next().await else {
             break;
         };
         match joined {
-            Ok(Ok(())) => {
+            Ok(Ok(proof)) => {
+                if let Some((path, verified)) = proof {
+                    verified_files.insert(path, verified);
+                }
                 completed += 1;
                 if completed == total || last_report.elapsed().as_millis() >= 200 {
                     job.import_update(&PackImportUpdate::ProcessingFiles { completed, total });
@@ -1038,6 +1066,7 @@ async fn populate(
         files: plan.files.len() + archive_count,
         overrides: overrides_count,
         extracted,
+        verified_files,
     })
 }
 
@@ -2816,10 +2845,12 @@ mod tests {
         let rd = &right.game_dir;
         let lf = ld.join("mods/distribution.jar");
         let rf = rd.join("mods/distribution.jar");
+        let recovery = data.path().join("original-moved.mrpack");
+        std::fs::rename(&path, &recovery).unwrap();
         let deploy = || SharingAction::Deploy {
             left: left.id.clone(),
             right: right.id.clone(),
-            archive: path.clone(),
+            archive: None,
         };
         assert!(service.managed_sharing(deploy()).await.is_err());
         service
@@ -2861,24 +2892,21 @@ mod tests {
         }
         let other_report = service
             .managed_sharing(SharingAction::Deploy {
-                left: another[0].id.clone(),
-                right: another[1].id.clone(),
-                archive: other,
+                left: left.id.clone(),
+                right: another[0].id.clone(),
+                archive: None,
             })
             .await
             .unwrap();
-        assert_eq!(other_report.projected, 0);
-        for each in &another {
-            let file = each.game_dir.join("mods/distribution.jar");
-            assert_ne!(identity(&file), identity(&lf));
-            assert_eq!(CheckedFile::open(&file).unwrap().state().unwrap().links, 1);
-            service
-                .managed_sharing(SharingAction::Leave {
-                    instance: each.id.clone(),
-                })
-                .await
-                .unwrap();
-        }
+        assert_eq!(other_report.projected, 1);
+        assert_eq!(
+            identity(&another[0].game_dir.join("mods/distribution.jar")),
+            identity(&lf)
+        );
+        assert_ne!(
+            identity(&another[1].game_dir.join("mods/distribution.jar")),
+            identity(&lf)
+        );
         assert_ne!(
             identity(&ld.join("config/private.txt")),
             identity(&rd.join("config/private.txt"))
@@ -2888,6 +2916,27 @@ mod tests {
             let instance = crate::instances::load(data.path(), id).unwrap();
             crate::managed_sharing::validate_launch(Some(data.path()), Some(&instance), game)
         };
+        let lock = ylmcl_storage::FileLease::try_acquire(
+            &data.path().join("managed-sharing/lease"),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        validate(&another[1].game_dir, &another[1].id).unwrap();
+        assert!(validate(ld, &left.id).is_err());
+        drop(lock);
+        let ledger = data.path().join("managed-sharing/ledger.json");
+        let state = std::fs::read(&ledger).unwrap();
+        std::fs::write(&ledger, b"broken pool unrelated to ordinary launch").unwrap();
+        validate(&another[1].game_dir, &another[1].id).unwrap();
+        assert!(validate(ld, &left.id).is_err());
+        std::fs::write(&ledger, state).unwrap();
+        service
+            .managed_sharing(SharingAction::Leave {
+                instance: another[0].id.clone(),
+            })
+            .await
+            .unwrap();
         validate(ld, &left.id).unwrap();
         let unknown = ld.join("mods/unknown.jar");
         std::fs::hard_link(&lf, &unknown).unwrap();
@@ -2904,7 +2953,8 @@ mod tests {
             .managed_sharing(SharingAction::Repair {
                 instance: right.id.clone(),
                 file: "mods/distribution.jar".into(),
-                archive: None,
+                archive: Some(recovery),
+                keep_changed: false,
             })
             .await
             .unwrap();
@@ -2912,6 +2962,7 @@ mod tests {
         assert!(!rf.exists(), "repair must preserve disabled state");
         assert_eq!(std::fs::read(&disabled).unwrap(), b"distribution bytes");
         assert_eq!(std::fs::read(&lf).unwrap(), b"user replacement");
+        assert!(!rd.join(".ylmcl/sharing-preserved").exists());
         service
             .managed_sharing(SharingAction::Disable)
             .await
@@ -3012,11 +3063,49 @@ mod tests {
             std::fs::read(second.instance.game_dir.join("mods/shared.jar")).unwrap(),
             payload
         );
-        assert_eq!(std::fs::read(first_file).unwrap(), b"local edit");
+        assert_eq!(std::fs::read(&first_file).unwrap(), b"local edit");
         assert_eq!(
             std::fs::read(cache.join(format!("{sha1}.blob"))).unwrap(),
             payload
         );
+        let id = &second.instance.id;
+        let missing = second.instance.game_dir.join("mods/shared.jar");
+        std::fs::remove_file(&missing).unwrap();
+        let plan = service.pack_repair_preview(id).await.unwrap().unwrap();
+        assert_eq!(plan.missing, ["mods/shared.jar"]);
+        assert_eq!(
+            service
+                .repair_pack_members(id, &plan.plan_token, "cache")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(std::fs::read(&missing).unwrap(), payload);
+        assert_eq!(std::fs::read(&first_file).unwrap(), b"local edit");
+
+        // After removing the cache setting and with the origin already
+        // closed, a matching published sibling can supply independent bytes.
+        service
+            .set_launcher_settings(ylmcl_contract::SetLauncherSettingsRequest {
+                settings: Default::default(),
+            })
+            .unwrap();
+        std::fs::write(&first_file, payload).unwrap();
+        std::fs::remove_file(&missing).unwrap();
+        let plan = service.pack_repair_preview(id).await.unwrap().unwrap();
+        assert_eq!(plan.missing, ["mods/shared.jar"]);
+        assert_eq!(
+            service
+                .repair_pack_members(id, &plan.plan_token, "donor")
+                .await
+                .unwrap(),
+            1
+        );
+        std::fs::write(&missing, b"separate private bytes").unwrap();
+        assert_eq!(std::fs::read(first_file).unwrap(), payload);
+        let plan = service.pack_repair_preview(id).await.unwrap().unwrap();
+        assert!(plan.missing.is_empty());
+        assert_eq!(plan.changed, ["mods/shared.jar"]);
     }
 
     #[tokio::test]

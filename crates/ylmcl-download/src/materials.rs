@@ -124,6 +124,12 @@ struct InstalledArtifact {
 }
 
 impl InstalledArtifacts {
+    /// A discovery hint, not proof the donor still exists or is usable.
+    pub fn has_candidate(&self, key: &ylmcl_storage::FileHash) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|index| index.paths.contains_key(key))
+    }
     /// Indexed hints from an explicitly registered/install-owned root. The
     /// caller enumerates receipt entries, not files on disk.
     pub fn from_receipts(
@@ -207,6 +213,31 @@ pub(crate) struct Assembly<'a> {
 }
 
 impl crate::DownloadManager {
+    /// Reuse a verified installed donor without requiring a cache directory
+    /// or inventing a download URL for an otherwise local acquisition.
+    pub async fn copy_installed_material(
+        &self,
+        sources: &InstalledArtifacts,
+        hash: &ylmcl_storage::FileHash,
+        size: u64,
+        destination: &Path,
+    ) -> Result<bool, crate::DownloadError> {
+        Ok(self
+            .installed_copy(
+                sources,
+                hash,
+                Assembly {
+                    sha: &hash.value,
+                    size: Some(size),
+                    maximum: Some(size),
+                    source: "",
+                    destination,
+                },
+                &crate::CancelToken::default(),
+            )
+            .await?
+            .is_some())
+    }
     pub(crate) async fn installed_copy(
         &self,
         sources: &InstalledArtifacts,

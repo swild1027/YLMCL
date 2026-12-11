@@ -1,7 +1,7 @@
 //! The player explicitly chooses to keep source bytes. Only the importer's known resource targets
 //! can be filled back in. Player configuration, disabled files and worlds never enter that write set.
 pub(crate) mod intent;
-mod repair;
+pub(crate) mod repair;
 
 use super::{OverridesDir, PackArchive};
 use crate::{instances, job::Job, AppService};
@@ -157,7 +157,7 @@ pub(super) fn recordable_entries(
 pub(super) async fn retain(
     instance: &instances::LoadedInstance,
     input: ImportMaterials<'_>,
-    extracted: &BTreeMap<String, ylmcl_orchestrator::zip::ExtractedMember>,
+    proofs: &super::PopulateStats,
     job: &Job,
 ) -> Result<Reserve, CommandError> {
     let dir = checked(&instance.dir, "pack-materials")?;
@@ -197,22 +197,33 @@ pub(super) async fn retain(
         .collect();
     let mut recorded_members = 0;
     let mut recorded_bytes = 0u64;
+    let mut recorded_external = 0;
     for (relative, entry) in origins {
         job.checkpoint().await?;
         let path = checked(&game, &relative)?;
         let size = tokio::fs::metadata(&path).await.map_err(error)?.len();
         let sha = if let Some(f) = declared.get(relative.as_str()) {
-            let expect = ylmcl_storage::FileHash::new(&f.hash_format, &f.hash).map_err(error)?;
-            let actual = ylmcl_storage::hash_file(&path, expect.algorithm)
-                .await
-                .map_err(error)?;
-            if actual.value != expect.value {
-                return Err(error(format!("导入后文件已改变：{relative}")));
+            if let Some((proven_size, sha)) = proofs.verified_files.get(&relative) {
+                if size != *proven_size {
+                    return Err(error(format!("导入后文件长度已改变：{relative}")));
+                }
+                recorded_external += 1;
+                recorded_bytes += size;
+                sha.clone()
+            } else {
+                let expect =
+                    ylmcl_storage::FileHash::new(&f.hash_format, &f.hash).map_err(error)?;
+                let actual = ylmcl_storage::hash_file(&path, expect.algorithm)
+                    .await
+                    .map_err(error)?;
+                if actual.value != expect.value {
+                    return Err(error(format!("导入后文件已改变：{relative}")));
+                }
+                actual.sha1
             }
-            actual.sha1
         } else if let Some(proof) = entry
             .as_ref()
-            .and_then(|name| extracted.get(name))
+            .and_then(|name| proofs.extracted.get(name))
             .filter(|_| !declared_folded.contains(&relative.to_lowercase()))
         {
             if size != proof.size {
@@ -272,7 +283,7 @@ pub(super) async fn retain(
         .await?;
         index.bytes = index.bytes.saturating_add(size);
     }
-    ylmcl_storage::diagnostic!("pack provenance: extracted_members={recorded_members} avoided_receipt_read_bytes={recorded_bytes}");
+    ylmcl_storage::diagnostic!("pack provenance: extracted_members={recorded_members} avoided_receipt_read_bytes={recorded_bytes} verified_external_members={recorded_external}");
     job.checkpoint().await?;
     Ok(index)
 }
@@ -355,35 +366,55 @@ pub(crate) fn sharing_release(
     if !instances::pack_candidate::visible(instance)? || value.update_from.is_some() {
         return Err(error("并排升级或尚未发布的候选不加入共享试点。"));
     }
+    let effective = value.effective();
     let files = value
         .members
         .iter()
         .filter_map(|(path, member)| {
             (crate::managed_sharing::member_path(path)
-                && member.archive_entry.is_some()
-                && !intent::suppresses(&value, path))
+                && !intent::suppresses(&value, path)
+                && effective.as_ref().is_none_or(|e| {
+                    e.files.get(path).and_then(Option::as_deref) == Some(member.sha1.as_str())
+                }))
             .then_some((path.clone(), (member.sha1.clone(), member.size)))
         })
         .collect();
     Ok((value.source_sha1, files))
 }
 
+pub(crate) struct SharingMember {
+    pub release: String,
+    pub entry: Option<String>,
+    pub url: Option<String>,
+}
+
 pub(crate) fn sharing_member(
     instance: &instances::LoadedInstance,
     path: &str,
-    release: &str,
     sha: &str,
     len: u64,
-) -> Result<String, CommandError> {
+) -> Result<SharingMember, CommandError> {
     let value = read_index(instance)?.ok_or_else(|| error("缺少发行材料收据"))?;
-    if value.source_sha1 != release || !instances::pack_candidate::visible(instance)? {
+    if !instances::pack_candidate::visible(instance)?
+        || intent::suppresses(&value, path)
+        || value
+            .effective()
+            .is_some_and(|e| e.files.get(path).and_then(Option::as_deref) != Some(sha))
+    {
         return Err(error("该实例的发行来源已改变"));
     }
     value
         .members
         .get(path)
         .filter(|m| m.sha1 == sha && m.size == len)
-        .and_then(|m| m.archive_entry.clone())
+        .map(|m| SharingMember {
+            release: value.source_sha1.clone(),
+            entry: m.archive_entry.clone(),
+            url: m
+                .public_url
+                .clone()
+                .filter(|url| crate::recipe::public_url(url)),
+        })
         .ok_or_else(|| error("发行包没有可验证的原始成员"))
 }
 

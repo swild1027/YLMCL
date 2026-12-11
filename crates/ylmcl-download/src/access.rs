@@ -117,7 +117,11 @@ impl AccessTimes {
                 let Some(key) = name.to_str().filter(|key| canonical_key(key)) else {
                     continue;
                 };
-                let meta = fs::symlink_metadata(entry.path())?;
+                let meta = match fs::symlink_metadata(entry.path()) {
+                    Ok(meta) => meta,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                };
                 if meta.is_file() && ordinary(&meta) && meta.len() == 0 {
                     times.insert(key.to_owned(), meta.modified()?.min(now));
                 }

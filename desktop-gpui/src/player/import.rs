@@ -243,15 +243,22 @@ impl Import {
     }
     fn path_changed(&mut self, cx: &mut Context<Self>) {
         self.revision += 1;
-        let rev = self.revision;
         self.keep = false;
         self.cost = None;
         self.reserve = None;
         self.estimating = false;
         self.error = None;
         self.timer = None;
+        cx.notify()
+    }
+
+    fn set_keep(&mut self, keep: bool, cx: &mut Context<Self>) {
+        self.keep = keep;
+        self.reserve = None;
+        self.timer = None;
+        let rev = self.revision;
         let path = self.path(cx);
-        if !path.as_os_str().is_empty() {
+        if keep && !path.as_os_str().is_empty() {
             let rt = self.runtime.clone();
             self.timer = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor()
@@ -274,7 +281,7 @@ impl Import {
                     _ => "暂时无法估算额外空间。".into(),
                 };
                 let _ = view.update(cx, |s, cx| {
-                    if rev == s.revision {
+                    if rev == s.revision && s.keep {
                         s.reserve = Some(label);
                         cx.notify()
                     }
@@ -454,15 +461,22 @@ impl Render for Import {
                         .label("在本机保留原包和可核对的修复材料")
                         .checked(self.keep)
                         .disabled(self.busy)
-                        .on_click(cx.listener(|s, v, _, cx| {
-                            s.keep = *v;
-                            cx.notify()
-                        })),
+                        .on_click(cx.listener(|s, v, _, cx| s.set_keep(*v, cx))),
                 )
-                .child(div().text_sm().text_color(mute).child(format!(
-                    "{}以后即使原链接失效，也能补回留有副本的 Mod 和资源包。",
-                    self.reserve.as_deref().unwrap_or("正在估算额外空间…")
-                )))
+                .when(self.keep, |d| {
+                    d.child(
+                        div()
+                            .id("keep-material-estimate")
+                            .role(Role::Status)
+                            .test_support()
+                            .text_sm()
+                            .text_color(mute)
+                            .child(format!(
+                                "{}以后即使原链接失效，也能补回留有副本的 Mod 和资源包。",
+                                self.reserve.as_deref().unwrap_or("正在估算额外空间…")
+                            )),
+                    )
+                })
             })
             .children(
                 self.error

@@ -88,6 +88,42 @@ pub(crate) fn capture(
     let mut entries = Files::new();
     let mut work = Vec::new();
     enumerate(root, dest, Path::new(""), &mut entries, &mut work)?;
+    capture_work(root, dest, store, entries, work)
+}
+
+/// Config restore only replaces individual, already checked file paths.
+/// A scoped safety point must never walk unrelated world directories.
+pub(crate) fn capture_files(
+    root: &Path,
+    dest: &Path,
+    store: &Path,
+    paths: &[PathBuf],
+) -> Result<(Files, usize, usize), String> {
+    let mut entries = Files::new();
+    for rel in paths {
+        if !plain(&root.join(rel))?.is_file() {
+            return Err(format!("配置回退目标不是普通文件：{}", rel.display()));
+        }
+        fs::create_dir_all(dest.join(rel).parent().ok_or("缺少配置备份父目录")?)
+            .map_err(|e| e.to_string())?;
+        for ancestor in rel
+            .ancestors()
+            .skip(1)
+            .take_while(|p| !p.as_os_str().is_empty())
+        {
+            entries.insert(ancestor.to_string_lossy().into_owned(), "directory".into());
+        }
+    }
+    capture_work(root, dest, store, entries, paths.to_vec())
+}
+
+fn capture_work(
+    root: &Path,
+    dest: &Path,
+    store: &Path,
+    mut entries: Files,
+    work: Vec<PathBuf>,
+) -> Result<(Files, usize, usize), String> {
     let previous = previous(store);
     let try_reflink = OnceLock::new();
     let copy = |rel: &PathBuf| -> Result<_, String> {

@@ -358,9 +358,12 @@ pub(crate) async fn run(
     let published = publish_artifacts(game_dir, &artifacts)
         .await
         .map_err(map_run_error)?;
-    if key.is_some()
-        && report.steps.iter().any(|step| step.ran)
-        && processor_key(&java, material, &profile, cancel).await? != key
+    // No reusable outputs warrant a second pass over the Java image or
+    // a durable cache entry. The ordinary publication remains unchanged.
+    if report.products.is_empty()
+        || (key.is_some()
+            && report.steps.iter().any(|step| step.ran)
+            && processor_key(&java, material, &profile, cancel).await? != key)
     {
         key = None;
     }

@@ -7,12 +7,90 @@ use std::{
 };
 use ylmcl_contract::{CommandError, PackRepairPreview};
 use ylmcl_core::pack_repair::{decide, Action, Observation};
+use ylmcl_download::{materials::InstalledArtifacts, DownloadOptions, DownloadSpec};
 use ylmcl_orchestrator::zip::VerifiedPackSource;
-use ylmcl_storage::{sha1_file, sha1_hex, Integrity};
+use ylmcl_storage::{sha1_file, sha1_hex, FileHash, Integrity};
 
 enum RepairSource<'a> {
     Archive(&'a str),
     Blob(String),
+    Acquire,
+}
+
+pub(crate) struct RepairAcquisition {
+    cache: Option<PathBuf>,
+    donors: InstalledArtifacts,
+}
+
+impl RepairAcquisition {
+    pub(crate) async fn discover(
+        service: &AppService,
+        root: &Path,
+        hashes: impl IntoIterator<Item = FileHash>,
+    ) -> Result<Self, CommandError> {
+        let cache = service.configured_file_cache(None)?;
+        // A cache filename is only a hint; a bad cache hit must not prevent
+        // trying an independent donor before network acquisition.
+        let donors = service
+            .installed_artifact_sources(hashes, None, None, root)
+            .await;
+        Ok(Self { cache, donors })
+    }
+
+    pub(crate) fn may_supply(&self, hash: &FileHash, url: Option<&str>) -> bool {
+        url.is_some_and(crate::recipe::public_url)
+            || self.donors.has_candidate(hash)
+            || self
+                .cache
+                .as_ref()
+                .is_some_and(|root| root.join(format!("{}.blob", hash.value)).is_file())
+    }
+
+    pub(crate) async fn materialize(
+        &self,
+        service: &AppService,
+        hash: FileHash,
+        size: u64,
+        url: Option<&str>,
+        dest: &Path,
+    ) -> Result<(), CommandError> {
+        let url = url.filter(|s| crate::recipe::public_url(s));
+        let manager = service.file_downloader(None)?;
+        let options = DownloadOptions {
+            installed_artifacts: self.donors.clone(),
+            max_bytes: Some(size),
+            ..Default::default()
+        };
+        if let Some(cache) = &self.cache {
+            let spec = DownloadSpec::with_checksum(url, hash, Some(size));
+            manager
+                .copy_cached(
+                    cache,
+                    &spec,
+                    dest,
+                    options,
+                    service.config.cache_lock_timeout,
+                    service.config.keep_resumable_parts,
+                )
+                .await
+                .map_err(error)
+        } else if let Some(url) = url {
+            let spec = DownloadSpec::with_checksum([url], hash, Some(size));
+            manager
+                .download(&spec, dest, options)
+                .await
+                .map(|_| ())
+                .map_err(error)
+        } else if manager
+            .copy_installed_material(&self.donors, &hash, size, dest)
+            .await
+            .map_err(error)?
+        {
+            Ok(())
+        } else {
+            Err(error("没有可用的下载地址或可信供体"))
+        }
+    }
 }
 
 struct RestoreFile<'a> {
@@ -25,6 +103,7 @@ struct RepairPlan<'a> {
     archive: Option<VerifiedPackSource>,
     view: PackRepairPreview,
     writes: Vec<RestoreFile<'a>>,
+    acquisition: Option<RepairAcquisition>,
 }
 
 // The writer consumes only the operations chosen by the checked plan. The
@@ -33,6 +112,7 @@ struct ConfirmedRepair<'a> {
     token: String,
     writes: Vec<RestoreFile<'a>>,
     archive: Option<VerifiedPackSource>,
+    acquisition: Option<RepairAcquisition>,
 }
 impl<'a> RepairPlan<'a> {
     fn confirm(self, token: &str) -> Result<ConfirmedRepair<'a>, CommandError> {
@@ -43,6 +123,7 @@ impl<'a> RepairPlan<'a> {
             token: self.view.plan_token,
             writes: self.writes,
             archive: self.archive,
+            acquisition: self.acquisition,
         })
     }
 }
@@ -56,6 +137,7 @@ async fn verify_archive_source(
         .map_err(error)
 }
 async fn plan_repair<'a>(
+    service: &AppService,
     instance: &instances::LoadedInstance,
     index: &'a Reserve,
     supplied: Option<&Path>,
@@ -81,6 +163,7 @@ async fn plan_repair<'a>(
     let root = instance.game_dir();
     let (_, addon_paths) = crate::addons::claims(&root)?;
     let mut writes = Vec::new();
+    let mut unresolved = Vec::new();
     let effective = index.effective();
     for (relative, member) in &index.members {
         if addon_paths.contains(&relative.to_lowercase())
@@ -139,7 +222,7 @@ async fn plan_repair<'a>(
             Action::KeepSame => result.same += 1,
             Action::KeepChanged | Action::KeepDisabled => result.changed.push(relative.clone()),
             Action::ReferenceOnly => result.reference_files.push(relative.clone()),
-            Action::Unavailable => result.unavailable.push(relative.clone()),
+            Action::Unavailable => unresolved.push((relative, member)),
             Action::Restore(source) => {
                 result.missing.push(relative.clone());
                 writes.push(RestoreFile {
@@ -150,6 +233,32 @@ async fn plan_repair<'a>(
             }
         }
     }
+    let acquisition = if unresolved.is_empty() {
+        None
+    } else {
+        let acquisition = RepairAcquisition::discover(
+            service,
+            &root,
+            unresolved
+                .iter()
+                .map(|(_, member)| FileHash::sha1(&member.sha1)),
+        )
+        .await?;
+        for (relative, member) in unresolved {
+            if acquisition.may_supply(&FileHash::sha1(&member.sha1), member.public_url.as_deref()) {
+                result.missing.push(relative.clone());
+                writes.push(RestoreFile {
+                    relative,
+                    member,
+                    source: RepairSource::Acquire,
+                });
+            } else {
+                result.unavailable.push(relative.clone());
+            }
+        }
+        result.missing.sort();
+        Some(acquisition)
+    };
     let stamp_path = checked(&root, ".ylmcl/pack-repairs/current.json")?;
     let stamp = match std::fs::read(stamp_path) {
         Ok(v) => Some(sha1_hex(&v)),
@@ -172,6 +281,7 @@ async fn plan_repair<'a>(
     Ok(RepairPlan {
         view: result,
         writes,
+        acquisition,
         archive,
     })
 }
@@ -193,7 +303,7 @@ impl AppService {
         let Some(index) = read_index(&instance)? else {
             return Ok(None);
         };
-        plan_repair(&instance, &index, source)
+        plan_repair(self, &instance, &index, source)
             .await
             .map(|plan| Some(plan.view))
     }
@@ -250,14 +360,15 @@ impl AppService {
             };
         }
         let index = read_index(&instance)?.ok_or_else(|| error("找不到这份游戏的材料清单。"))?;
-        let confirmed = plan_repair(&instance, &index, supplied)
+        let confirmed = plan_repair(self, &instance, &index, supplied)
             .await?
             .confirm(token)?;
-        apply_confirmed(&instance, &index, confirmed, &receipt, request_id).await
+        apply_confirmed(self, &instance, &index, confirmed, &receipt, request_id).await
     }
 }
 
 async fn apply_confirmed(
+    service: &AppService,
     instance: &instances::LoadedInstance,
     index: &Reserve,
     plan: ConfirmedRepair<'_>,
@@ -270,6 +381,7 @@ async fn apply_confirmed(
         token,
         writes,
         archive: mut verified,
+        acquisition,
     } = plan;
     let count = writes.len();
     let mut tx = ylmcl_storage::InstallTransaction::begin(&root)
@@ -286,7 +398,7 @@ async fn apply_confirmed(
             },
         ) in writes.into_iter().enumerate()
         {
-            let private_part = matches!(input, RepairSource::Archive(_));
+            let private_part = !matches!(input, RepairSource::Blob(_));
             let material = match input {
                 RepairSource::Archive(entry) => {
                     if archive.is_none() {
@@ -322,6 +434,27 @@ async fn apply_confirmed(
                     target
                 }
                 RepairSource::Blob(path) => checked(&instance.dir, &path)?,
+                RepairSource::Acquire => {
+                    let part = tx.scratch_dir().join(i.to_string());
+                    acquisition
+                        .as_ref()
+                        .expect("planned acquisition")
+                        .materialize(
+                            service,
+                            FileHash::sha1(&item.sha1),
+                            item.size,
+                            item.public_url.as_deref(),
+                            &part,
+                        )
+                        .await
+                        .map_err(|e| {
+                            error(format!(
+                                "无法取得 {relative}：{}。可重新提供原包（包内成员）或稍后重试。",
+                                e.message
+                            ))
+                        })?;
+                    part
+                }
             };
             tx.require_absent(Path::new(&format!("{relative}.disabled")))
                 .map_err(error)?;

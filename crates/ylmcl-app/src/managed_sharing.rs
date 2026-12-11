@@ -32,7 +32,7 @@ pub enum SharingAction {
     Deploy {
         left: String,
         right: String,
-        archive: PathBuf,
+        archive: Option<PathBuf>,
     },
     Leave {
         instance: String,
@@ -46,6 +46,7 @@ pub enum SharingAction {
         instance: String,
         file: String,
         archive: Option<PathBuf>,
+        keep_changed: bool,
     },
     Resume {
         instance: String,
@@ -95,6 +96,8 @@ struct Enrollment {
     enabled: bool,
     files: BTreeMap<String, String>,
     opted_out: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_hint: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -102,8 +105,11 @@ struct Object {
     identity: Option<Identity>,
     size: u64,
     sha1: String,
-    source: PathBuf,
-    release: String,
+    // Old pilot ledgers had one repair hint on the physical object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release: Option<String>,
 }
 
 struct Projection {
@@ -174,6 +180,14 @@ struct Store {
 
 impl Store {
     fn open(data: &Path, create: bool) -> Result<Option<Self>, CommandError> {
+        Self::open_with_lease(data, create, false)
+    }
+
+    fn open_with_lease(
+        data: &Path,
+        create: bool,
+        shared: bool,
+    ) -> Result<Option<Self>, CommandError> {
         let data = local(data)?;
         let dir = checked(&data, Path::new(POOL))?;
         let state = checked(&dir, Path::new("ledger.json"))?;
@@ -181,7 +195,7 @@ impl Store {
             return Ok(None);
         }
         let lock = checked(&dir, Path::new("lease"))?;
-        let lease = FileLease::try_acquire(&lock, false)
+        let lease = FileLease::try_acquire(&lock, shared)
             .map_err(failure)?
             .ok_or_else(|| failure("正在处理另一个共享操作，请稍后重试"))?;
         let ledger = match fs::File::open(state) {
@@ -195,10 +209,13 @@ impl Store {
                 }
                 let data: Ledger = serde_json::from_slice(&bytes).map_err(failure)?;
                 if data.version != 1
-                    || data
-                        .objects
-                        .iter()
-                        .any(|(k, o)| !hex(k, 64) || !hex(&o.sha1, 40) || !hex(&o.release, 40))
+                    || data.objects.iter().any(|(k, o)| {
+                        !hex(k, 64)
+                            || !hex(&o.sha1, 40)
+                            || o.release
+                                .as_deref()
+                                .is_some_and(|release| !hex(release, 40))
+                    })
                     || data.instances.values().any(|i| {
                         i.game.as_os_str().is_empty()
                             || i.game
@@ -263,7 +280,7 @@ impl Store {
         if proof != MARK_BYTES {
             return Err(failure("退出标记不是本试点所写，已保留"));
         }
-        check_unregistered_mods(game, &BTreeSet::new())?;
+        check_unregistered_mods(game, &BTreeSet::new(), true)?;
         fs::remove_file(marker).map_err(failure)
     }
 
@@ -309,6 +326,15 @@ impl Store {
     }
 
     fn verify(&self, key: &str) -> Result<Identity, CommandError> {
+        let names = self.ledger.objects[key]
+            .identity
+            .map(|id| self.aliases(key, id))
+            .transpose()?
+            .unwrap_or(1);
+        self.verify_anchor(key, names)
+    }
+
+    fn verify_anchor(&self, key: &str, names: u64) -> Result<Identity, CommandError> {
         let object = &self.ledger.objects[key];
         let anchor = self.anchor(key)?;
         if !deployment::protected(&anchor).map_err(failure)? {
@@ -321,7 +347,7 @@ impl Store {
         if object.identity != Some(seen.id)
             || !file.eligible_volume()
             || object.size != seen.len
-            || self.aliases(key, seen.id)? != seen.links
+            || names != seen.links
             || file.digest().map_err(failure)?.1 != key
         {
             return Err(failure(format!(
@@ -329,6 +355,44 @@ impl Store {
             )));
         }
         Ok(seen.id)
+    }
+
+    // One pass over relations. Only resolve paths for objects this JVM can
+    // load. A known, interrupted staging link is not executable; count it
+    // without turning startup into a pool-wide write/cleanup operation.
+    fn audit_launch_objects(&self, active: BTreeMap<&str, Identity>) -> Result<(), CommandError> {
+        if active.is_empty() {
+            return Ok(());
+        }
+        let mut aliases = BTreeMap::<&str, u64>::new();
+        for enrollment in self.ledger.instances.values() {
+            let mut game = None;
+            for (name, key) in &enrollment.files {
+                let Some(id) = active.get(key.as_str()) else {
+                    continue;
+                };
+                let game = match &game {
+                    Some(game) => game,
+                    None => game.insert(checked(&self.data, &enrollment.game)?),
+                };
+                let count = aliases.entry(key).or_insert(1);
+                for (_, _, f) in names_for(game, name)? {
+                    if f.state().map_err(failure)?.id == *id {
+                        *count += 1;
+                    }
+                }
+                match CheckedFile::open(&stage_name(game, name)?) {
+                    Ok(f) if f.state().map_err(failure)?.id == *id => *count += 1,
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => return Err(failure(e)),
+                }
+            }
+        }
+        for key in active.keys() {
+            self.verify_anchor(key, aliases.get(key).copied().unwrap_or(1))?;
+        }
+        Ok(())
     }
 
     fn report(&self, audit: bool) -> Result<SharingReport, CommandError> {
@@ -394,7 +458,7 @@ impl Store {
                     )));
                 }
                 if audit {
-                    self.verify(key)?;
+                    self.verify_anchor(key, names + 1)?;
                 }
                 Ok(seen.allocated)
             })();
@@ -468,7 +532,7 @@ fn project_pair(
     store: &mut Store,
     left: LoadedInstance,
     right: LoadedInstance,
-    archive: &Path,
+    archive: Option<&Path>,
 ) -> Result<SharingReport, CommandError> {
     if !cfg!(windows) || !store.ledger.enabled {
         return Err(failure("请先显式开启全局试点（仅本机 NTFS）"));
@@ -480,24 +544,12 @@ fn project_pair(
     }
     let (release, a) = crate::modpack::sharing_release(&left)?;
     let (edition, b) = crate::modpack::sharing_release(&right)?;
-    if release != edition
-        || crate::environment::profile(&left).components
-            != crate::environment::profile(&right).components
-    {
-        return Err(failure("试点仅接受同一发行 ZIP 和游戏组件的实例"));
-    }
-    let archive = local(archive)?;
-    let mut recovery = CheckedFile::open(&archive).map_err(failure)?;
-    if archive.starts_with(&store.dir)
-        || archive.starts_with(&left_game)
-        || archive.starts_with(&right_game)
-        || recovery.state().map_err(failure)?.links != 1
-        || recovery.digest().map_err(failure)?.0 != release
-    {
-        return Err(failure(
-            "需要原始且独立的同版发行 ZIP，不会额外复制或移动它",
-        ));
-    }
+    // Back-compatible optional hint; a repair verifies it against its own
+    // release. No archive read or existence check happens during deployment.
+    let archive = archive
+        .map(std::path::absolute)
+        .transpose()
+        .map_err(failure)?;
     let claims = [
         crate::addons::claims(&left_game)?.1,
         crate::addons::claims(&right_game)?.1,
@@ -507,7 +559,7 @@ fn project_pair(
         (right.id(), right_game, right_path),
     ];
     store.settle_stages()?;
-    for (id, _, relative) in &roots {
+    for (position, (id, _, relative)) in roots.iter().enumerate() {
         let row = store
             .ledger
             .instances
@@ -517,9 +569,13 @@ fn project_pair(
                 enabled: true,
                 files: BTreeMap::new(),
                 opted_out: BTreeSet::new(),
+                archive_hint: None,
             });
         if row.game != *relative || !row.enabled {
             return Err(failure("该实例已经退出共享，请保留其选择"));
+        }
+        if archive.is_some() && (position == 0 || release == edition) {
+            row.archive_hint = archive.clone();
         }
     }
     store.save()?;
@@ -572,18 +628,6 @@ fn project_pair(
             continue;
         }
         let key = inputs[0].2.clone();
-        // A digest establishes common bytes, not another release's right to
-        // this deployment or its recovery source. The pilot holds only one
-        // release's recovery evidence per anchor. A same-digest file from
-        // another edition stays independent until it has its own evidence.
-        if store
-            .ledger
-            .objects
-            .get(&key)
-            .is_some_and(|object| object.release != release)
-        {
-            continue;
-        }
         // Unknown links are never adopted, even if their contents match.
         let old_id = store.ledger.objects.get(&key).and_then(|o| o.identity);
         if inputs.iter().enumerate().any(|(i, (_, s, _))| {
@@ -601,8 +645,8 @@ fn project_pair(
                 identity: None,
                 size,
                 sha1: sha,
-                source: archive.clone(),
-                release: release.clone(),
+                source: None,
+                release: None,
             });
         for ((id, _, _), (_, seen, _)) in roots.iter().zip(&inputs) {
             if Some(seen.id) == old_id {
@@ -878,11 +922,13 @@ async fn detach(
 }
 
 async fn repair(
+    service: &AppService,
     data: &Path,
     coordination: &SharedCoordination,
     id: &str,
     name: String,
     archive: Option<PathBuf>,
+    keep_changed: bool,
 ) -> Result<SharingReport, CommandError> {
     if !member_path(&name) {
         return Err(failure("请输入发行 JAR 的相对路径"));
@@ -914,24 +960,14 @@ async fn repair(
     }
     store.settle_stages()?;
     let object = &store.ledger.objects[&key];
-    let entry = crate::modpack::sharing_member(
-        &instance,
-        &name,
-        &object.release,
-        &object.sha1,
-        object.size,
-    )?;
-    let archive = local(archive.as_deref().unwrap_or(&object.source))?;
-    if archive.starts_with(&store.dir)
-        || archive.starts_with(&game)
-        || CheckedFile::open(&archive)
-            .and_then(|f| f.state())
-            .map_err(failure)?
-            .links
-            != 1
-    {
-        return Err(failure("请选择独立的原发行 ZIP"));
-    }
+    let member = crate::modpack::sharing_member(&instance, &name, &object.sha1, object.size)?;
+    let pool = store.dir.clone();
+    let hint = row.archive_hint.clone().or_else(|| {
+        (object.release.as_deref() == Some(&member.release))
+            .then(|| object.source.clone())
+            .flatten()
+    });
+    let local_archive = instance.dir.join("pack-materials/source.pack");
     let _install = ylmcl_orchestrator::lock_client_root(&game)
         .await
         .map_err(crate::install_events::install_error)?;
@@ -945,7 +981,6 @@ async fn repair(
         return Err(failure("已有外部独立替换或未知别名，未覆盖玩家文件"));
     }
     let (current_sha, current_strong) = file.digest().map_err(failure)?;
-    let edition = object.release.clone();
     let size = object.size;
     let sha = object.sha1.clone();
     // A crash after repairing the bytes must not silently re-enroll them.
@@ -957,49 +992,114 @@ async fn repair(
         .opted_out
         .insert(name.clone());
     store.save()?;
+    // Downloads and archive reads are not pool mutations. Keep only this
+    // instance's writer lease while obtaining its own replacement.
+    drop(store);
     let mut tx = InstallTransaction::begin(&game).await.map_err(failure)?;
     let part = tx.scratch_dir().join("original-member");
-    let strong = key.clone();
-    let dest = part.clone();
-    let material = tokio::task::spawn_blocking(move || {
-        fs::create_dir_all(dest.parent().expect("private part parent")).map_err(failure)?;
-        let source = CheckedFile::open(&archive).map_err(failure)?;
-        if source.state().map_err(failure)?.links != 1 {
-            return Err(failure("发行 ZIP 不是独立文件"));
+    let material = async {
+        let hash = ylmcl_storage::FileHash::sha1(&sha);
+        let acquire = if archive.is_none() {
+            let available =
+                crate::modpack::RepairAcquisition::discover(service, &game, [hash.clone()]).await?;
+            available
+                .may_supply(&hash, member.url.as_deref())
+                .then_some(available)
+        } else {
+            None
+        };
+        if let Some(acquire) = acquire {
+            acquire
+                .materialize(service, hash, size, member.url.as_deref(), &part)
+                .await
+                .map_err(|e| {
+                    failure(format!(
+                        "无法取得 {name}：{}。可重试或提供本实例原包。",
+                        e.message
+                    ))
+                })?;
+        } else {
+            let archive = archive
+                .or_else(|| local_archive.is_file().then_some(local_archive))
+                .or(hint)
+                .ok_or_else(|| failure(format!("无法取得 {name}，请重新下载或提供本实例原包")))?;
+            let entry = member.entry.ok_or_else(|| {
+                failure(format!("{name} 不在原包内，且当前没有可用的下载或独立供体"))
+            })?;
+            let dest = part.clone();
+            tokio::task::spawn_blocking(move || {
+                let archive = local(&archive)?;
+                if archive.starts_with(&pool)
+                    || archive.starts_with(&game)
+                    || !deployment::open_independent_source(&archive).is_ok()
+                {
+                    return Err(failure("请选择独立的原发行档案"));
+                }
+                fs::create_dir_all(dest.parent().expect("private part parent")).map_err(failure)?;
+                let mut pack =
+                    ylmcl_orchestrator::zip::VerifiedPackSource::open(&archive, &member.release)
+                        .map_err(failure)?
+                        .into_archive()
+                        .map_err(failure)?;
+                pack.copy_member(&entry, &dest, size).map_err(failure)
+            })
+            .await
+            .map_err(failure)??;
         }
-        let mut pack = ylmcl_orchestrator::zip::VerifiedPackSource::open(&archive, &edition)
+        let dest = part.clone();
+        let strong = key.clone();
+        if tokio::task::spawn_blocking(move || CheckedFile::open(&dest)?.digest())
+            .await
             .map_err(failure)?
-            .into_archive()
-            .map_err(failure)?;
-        pack.copy_member(&entry, &dest, size).map_err(failure)?;
-        let mut file = CheckedFile::open(&dest).map_err(failure)?;
-        if file.digest().map_err(failure)?.1 != strong {
+            .map_err(failure)?
+            .1
+            != strong
+        {
             return Err(failure("独立修复材料与部署证据不同"));
         }
         Ok::<_, CommandError>(())
-    })
-    .await
-    .map_err(failure)?;
+    }
+    .await;
     if let Err(e) = material {
         tx.abort().await.map_err(failure)?;
         return Err(e);
     }
-    let saved = format!(
-        ".ylmcl/sharing-preserved/{}/{}",
-        tx.id(),
-        name.strip_prefix("mods/").unwrap()
-    );
-    let transition = async {
-        // Always keep the user's previous bytes, without trusting them as
-        // recovery material for this or any other instance.
-        tx.stage_path(
-            Path::new(&saved),
-            &path,
-            Integrity::sha1(&current_sha, Some(seen.len)).map_err(failure)?,
-            Some(&current_strong),
+    let mut store = match Store::open(data, false) {
+        Ok(Some(store))
+            if store
+                .ledger
+                .instances
+                .get(id)
+                .and_then(|row| row.files.get(&name))
+                == Some(&key) =>
+        {
+            store
+        }
+        result => {
+            tx.abort().await.map_err(failure)?;
+            return Err(result
+                .err()
+                .unwrap_or_else(|| failure("共享记录已改变，请重新核对")));
+        }
+    };
+    let saved = (keep_changed && current_strong != key).then(|| {
+        format!(
+            ".ylmcl/sharing-preserved/{}/{}",
+            tx.id(),
+            name.strip_prefix("mods/").unwrap()
         )
-        .await
-        .map_err(failure)?;
+    });
+    let transition = async {
+        if let Some(saved) = &saved {
+            tx.stage_path(
+                Path::new(saved),
+                &path,
+                Integrity::sha1(&current_sha, Some(seen.len)).map_err(failure)?,
+                Some(&current_strong),
+            )
+            .await
+            .map_err(failure)?;
+        }
         tx.stage_part(
             &relative,
             &part,
@@ -1011,7 +1111,7 @@ async fn repair(
             .map_err(failure)?;
         tx.require_observed_file(Path::new(&relative), seen.id)
             .map_err(failure)?;
-        tx.stage_json(".ylmcl/sharing-detached.json", &[&relative, &saved])
+        tx.stage_json(".ylmcl/sharing-detached.json", &(&relative, &saved))
             .await
             .map_err(failure)
     }
@@ -1041,64 +1141,51 @@ pub(crate) fn validate_launch(
     instance: Option<&LoadedInstance>,
     game: &Path,
 ) -> Result<(), CommandError> {
-    let marked = game.join(MARK).try_exists().map_err(failure)?;
+    // The durable marker is published before the first alias and removed only
+    // after independent exit. Ordinary instances do not open the optional pool.
+    if !game.join(MARK).try_exists().map_err(failure)? {
+        return Ok(());
+    }
     let (Some(data), Some(instance)) = (data, instance) else {
-        return if marked {
-            Err(failure("请使用已登记的实例入口启动，或先独立迁出"))
-        } else {
-            Ok(())
-        };
+        return Err(failure("请使用已登记的实例入口启动，或先独立迁出"));
     };
-    if !marked
-        && !data
-            .join(POOL)
-            .join("ledger.json")
-            .try_exists()
-            .map_err(failure)?
-    {
-        return Ok(());
-    }
-    let Some(store) = Store::open(data, false)? else {
-        return if marked {
-            Err(failure("找不到共享关系记录"))
-        } else {
-            Ok(())
-        };
-    };
-    let Some(row) = store.ledger.instances.get(instance.id()) else {
-        return if marked {
-            Err(failure("找不到实例共享关系记录"))
-        } else {
-            Ok(())
-        };
-    };
-    if !marked && row.files.is_empty() {
-        return Ok(());
-    }
+    let store =
+        Store::open_with_lease(data, false, true)?.ok_or_else(|| failure("找不到共享关系记录"))?;
+    let row = store
+        .ledger
+        .instances
+        .get(instance.id())
+        .ok_or_else(|| failure("找不到实例共享关系记录"))?;
     let actual = local(game)?;
     if actual != checked(&store.data, &row.game)? {
         return Err(failure("实例的运行目录已改变"));
     }
-    store.settle_stages()?;
-    let mut verified = BTreeSet::new();
+    let mut active = BTreeMap::new();
     let mut known = BTreeSet::new();
     for (name, key) in &row.files {
-        for (relative, _, f) in names_for(&actual, name)? {
-            let seen = f.state().map_err(failure)?;
-            if Some(seen.id) == store.ledger.objects[key].identity {
-                known.insert(relative.to_ascii_lowercase());
-                if verified.insert(key) {
-                    store.verify(key)?;
-                }
-            } else if seen.links > 1 {
-                return Err(failure(format!("{relative} 存在未知别名")));
-            }
+        let path = checked(&actual, Path::new(name))?;
+        let file = match CheckedFile::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(failure(e)),
+        };
+        let seen = file.state().map_err(failure)?;
+        if Some(seen.id) == store.ledger.objects[key].identity {
+            active.insert(key.as_str(), seen.id);
+        } else if seen.links > 1 {
+            return Err(failure(format!("{name} 存在未知别名")));
         }
+        known.insert(name.to_ascii_lowercase());
     }
-    check_unregistered_mods(&actual, &known)
+    store.audit_launch_objects(active)?;
+    check_unregistered_mods(&actual, &known, false)
 }
 
-fn check_unregistered_mods(game: &Path, known: &BTreeSet<String>) -> Result<(), CommandError> {
+fn check_unregistered_mods(
+    game: &Path,
+    known: &BTreeSet<String>,
+    include_disabled: bool,
+) -> Result<(), CommandError> {
     let mods = checked(game, Path::new("mods"))?;
     if mods.try_exists().map_err(failure)? {
         for (count, entry) in fs::read_dir(mods).map_err(failure)?.enumerate() {
@@ -1108,7 +1195,8 @@ fn check_unregistered_mods(game: &Path, known: &BTreeSet<String>) -> Result<(), 
             let entry = entry.map_err(failure)?;
             let relative =
                 format!("mods/{}", entry.file_name().to_string_lossy()).to_ascii_lowercase();
-            if (relative.ends_with(".jar") || relative.ends_with(".jar.disabled"))
+            if (relative.ends_with(".jar")
+                || (include_disabled && relative.ends_with(".jar.disabled")))
                 && !known.contains(&relative)
                 && CheckedFile::open(&entry.path())
                     .and_then(|f| f.state())
@@ -1130,6 +1218,7 @@ impl AppService {
     ) -> Result<SharingReport, CommandError> {
         let data = self.require_data_dir()?.to_owned();
         let coordination = self.coordination.clone();
+        let service = self.clone();
         // Do not release writer ownership merely because a caller dropped the response.
         tokio::spawn(async move {
             match action {
@@ -1174,7 +1263,19 @@ impl AppService {
                     instance,
                     file,
                     archive,
-                } => repair(&data, &coordination, &instance, file, archive).await,
+                    keep_changed,
+                } => {
+                    repair(
+                        &service,
+                        &data,
+                        &coordination,
+                        &instance,
+                        file,
+                        archive,
+                        keep_changed,
+                    )
+                    .await
+                }
                 other => tokio::task::spawn_blocking(move || {
                     let create = matches!(other, SharingAction::Enable);
                     let Some(mut store) = Store::open(&data, create)? else {
@@ -1228,7 +1329,7 @@ impl AppService {
                                 SessionScope::for_instance(&right),
                                 BusyOwner::Install("共享部署".into()),
                             )?;
-                            project_pair(&mut store, left, right, &archive)
+                            project_pair(&mut store, left, right, archive.as_deref())
                         }
                         _ => unreachable!("async actions handled before spawning"),
                     }

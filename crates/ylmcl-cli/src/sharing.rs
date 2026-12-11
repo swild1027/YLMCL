@@ -3,10 +3,10 @@ use ylmcl_app::{AppConfig, AppService, SharingAction};
 use ylmcl_cli::{EXIT_ARGS, EXIT_INSTALL, EXIT_OK};
 
 const USAGE: &str = "ylmcl-cli sharing status|enable|disable|drain|collect --data-dir DIR
-ylmcl-cli sharing deploy --data-dir DIR --left INSTANCE --right INSTANCE --archive ORIGINAL.zip
+ylmcl-cli sharing deploy --data-dir DIR --left INSTANCE --right INSTANCE [--archive ORIGINAL.zip]
 ylmcl-cli sharing leave --data-dir DIR --instance INSTANCE
 ylmcl-cli sharing detach --data-dir DIR --instance INSTANCE --file mods/NAME.jar [--keep-changed]
-ylmcl-cli sharing repair --data-dir DIR --instance INSTANCE --file mods/NAME.jar [--archive ORIGINAL.zip]
+ylmcl-cli sharing repair --data-dir DIR --instance INSTANCE --file mods/NAME.jar [--archive ORIGINAL.zip] [--keep-changed]
 ylmcl-cli sharing resume --data-dir DIR --instance INSTANCE
 明确启用的 NTFS 试点。disable 立即停止新增；leave 每次最多独立化 16 项，可重复。";
 
@@ -41,7 +41,7 @@ fn parse(args: &[String]) -> Result<(PathBuf, SharingAction), String> {
         "deploy" => SharingAction::Deploy {
             left: need("--left")?,
             right: need("--right")?,
-            archive: PathBuf::from(need("--archive")?),
+            archive: options.remove("--archive").map(PathBuf::from),
         },
         "leave" => SharingAction::Leave {
             instance: need("--instance")?,
@@ -56,6 +56,7 @@ fn parse(args: &[String]) -> Result<(PathBuf, SharingAction), String> {
                 instance,
                 file,
                 archive: options.remove("--archive").map(PathBuf::from),
+                keep_changed: keep,
             }
         }
         "detach" => SharingAction::Detach {
@@ -65,7 +66,7 @@ fn parse(args: &[String]) -> Result<(PathBuf, SharingAction), String> {
         },
         _ => return Err("未知共享操作".into()),
     };
-    if !options.is_empty() || (keep && operation != "detach") {
+    if !options.is_empty() || (keep && !matches!(operation.as_str(), "detach" | "repair")) {
         return Err("有不适用于该操作的参数".into());
     }
     Ok((data, action))
