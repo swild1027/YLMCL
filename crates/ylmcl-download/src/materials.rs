@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 use ylmcl_core::material_map::{MaterialChunk, MaterialMap, BLOCK_BYTES, MAX_BLOCK_BYTES};
-use ylmcl_storage::{sha1_hex, write_atomic_blocking, FileLease};
+use ylmcl_storage::{sha1_hex, write_atomic_blocking, FileLease, StorageError};
 
 #[derive(Default, Serialize, Deserialize)]
 struct Catalog {
@@ -279,7 +279,7 @@ impl crate::DownloadManager {
             }
             let mut network_bytes = 0;
             if let Some(report) = self
-                .assemble_from(q, token, &mut network_bytes, Some(&donor), None)
+                .assemble_from(q, token, &mut network_bytes, MaterialSource::Whole(&donor))
                 .await?
             {
                 return Ok(Some(report));
@@ -349,9 +349,21 @@ impl crate::DownloadManager {
         token: crate::CancelToken,
         network: &mut u64,
     ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
-        if let Some(whole) = self.materials.whole.get(q.sha) {
+        self.material_ready(&token).await?;
+        let catalog = if let Some(task) = &self.materials {
+            let abort = self.abort_handle();
+            tokio::select! {
+                biased;
+                _ = abort.wait() => return Err(crate::DownloadError::CircuitOpen { url: "material-library".into() }),
+                _ = token.wait() => return Err(crate::DownloadError::Cancelled { url: "material-library".into() }),
+                snapshot = task.snapshot() => snapshot?,
+            }
+        } else {
+            None
+        };
+        if let Some(whole) = catalog.and_then(|catalog| catalog.whole.get(q.sha)) {
             if let Some(report) = self
-                .assemble_from(q, &token, network, Some(whole), None)
+                .assemble_from(q, &token, network, MaterialSource::Whole(whole))
                 .await?
             {
                 return Ok(Some(report));
@@ -362,7 +374,13 @@ impl crate::DownloadManager {
                 return Ok(Some(report));
             }
         }
-        self.assemble_from(q, &token, network, None, self.materials.maps.get(q.sha))
+        let Some(catalog) = catalog else {
+            return Ok(None);
+        };
+        let Some(map) = catalog.maps.get(q.sha) else {
+            return Ok(None);
+        };
+        self.assemble_from(q, &token, network, MaterialSource::Blocks(catalog, map))
             .await
     }
 
@@ -399,7 +417,7 @@ impl crate::DownloadManager {
                 size: meta.len(),
             };
             if let Some(report) = self
-                .assemble_from(q, token, network, Some(&donor), None)
+                .assemble_from(q, token, network, MaterialSource::Whole(&donor))
                 .await?
             {
                 return Ok(Some(report));
@@ -413,12 +431,12 @@ impl crate::DownloadManager {
         q: Assembly<'_>,
         token: &crate::CancelToken,
         network: &mut u64,
-        whole: Option<&DonorFile>,
-        map: Option<&MaterialMap>,
+        source: MaterialSource<'_>,
     ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
-        let Some(size) = whole.map(|f| f.size).or_else(|| map.map(|m| m.size)) else {
-            return Ok(None);
+        let (size, whole, mapping) = match source {
+            MaterialSource::Whole(file) => (file.size, Some(file), None),
+            MaterialSource::Blocks(catalog, map) => (map.size, None, Some((catalog, map))),
         };
         if q.size.is_some_and(|n| n != size)
             || q.maximum.is_some_and(|n| size > n)
@@ -426,7 +444,8 @@ impl crate::DownloadManager {
         {
             return Ok(None);
         }
-        if whole.is_none() && self.materials.mapped_bytes(q.sha, size) < size.div_ceil(4) {
+        if mapping.is_some_and(|(catalog, _)| catalog.mapped_bytes(q.sha, size) < size.div_ceil(4))
+        {
             return Ok(None);
         }
         let started = std::time::Instant::now();
@@ -451,7 +470,7 @@ impl crate::DownloadManager {
             let n = if file.is_some() {
                 (size - offset).min(MAX_BLOCK_BYTES as u64) as usize
             } else {
-                map.expect("block assembly requires a map").blocks[index].size as usize
+                mapping.expect("block assembly requires a map").1.blocks[index].size as usize
             };
             let bytes = &mut buf[..n];
             if let Some(reader) = &mut file {
@@ -459,8 +478,8 @@ impl crate::DownloadManager {
                     return Ok(None);
                 }
                 out.write_all(bytes).await?;
-            } else if let Some(map) = map {
-                if let Some(((f, start), adjust_clock)) = self.materials.piece(&map.blocks[index]) {
+            } else if let Some((catalog, map)) = mapping {
+                if let Some(((f, start), adjust_clock)) = catalog.piece(&map.blocks[index]) {
                     let Ok(mut reader) = f.open().await else {
                         return Ok(None);
                     };
@@ -478,7 +497,7 @@ impl crate::DownloadManager {
                     let mut finish = offset + n as u64;
                     while end < map.blocks.len()
                         && finish - offset + u64::from(map.blocks[end].size) <= 4 << 20
-                        && self.materials.piece(&map.blocks[end]).is_none()
+                        && catalog.piece(&map.blocks[end]).is_none()
                     {
                         finish += u64::from(map.blocks[end].size);
                         end += 1;
@@ -547,9 +566,65 @@ impl crate::DownloadManager {
     }
 }
 
+enum MaterialSource<'a> {
+    Whole(&'a DonorFile),
+    Blocks(&'a MaterialLookup, &'a MaterialMap),
+}
+
+/// Snapshot the optional catalog at the first eligible cache miss. Downloads
+/// that cannot borrow from this catalog never open it, even with a checksum.
+pub(crate) struct TaskMaterials {
+    library: Arc<MaterialLibrary>,
+    snapshot: tokio::sync::OnceCell<Option<Arc<MaterialLookup>>>,
+}
+
+impl TaskMaterials {
+    pub(crate) fn new(library: Arc<MaterialLibrary>) -> Self {
+        Self {
+            library,
+            snapshot: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    async fn snapshot(&self) -> Result<Option<&MaterialLookup>, StorageError> {
+        let value = self
+            .snapshot
+            .get_or_try_init(|| async {
+                let library = self.library.clone();
+                let result = tokio::task::spawn_blocking(move || library.snapshot())
+                    .await
+                    .map_err(|error| StorageError::Io {
+                        op: "read_material_library_worker",
+                        path: self.library.path.clone(),
+                        source: io::Error::other(error),
+                    })?;
+                match result {
+                    Ok(catalog) => Ok(Some(catalog)),
+                    Err(error) => {
+                        ylmcl_storage::diagnostic!(
+                        "optional material library unavailable; using verified acquisition: {error}"
+                    );
+                        Ok(None)
+                    }
+                }
+            })
+            .await?;
+        Ok(value.as_deref())
+    }
+}
+
+fn read_catalog(file: fs::File) -> io::Result<Catalog> {
+    serde_json::from_reader(io::BufReader::new(file)).map_err(|error| {
+        io::Error::new(
+            error.io_error_kind().unwrap_or(io::ErrorKind::InvalidData),
+            error,
+        )
+    })
+}
+
 fn read(path: &Path) -> io::Result<Catalog> {
     match fs::File::open(path) {
-        Ok(file) => serde_json::from_reader(io::BufReader::new(file)).map_err(io::Error::other),
+        Ok(file) => read_catalog(file),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Catalog::default()),
         Err(e) => Err(e),
     }
@@ -586,8 +661,7 @@ impl MaterialLibrary {
                 return Ok(index.clone());
             }
         }
-        let catalog =
-            serde_json::from_reader(io::BufReader::new(file)).map_err(io::Error::other)?;
+        let catalog = read_catalog(file)?;
         let index = Arc::new(from_catalog(catalog)?);
         *cached = Some((identity, index.clone()));
         Ok(index)

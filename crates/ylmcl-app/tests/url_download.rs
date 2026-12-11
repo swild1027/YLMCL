@@ -252,6 +252,31 @@ async fn redirect_and_chunked_file_use_content_disposition_and_report_a_local_fi
 }
 
 #[tokio::test]
+async fn a_corrupt_optional_material_index_does_not_block_direct_links() {
+    let fx = Fixture::new().await;
+    let index = fx.data.join("material-library.json");
+    let original = b"{ malformed optional donor catalog";
+    std::fs::create_dir_all(&fx.data).unwrap();
+    std::fs::write(&index, original).unwrap();
+    let direct = result(fx.run("/chunked", None).await);
+    assert_eq!(std::fs::read(direct.path).unwrap(), BODY);
+    assert_eq!(
+        fx.run("/artifact", Some("f".repeat(40))).await.state,
+        State::Failed
+    );
+    let verified = result(
+        fx.run("/artifact", Some(ylmcl_storage::sha1_hex(BODY)))
+            .await,
+    );
+    assert_eq!(std::fs::read(verified.path).unwrap(), BODY);
+    assert!(matches!(
+        verified.verification,
+        UrlVerification::ProvidedChecksum
+    ));
+    assert_eq!(std::fs::read(index).unwrap(), original);
+}
+
+#[tokio::test]
 async fn only_complete_and_matching_files_are_published() {
     let fx = Fixture::new().await;
     for route in ["/html", "/mislabeled", "/login"] {

@@ -22,6 +22,13 @@ pub(crate) enum RequestClass {
     Artifact,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TaskAdmission {
+    pub id: u64,
+    pub total_limit: usize,
+    pub origin_limit: usize,
+}
+
 const METADATA_BURST: u8 = 4;
 
 struct Active {
@@ -29,6 +36,7 @@ struct Active {
     origin_limit: usize,
     total: usize,
     by_origin: HashMap<String, usize>,
+    by_task: HashMap<u64, TaskActivity>,
     waiting: VecDeque<Waiting>,
     next_ticket: u64,
     last_origin: String,
@@ -37,6 +45,12 @@ struct Active {
     adaptive: Option<AdaptiveConfig>,
     origins: HashMap<String, Origin>,
     decisions: VecDeque<ConcurrencyDecision>,
+}
+
+#[derive(Default)]
+struct TaskActivity {
+    total: usize,
+    by_origin: HashMap<String, usize>,
 }
 
 struct Origin {
@@ -77,17 +91,27 @@ struct Waiting {
     ticket: u64,
     origin: String,
     url: Url,
-    task: u64,
+    task: TaskAdmission,
     class: RequestClass,
 }
 
 impl Active {
+    fn task_has_room(&self, waiting: &Waiting) -> bool {
+        self.by_task.get(&waiting.task.id).is_none_or(|task| {
+            task.total < waiting.task.total_limit
+                && task.by_origin.get(&waiting.origin).copied().unwrap_or(0)
+                    < waiting.task.origin_limit
+        })
+    }
+
+    fn fits(&self, waiting: &Waiting) -> bool {
+        let origin = &waiting.origin;
+        self.by_origin.get(origin).copied().unwrap_or(0) < self.origin_limit(origin)
+            && self.task_has_room(waiting)
+    }
+
     fn room_for_waiter(&self) -> bool {
-        self.total < self.global_limit
-            && self.waiting.iter().any(|waiting| {
-                self.by_origin.get(&waiting.origin).copied().unwrap_or(0)
-                    < self.origin_limit(&waiting.origin)
-            })
+        self.total < self.global_limit && self.waiting.iter().any(|waiting| self.fits(waiting))
     }
 
     fn needs_sampling(&self) -> bool {
@@ -106,11 +130,7 @@ impl Active {
         }
         self.waiting
             .iter()
-            .filter(|waiting| {
-                self.by_origin.get(&waiting.origin).copied().unwrap_or(0)
-                    < self.origin_limit(&waiting.origin)
-                    && health.remaining(&waiting.url, now).is_none()
-            })
+            .filter(|waiting| self.fits(waiting) && health.remaining(&waiting.url, now).is_none())
             .min_by_key(|waiting| {
                 let preferred = if self.metadata_streak < METADATA_BURST {
                     RequestClass::Metadata
@@ -120,7 +140,7 @@ impl Active {
                 (
                     waiting.class != preferred,
                     waiting.origin == self.last_origin,
-                    Some(waiting.task) == self.last_task,
+                    Some(waiting.task.id) == self.last_task,
                     waiting.ticket,
                 )
             })
@@ -136,6 +156,7 @@ impl Admission {
                 origin_limit,
                 total: 0,
                 by_origin: HashMap::new(),
+                by_task: HashMap::new(),
                 waiting: VecDeque::new(),
                 next_ticket: 0,
                 last_origin: String::new(),
@@ -299,7 +320,11 @@ impl Admission {
         let mut decisions = Vec::new();
         let mut demanded = HashMap::<String, usize>::new();
         for request in &active.waiting {
-            *demanded.entry(request.origin.clone()).or_default() += 1;
+            // Enlarging an origin window wouldn't serve this request if
+            // the task's own policy is already saturated.
+            if active.task_has_room(request) {
+                *demanded.entry(request.origin.clone()).or_default() += 1;
+            }
         }
         let rate_waits = self.rate_waits.load(Ordering::Relaxed);
         for (key, origin) in &mut active.origins {
@@ -364,7 +389,7 @@ impl Admission {
         self: &Arc<Self>,
         url: &Url,
         health: &SourceHealth,
-        task: u64,
+        task: TaskAdmission,
         class: RequestClass,
     ) -> Result<RequestPermit, Duration> {
         let origin = url.origin().ascii_serialization();
@@ -400,6 +425,9 @@ impl Admission {
                     let count = active.by_origin.entry(origin.clone()).or_default();
                     *count += 1;
                     let first = *count == 1;
+                    let activity = active.by_task.entry(task.id).or_default();
+                    activity.total += 1;
+                    *activity.by_origin.entry(origin.clone()).or_default() += 1;
                     let origin_state = active.origin(&origin);
                     if first && origin_state.metrics == WindowMetrics::default() {
                         origin_state.started = now;
@@ -407,7 +435,7 @@ impl Admission {
                     origin_state.metrics.attempts += 1;
                     let received_bytes = Arc::clone(&origin_state.received_bytes);
                     active.last_origin.clone_from(&origin);
-                    active.last_task = Some(task);
+                    active.last_task = Some(task.id);
                     active.metadata_streak = match class {
                         RequestClass::Metadata => active.metadata_streak.saturating_add(1),
                         RequestClass::Artifact => 0,
@@ -420,6 +448,7 @@ impl Admission {
                     return Ok(RequestPermit {
                         admission: Arc::clone(self),
                         origin,
+                        task: task.id,
                         received_bytes,
                     });
                 }
@@ -449,6 +478,7 @@ impl Drop for Queued<'_> {
 pub(crate) struct RequestPermit {
     admission: Arc<Admission>,
     origin: String,
+    task: u64,
     received_bytes: Arc<AtomicU64>,
 }
 
@@ -469,6 +499,17 @@ impl Drop for RequestPermit {
             if *count == 0 {
                 active.by_origin.remove(&self.origin);
             }
+            let task = active.by_task.get_mut(&self.task).unwrap();
+            task.total -= 1;
+            if task.total == 0 {
+                active.by_task.remove(&self.task);
+            } else {
+                let count = task.by_origin.get_mut(&self.origin).unwrap();
+                *count -= 1;
+                if *count == 0 {
+                    task.by_origin.remove(&self.origin);
+                }
+            }
             active.room_for_waiter()
         };
         if wake {
@@ -481,6 +522,90 @@ impl Drop for RequestPermit {
 mod tests {
     use super::*;
     use std::task::Poll;
+
+    fn task(id: u64) -> TaskAdmission {
+        TaskAdmission {
+            id,
+            total_limit: usize::MAX,
+            origin_limit: usize::MAX,
+        }
+    }
+
+    #[tokio::test]
+    async fn task_caps_combine_with_runtime_caps_without_leaking_slots() {
+        let admission = Arc::new(Admission::new(4, 3));
+        let health = SourceHealth::new(Default::default());
+        let urls = ["https://a.test/", "https://b.test/", "https://c.test/"]
+            .map(|s| Url::parse(s).unwrap());
+        let [a, b, c] = &urls;
+        let scoped = TaskAdmission {
+            id: 41,
+            total_limit: 2,
+            origin_limit: 1,
+        };
+        let other = task(42);
+        let one = admission
+            .acquire(a, &health, scoped, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let mut same = Box::pin(admission.acquire(a, &health, scoped, RequestClass::Artifact));
+        assert!(futures_util::poll!(&mut same).is_pending());
+        let two = admission
+            .acquire(b, &health, scoped, RequestClass::Metadata)
+            .await
+            .unwrap();
+        let mut across = Box::pin(admission.acquire(c, &health, scoped, RequestClass::Artifact));
+        assert!(futures_util::poll!(&mut across).is_pending());
+        let other_one = admission
+            .acquire(a, &health, other, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let other_two = admission
+            .acquire(a, &health, other, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let mut blocked_shared =
+            Box::pin(admission.acquire(a, &health, task(43), RequestClass::Artifact));
+        assert!(futures_util::poll!(&mut blocked_shared).is_pending());
+        drop(two);
+        assert!(
+            futures_util::poll!(&mut blocked_shared).is_pending(),
+            "the runtime-origin cap survives a free global slot"
+        );
+        assert!(futures_util::poll!(&mut same).is_pending());
+        let three = across.await.unwrap();
+        drop(same); // a cancelled waiter must not tie up task/origin capacity
+        drop((one, three, other_one, other_two));
+        drop(blocked_shared.await.unwrap());
+        assert_eq!(admission.available(), 4);
+        assert!(admission.active.lock().unwrap().by_task.is_empty());
+    }
+
+    #[tokio::test]
+    async fn two_tasks_share_a_busy_origin_in_ticket_order_after_rotation() {
+        let admission = Arc::new(Admission::new(1, 1));
+        let health = SourceHealth::new(Default::default());
+        let url = Url::parse("https://a.test/").unwrap();
+        let held = admission
+            .acquire(&url, &health, task(1), RequestClass::Artifact)
+            .await
+            .unwrap();
+        let enqueue =
+            |id| Box::pin(admission.acquire(&url, &health, task(id), RequestClass::Artifact));
+        let (mut a1, mut a2, mut b1, mut b2) = (enqueue(1), enqueue(1), enqueue(2), enqueue(2));
+        for waiter in [&mut a1, &mut a2, &mut b1, &mut b2] {
+            assert!(futures_util::poll!(waiter).is_pending());
+        }
+        drop(held);
+        assert!(futures_util::poll!(&mut a1).is_pending());
+        drop(b1.await.unwrap());
+        assert!(futures_util::poll!(&mut b2).is_pending());
+        drop(a1.await.unwrap());
+        assert!(futures_util::poll!(&mut a2).is_pending());
+        drop(b2.await.unwrap());
+        drop(a2.await.unwrap());
+        assert_eq!(admission.available(), 1);
+    }
 
     #[tokio::test]
     async fn origin_pressure_does_not_reduce_another_origin_or_global_budget() {
@@ -499,11 +624,11 @@ mod tests {
         let bad = Url::parse("https://bad.test/").unwrap();
         let good = Url::parse("https://good.test/").unwrap();
         let held = admission
-            .acquire(&bad, &health, 1, RequestClass::Artifact)
+            .acquire(&bad, &health, task(1), RequestClass::Artifact)
             .await
             .unwrap();
         let other = admission
-            .acquire(&good, &health, 2, RequestClass::Artifact)
+            .acquire(&good, &health, task(2), RequestClass::Artifact)
             .await
             .unwrap();
         for _ in 0..3 {
@@ -525,13 +650,14 @@ mod tests {
         let health = SourceHealth::new(Default::default());
         let url = Url::parse("https://example.test/").unwrap();
         let held = admission
-            .acquire(&url, &health, 0, RequestClass::Artifact)
+            .acquire(&url, &health, task(0), RequestClass::Artifact)
             .await
             .unwrap();
-        let mut artifact = Box::pin(admission.acquire(&url, &health, 1, RequestClass::Artifact));
+        let mut artifact =
+            Box::pin(admission.acquire(&url, &health, task(1), RequestClass::Artifact));
         assert!(futures_util::poll!(&mut artifact).is_pending());
         let mut metadata: [_; 5] = std::array::from_fn(|i| {
-            Box::pin(admission.acquire(&url, &health, (i + 2) as u64, RequestClass::Metadata))
+            Box::pin(admission.acquire(&url, &health, task((i + 2) as u64), RequestClass::Metadata))
         });
         for request in &mut metadata {
             assert!(futures_util::poll!(request).is_pending());
@@ -562,14 +688,14 @@ mod tests {
         let health = SourceHealth::new(Default::default());
         let url = Url::parse("https://fixture.test/asset").unwrap();
         let first = admission
-            .acquire(&url, &health, 1, RequestClass::Artifact)
+            .acquire(&url, &health, task(1), RequestClass::Artifact)
             .await
             .unwrap();
         first.received(100);
         assert_eq!(admission.snapshots(&health)[0].network_bytes, 100);
         admission.configure(3, 2, None);
         let second = admission
-            .acquire(&url, &health, 2, RequestClass::Metadata)
+            .acquire(&url, &health, task(2), RequestClass::Metadata)
             .await
             .unwrap();
         first.received(7);
@@ -577,6 +703,51 @@ mod tests {
         drop((first, second));
         let activity = &admission.snapshots(&health)[0];
         assert_eq!((activity.active_requests, activity.network_bytes), (0, 18));
+    }
+
+    #[tokio::test]
+    async fn task_bound_waiting_does_not_prompt_a_shared_origin_ramp() {
+        let admission = Arc::new(Admission::new(8, 4));
+        admission.configure(
+            8,
+            4,
+            Some(AdaptiveConfig {
+                initial: 1,
+                min: 1,
+                max: 4,
+                window: Duration::from_millis(200),
+            }),
+        );
+        admission.sampling.store(true, Ordering::Relaxed);
+        let health = SourceHealth::new(Default::default());
+        let origin = Url::parse("https://fixture.test/").unwrap();
+        let bounded = TaskAdmission {
+            id: 1,
+            total_limit: 1,
+            origin_limit: 1,
+        };
+        let held = admission
+            .acquire(&origin, &health, bounded, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let mut bounded_waiter =
+            Box::pin(admission.acquire(&origin, &health, bounded, RequestClass::Artifact));
+        assert!(futures_util::poll!(&mut bounded_waiter).is_pending());
+        let now = Instant::now();
+        held.received(100_000);
+        admission.sample(now + Duration::from_millis(300));
+        assert!(admission.decisions().is_empty());
+        let mut other_waiter =
+            Box::pin(admission.acquire(&origin, &health, task(2), RequestClass::Artifact));
+        assert!(futures_util::poll!(&mut other_waiter).is_pending());
+        held.received(100_000);
+        admission.sample(now + Duration::from_millis(600));
+        assert_eq!(
+            admission.snapshots(&health)[0].request_limit,
+            2,
+            "real shared pressure can still ramp"
+        );
+        drop(other_waiter.await.unwrap());
     }
 
     #[tokio::test]
@@ -597,15 +768,15 @@ mod tests {
         let a = Url::parse("https://a.test/").unwrap();
         let b = Url::parse("https://b.test/").unwrap();
         let held_a = admission
-            .acquire(&a, &health, 1, RequestClass::Artifact)
+            .acquire(&a, &health, task(1), RequestClass::Artifact)
             .await
             .unwrap();
         let held_b = admission
-            .acquire(&b, &health, 2, RequestClass::Artifact)
+            .acquire(&b, &health, task(2), RequestClass::Artifact)
             .await
             .unwrap();
-        let mut wait_a = Box::pin(admission.acquire(&a, &health, 1, RequestClass::Artifact));
-        let mut wait_b = Box::pin(admission.acquire(&b, &health, 2, RequestClass::Artifact));
+        let mut wait_a = Box::pin(admission.acquire(&a, &health, task(1), RequestClass::Artifact));
+        let mut wait_b = Box::pin(admission.acquire(&b, &health, task(2), RequestClass::Artifact));
         assert!(futures_util::poll!(&mut wait_a).is_pending());
         assert!(futures_util::poll!(&mut wait_b).is_pending());
         let now = Instant::now();
@@ -637,14 +808,15 @@ mod tests {
         let health = SourceHealth::new(Default::default());
         let url = Url::parse("https://limited.test/").unwrap();
         let first = admission
-            .acquire(&url, &health, 0, RequestClass::Artifact)
+            .acquire(&url, &health, task(0), RequestClass::Artifact)
             .await
             .unwrap();
         let second = admission
-            .acquire(&url, &health, 0, RequestClass::Artifact)
+            .acquire(&url, &health, task(0), RequestClass::Artifact)
             .await
             .unwrap();
-        let mut queued = Box::pin(admission.acquire(&url, &health, 0, RequestClass::Artifact));
+        let mut queued =
+            Box::pin(admission.acquire(&url, &health, task(0), RequestClass::Artifact));
         assert!(futures_util::poll!(&mut queued).is_pending());
         let now = Instant::now();
         first.received(100_000);

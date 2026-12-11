@@ -269,12 +269,13 @@ fn strings(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn dependency_kind(value: &str) -> DependencyKind {
+fn dependency_kind(value: &str) -> Option<DependencyKind> {
     match value {
-        "required" => DependencyKind::Required,
-        "optional" => DependencyKind::Optional,
-        "incompatible" => DependencyKind::Incompatible,
-        _ => DependencyKind::Embedded,
+        "required" => Some(DependencyKind::Required),
+        "optional" => Some(DependencyKind::Optional),
+        "incompatible" => Some(DependencyKind::Incompatible),
+        "embedded" => Some(DependencyKind::Embedded),
+        _ => None,
     }
 }
 
@@ -365,24 +366,23 @@ fn strings_of_dependencies(value: Option<&Value>) -> Vec<ResourceDependency> {
             items
                 .iter()
                 .filter_map(|item| {
-                    let project_id = item
-                        .get("project_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    if project_id.is_empty() {
+                    let parse_id = |key| {
+                        item.get(key)
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.trim().is_empty())
+                            .map(str::to_owned)
+                    };
+                    let project_id = parse_id("project_id");
+                    let file_id = parse_id("version_id");
+                    if project_id.is_none() && file_id.is_none() {
                         return None;
                     }
                     Some(ResourceDependency {
-                        project_id: project_id.to_string(),
-                        file_id: item
-                            .get("version_id")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
+                        project_id,
+                        file_id,
                         kind: dependency_kind(
-                            item.get("dependency_type")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default(),
-                        ),
+                            item.get("dependency_type").and_then(Value::as_str)?,
+                        )?,
                     })
                 })
                 .collect()

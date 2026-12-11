@@ -509,17 +509,19 @@ impl AppService {
                 }
                 TrialChange::DisableMod { .. } => {
                     let receipts = instance_receipts(data, environment.id(), &src);
-                    if receipts.iter().any(|other| {
-                        other.enabled
-                            && Some(&other.source_id) == row.source_id.as_ref()
-                            && other.dependencies.iter().any(|d| {
-                                d.kind == ylmcl_contract::DependencyKind::Required
-                                    && Some(&d.project_id) == row.project_id.as_ref()
-                            })
-                    }) {
-                        return Err(invalid(
-                            "已有启用的受管 Mod 声明需要它；这个单变量试验会破坏前置条件。",
-                        ));
+                    if let Some(receipt) = receipts
+                        .iter()
+                        .find(|r| row.receipt_id.as_deref() == Some(r.receipt_id.as_str()))
+                    {
+                        let assessment = crate::resource_install::assess_dependency_transition(
+                            &dst,
+                            &receipts,
+                            Some(receipt),
+                            None,
+                        );
+                        if let Some(problem) = assessment.blocking {
+                            return Err(problem);
+                        }
                     }
                     let disabled = file.with_extension("jar.disabled");
                     if disabled.try_exists().map_err(error)? {

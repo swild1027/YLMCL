@@ -234,6 +234,7 @@ pub(super) async fn identify(
             exclude: archive.names().map(str::to_owned).collect(),
             prism_patch: None,
             mapped,
+            selected: None,
             memory_mb: None,
             archives: Vec::new(),
         },

@@ -1267,6 +1267,90 @@ async fn retries_429_and_honors_retry_after_zero() {
 }
 
 #[tokio::test]
+async fn a_retry_after_outside_the_wait_budget_falls_back_or_reports_cooling() {
+    let origin = MockServer::start().await;
+    let fallback = MockServer::start().await;
+    let dir = temp_dir();
+    let manager = manager();
+    let mut request = spec(&origin, &["/rate-wait"], b"hello world");
+    let limited = DownloadOptions {
+        cooldown_wait_limit: Some(Duration::from_millis(30)),
+        ..Default::default()
+    };
+    let outcome = manager
+        .download(&request, dir.path().join("blocked"), limited.clone())
+        .await;
+    assert!(
+        matches!(outcome, Err(DownloadError::AllSourcesCooling {retry_after: Some(wait), ..}) if wait > Duration::from_millis(30))
+    );
+    assert!(!dir.path().join("blocked").exists());
+    assert_eq!(origin.hits("/rate-wait"), 1);
+    request.sources.push(fallback.url("/ok"));
+    let report = manager
+        .download(&request, dir.path().join("fallback"), limited.clone())
+        .await
+        .unwrap();
+    assert_eq!(report.source_index, 1);
+    assert_eq!(
+        origin.hits("/rate-wait"),
+        1,
+        "no early retry on this origin"
+    );
+    assert_eq!(fallback.hits("/ok"), 1);
+
+    // Also exercise an alternate route after the first request (rather than
+    // only the case where the primary is already known to be cooling).
+    let second_primary = MockServer::start().await;
+    request.sources[0] = second_primary.url("/rate-wait");
+    let report = DownloadManager::new(config())
+        .unwrap()
+        .download(&request, dir.path().join("fallback-later"), limited)
+        .await
+        .unwrap();
+    assert_eq!(report.source_index, 1);
+    assert_eq!(second_primary.hits("/rate-wait"), 1);
+    assert_eq!(fallback.hits("/ok"), 2);
+}
+
+#[tokio::test]
+async fn initial_source_wait_and_retry_after_spend_the_same_cooldown_budget() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let manager = DownloadManager::with_health(
+        config(),
+        SourceHealthConfig {
+            failure_threshold: 1,
+            cooldown_base: Duration::from_secs(1),
+            cooldown_spread: Duration::ZERO,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let request = spec(&server, &["/rate-wait"], b"hello world");
+    manager
+        .health()
+        .record_failure(&request.sources[0], Instant::now());
+    let outcome = manager
+        .download(
+            &request,
+            dir.path().join("combined"),
+            DownloadOptions {
+                cooldown_wait_limit: Some(Duration::from_millis(1300)),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(
+        matches!(outcome, Err(DownloadError::AllSourcesCooling {retry_after: Some(wait), ..}) if wait > Duration::from_millis(300))
+    );
+    assert_eq!(
+        server.hits("/rate-wait"),
+        1,
+        "preexisting cooldown spent the retry budget"
+    );
+}
+
+#[tokio::test]
 async fn server_retry_after_is_not_shortened_by_local_backoff_cap() {
     let server = MockServer::start().await;
     let dir = temp_dir();

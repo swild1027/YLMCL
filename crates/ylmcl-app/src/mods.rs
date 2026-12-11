@@ -14,14 +14,13 @@ use std::sync::LazyLock;
 use rayon::prelude::*;
 use serde_json::Value;
 use ylmcl_contract::{
-    AcquisitionCategory, CheckModUpdatesRequest, CheckModUpdatesResponse, CommandError,
-    DependencyKind, DependencyState, ErrorCode, InstallLocalModRequest, ListLocalModsRequest,
-    ListLocalModsResponse, LocalModMetadata, LocalModRemovePreview, LocalModRow, ModIssue,
-    ModIssueCode, ModMetadataSource, ModUpdateApplyRequest, ModUpdateApplyResponse,
-    ModUpdateCandidate, ModUpdateRow, ModUpdateState, PageRequest, RemoveLocalModRequest,
-    RemoveLocalModResponse, ResourceFile, ResourceFilesRequest, ResourceHandleRequest,
-    ResourceInstallRequest, ResourceReceipt, ResourceSetEnabledRequest, ResourceSource,
-    SetLocalModEnabledRequest, VersionPoolIssue,
+    AcquisitionCategory, CheckModUpdatesRequest, CheckModUpdatesResponse, CommandError, ErrorCode,
+    InstallLocalModRequest, ListLocalModsRequest, ListLocalModsResponse, LocalModMetadata,
+    LocalModRemovePreview, LocalModRow, ModIssue, ModIssueCode, ModMetadataSource,
+    ModUpdateApplyRequest, ModUpdateApplyResponse, ModUpdateCandidate, ModUpdateRow,
+    ModUpdateState, PageRequest, RemoveLocalModRequest, RemoveLocalModResponse, ResourceFile,
+    ResourceFilesRequest, ResourceHandleRequest, ResourceInstallRequest, ResourceReceipt,
+    ResourceSetEnabledRequest, ResourceSource, SetLocalModEnabledRequest, VersionPoolIssue,
 };
 use ylmcl_orchestrator::zip::PackArchive;
 use ylmcl_storage::{
@@ -448,7 +447,7 @@ fn collect_disk_rows(mods_dir: &Path) -> Result<DiskRows, CommandError> {
             issues.push(VersionPoolIssue {
                 path: active.clone(),
                 message: format!(
-                    "{base} exists both enabled and disabled; the enabled file is used"
+                    "{base} 同时存在启用和停用副本。请核对后移走不需要的一份；不会自动覆盖。"
                 ),
             });
         }
@@ -832,10 +831,20 @@ impl AppService {
         let writable = dirs.writable;
         let resolved = resolve_row(&root, &writable, &request.row_id)?;
         let relative = relative_path(&root, &writable, &resolved.base);
-        let receipt = resource_install::instance_receipts(data_dir, &request.instance_id, &root)
-            .into_iter()
-            .filter(is_mod_receipt)
-            .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative));
+        // Use the observed spelling when the suffix was changed externally.
+        let mods = writable.join("mods");
+        let active = resolved
+            .disk
+            .active
+            .unwrap_or_else(|| mods.join(&resolved.base));
+        let disabled = resolved
+            .disk
+            .disabled
+            .unwrap_or_else(|| mods.join(format!("{}.disabled", resolved.base)));
+        let observed = resource_install::observe_resource_slot(&active, &disabled)?
+            .ok_or_else(|| invalid_argument("Mod 文件已缺失，请刷新列表。"))?;
+        let receipt = mod_receipts(data_dir, &request.instance_id, &root)
+            .remove(&relative.to_ascii_lowercase());
         let choice = crate::modpack::pack_intent::prepare(
             data_dir,
             &request.instance_id,
@@ -857,70 +866,35 @@ impl AppService {
                 },
                 guard,
             )?;
+            // Return the actual row observed by this entry point rather than silently
+            // substituting the desired flag or a stale receipt.
+            let found = resolve_row(&root, &writable, &request.row_id)?;
+            let receipt = (is_mod_receipt(&updated)
+                && updated.relative_path.eq_ignore_ascii_case(&relative))
+            .then_some(&updated);
+            if found.disk.active.is_some() != request.enabled
+                || found.disk.disabled.is_some() == request.enabled
+            {
+                return Err(invalid_argument("未确认 Mod 的启用状态，请刷新后检查。"));
+            }
+            let row = describe_resolved_row(data_dir, &relative, found, receipt);
             if let Some(choice) = choice {
                 choice.settle()?;
             }
-            // The writer already returns the settled receipt. Observe the
-            // new disk location, but do not scan other instances again to
-            // rediscover the receipt we just persisted under this guard.
-            if is_mod_receipt(&updated) && updated.relative_path.eq_ignore_ascii_case(&relative) {
-                let found = resolve_row(&root, &writable, &request.row_id)?;
-                return Ok(describe_resolved_row(
-                    data_dir,
-                    &relative,
-                    found,
-                    Some(&updated),
-                ));
-            }
-            // The directly read receipt can disagree with the row selected
-            // earlier. Keep the existing conservative re-resolution in that case.
-            return current_row(data_dir, &request.instance_id, &relative);
+            return Ok(row);
         }
 
-        let active = writable.join("mods").join(&resolved.base);
-        let disabled = writable
-            .join("mods")
-            .join(format!("{}.disabled", resolved.base));
-        if request.enabled && active.is_file() || !request.enabled && disabled.is_file() {
-            if let Some(choice) = choice {
-                choice.settle()?;
-            }
-            let relative_path = relative_path(&root, &writable, &resolved.base);
-            return current_row(data_dir, &request.instance_id, &relative_path);
-        }
-        let (from, to) = if request.enabled {
-            (&disabled, &active)
-        } else {
-            (&active, &disabled)
-        };
-        if !from.is_file() {
-            return Err(CommandError::new(
-                ErrorCode::InstallFailed,
-                format!("{} is missing; refresh the list", from.display()),
-            ));
-        }
-        if to.exists() {
-            return Err(invalid_argument(format!(
-                "{} already exists; resolve the duplicate file first",
-                to.display()
-            )));
-        }
-        fs::rename(from, to).map_err(|error| storage_error(to, "rename", error))?;
-        if !fs::symlink_metadata(to).is_ok_and(|meta| meta.is_file()) {
-            return Err(invalid_argument("Mod file changed; refresh the list"));
-        }
+        resource_install::set_resource_slot(&active, &disabled, observed, request.enabled)?;
         if let Some(choice) = choice {
             choice.settle()?;
         }
-        let receipt = mod_receipts(data_dir, &request.instance_id, &root)
-            .remove(&relative.to_ascii_lowercase());
         Ok(describe_row(
             data_dir,
             relative,
             resolved.base,
-            to,
+            if request.enabled { &active } else { &disabled },
             request.enabled,
-            receipt.as_ref(),
+            None,
         ))
     }
 
@@ -1265,45 +1239,21 @@ impl AppService {
         }
 
         if enabled {
-            let active: Vec<_> = receipts
-                .iter()
-                .filter(|receipt| {
-                    receipt.receipt_id != old.receipt_id
-                        && receipt.enabled
-                        && dirs.root.join(&receipt.relative_path).is_file()
-                })
-                .cloned()
-                .collect();
-            let dependencies =
-                resource_install::dependency_report(&active, &old.source_id, &file.dependencies);
-            if dependencies.iter().any(|dependency| {
-                matches!(
-                    (dependency.kind, dependency.state),
-                    (DependencyKind::Required, DependencyState::Missing)
-                        | (DependencyKind::Incompatible, DependencyState::Incompatible)
-                )
-            }) {
-                return Err(invalid_argument(
-                    "resolve the update's missing or incompatible dependencies first",
-                ));
-            }
-            if let Some(dependent) = active.iter().find(|receipt| {
-                receipt.source_id == old.source_id
-                    && receipt.dependencies.iter().any(|dependency| {
-                        dependency.project_id == old.project_id
-                            && ((dependency.kind == DependencyKind::Required
-                                && dependency.file_id.as_deref() == Some(old.file_id.as_str()))
-                                || (dependency.kind == DependencyKind::Incompatible
-                                    && dependency
-                                        .file_id
-                                        .as_deref()
-                                        .is_none_or(|id| id == candidate_request.file_id)))
-                    })
-            }) {
-                return Err(invalid_argument(format!(
-                    "{} conflicts with this update; resolve it first",
-                    dependent.project_id
-                )));
+            let assessment = resource_install::assess_dependency_transition(
+                &dirs.root,
+                &receipts,
+                Some(old),
+                Some(resource_install::DependencySubject {
+                    source_id: &old.source_id,
+                    project_id: &old.project_id,
+                    version_id: &file.version_id,
+                    file_id: &candidate_request.file_id,
+                    relative_path: &relative,
+                    dependencies: &file.dependencies,
+                }),
+            );
+            if let Some(problem) = assessment.blocking {
+                return Err(problem);
             }
         }
 

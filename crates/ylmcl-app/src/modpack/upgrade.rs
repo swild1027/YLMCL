@@ -78,7 +78,6 @@ pub(super) fn candidate(
     zip: &mut ylmcl_orchestrator::zip::PackArchive,
     overrides: &OverridesDir,
     selected: &[ylmcl_core::PackFile],
-    json: &serde_json::Value,
 ) -> Result<EnvironmentSnapshot, CommandError> {
     let mut out = EnvironmentSnapshot::default();
     let archive_members: BTreeMap<_, _> = reserve::archive_members(Some(zip), overrides)
@@ -93,23 +92,11 @@ pub(super) fn candidate(
             .ok_or_else(|| error("候选归档的内容清单不完整"))?;
         out.files.insert(relative, Some(hash));
     }
-    let declared: BTreeMap<_, _> = json["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| Some((f["path"].as_str()?, f["hashes"]["sha1"].as_str()?)))
-        .collect();
     for file in selected.iter().filter(|f| tracked(&f.path)) {
-        let hash = declared
-            .get(file.path.as_str())
-            .filter(|h| h.len() == 40 && h.bytes().all(|v| v.is_ascii_hexdigit()))
-            .map(|h| h.to_ascii_lowercase())
-            .or_else(|| {
-                (file.hash_format.eq_ignore_ascii_case("sha1")
-                    && file.hash.len() == 40
-                    && file.hash.bytes().all(|b| b.is_ascii_hexdigit()))
-                .then(|| file.hash.to_ascii_lowercase())
-            });
+        let hash = (file.hash_format.eq_ignore_ascii_case("sha1")
+            && file.hash.len() == 40
+            && file.hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| file.hash.to_ascii_lowercase());
         if out.files.insert(file.path.clone(), hash).is_some() {
             return Err(error("候选包声明了重复的目标路径"));
         }

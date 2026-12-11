@@ -121,8 +121,8 @@ impl DownloadError {
         }
     }
 
-    /// True when no request was sent because every candidate source was
-    /// cooling down. This is a recoverable condition, not a failed transfer:
+    /// True when a source cooldown prevented further transfer. This may be
+    /// detected before admission or in a server reply, and is recoverable:
     /// the install circuit must not count it as a broken file.
     pub fn is_cooling(&self) -> bool {
         matches!(self, Self::AllSourcesCooling { .. })

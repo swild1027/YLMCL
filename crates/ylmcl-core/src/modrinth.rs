@@ -9,6 +9,7 @@
 //! paths are checked here so a bad pack cannot escape the game directory or
 //! overwrite launcher-managed files.
 
+use crate::SafeRelativePath;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -52,6 +53,7 @@ pub enum ModpackError {
     UnsupportedFormat(u32),
     UnsupportedLoader(String),
     UnsafePath(String),
+    TargetConflict { path: String, reason: &'static str },
     NotAFile(&'static str),
 }
 
@@ -76,6 +78,9 @@ impl fmt::Display for ModpackError {
                     formatter,
                     "modpack file path {path:?} is not a safe game path"
                 )
+            }
+            Self::TargetConflict { path, reason } => {
+                write!(formatter, "整合包目标冲突：{path}（{reason}）")
             }
             Self::NotAFile(field) => write!(formatter, "modpack {field} is not a file entry"),
         }
@@ -129,7 +134,7 @@ fn parse_for_side(json: &Value, side: &'static str) -> Result<ModpackPlan, Modpa
         .ok_or(ModpackError::MissingField("dependencies.minecraft"))?;
     validate_segment(minecraft, "dependencies.minecraft")?;
     let loader = loader_dependency(dependencies)?;
-    let files = parse_files(json.get("files"), side)?;
+    let files = resolve_pack_files(parse_files(json.get("files"), side)?)?;
     Ok(ModpackPlan {
         minecraft: minecraft.to_string(),
         loader,
@@ -174,6 +179,7 @@ fn parse_files(value: Option<&Value>, side: &'static str) -> Result<Vec<PackFile
     };
     let array = value.as_array().ok_or(ModpackError::NotAFile("files"))?;
     let mut files = Vec::with_capacity(array.len());
+    let mut secondary_hashes = BTreeMap::<String, &str>::new();
     for entry in array {
         let entry = entry.as_object().ok_or(ModpackError::NotAFile("files"))?;
         let path = entry
@@ -213,6 +219,18 @@ fn parse_files(value: Option<&Value>, side: &'static str) -> Result<Vec<PackFile
                 field: "files.hashes.sha1",
                 reason: format!("{path} has no 40-character SHA-1"),
             })?;
+        if let Some(sha512) = hashes
+            .get("sha512")
+            .and_then(Value::as_str)
+            .filter(|v| is_hex_digest(v, 128))
+        {
+            if secondary_hashes
+                .insert(path.replace('\\', "/").to_lowercase(), sha512)
+                .is_some_and(|previous| !previous.eq_ignore_ascii_case(sha512))
+            {
+                return Err(conflict(path, "重复声明的 SHA-512 不同"));
+            }
+        }
         let downloads = entry
             .get("downloads")
             .and_then(Value::as_array)
@@ -242,20 +260,165 @@ fn parse_files(value: Option<&Value>, side: &'static str) -> Result<Vec<PackFile
     Ok(files)
 }
 
+fn conflict(path: &str, reason: &'static str) -> ModpackError {
+    ModpackError::TargetConflict {
+        path: path.into(),
+        reason,
+    }
+}
+
+/// Bind one verified transfer per destination before scheduling work. Repeated
+/// declarations must agree on spelling, checksum and every known length.
+/// A duplicate may add mirrors; it may not choose a different payload.
+pub fn resolve_pack_files(files: Vec<PackFile>) -> Result<Vec<PackFile>, ModpackError> {
+    use std::collections::btree_map::Entry;
+    let mut targets = BTreeMap::<String, PackFile>::new();
+    for mut file in files {
+        if file.path.contains('\\') {
+            file.path = file.path.replace('\\', "/");
+        }
+        SafeRelativePath::parse(&file.path)
+            .map_err(|_| ModpackError::UnsafePath(file.path.clone()))?;
+        match targets.entry(file.path.to_lowercase()) {
+            Entry::Vacant(slot) => {
+                slot.insert(file);
+            }
+            Entry::Occupied(mut slot) => {
+                let previous = slot.get_mut();
+                if previous.path != file.path {
+                    return Err(conflict(&file.path, "与另一个目标仅大小写不同"));
+                }
+                if !previous.hash_format.eq_ignore_ascii_case(&file.hash_format)
+                    || !previous.hash.eq_ignore_ascii_case(&file.hash)
+                    || previous.size.zip(file.size).is_some_and(|(a, b)| a != b)
+                {
+                    return Err(conflict(&file.path, "同一目标有不同的校验值或长度"));
+                }
+                previous.hash_format.make_ascii_lowercase();
+                previous.hash.make_ascii_lowercase();
+                previous.size = previous.size.or(file.size);
+                if previous.downloads != file.downloads {
+                    previous.downloads.extend(file.downloads);
+                    // There is no precedence between the two declarations.
+                    // Single entries retain their author's preferred mirror.
+                    previous.downloads.sort_unstable();
+                    previous.downloads.dedup();
+                }
+            }
+        }
+    }
+    check_file_tree(targets.values().map(|f| f.path.as_str()))?;
+    Ok(targets.into_values().collect())
+}
+
+fn check_file_tree<'a>(files: impl IntoIterator<Item = &'a str>) -> Result<(), ModpackError> {
+    let mut nodes = BTreeMap::<String, (&str, bool)>::new();
+    for path in files {
+        for (dir, is_file) in path
+            .match_indices('/')
+            .map(|(i, _)| (&path[..i], false))
+            .chain(std::iter::once((path, true)))
+        {
+            if let Some((before, before_file)) = nodes.insert(dir.to_lowercase(), (dir, is_file)) {
+                if before != dir || before_file || is_file {
+                    return Err(conflict(
+                        path,
+                        "目录与文件目标冲突，或同一目录的大小写不一致",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub enum PackSide {
+    Client,
+    Server,
+}
+
+/// Compute the final archive-backed targets, removing the transfers they
+/// replace. The map keeps the winning archive member for receipts and repair.
+/// Modrinth applies the side-specific layer last; the other side is ignored.
+pub fn select_overrides<'a>(
+    plan: &mut ModpackPlan,
+    common: &str,
+    side: PackSide,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<BTreeMap<String, String>, ModpackError> {
+    let common = common.trim_end_matches('/');
+    SafeRelativePath::parse(common).map_err(|_| ModpackError::UnsafePath(common.into()))?;
+    let common = format!("{common}/");
+    let side_prefix = match side {
+        PackSide::Client => "client-overrides/",
+        PackSide::Server => "server-overrides/",
+    };
+    // The legacy custom prefix cannot select or contain either side's tree.
+    let folded = common.to_lowercase();
+    if ["client-overrides/", "server-overrides/"]
+        .into_iter()
+        .any(|prefix| folded.starts_with(prefix) || prefix.starts_with(&folded))
+    {
+        return Err(ModpackError::InvalidField {
+            field: "overrides",
+            reason: "通用覆盖目录与端侧覆盖目录重叠".into(),
+        });
+    }
+    let mut layers = [BTreeMap::new(), BTreeMap::new()];
+    for name in names {
+        let Some((relative, layer)) = name
+            .strip_prefix(side_prefix)
+            .map(|r| (r, 1))
+            .or_else(|| name.strip_prefix(&common).map(|r| (r, 0)))
+        else {
+            continue;
+        };
+        if relative.is_empty() {
+            continue;
+        }
+        // Explicit directories are not materialized by themselves, but still
+        // must be valid paths in the selected layer.
+        let file_path = relative.strip_suffix('/').unwrap_or(relative);
+        validate_game_path(file_path)?;
+        if relative.ends_with('/') {
+            continue;
+        }
+        let key = relative.to_lowercase();
+        if layers[layer].insert(key, (relative, name)).is_some() {
+            return Err(conflict(relative, "同一覆盖层有多个文件指向这个目标"));
+        }
+    }
+    for layer in &layers {
+        check_file_tree(layer.values().map(|(relative, _)| *relative))?;
+    }
+    let [mut general, specific] = layers;
+    general.extend(specific);
+    plan.files
+        .retain(|file| !general.contains_key(&file.path.to_lowercase()));
+    check_file_tree(
+        plan.files
+            .iter()
+            .map(|f| f.path.as_str())
+            .chain(general.values().map(|(relative, _)| *relative)),
+    )?;
+    Ok(general
+        .into_values()
+        .map(|(relative, entry)| (relative.into(), entry.into()))
+        .collect())
+}
+
 /// Launcher-managed directories a pack must not overwrite.
 const MANAGED_PREFIXES: &[&str] = &[".ylmcl", "assets", "libraries", "versions"];
 
 pub fn validate_game_path(path: &str) -> Result<(), ModpackError> {
     let normalized = path.replace('\\', "/");
-    if normalized.starts_with('/')
-        || normalized
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == ".." || part.contains(':'))
-    {
-        return Err(ModpackError::UnsafePath(path.to_string()));
-    }
+    SafeRelativePath::parse(&normalized).map_err(|_| ModpackError::UnsafePath(path.to_string()))?;
     let first = normalized.split('/').next().unwrap_or_default();
-    if MANAGED_PREFIXES.contains(&first) {
+    if MANAGED_PREFIXES
+        .iter()
+        .any(|reserved| first.eq_ignore_ascii_case(reserved))
+    {
         return Err(ModpackError::UnsafePath(path.to_string()));
     }
     Ok(())
@@ -319,6 +482,72 @@ mod tests {
             .expect("run node scripts/prepare-test-fixtures.mjs"),
         )
         .expect("frozen mrpack index")
+    }
+
+    #[test]
+    fn pack_layout_is_shared_between_client_and_server_but_selects_their_own_layers() {
+        let index = serde_json::json!({
+            "formatVersion":1, "game":"minecraft", "dependencies":{"minecraft":"1.20.1"},
+            "files":[{"path":"config/a.cfg", "hashes":{"sha1":"a".repeat(40)},
+                "downloads":["https://example.invalid/original"]}],
+        });
+        let names = [
+            "client-overrides/config/a.cfg",
+            "overrides/config/a.cfg",
+            "overrides/config/ordinary.cfg",
+            "client-overrides/config/b.cfg",
+            "server-overrides/config/c.cfg",
+            "server-overrides/config/a.cfg",
+        ];
+        for (side, chosen, absent) in [
+            (PackSide::Client, "client-overrides", "config/c.cfg"),
+            (PackSide::Server, "server-overrides", "config/b.cfg"),
+        ] {
+            let mut plan = parse_index(&index).unwrap();
+            let selected = select_overrides(&mut plan, "overrides", side, names).unwrap();
+            assert!(!selected.contains_key(absent));
+            assert_eq!(selected["config/a.cfg"], format!("{chosen}/config/a.cfg"));
+            assert_eq!(
+                selected["config/ordinary.cfg"],
+                "overrides/config/ordinary.cfg"
+            );
+            assert_eq!(selected.len(), 3);
+            assert!(plan.files.is_empty());
+        }
+    }
+
+    #[test]
+    fn pack_layout_rejects_conflicts_within_a_layer_or_between_directory_and_file() {
+        let json = serde_json::json!({
+            "formatVersion":1, "game":"minecraft", "dependencies":{"minecraft":"1.20.1"},
+            "files":[{"path":"mods/a.jar", "hashes":{"sha1":"a".repeat(40)},
+                "downloads":["https://example.invalid/original"]}],
+        });
+        for names in [
+            vec!["overrides/config/A.cfg", "overrides/config/a.cfg"],
+            vec!["client-overrides/mods"],
+            vec!["client-overrides/MODS/other.jar"],
+        ] {
+            let error = select_overrides(
+                &mut parse_index(&json).unwrap(),
+                "overrides",
+                PackSide::Client,
+                names,
+            )
+            .unwrap_err();
+            assert!(matches!(error, ModpackError::TargetConflict { .. }));
+        }
+        let mut contradictory = json;
+        let file = &mut contradictory["files"][0];
+        file["hashes"]["sha512"] = serde_json::json!("a".repeat(128));
+        let mut second = file.clone();
+        second["path"] = serde_json::json!("mods\\a.jar");
+        second["hashes"]["sha512"] = serde_json::json!("b".repeat(128));
+        contradictory["files"].as_array_mut().unwrap().push(second);
+        assert!(matches!(
+            parse_index(&contradictory),
+            Err(ModpackError::TargetConflict { .. })
+        ));
     }
 
     #[test]

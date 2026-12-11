@@ -81,6 +81,7 @@ pub(super) fn identify(archive: &mut PackArchive) -> Result<Option<LocalPack>, C
             exclude: Vec::new(),
             prism_patch: None,
             mapped: Vec::new(),
+            selected: None,
             memory_mb: None,
             archives: Vec::new(),
         },

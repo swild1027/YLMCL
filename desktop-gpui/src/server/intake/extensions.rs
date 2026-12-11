@@ -1,8 +1,13 @@
 use super::*;
+use crate::{
+    catalog_feed,
+    catalog_selection::{self, Choice as SourceChoice, Scope as SourceScope, Selections},
+};
 use create::version_field;
 use feed::{Feed, Viewport, ViewportProbe};
-use crate::{catalog_feed, catalog_selection::{self, Choice as SourceChoice, Scope as SourceScope, Selections}};
-use ylmcl_app::catalog_provider::{CatalogProvider, CatalogQuery, SERVER_EXTENSION_PROVIDERS as SOURCES};
+use ylmcl_app::catalog_provider::{
+    CatalogProvider, CatalogQuery, SERVER_EXTENSION_PROVIDERS as SOURCES,
+};
 
 mod hosted;
 
@@ -10,15 +15,14 @@ const EXTENSION_STRIDE: f32 = 88.;
 use packs::{file_name, release_detail, title};
 use ylmcl_contract::{
     AcquisitionAvailability, AcquisitionCategory, DependencyKind, PageInfo, PageRequest,
-    ResourceFile, ResourceFilesRequest, ResourceProject, ResourceSource,
-    ServerExtensionChoice,
+    ResourceFile, ResourceFilesRequest, ResourceProject, ResourceSource, ServerExtensionChoice,
 };
 use ylmcl_desktop_host::suite_resources::{self, CatalogTransfers};
 
 mod shelf;
-mod view;
 #[cfg(test)]
 mod source_tests;
+mod view;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::server) struct Target {
@@ -191,7 +195,11 @@ impl Explorer {
         });
         let art = crate::catalog_art::shared(runtime, cx);
         let mut sources = Selections::default();
-        for scope in [SourceScope::ServerPlugin, SourceScope::ServerMod, SourceScope::ServerData] {
+        for scope in [
+            SourceScope::ServerPlugin,
+            SourceScope::ServerMod,
+            SourceScope::ServerData,
+        ] {
             sources.set(scope, catalog_selection::preference(scope, cx));
         }
         let on_art = cx.observe(&art, |s: &mut Intake, gallery, cx| {
@@ -264,11 +272,7 @@ impl Explorer {
     pub fn suspend(&mut self, cx: &mut App) {
         self.feed.suspend();
         self.watch = None;
-        for p in [
-            &self.loader_picker,
-            &self.version_picker,
-            &self.file_picker,
-        ] {
+        for p in [&self.loader_picker, &self.version_picker, &self.file_picker] {
             p.update(cx, |s, cx| s.close(cx));
         }
     }
@@ -286,7 +290,10 @@ impl Explorer {
     }
 
     fn eligible(&self) -> impl Iterator<Item = CatalogProvider> + '_ {
-        SOURCES.iter().copied().filter(|p| p.supports_server_extension(&self.loader))
+        SOURCES
+            .iter()
+            .copied()
+            .filter(|p| p.supports_server_extension(&self.loader))
     }
 
     fn source_choice(&self) -> SourceChoice {
@@ -295,7 +302,8 @@ impl Explorer {
 
     fn reset_feed(&mut self) {
         let choice = self.source_choice();
-        let active = catalog_selection::ProviderSet::of(self.eligible().filter(|&p| choice.allows(p)));
+        let active =
+            catalog_selection::ProviderSet::of(self.eligible().filter(|&p| choice.allows(p)));
         self.feed.reset(active, !self.term.is_empty());
     }
 
@@ -649,7 +657,11 @@ impl Intake {
             return;
         };
         let provider = SOURCES[i];
-        let category = if e.group == Group::Data { AcquisitionCategory::DataPack } else { AcquisitionCategory::Mod };
+        let category = if e.group == Group::Data {
+            AcquisitionCategory::DataPack
+        } else {
+            AcquisitionCategory::Mod
+        };
         let term = e.term.clone();
         let game = e.version.clone();
         let loader = e.loader.clone();
@@ -657,10 +669,20 @@ impl Intake {
             i,
             page,
             async move {
-                service.search_server_catalog_provider(provider, CatalogQuery {
-                    category, plugins: matches!(loader.as_str(), "paper" | "spigot" | "bukkit"),
-                    search: term, game_version: game, loader: Some(loader), page,
-                }).await.map_err(|e| e.message)
+                service
+                    .search_server_catalog_provider(
+                        provider,
+                        CatalogQuery {
+                            category,
+                            plugins: matches!(loader.as_str(), "paper" | "spigot" | "bukkit"),
+                            search: term,
+                            game_version: game,
+                            loader: Some(loader),
+                            page,
+                        },
+                    )
+                    .await
+                    .map_err(|e| e.message)
             },
             &self.runtime,
             |s, cx, ticket, result| {
@@ -779,24 +801,47 @@ impl Intake {
         if editions.len() < 2 {
             return None;
         }
-        Some(div().flex().flex_wrap().items_center().gap_2()
-            .child(hint("其他发行源", cx))
-            .children(editions.iter().filter(|row| row.source_id != current.source_id)
-                .filter_map(|row| {
-                    let provider = CatalogProvider::find(&row.source_id)?;
-                    let row = row.clone();
-                    Some(Button::new(SharedString::from(format!("server-edition:{}", provider.id())))
-                        .outline().label(provider.label())
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            let anchor = s.extensions.return_row.clone();
-                            if let Some(source) = provider.legacy() {
-                                s.open_extension(source, row.as_ref().clone(), w, cx);
-                            } else {
-                                s.open_hosted_project(provider, row.as_ref().clone(), w, cx);
-                            }
-                            s.extensions.return_row = anchor;
-                        })))
-                })))
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(hint("其他发行源", cx))
+                .children(
+                    editions
+                        .iter()
+                        .filter(|row| row.source_id != current.source_id)
+                        .filter_map(|row| {
+                            let provider = CatalogProvider::find(&row.source_id)?;
+                            let row = row.clone();
+                            Some(
+                                Button::new(SharedString::from(format!(
+                                    "server-edition:{}",
+                                    provider.id()
+                                )))
+                                .outline()
+                                .label(provider.label())
+                                .on_click(cx.listener(
+                                    move |s, _, w, cx| {
+                                        let anchor = s.extensions.return_row.clone();
+                                        if let Some(source) = provider.legacy() {
+                                            s.open_extension(source, row.as_ref().clone(), w, cx);
+                                        } else {
+                                            s.open_hosted_project(
+                                                provider,
+                                                row.as_ref().clone(),
+                                                w,
+                                                cx,
+                                            );
+                                        }
+                                        s.extensions.return_row = anchor;
+                                    },
+                                )),
+                            )
+                        }),
+                ),
+        )
     }
 
     fn read_extension_files(&mut self, offset: u32, cx: &mut Context<Self>) {
@@ -861,7 +906,7 @@ impl Intake {
             .iter()
             .flat_map(|f| &f.dependencies)
             .filter(|d| matches!(d.kind, DependencyKind::Required | DependencyKind::Optional))
-            .map(|d| d.project_id.clone())
+            .filter_map(|d| d.project_id.clone())
             .take(96)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()

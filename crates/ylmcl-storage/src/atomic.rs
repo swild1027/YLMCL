@@ -530,6 +530,48 @@ pub fn atomic_replace_blocking(temp: &Path, target: &Path) -> Result<(), Storage
     Ok(())
 }
 
+/// Give an existing file a new name without replacing the destination.
+/// Unlike tempfile publication, do not change Windows file attributes:
+/// changing them on one hard-link name changes the shared file object.
+pub fn rename_noclobber_blocking(from: &Path, to: &Path) -> Result<(), StorageError> {
+    #[cfg(windows)]
+    let rename = || {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let wide = |path: &Path| -> std::io::Result<Vec<u16>> {
+            let path = std::path::absolute(path)?;
+            let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+            let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+            // Resolve the parent for long-path support, but do not follow a link
+            // at the final component; the directory entry is being renamed.
+            let resolved = parent.canonicalize()?.join(name);
+            let mut wide: Vec<_> = resolved.as_os_str().encode_wide().collect();
+            if wide.contains(&0) {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            wide.push(0);
+            Ok(wide)
+        };
+        let from = wide(from)?;
+        let to = wide(to)?;
+        // SAFETY: both strings are valid and NUL-terminated throughout the
+        // call. No replace or cross-volume copy flag is supplied.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    };
+    #[cfg(not(windows))]
+    let rename = || {
+        let mut source = tempfile::TempPath::try_from_path(from)?;
+        // This is not a scratch file; drop must not remove it on error.
+        source.disable_cleanup(true);
+        source.persist_noclobber(to).map_err(|error| error.error)
+    };
+    rename().map_err(|source| io_error("rename_no_replace", to, source))
+}
+
 pub(crate) fn absolute_path(path: &Path) -> Result<PathBuf, StorageError> {
     std::path::absolute(path).map_err(|source| StorageError::Io {
         op: "absolute",
@@ -565,6 +607,33 @@ fn sync_parent_blocking(_path: &Path) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_clobber_rename_keeps_both_files_and_does_not_change_shared_attributes() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = temp.path().join("mod.jar");
+        let alias = temp.path().join("peer.jar");
+        let occupied = temp.path().join("mod.jar.disabled");
+        let moved = temp.path().join("independent-name.jar");
+        std::fs::write(&original, b"original").unwrap();
+        std::fs::hard_link(&original, &alias).unwrap();
+        std::fs::write(&occupied, b"other").unwrap();
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        #[cfg(windows)]
+        let attributes = alias.metadata().unwrap().file_attributes();
+        assert!(rename_noclobber_blocking(&original, &occupied).is_err());
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"other");
+        assert_eq!(std::fs::read(&original).unwrap(), b"original");
+        #[cfg(windows)]
+        assert_eq!(alias.metadata().unwrap().file_attributes(), attributes);
+        rename_noclobber_blocking(&original, &moved).unwrap();
+        assert!(!original.exists());
+        assert_eq!(std::fs::read(&moved).unwrap(), b"original");
+        assert_eq!(std::fs::read(&alias).unwrap(), b"original");
+        #[cfg(windows)]
+        assert_eq!(alias.metadata().unwrap().file_attributes(), attributes);
+    }
 
     #[test]
     fn a_submitted_replacement_owns_the_temporary_path_until_it_finishes() {

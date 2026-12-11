@@ -65,11 +65,7 @@ impl ResolvedEnvironment {
         let game = instances::load(data, id)?;
         let contents = mods::collect_rows(data, id)?;
         let receipts = resource_install::instance_receipts(data, id, &game.game_dir());
-        let receipts: BTreeMap<_, _> = receipts
-            .iter()
-            .filter(|r| r.enabled)
-            .map(|r| (&r.relative_path, r))
-            .collect();
+        let receipts: BTreeMap<_, _> = receipts.iter().map(|r| (&r.relative_path, r)).collect();
         let mut snapshot = profile(&game);
         let platform = ylmcl_core::environment::platform_mod_ids(
             snapshot.components.iter().map(|(id, _)| id.as_str()),
@@ -118,19 +114,34 @@ impl ResolvedEnvironment {
                 || (row.metadata.mod_ids.clone(), None),
                 |u| (u.provides, u.requires),
             );
-            if let Some(receipt) = receipts.get(&row.relative_path).filter(|r| {
+            if let Some(receipt) = receipts.get(&row.relative_path).copied().filter(|r| {
                 digest
                     .as_ref()
                     .is_some_and(|s| r.sha1.eq_ignore_ascii_case(s))
             }) {
-                provided.push(format!("{}:{}", receipt.source_id, receipt.project_id));
+                let source = &receipt.source_id;
+                let project = &receipt.project_id;
+                let subject = crate::resource_install::DependencySubject::from(receipt);
+                let release = subject.pin_id();
+                provided.push(format!("{source}:{project}"));
+                provided.push(format!("{source}:release:{release}"));
+                provided.push(format!("{source}:{project}:release:{release}"));
                 if let Some(v) = &mut required {
                     v.extend(
                         receipt
                             .dependencies
                             .iter()
                             .filter(|d| d.kind == DependencyKind::Required)
-                            .map(|d| format!("{}:{}", receipt.source_id, d.project_id)),
+                            .filter_map(|d| match (&d.project_id, &d.file_id) {
+                                (Some(project), Some(release)) => {
+                                    Some(format!("{source}:{project}:release:{release}"))
+                                }
+                                (None, Some(release)) => {
+                                    Some(format!("{source}:release:{release}"))
+                                }
+                                (Some(project), None) => Some(format!("{source}:{project}")),
+                                (None, None) => None,
+                            }),
                     );
                 }
             }

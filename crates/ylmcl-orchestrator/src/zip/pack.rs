@@ -141,6 +141,12 @@ impl PackArchive {
         })
     }
 
+    /// The library name index alone collapses exact duplicates. A format
+    /// with one writer per name must reject that ambiguous central directory.
+    pub fn has_duplicate_names(&self) -> bool {
+        self.zip.has_duplicate_names()
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &str> {
         sorted_names(&self.names, &self.zip)
             .keys()
@@ -264,6 +270,38 @@ impl PackArchive {
         remaining: &mut u64,
     ) -> Result<(), String> {
         self.extract_controlled(prefix, staging, excludes, mapped, remaining, &|| Ok(()))
+    }
+
+    /// Materialize only the final archive members selected by the pack plan.
+    pub fn extract_selected(
+        &mut self,
+        destinations: &BTreeMap<String, String>,
+        root: &Path,
+        remaining: &mut u64,
+        wanted: &BTreeSet<String>,
+        checkpoint: &impl Fn() -> Result<(), String>,
+    ) -> Result<BTreeMap<String, ExtractedMember>, String> {
+        let names = sorted_names(&self.names, &self.zip);
+        let mut receipts = BTreeMap::new();
+        for (relative, source) in destinations {
+            checkpoint()?;
+            let index = names
+                .get(source)
+                .ok_or_else(|| format!("zip entry {source} not found"))?;
+            let target = root.join(safe_entry_path(relative)?);
+            if let Some(proof) = copy_entry(
+                &mut self.zip,
+                *index,
+                source,
+                &target,
+                remaining,
+                wanted.contains(source),
+                checkpoint,
+            )? {
+                receipts.insert(source.clone(), proof);
+            }
+        }
+        Ok(receipts)
     }
 
     pub fn extract_controlled(

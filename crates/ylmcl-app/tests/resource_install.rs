@@ -1320,14 +1320,16 @@ async fn a_receipt_write_failure_removes_only_the_new_download_and_allows_retry(
     std::fs::create_dir_all(data_dir.join("acquisition")).unwrap();
     let blocker = data_dir.join("acquisition/receipts");
     std::fs::write(&blocker, b"fixture blocks receipt directory").unwrap();
-    assert!(app
+    let error = app
         .install_resource(request(&instance.id, None))
         .await
-        .unwrap_err()
-        .message
-        .contains("receipt"));
+        .unwrap_err();
+    assert_eq!(error.code, ylmcl_contract::ErrorCode::InstallFailed);
     assert!(!instance.game_dir.join("mods/example-mod.jar").exists());
-    assert!(blocker.is_file());
+    assert_eq!(
+        std::fs::read(&blocker).unwrap(),
+        b"fixture blocks receipt directory"
+    );
     std::fs::remove_file(blocker).unwrap();
     assert!(
         !app.install_resource(request(&instance.id, None))
@@ -1564,6 +1566,17 @@ async fn a_file_the_player_modified_is_not_removed() {
 }
 
 fn publish_dependent(source: &MockSource, kind: &str) {
+    publish_dependent_pinned(source, kind, "ver-001");
+}
+
+fn publish_dependent_pinned(source: &MockSource, kind: &str, release: &str) {
+    publish_dependent_declaration(
+        source,
+        json!([{"project_id":"proj-example", "version_id":release, "dependency_type":kind}]),
+    );
+}
+
+fn publish_dependent_declaration(source: &MockSource, dependencies: Value) {
     let bytes = b"dependent mod";
     let mut version = version_json(
         "dependent",
@@ -1575,8 +1588,7 @@ fn publish_dependent(source: &MockSource, kind: &str) {
     );
     version["id"] = json!("dependent-v1");
     version["files"][0]["filename"] = json!("dependent.jar");
-    version["dependencies"] =
-        json!([{"project_id":"proj-example", "version_id":"ver-001", "dependency_type":kind}]);
+    version["dependencies"] = dependencies;
     source.json("/v2/version/dependent-v1", &version);
     source.bytes("/files/dependent.jar", bytes.to_vec());
 }
@@ -1615,6 +1627,343 @@ async fn dependency_conflicts_and_disabled_requirements_are_enforced_before_down
         .message
         .contains("requires"));
     assert_eq!(source.hits("/files/dependent.jar"), 0);
+}
+
+fn publish_release(source: &MockSource, release: &str) -> Vec<u8> {
+    let bytes = format!("bytes for {release}").into_bytes();
+    let route = format!("/files/{release}.jar");
+    let mut version = version_json(
+        "proj-example",
+        "1.20.1",
+        "fabric",
+        &source.url(&route),
+        &sha1_of(&bytes),
+        bytes.len(),
+    );
+    version["id"] = json!(release);
+    source.json(&format!("/v2/version/{release}"), &version);
+    source.bytes(&route, bytes.clone());
+    bytes
+}
+
+#[tokio::test]
+async fn a_release_pinned_conflict_means_the_same_in_both_install_orders_and_quotes() {
+    use ylmcl_contract::player::{PlayerRequest, PlayerResult};
+    for release in ["ver-001", "ver-002"] {
+        for reverse in [false, true] {
+            let source = MockSource::start().await;
+            let dir = tempfile::tempdir().unwrap();
+            let app = service(&source, dir.path());
+            let instance = installed_instance(&app, mod_instance("Order check", "1.20.1"));
+            let bytes = publish_release(&source, release);
+            publish_dependent(&source, "incompatible");
+            let target = ResourceInstallRequest {
+                file_id: release.into(),
+                ..request(&instance.id, None)
+            };
+            let dependent = dependent_request(&instance.id);
+            let (first, second) = if reverse {
+                (dependent, target)
+            } else {
+                (target, dependent)
+            };
+            app.install_resource(first).await.unwrap();
+            let PlayerResult::Resource(quote) = app
+                .player_tool(PlayerRequest::ResourceCost {
+                    request: second.clone(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("wrong quote kind")
+            };
+            let result = app.install_resource(second).await;
+            if release == "ver-001" {
+                assert!(
+                    quote.conflicts.iter().any(|line| line.contains("ver-001")),
+                    "reverse={reverse}: {:?}",
+                    quote.conflicts
+                );
+                assert!(result.unwrap_err().message.contains("ver-001"));
+                let blocked_path = if reverse {
+                    "/files/ver-001.jar"
+                } else {
+                    "/files/dependent.jar"
+                };
+                assert_eq!(
+                    source.hits(blocked_path),
+                    0,
+                    "conflict must be decided before downloading"
+                );
+            } else {
+                assert!(
+                    quote.conflicts.is_empty(),
+                    "reverse={reverse}: {:?}",
+                    quote.conflicts
+                );
+                result.unwrap();
+                assert_eq!(
+                    std::fs::read(instance.game_dir.join("mods/example-mod.jar")).unwrap(),
+                    bytes
+                );
+                assert_eq!(
+                    std::fs::read(instance.game_dir.join("mods/dependent.jar")).unwrap(),
+                    b"dependent mod"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_modrinth_version_only_rule_uses_verified_version_evidence_without_guessing_a_project() {
+    use ylmcl_contract::player::{PlayerRequest, PlayerResult};
+    let source = MockSource::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = service(&source, dir.path());
+    let first = installed_instance(&app, mod_instance("Exact pin", "1.20.1"));
+    publish_release(&source, "ver-001");
+    publish_release(&source, "ver-002");
+    publish_dependent_declaration(
+        &source,
+        json!([
+            {"version_id":"ver-001","dependency_type":"required"},
+            {"dependency_type":"required","file_name":"unattributed.jar"}
+        ]),
+    );
+    app.install_resource(request(&first.id, None))
+        .await
+        .unwrap();
+    app.install_resource(dependent_request(&first.id))
+        .await
+        .unwrap();
+    let installed = app
+        .list_installed_resources(&first.id)
+        .unwrap()
+        .receipts
+        .into_iter()
+        .find(|r| r.project_id == "dependent")
+        .unwrap();
+    assert_eq!(installed.dependencies.len(), 1);
+    assert_eq!(installed.dependencies[0].project_id, None);
+    assert_eq!(
+        installed.dependencies[0].file_id.as_deref(),
+        Some("ver-001")
+    );
+
+    let second = installed_instance(&app, mod_instance("Inverse pin", "1.20.1"));
+    publish_dependent_declaration(
+        &source,
+        json!([
+            {"project_id":null,"version_id":"ver-001","dependency_type":"incompatible"}
+        ]),
+    );
+    app.install_resource(dependent_request(&second.id))
+        .await
+        .unwrap();
+    let target = request(&second.id, None);
+    let PlayerResult::Resource(quote) = app
+        .player_tool(PlayerRequest::ResourceCost {
+            request: target.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("wrong quote kind")
+    };
+    assert!(quote
+        .conflicts
+        .iter()
+        .any(|message| message.contains("ver-001")));
+    let before = source.hits("/files/ver-001.jar");
+    assert!(app
+        .install_resource(target)
+        .await
+        .unwrap_err()
+        .message
+        .contains("ver-001"));
+    assert_eq!(source.hits("/files/ver-001.jar"), before);
+    app.install_resource(ResourceInstallRequest {
+        file_id: "ver-002".into(),
+        ..request(&second.id, None)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn pinned_reverse_conflicts_apply_when_enabling_and_do_not_block_a_different_release() {
+    for release in ["ver-001", "ver-002"] {
+        let source = MockSource::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = service(&source, dir.path());
+        let instance = installed_instance(&app, mod_instance("Toggle check", "1.20.1"));
+        let original = publish_release(&source, release);
+        let target = app
+            .install_resource(ResourceInstallRequest {
+                file_id: release.into(),
+                ..request(&instance.id, None)
+            })
+            .await
+            .unwrap()
+            .receipt;
+        let toggle = |enabled| ResourceSetEnabledRequest {
+            instance_id: instance.id.clone(),
+            receipt_id: target.receipt_id.clone(),
+            enabled,
+        };
+        app.set_resource_enabled(toggle(false)).unwrap();
+        publish_dependent(&source, "incompatible");
+        app.install_resource(dependent_request(&instance.id))
+            .await
+            .unwrap();
+        let result = app.set_resource_enabled(toggle(true));
+        let active = instance.game_dir.join(&target.relative_path);
+        let disabled = instance
+            .game_dir
+            .join(format!("{}.disabled", target.relative_path));
+        if release == "ver-001" {
+            assert!(result.unwrap_err().message.contains("ver-001"));
+            assert!(!active.exists());
+            assert_eq!(std::fs::read(&disabled).unwrap(), original);
+            let edited = vec![b'!'; original.len()];
+            std::fs::write(&disabled, &edited).unwrap();
+            // A changed local file is no longer the known conflicting
+            // release. Moving it must not make a compatibility promise.
+            assert!(app.set_resource_enabled(toggle(true)).unwrap().enabled);
+            assert_eq!(std::fs::read(active).unwrap(), edited);
+        } else {
+            assert!(result.unwrap().enabled);
+            assert!(!disabled.exists());
+            assert_eq!(std::fs::read(active).unwrap(), original);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_update_is_checked_against_the_resulting_enabled_set_before_download() {
+    for (kind, pin) in [("required", "ver-001"), ("incompatible", "ver-002")] {
+        let fixture = ModUpdateFixture::new().await;
+        publish_dependent_pinned(&fixture.source, kind, pin);
+        let dependent = fixture
+            .app
+            .install_resource(dependent_request(&fixture.update.instance_id))
+            .await
+            .unwrap()
+            .receipt;
+        let result = fixture
+            .app
+            .apply_local_mod_update(fixture.update.clone())
+            .await;
+        assert!(result.unwrap_err().message.contains(pin));
+        assert_eq!(fixture.source.hits(UPDATE_ROUTE), 0);
+        let target = fixture.game_dir.join(&fixture.receipt.relative_path);
+        assert_eq!(std::fs::read(&target).unwrap(), OLD_MOD);
+        fixture
+            .app
+            .set_resource_enabled(ResourceSetEnabledRequest {
+                instance_id: fixture.update.instance_id.clone(),
+                receipt_id: dependent.receipt_id,
+                enabled: false,
+            })
+            .unwrap();
+        assert!(
+            fixture
+                .app
+                .apply_local_mod_update(fixture.update)
+                .await
+                .unwrap()
+                .row
+                .enabled
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), NEW_MOD);
+    }
+}
+
+#[tokio::test]
+async fn a_modified_dependency_is_unverified_not_a_confirmed_conflict_or_match() {
+    use ylmcl_contract::{
+        player::{PlayerRequest, PlayerResult},
+        DependencyState,
+    };
+    let (source, _directory, app, instance_id, _) = installed_fixture().await;
+    let path = app
+        .instance(&instance_id)
+        .unwrap()
+        .game_dir
+        .join("mods/example-mod.jar");
+    let len = std::fs::metadata(&path).unwrap().len() as usize;
+    std::fs::write(&path, vec![b'!'; len]).unwrap();
+    publish_dependent(&source, "incompatible");
+    let PlayerResult::Resource(quote) = app
+        .player_tool(PlayerRequest::ResourceCost {
+            request: dependent_request(&instance_id),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("wrong quote kind")
+    };
+    assert!(quote.conflicts.is_empty());
+    assert_eq!(quote.dependencies[0].state, DependencyState::Unverified);
+    assert!(quote
+        .unknown
+        .iter()
+        .any(|message| message.contains("无法用来源收据验证")));
+    publish_dependent(&source, "required");
+    let result = app.install_resource(dependent_request(&instance_id)).await;
+    assert!(result
+        .unwrap_err()
+        .message
+        .contains("matching source receipt"));
+    assert_eq!(source.hits("/files/dependent.jar"), 0);
+}
+
+#[tokio::test]
+async fn dual_mod_copies_block_both_directions_and_both_entry_points() {
+    use ylmcl_contract::{ListLocalModsRequest, SetLocalModEnabledRequest};
+    let (source, _directory, app, instance_id, receipt_id) = installed_fixture().await;
+    let _ = source;
+    let game = app.instance(&instance_id).unwrap().game_dir;
+    let managed = game.join("mods/example-mod.jar");
+    let managed_other = game.join("mods/example-mod.jar.disabled");
+    let local = game.join("mods/player.jar");
+    let local_other = game.join("mods/player.jar.disabled");
+    let original = std::fs::read(&managed).unwrap();
+    std::fs::write(&managed_other, b"managed sibling").unwrap();
+    std::fs::write(&local, b"local active").unwrap();
+    std::fs::write(&local_other, b"local sibling").unwrap();
+    let rows = app
+        .list_local_mods(ListLocalModsRequest {
+            instance_id: instance_id.clone(),
+        })
+        .unwrap()
+        .rows;
+    for desired in [false, true] {
+        let err = app
+            .set_resource_enabled(ResourceSetEnabledRequest {
+                instance_id: instance_id.clone(),
+                receipt_id: receipt_id.clone(),
+                enabled: desired,
+            })
+            .unwrap_err();
+        assert!(err.message.contains("同时存在"));
+        for row in &rows {
+            let err = app
+                .set_local_mod_enabled(SetLocalModEnabledRequest {
+                    instance_id: instance_id.clone(),
+                    row_id: row.row_id.clone(),
+                    enabled: desired,
+                })
+                .unwrap_err();
+            assert!(err.message.contains("同时存在"));
+        }
+    }
+    assert_eq!(std::fs::read(managed).unwrap(), original);
+    assert_eq!(std::fs::read(managed_other).unwrap(), b"managed sibling");
+    assert_eq!(std::fs::read(local).unwrap(), b"local active");
+    assert_eq!(std::fs::read(local_other).unwrap(), b"local sibling");
+    assert!(app.list_installed_resources(&instance_id).unwrap().receipts[0].enabled);
 }
 
 #[tokio::test]

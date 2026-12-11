@@ -14,7 +14,8 @@ fn add_bytes(total: &mut u64, n: u64) -> Result<()> {
 struct Quote {
     result: InstallCost,
     seen: HashSet<String>,
-    donors: MaterialLookup,
+    donor_catalog: PathBuf,
+    donors: Option<MaterialLookup>,
     cache: Option<PathBuf>,
 }
 impl Quote {
@@ -22,8 +23,8 @@ impl Quote {
         Ok(Self {
             result: InstallCost::default(),
             seen: Default::default(),
-            donors: lookup(&service.require_data_dir()?.join("material-library.json"))
-                .map_err(error)?,
+            donor_catalog: service.require_data_dir()?.join("material-library.json"),
+            donors: None,
             cache,
         })
     }
@@ -56,9 +57,25 @@ impl Quote {
             }
         }
         if let Some(n) = size {
-            let local = sha
-                .as_deref()
-                .map_or(0, |s| self.donors.reusable_bytes(s, n));
+            let local = sha.as_deref().map_or(0, |hash| {
+                // A quote without an eligible miss never opens the donor
+                // catalog. A broken optimization must not hide the cost.
+                let donors = self
+                    .donors
+                    .get_or_insert_with(|| match lookup(&self.donor_catalog) {
+                        Ok(index) => index,
+                        Err(error) => {
+                            ylmcl_storage::diagnostic!(
+                                "optional material library unavailable for estimate: {error}"
+                            );
+                            self.result.unresolved.push(
+                                "本机材料索引不可用，未计入这部分复用；下载仍可正常进行。".into(),
+                            );
+                            MaterialLookup::default()
+                        }
+                    });
+                donors.reusable_bytes(hash, n)
+            });
             add_bytes(&mut self.result.estimated_donor_bytes, local)?;
             add_bytes(&mut self.result.estimated_network_bytes, n - local)?;
         } else {
@@ -142,25 +159,33 @@ impl AppService {
     pub(super) async fn pack_cost(&self, archive: &Path) -> Result<InstallCost> {
         let service = self.clone();
         let archive = archive.to_owned();
-        let (bytes, curse) = tokio::task::spawn_blocking(move || {
+        enum PackInput {
+            Modrinth(ylmcl_core::ModpackPlan),
+            CurseForge(Vec<u8>),
+        }
+        let source = tokio::task::spawn_blocking(move || {
             let mut pack = ylmcl_orchestrator::zip::PackArchive::open(&archive).map_err(invalid)?;
             if let Some(bytes) = pack
                 .read_optional(ylmcl_core::MODRINTH_INDEX_ENTRY, 16 << 20)
                 .map_err(invalid)?
             {
-                return Ok((bytes, false));
+                return crate::modpack::modrinth_file_plan(&pack, &bytes).map(PackInput::Modrinth);
             }
-            Ok((pack.read("manifest.json", 16 << 20).map_err(invalid)?, true))
+            Ok(PackInput::CurseForge(
+                pack.read("manifest.json", 16 << 20).map_err(invalid)?,
+            ))
         })
         .await
         .map_err(error)??;
-        let plan = if curse {
-            crate::curseforge::pack::prepare(&bytes, || self.curseforge())
-                .await?
-                .0
-        } else {
-            ylmcl_core::parse_index(&serde_json::from_slice(&bytes).map_err(error)?)
-                .map_err(error)?
+        let plan = match source {
+            PackInput::Modrinth(plan) => plan,
+            PackInput::CurseForge(bytes) => {
+                let (mut plan, _) =
+                    crate::curseforge::pack::prepare(&bytes, || self.curseforge()).await?;
+                plan.files = ylmcl_core::modrinth::resolve_pack_files(plan.files)
+                    .map_err(|e| invalid(e.to_string()))?;
+                plan
+            }
         };
         tokio::task::spawn_blocking(move || {
             let mut q = Quote::new(&service, service.configured_file_cache(None)?)?;
@@ -244,45 +269,50 @@ impl AppService {
             &instance.id,
             &instance.game_dir,
         );
-        let active = receipts
-            .into_iter()
-            .filter(|r| {
-                r.enabled
-                    && (r.sha1.eq_ignore_ascii_case(&file.sha1)
-                        || (r.source_id == request.source.id()
-                            && (r.project_id == request.project_id
-                                || file
-                                    .dependencies
-                                    .iter()
-                                    .any(|d| d.project_id == r.project_id)
-                                || r.dependencies.iter().any(|d| {
-                                    d.project_id == request.project_id
-                                        && d.kind == ylmcl_contract::DependencyKind::Incompatible
-                                }))))
-                    && ylmcl_storage::sha1_file_blocking(&instance.game_dir.join(&r.relative_path))
-                        .is_ok_and(|sha| sha.eq_ignore_ascii_case(&r.sha1))
-            })
-            .collect::<Vec<_>>();
-        let dependencies =
-            resource_install::dependency_report(&active, request.source.id(), &file.dependencies);
-        if dependencies
-            .iter()
-            .any(|d| d.state == ylmcl_contract::DependencyState::Incompatible)
-            || active.iter().any(|r| {
-                r.source_id == request.source.id()
-                    && (r.project_id == request.project_id && r.file_id != request.file_id
-                        || r.dependencies.iter().any(|d| {
-                            d.kind == ylmcl_contract::DependencyKind::Incompatible
-                                && d.project_id == request.project_id
-                        }))
-            })
-        {
-            conflicts.push("当前启用的资源中存在不同发行文件或明确声明的冲突。".into());
+        let dirs = resource_install::resource_root(self.require_data_dir()?, &instance.id)?;
+        let target = request.target.as_ref().map_or_else(
+            || ylmcl_contract::ResourceInstallTarget::Mods {
+                instance_id: instance.id.clone(),
+            },
+            Clone::clone,
+        );
+        let relative = dirs
+            .writable
+            .strip_prefix(&dirs.root)
+            .map_err(error)?
+            .join(target.relative_dir())
+            .join(&file.file_name)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let assessment = resource_install::assess_dependency_transition(
+            &instance.game_dir,
+            &receipts,
+            None,
+            Some(resource_install::DependencySubject {
+                source_id: request.source.id(),
+                project_id: &request.project_id,
+                version_id: &file.version_id,
+                file_id: &request.file_id,
+                relative_path: &relative,
+                dependencies: &file.dependencies,
+            }),
+        );
+        if let Some(problem) = assessment.blocking {
+            conflicts.push(problem.message);
         }
-        let local = active
+        if assessment.unverified {
+            unknown.push("有相关文件无法用来源收据验证；未据此判断它兼容或不兼容。".into());
+        }
+        let dependencies = assessment.dependencies;
+        let local = receipts
             .iter()
-            .find(|r| r.sha1.eq_ignore_ascii_case(&file.sha1))
-            .map(|r| instance.game_dir.join(&r.relative_path));
+            .filter(|r| r.sha1.eq_ignore_ascii_case(&file.sha1))
+            .map(|r| instance.game_dir.join(&r.relative_path))
+            .find(|p| {
+                p.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                    && ylmcl_storage::sha1_file_blocking(p)
+                        .is_ok_and(|sha| sha.eq_ignore_ascii_case(&file.sha1))
+            });
         let mut q = Quote::new(self, self.configured_file_cache(None)?)?;
         q.add(
             Some(&file.sha1),

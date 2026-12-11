@@ -79,7 +79,6 @@ async fn whole_donor_is_read_only_and_disappears_for_the_next_task_after_forget(
     let source = root.join("mods/one.jar");
     fs::write(&source, b"opaque jar bytes").unwrap();
     let catalog = dir.path().join("metadata/library.json");
-    assert_eq!(materials::index_root(&catalog, &root).unwrap(), 1);
     let config = DownloadConfig {
         max_attempts: 1,
         ..Default::default()
@@ -93,9 +92,11 @@ async fn whole_donor_is_read_only_and_disappears_for_the_next_task_after_forget(
         Some(16),
     );
     let output = dir.path().join("output.jar");
-    let result = runtime
-        .manager(config.clone())
-        .unwrap()
+    let task = runtime.manager(config.clone()).unwrap();
+    // Creating this task does not open a catalog: the fully authorized donor
+    // is registered before its first eligible material request.
+    assert_eq!(materials::index_root(&catalog, &root).unwrap(), 1);
+    let result = task
         .download(&spec, &output, Default::default())
         .await
         .unwrap();
@@ -109,6 +110,44 @@ async fn whole_donor_is_read_only_and_disappears_for_the_next_task_after_forget(
         .download(&spec, dir.path().join("absent"), Default::default())
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn a_broken_optional_catalog_only_removes_donor_opportunities() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = dir.path().join("material-library.json");
+    let original = b"{ not a catalog";
+    fs::write(&catalog, original).unwrap();
+    let data = Arc::new(b"known exact payload".to_vec());
+    let (url, requests, origin) = range_origin(data.clone(), false).await;
+    let config = DownloadConfig {
+        max_attempts: 1,
+        ..Default::default()
+    };
+    let task = DownloadRuntime::new(&config)
+        .unwrap()
+        .with_material_library(Some(catalog.clone()))
+        .manager(config)
+        .unwrap();
+    let target = dir.path().join("verified.jar");
+    let spec = DownloadSpec::new([url.clone()], sha1_hex(&data), Some(data.len() as u64));
+    let result = task
+        .download(&spec, &target, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(result.network_bytes, data.len() as u64);
+    assert_eq!(fs::read(&target).unwrap(), *data);
+    let incorrect = DownloadSpec::new([url], sha1_hex(b"other"), Some(data.len() as u64));
+    assert!(task
+        .download(&incorrect, &target, Default::default())
+        .await
+        .is_err());
+    assert_eq!(fs::read(&target).unwrap(), *data);
+    assert_eq!(requests.lock().unwrap().as_slice(), &[None, None]);
+    assert_eq!(fs::read(&catalog).unwrap(), original);
+    let error = materials::roots(&catalog).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    origin.abort();
 }
 
 #[tokio::test]

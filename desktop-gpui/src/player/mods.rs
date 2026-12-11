@@ -147,19 +147,23 @@ fn modify(
                     row_id,
                     enabled,
                 }) {
-                    Ok(_) => succeeded += 1,
+                    Ok(row) if row.enabled == enabled => succeeded += 1,
+                    Ok(_) => failed.push(format!("{name}：未确认所请求的状态，请刷新列表。")),
                     Err(problem) => failed.push(format!("{name}：{}", problem.message)),
                 }
             }
             let label = if enabled { "启用" } else { "停用" };
             if failed.is_empty() {
-                Ok(format!("已{label} {succeeded} 个 Mod。"))
+                Ok(format!("{succeeded} 个 Mod 已处于{label}状态。"))
             } else {
                 let total = failed.len();
                 let first = failed.into_iter().take(3).collect::<Vec<_>>().join("\n");
-                Err(format!(
-                    "已{label} {succeeded} 项，{total} 项失败。\n{first}"
-                ))
+                let summary = if succeeded == 0 {
+                    format!("未能{label}所选的 {total} 项。")
+                } else {
+                    format!("已确认{label} {succeeded} 项，{total} 项未完成。")
+                };
+                Err(format!("{summary}\n{first}"))
             }
         }
         Change::Import(path) => {

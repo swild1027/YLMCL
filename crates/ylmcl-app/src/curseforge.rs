@@ -967,7 +967,7 @@ impl File {
                     _ => return None,
                 };
                 Some(ResourceDependency {
-                    project_id: dep.mod_id.to_string(),
+                    project_id: Some(dep.mod_id.to_string()),
                     file_id: None,
                     kind,
                 })

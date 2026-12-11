@@ -202,9 +202,19 @@ impl Intake {
             .child(groups)
             .child(hint(e.group.about(), cx))
             .child(controls)
-            .child(catalog_selection::controls("server-extension-source", e.source_choice(), SOURCES,
-                &e.eligible().collect::<Vec<_>>(), Self::choose_extension_sources, cx))
-            .children(catalog_feed::search_status(&e.feed, Self::cancel_extension_search, cx))
+            .child(catalog_selection::controls(
+                "server-extension-source",
+                e.source_choice(),
+                SOURCES,
+                &e.eligible().collect::<Vec<_>>(),
+                Self::choose_extension_sources,
+                cx,
+            ))
+            .children(catalog_feed::search_status(
+                &e.feed,
+                Self::cancel_extension_search,
+                cx,
+            ))
             .children(e.manifest_error.as_ref().map(|e| {
                 div()
                     .flex()
@@ -285,7 +295,8 @@ impl Intake {
             )
             .children(
                 SOURCES
-                    .iter().copied()
+                    .iter()
+                    .copied()
                     .enumerate()
                     .filter(|(i, _)| e.feed.selected(*i))
                     .map(|(i, source)| self.source_footer(i, source, cx)),
@@ -305,10 +316,7 @@ impl Intake {
             return footer.child(hint("本次浏览已达到容量上限，请缩小搜索范围。", cx));
         }
         if lane.limited {
-            return footer.child(hint(
-                format!("{} 已到来源浏览上限。", source.label()),
-                cx,
-            ));
+            return footer.child(hint(format!("{} 已到来源浏览上限。", source.label()), cx));
         }
         if let Some((offset, e)) = &lane.issue {
             let offset = *offset;
@@ -333,10 +341,7 @@ impl Intake {
         } else if lane.pending() {
             footer = footer.child(hint(format!("正在读取 {}…", source.label()), cx));
         } else if lane.page.is_some_and(|p| !p.has_more) && lane.is_empty() {
-            footer = footer.child(hint(
-                format!("{} 没有匹配的项目。", source.label()),
-                cx,
-            ));
+            footer = footer.child(hint(format!("{} 没有匹配的项目。", source.label()), cx));
         }
         footer
     }
@@ -438,15 +443,13 @@ impl Intake {
                     .filter(|(id, _)| *id == key),
                 |b, (_, f)| b.track_focus(f),
             )
-            .on_click(
-                cx.listener(move |s, _, w, cx| {
-                    if let Some(legacy) = source.legacy() {
-                        s.open_extension(legacy, project.clone(), w, cx);
-                    } else {
-                        s.open_hosted_project(source, project.clone(), w, cx);
-                    }
-                }),
-            ),
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if let Some(legacy) = source.legacy() {
+                    s.open_extension(legacy, project.clone(), w, cx);
+                } else {
+                    s.open_hosted_project(source, project.clone(), w, cx);
+                }
+            })),
         )
     }
 
@@ -565,7 +568,11 @@ impl Intake {
                             }),
                     ),
             )
-            .children((!is_dep).then(|| self.extension_editions(&d.project, cx)).flatten())
+            .children(
+                (!is_dep)
+                    .then(|| self.extension_editions(&d.project, cx))
+                    .flatten(),
+            )
             .child(hint(
                 format!(
                     "{} · {} · {}",
@@ -716,19 +723,25 @@ impl Intake {
                     })
                     .map(|dep| {
                         let required = dep.kind == DependencyKind::Required;
+                        let Some(project) = &dep.project_id else {
+                            let kind = if required { "必需" } else { "可选" };
+                            let release = dep.file_id.as_deref().unwrap_or("未知");
+                            return hint(format!("{kind}前置 · 指定发行版 {release}"), cx)
+                                .into_any_element();
+                        };
                         let label = e
                             .dependency_names
-                            .get(&dep.project_id)
+                            .get(project)
                             .cloned()
-                            .unwrap_or_else(|| dep.project_id.clone());
+                            .unwrap_or_else(|| project.clone());
                         let target = FileTarget {
-                            project_id: dep.project_id.clone(),
+                            project_id: project.clone(),
                             pin: dep.file_id.clone(),
                             label: label.clone(),
                         };
                         Button::new(SharedString::from(format!(
                             "ext-dependency:{}:{}",
-                            file.file_id, dep.project_id
+                            file.file_id, project
                         )))
                         .ghost()
                         .label(format!(
@@ -747,6 +760,7 @@ impl Intake {
                                 s.read_extension_files(0, cx);
                             }
                         }))
+                        .into_any_element()
                     }),
             )
             .child(controls)

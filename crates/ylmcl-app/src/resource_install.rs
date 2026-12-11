@@ -349,7 +349,7 @@ fn write_pending_install(data_dir: &Path, receipt: &ResourceReceipt) -> Result<(
         Err(error) => {
             return Err(CommandError::new(
                 ErrorCode::InstallFailed,
-                error.to_string(),
+                format!("无法检查待发布的资源收据：{error}"),
             ))
         }
     }
@@ -797,56 +797,32 @@ impl AppService {
         let relative_path = format!("{relative_dir}/{file_name}");
         let destination = dir.join(&file_name);
 
-        // Dependencies are reported before anything is written: a required one
-        // that is missing blocks the install with an explicit list instead of
-        // bundling something the player did not choose.
-        let active_receipts: Vec<_> = receipts
-            .iter()
-            .filter(|receipt| receipt.enabled && active_path(game_dir, receipt).is_file())
-            .cloned()
-            .collect();
-        let dependencies = dependency_report(&active_receipts, source_id, &resolved.dependencies);
-        if matches!(target, ResourceInstallTarget::Mods { .. })
-            && active_receipts.iter().any(|receipt| {
-                receipt.source_id == source_id
-                    && receipt.project_id == request.project_id
-                    && receipt.file_id != request.file_id
-                    && Path::new(&receipt.relative_path).parent()
-                        == Path::new(&relative_path).parent()
-            })
-        {
-            return Err(CommandError::invalid_argument("another version of this mod is active; remove or disable it before installing a different version"));
+        let disabled_destination = game_dir.join(format!("{relative_path}.disabled"));
+        let enabled = observe_resource_slot(&destination, &disabled_destination)?;
+        let candidate = DependencySubject {
+            source_id,
+            project_id: &request.project_id,
+            version_id: &resolved.version_id,
+            file_id: &request.file_id,
+            relative_path: &relative_path,
+            dependencies: &resolved.dependencies,
+        };
+        let assessment = assess_dependency_transition(
+            game_dir,
+            &receipts,
+            existing.filter(|_| enabled == Some(true)),
+            Some(candidate),
+        );
+        if let Some(problem) = assessment.blocking {
+            return Err(problem);
         }
-        if let Some(missing) = dependencies.iter().find(|report| {
-            report.kind == DependencyKind::Required && report.state == DependencyState::Missing
-        }) {
-            return Err(ylmcl_contract::AcquisitionError::new(
-                AcquisitionFailureReason::DependencyMissing,
-                format!(
-                    "file {} requires project {}, which is not installed in this instance; install it first",
-                    request.file_id, missing.project_id
-                ),
-            )
-            .to_command_error());
-        }
-        if let Some(conflict) = dependencies.iter().find(|report| {
-            report.kind == DependencyKind::Incompatible
-                && report.state == DependencyState::Incompatible
-        }) {
-            return Err(ylmcl_contract::AcquisitionError::new(
-                AcquisitionFailureReason::DependencyConflict,
-                format!(
-                    "file {} declares project {} incompatible, and it is installed in this instance",
-                    request.file_id, conflict.project_id
-                ),
-            )
-            .to_command_error());
-        }
+        let dependencies = assessment.dependencies;
 
         // The same bytes already installed: report the receipt instead of
         // downloading again, but only when the file on disk is still those bytes.
         if let Some(receipt) = existing {
             if receipt.enabled
+                && enabled == Some(true)
                 && receipt.sha1.eq_ignore_ascii_case(&resolved.sha1)
                 && file_sha1(&destination)
                     .is_some_and(|sha1| sha1.eq_ignore_ascii_case(&resolved.sha1))
@@ -860,37 +836,22 @@ impl AppService {
                 });
             }
         }
-        if let Some(conflict) = active_receipts.iter().find(|receipt| {
-            receipt.source_id == source_id
-                && receipt.dependencies.iter().any(|dependency| {
-                    dependency.kind == DependencyKind::Incompatible
-                        && dependency.project_id == request.project_id
-                })
-        }) {
-            return Err(ylmcl_contract::AcquisitionError::new(
-                AcquisitionFailureReason::DependencyConflict,
-                format!(
-                    "installed project {} is incompatible with {}",
-                    conflict.project_id, request.project_id
-                ),
-            )
-            .to_command_error());
-        }
-        // Reinstalling a disabled file must not leave two copies with one receipt.
-        let disabled_destination = game_dir.join(format!("{relative_path}.disabled"));
-        if disabled_destination.exists() {
-            return Err(CommandError::invalid_argument(
-                "this file name is already present as a disabled file; enable or remove it from installed content",
-            ));
-        }
-        if destination.exists() {
-            return Err(CommandError::new(
-                ErrorCode::InstallFailed,
-                format!(
-                    "{} already exists and is not managed by this receipt or has changed; move it before installing this file",
-                    destination.display()
-                ),
-            ));
+        match enabled {
+            Some(false) => {
+                return Err(CommandError::invalid_argument(
+                    "this file name is already present as a disabled file; enable or remove it from installed content",
+                ));
+            }
+            Some(true) => {
+                return Err(CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!(
+                        "{} already exists and is not managed by this receipt or has changed; move it before installing this file",
+                        destination.display(),
+                    ),
+                ));
+            }
+            None => {}
         }
 
         let staging = self
@@ -940,52 +901,254 @@ impl AppService {
     }
 }
 
-pub(crate) fn dependency_report(
-    receipts: &[ResourceReceipt],
-    source_id: &str,
-    dependencies: &[ResourceDependency],
-) -> Vec<DependencyReport> {
-    dependencies
-        .iter()
-        .map(|dependency| {
-            let installed = receipts.iter().any(|receipt| {
-                receipt.source_id == source_id
-                    && receipt.project_id == dependency.project_id
-                    && dependency
-                        .file_id
-                        .as_ref()
-                        .is_none_or(|file_id| receipt.file_id == *file_id)
-            });
-            let state = match dependency.kind {
-                DependencyKind::Required | DependencyKind::Optional => {
-                    if installed {
-                        DependencyState::Installed
-                    } else {
-                        DependencyState::Missing
-                    }
-                }
-                // An incompatible project that is present is a conflict; when
-                // it is absent there is nothing to report as missing.
-                DependencyKind::Incompatible => {
-                    if installed {
-                        DependencyState::Incompatible
-                    } else {
-                        DependencyState::Missing
-                    }
-                }
-                DependencyKind::Embedded => DependencyState::Installed,
-            };
-            DependencyReport {
-                project_id: dependency.project_id.clone(),
-                kind: dependency.kind,
-                state,
-            }
-        })
-        .collect()
+/// A platform declaration describes a source-specific project and, optionally,
+/// an exact release identifier. It does not identify a loader Mod ID.
+#[derive(Clone, Copy)]
+pub(crate) struct DependencySubject<'a> {
+    pub source_id: &'a str,
+    pub project_id: &'a str,
+    pub version_id: &'a str,
+    pub file_id: &'a str,
+    pub relative_path: &'a str,
+    pub dependencies: &'a [ResourceDependency],
 }
 
-/// Where a receipt's file lives. The receipt only stores a relative path that
-/// `ResourceReceipt::validate` already refuses to let escape the instance.
+impl<'a> From<&'a ResourceReceipt> for DependencySubject<'a> {
+    fn from(receipt: &'a ResourceReceipt) -> Self {
+        Self {
+            source_id: &receipt.source_id,
+            project_id: &receipt.project_id,
+            version_id: &receipt.version_id,
+            file_id: &receipt.file_id,
+            relative_path: &receipt.relative_path,
+            dependencies: &receipt.dependencies,
+        }
+    }
+}
+
+impl DependencySubject<'_> {
+    fn satisfies(&self, source: &str, rule: &ResourceDependency) -> bool {
+        self.source_id == source
+            && (rule.project_id.is_some() || rule.file_id.is_some())
+            && rule
+                .project_id
+                .as_deref()
+                .is_none_or(|project| self.project_id == project)
+            && rule.file_id.as_deref().is_none_or(|id| self.pin_id() == id)
+    }
+
+    pub(crate) fn pin_id(&self) -> &str {
+        // Modrinth's dependency field is version_id, not a JAR/loader id.
+        // Providers with file-level pins refer to the concrete file id.
+        if self.source_id == "modrinth-v2" {
+            self.version_id
+        } else {
+            self.file_id
+        }
+    }
+
+    fn parent(&self) -> Option<&Path> {
+        Path::new(self.relative_path).parent()
+    }
+
+    fn is_mod(&self) -> bool {
+        self.parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.eq_ignore_ascii_case("mods"))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct DependencyAssessment {
+    pub dependencies: Vec<DependencyReport>,
+    pub blocking: Option<CommandError>,
+    pub unverified: bool,
+}
+
+/// Evaluate only constraints affected by a single placement transition.
+/// Existing unrelated missing dependencies do not veto an otherwise safe
+/// operation. The same pinned predicate is used in both directions.
+pub(crate) fn assess_dependency_transition(
+    game_dir: &Path,
+    receipts: &[ResourceReceipt],
+    before: Option<&ResourceReceipt>,
+    after: Option<DependencySubject<'_>>,
+) -> DependencyAssessment {
+    let prior = before.map(DependencySubject::from);
+    let owner = after
+        .or(prior)
+        .expect("a dependency transition has a changed file");
+    let mut unverified = Vec::new();
+    let mut peers = Vec::new();
+    let relevant = receipts
+        .iter()
+        .filter(|r| {
+            before.is_none_or(|old| old.receipt_id != r.receipt_id)
+                && after.is_none_or(|new| !r.relative_path.eq_ignore_ascii_case(new.relative_path))
+                && r.source_id == owner.source_id
+                && (!owner.is_mod() || DependencySubject::from(*r).parent() == owner.parent())
+        })
+        .filter(|r| {
+            let peer = DependencySubject::from(*r);
+            peer.project_id == owner.project_id
+                || after.is_some_and(|new| {
+                    new.dependencies.iter().any(|rule| {
+                        rule.kind != DependencyKind::Embedded && peer.satisfies(new.source_id, rule)
+                    })
+                })
+                || peer.dependencies.iter().any(|rule| match rule.kind {
+                    DependencyKind::Required => {
+                        prior.is_some_and(|old| old.satisfies(peer.source_id, rule))
+                    }
+                    DependencyKind::Incompatible => {
+                        after.is_some_and(|new| new.satisfies(peer.source_id, rule))
+                    }
+                    _ => false,
+                })
+        });
+    // A receipt is a source claim, not proof that today's file still has the
+    // same bytes. A replacement must not become compatibility evidence.
+    for receipt in relevant {
+        match dependency_artifact_present(game_dir, receipt) {
+            Some(true) => peers.push(DependencySubject::from(receipt)),
+            Some(false) => unverified.push(DependencySubject::from(receipt)),
+            None => {}
+        }
+    }
+    peers.sort_unstable_by_key(|p| (p.project_id, p.file_id, p.relative_path));
+
+    let mut assessment = DependencyAssessment {
+        unverified: !unverified.is_empty(),
+        ..DependencyAssessment::default()
+    };
+    let mut block = |reason, message: String| {
+        assessment.blocking.get_or_insert_with(|| {
+            ylmcl_contract::AcquisitionError::new(reason, message).to_command_error()
+        });
+    };
+    let target_label = |rule: &ResourceDependency| match (&rule.project_id, &rule.file_id) {
+        (Some(project), Some(pin)) => format!("{project}（发行版 {pin}）"),
+        (None, Some(pin)) => format!("发行版 {pin}"),
+        (Some(project), None) => project.clone(),
+        (None, None) => "未识别的发行文件".into(),
+    };
+    if let Some(new) = after {
+        for rule in new.dependencies {
+            let found = peers.iter().any(|peer| peer.satisfies(new.source_id, rule));
+            let state = match (rule.kind, found) {
+                (DependencyKind::Embedded, _) => DependencyState::Installed,
+                (DependencyKind::Incompatible, true) => {
+                    block(
+                        AcquisitionFailureReason::DependencyConflict,
+                        format!(
+                            "{} declares {} incompatible; disable the conflicting release first",
+                            new.project_id,
+                            target_label(rule)
+                        ),
+                    );
+                    DependencyState::Incompatible
+                }
+                (DependencyKind::Required, false) => {
+                    block(
+                        AcquisitionFailureReason::DependencyMissing,
+                        format!("{} requires {}; no enabled file with a matching source receipt was verified",
+                            new.project_id, target_label(rule)),
+                    );
+                    DependencyState::Missing
+                }
+                (_, true) => DependencyState::Installed,
+                (_, false) => DependencyState::Missing,
+            };
+            let state = if state == DependencyState::Missing
+                && unverified
+                    .iter()
+                    .any(|peer| peer.satisfies(new.source_id, rule))
+            {
+                DependencyState::Unverified
+            } else {
+                state
+            };
+            assessment.dependencies.push(DependencyReport {
+                project_id: rule.project_id.clone(),
+                file_id: rule.file_id.clone(),
+                kind: rule.kind,
+                state,
+            });
+        }
+        for peer in &peers {
+            if new.is_mod() && peer.project_id == new.project_id && peer.file_id != new.file_id {
+                block(
+                    AcquisitionFailureReason::DependencyConflict,
+                    format!("{} already has a different active release ({}); disable it before selecting {}",
+                        new.project_id, peer.file_id, new.file_id),
+                );
+            }
+            for rule in peer
+                .dependencies
+                .iter()
+                .filter(|r| r.kind == DependencyKind::Incompatible)
+            {
+                if new.satisfies(peer.source_id, rule) {
+                    block(
+                        AcquisitionFailureReason::DependencyConflict,
+                        format!("{} ({}) declares {} incompatible; disable the conflicting release first",
+                            peer.project_id, peer.file_id, target_label(rule)),
+                    );
+                }
+            }
+        }
+    }
+    if let Some(old) = prior {
+        let mut verified_old = None;
+        for dependent in &peers {
+            for rule in dependent
+                .dependencies
+                .iter()
+                .filter(|r| r.kind == DependencyKind::Required)
+            {
+                if old.satisfies(dependent.source_id, rule)
+                    && !after.is_some_and(|new| new.satisfies(dependent.source_id, rule))
+                    && !peers.iter().any(|r| r.satisfies(dependent.source_id, rule))
+                {
+                    if *verified_old.get_or_insert_with(|| {
+                        before.is_some_and(|receipt| {
+                            dependency_artifact_present(game_dir, receipt) == Some(true)
+                        })
+                    }) {
+                        block(
+                            AcquisitionFailureReason::DependencyMissing,
+                            format!("{} is required by {} ({}); disable the dependent or provide a matching release first",
+                                target_label(rule), dependent.project_id, dependent.pin_id()),
+                        );
+                    } else {
+                        assessment.unverified = true;
+                    }
+                }
+            }
+        }
+    }
+    assessment
+}
+
+/// A disabled/absent path is not active; a present path with unverifiable
+/// bytes must not be confused with a different confirmed project or release.
+fn dependency_artifact_present(game_dir: &Path, receipt: &ResourceReceipt) -> Option<bool> {
+    verify_receipted_artifact(&active_path(game_dir, receipt), receipt)
+}
+
+fn verify_receipted_artifact(path: &Path, receipt: &ResourceReceipt) -> Option<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) => Some(
+            meta.is_file()
+                && (receipt.size_bytes == 0 || meta.len() == receipt.size_bytes)
+                && file_sha1(path).is_some_and(|sha| sha.eq_ignore_ascii_case(&receipt.sha1)),
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(false),
+    }
+}
+
+/// The receipt only stores a relative path whose validity is checked when read.
 fn active_path(game_dir: &Path, receipt: &ResourceReceipt) -> PathBuf {
     game_dir.join(&receipt.relative_path)
 }
@@ -994,38 +1157,77 @@ fn disabled_path(game_dir: &Path, receipt: &ResourceReceipt) -> PathBuf {
     game_dir.join(format!("{}.disabled", receipt.relative_path))
 }
 
+/// The only legal file placements: an ordinary active file, an ordinary
+/// disabled file, or neither. An ambiguous or unreadable path is not a no-op.
+pub(crate) fn observe_resource_slot(
+    active: &Path,
+    disabled: &Path,
+) -> Result<Option<bool>, CommandError> {
+    let present = |path: &Path| match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(CommandError::invalid_argument(format!(
+            "{} 不是普通文件，未修改资源。",
+            path.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("无法核对 {}：{e}", path.display()),
+        )),
+    };
+    match (present(active)?, present(disabled)?) {
+        (true, true) => Err(CommandError::invalid_argument(format!(
+            "{} 同时存在启用和停用副本。未修改文件；请先核对并移走不需要的副本。",
+            active.file_name().unwrap_or_default().to_string_lossy(),
+        ))),
+        (true, false) => Ok(Some(true)),
+        (false, true) => Ok(Some(false)),
+        (false, false) => Ok(None),
+    }
+}
+
+pub(crate) fn set_resource_slot(
+    active: &Path,
+    disabled: &Path,
+    observed: bool,
+    enabled: bool,
+) -> Result<(), CommandError> {
+    if observed != enabled {
+        let (from, to) = if enabled {
+            (disabled, active)
+        } else {
+            (active, disabled)
+        };
+        ylmcl_storage::atomic::rename_noclobber_blocking(from, to).map_err(|e| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("无法移动 {} 到 {}：{e}", from.display(), to.display()),
+            )
+        })?;
+    }
+    if observe_resource_slot(active, disabled)? != Some(enabled) {
+        return Err(CommandError::new(
+            ErrorCode::InstallFailed,
+            "文件位置已变化，未确认启用状态。请刷新后检查。",
+        ));
+    }
+    Ok(())
+}
+
 fn ensure_not_required(
     data_dir: &Path,
     game_dir: &Path,
     receipt: &ResourceReceipt,
 ) -> Result<(), CommandError> {
-    if let Some(dependent) = instance_receipts(data_dir, &receipt.instance_id, game_dir)
-        .iter()
-        .find(|other| {
-            other.receipt_id != receipt.receipt_id
-                && other.source_id == receipt.source_id
-                && other.enabled
-                && active_path(game_dir, other).is_file()
-                && other.dependencies.iter().any(|dependency| {
-                    dependency.kind == DependencyKind::Required
-                        && dependency.project_id == receipt.project_id
-                        && dependency
-                            .file_id
-                            .as_ref()
-                            .is_none_or(|file| file == &receipt.file_id)
-                })
-        })
+    if !active_path(game_dir, receipt)
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
     {
-        return Err(ylmcl_contract::AcquisitionError::new(
-            AcquisitionFailureReason::DependencyMissing,
-            format!(
-                "{} is required by {}; disable or remove the dependent first",
-                receipt.project_id, dependent.project_id
-            ),
-        )
-        .to_command_error());
+        return Ok(());
     }
-    Ok(())
+    let receipts = instance_receipts(data_dir, &receipt.instance_id, game_dir);
+    let assessment = assess_dependency_transition(game_dir, &receipts, Some(receipt), None);
+    assessment.blocking.map_or(Ok(()), Err)
 }
 
 impl AppService {
@@ -1212,6 +1414,11 @@ impl AppService {
             }
             removable.push(candidate);
         }
+        if removable.len() > 1 {
+            return Err(CommandError::invalid_argument(
+                "此资源同时存在启用和停用副本；未删除。请先核对并移走不需要的副本。",
+            ));
+        }
         if let Some((path, id, _)) = confirmed {
             if removable.len() != 1 {
                 return Err(CommandError::invalid_argument(
@@ -1256,93 +1463,58 @@ impl AppService {
                         request.receipt_id
                     ))
                 })?;
-            if receipt.enabled == request.enabled {
-                // The receipt and the disk can disagree after a manual rename.
-                // Only a matching disk state is a real no-op.
-                let active = active_path(game_dir, &receipt);
-                let disabled = disabled_path(game_dir, &receipt);
-                let desired = if request.enabled {
-                    active.is_file()
-                } else {
-                    disabled.is_file()
-                };
-                if desired {
-                    return Ok(receipt);
-                }
-            }
-            if !request.enabled {
-                ensure_not_required(&data_dir, game_dir, &receipt)?;
-            } else {
-                let active: Vec<_> = instance_receipts(&data_dir, &request.instance_id, game_dir)
-                    .into_iter()
-                    .filter(|other| other.enabled && active_path(game_dir, other).is_file())
-                    .collect();
-                if dependency_report(&active, &receipt.source_id, &receipt.dependencies)
-                    .iter()
-                    .any(|report| {
-                        report.kind == DependencyKind::Required
-                            && report.state != DependencyState::Installed
-                            || report.state == DependencyState::Incompatible
-                    })
-                {
-                    return Err(CommandError::invalid_argument("resolve this file's missing or incompatible dependencies before enabling it"));
-                }
-                if active.iter().any(|other| {
-                    other.source_id == receipt.source_id
-                        && (other.dependencies.iter().any(|dependency| {
-                            dependency.kind == DependencyKind::Incompatible
-                                && dependency.project_id == receipt.project_id
-                        }) || other.project_id == receipt.project_id
-                            && other.file_id != receipt.file_id
-                            && Path::new(&other.relative_path).parent()
-                                == Path::new(&receipt.relative_path).parent())
-                }) {
-                    return Err(CommandError::invalid_argument(
-                        "another active resource conflicts with this file",
-                    ));
-                }
-            }
             let active = active_path(game_dir, &receipt);
             let disabled = disabled_path(game_dir, &receipt);
-            let (from, to) = if request.enabled {
-                (&disabled, &active)
-            } else {
-                (&active, &disabled)
-            };
-            if !from.exists() {
-                return Err(CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!(
-                        "{} is missing; reinstall the file before toggling it",
-                        from.display()
-                    ),
-                ));
-            }
-            if to.exists() {
-                return Err(CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("{} already exists and would be overwritten", to.display()),
-                ));
-            }
-            std::fs::rename(from, to).map_err(|error| {
+            let observed = observe_resource_slot(&active, &disabled)?.ok_or_else(|| {
                 CommandError::new(
                     ErrorCode::InstallFailed,
-                    format!(
-                        "cannot move {} to {}: {error}",
-                        from.display(),
-                        to.display()
-                    ),
+                    format!("{} 已缺失；请先修复文件。", receipt.file_name),
                 )
             })?;
-            receipt.enabled = request.enabled;
-            if let Err(error) = write_receipt(&data_dir, &receipt) {
-                std::fs::rename(to, from).map_err(|rollback| {
-                    CommandError::new(
-                        ErrorCode::InstallFailed,
-                        format!("{}; cannot restore file name: {rollback}", error.message),
-                    )
-                })?;
-                return Err(error);
+            if observed != request.enabled {
+                let receipts = instance_receipts(&data_dir, &request.instance_id, game_dir);
+                let assessment = assess_dependency_transition(
+                    game_dir,
+                    &receipts,
+                    observed.then_some(&receipt),
+                    request.enabled.then(|| DependencySubject::from(&receipt)),
+                );
+                if let Some(problem) = assessment.blocking {
+                    // The local copy can have been edited while disabled.
+                    // Its platform rules are not evidence about those new
+                    // bytes. Confirm the receipt *only* when it would veto
+                    // the player's action.
+                    if !request.enabled
+                        || verify_receipted_artifact(&disabled, &receipt) == Some(true)
+                    {
+                        return Err(problem);
+                    }
+                }
+            }
+            set_resource_slot(&active, &disabled, observed, request.enabled)?;
+            if receipt.enabled != request.enabled {
+                receipt.enabled = request.enabled;
+                if let Err(error) = write_receipt(&data_dir, &receipt) {
+                    if observed != request.enabled {
+                        let (from, to) = if observed {
+                            (&disabled, &active)
+                        } else {
+                            (&active, &disabled)
+                        };
+                        ylmcl_storage::atomic::rename_noclobber_blocking(from, to).map_err(
+                            |rollback| {
+                                CommandError::new(
+                                    ErrorCode::InstallFailed,
+                                    format!(
+                                        "{}; cannot restore file name: {rollback}",
+                                        error.message
+                                    ),
+                                )
+                            },
+                        )?;
+                    }
+                    return Err(error);
+                }
             }
             Ok(receipt)
         })();

@@ -164,7 +164,12 @@ impl Resources {
                         DependencyKind::Incompatible => "不兼容",
                         DependencyKind::Embedded => unreachable!("embedded files excluded"),
                     },
-                    dep.project_id
+                    match (&dep.project_id, &dep.file_id) {
+                        (Some(project), Some(id)) => format!("{project} · 指定发行版 {id}"),
+                        (None, Some(id)) => format!("指定发行版 {id}"),
+                        (Some(project), None) => project.clone(),
+                        (None, None) => "来源未给出可核对的对象".into(),
+                    }
                 ));
             }
         }

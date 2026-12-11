@@ -96,6 +96,13 @@ pub(super) fn archive_members(
     archive: Option<&PackArchive>,
     overrides: &OverridesDir,
 ) -> BTreeMap<String, String> {
+    if let Some(files) = &overrides.selected {
+        return files
+            .iter()
+            .filter(|(path, _)| eligible(path) || super::upgrade::tracked(path))
+            .map(|(path, source)| (path.clone(), source.clone()))
+            .collect();
+    }
     let mut result = BTreeMap::new();
     if let Some(archive) = archive {
         let prefix = Path::new(&overrides.dir);
@@ -650,19 +657,13 @@ impl AppService {
                     .map_err(error)?
                 {
                     let json = serde_json::from_slice(&bytes).map_err(error)?;
-                    let target = ylmcl_core::parse_index(&json).map_err(error)?;
+                    let (target, overrides) = super::modrinth_contents(zip, &json)?;
                     result.game = Some(target.minecraft.clone());
                     if let Some(base) = index {
-                        let overrides =
-                            super::checked_overrides_prefix(&ylmcl_core::overrides_prefix(&json))?;
                         if base.effective().is_some() {
                             let merged = (|| {
-                                let mut next = super::upgrade::candidate(
-                                    zip,
-                                    &overrides,
-                                    &target.files,
-                                    &json,
-                                )?;
+                                let mut next =
+                                    super::upgrade::candidate(zip, &overrides, &target.files)?;
                                 next.components
                                     .push(("game".into(), target.minecraft.clone()));
                                 if let Some(loader) = &target.loader {
@@ -725,7 +726,6 @@ impl AppService {
                                 zip,
                                 &candidate.overrides,
                                 &candidate.plan.files,
-                                &serde_json::Value::Null,
                             )?;
                             next.components
                                 .push(("game".into(), candidate.plan.minecraft.clone()));
@@ -808,7 +808,7 @@ impl AppService {
                 .read(ylmcl_core::MODRINTH_INDEX_ENTRY, super::MAX_INDEX_BYTES)
                 .map_err(error)?;
             let json = serde_json::from_slice(&bytes).map_err(error)?;
-            let plan = ylmcl_core::parse_index(&json).map_err(error)?;
+            let (plan, _) = super::modrinth_contents(&pack, &json)?;
             plan.files
                 .iter()
                 .try_fold(0u64, |total, f| total.checked_add(f.size?))

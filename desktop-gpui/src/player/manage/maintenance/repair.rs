@@ -231,7 +231,7 @@ impl Render for Repair {
                             d.child(
                                 Button::new("clear-repair-source")
                                     .ghost()
-                                    .label("仅查看本机保留材料")
+                                    .label("取消选用这份原包")
                                     .disabled(disabled)
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.source = None;

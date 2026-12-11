@@ -703,12 +703,12 @@ pub enum DependencyKind {
     Embedded,
 }
 
-/// A dependency refers to a project and, when the source resolved it, one
-/// concrete file. Required dependencies are listed, optional ones are chosen
-/// by the player, and incompatible ones are never silently bundled.
+/// A dependency names a source project, an exact release, or both. On
+/// Modrinth the pinned identifier is a version; other sources may name a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceDependency {
-    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_id: Option<String>,
     pub kind: DependencyKind,
@@ -758,7 +758,17 @@ impl ResourceFile {
             checksum.validate()?;
         }
         for dependency in &self.dependencies {
-            require_text(&dependency.project_id, "dependency project_id")?;
+            if let Some(project) = &dependency.project_id {
+                require_text(project, "dependency project_id")?;
+            }
+            if let Some(pin) = &dependency.file_id {
+                require_text(pin, "dependency release id")?;
+            }
+            if dependency.project_id.is_none() && dependency.file_id.is_none() {
+                return Err(CommandError::invalid_argument(
+                    "dependency has no identifiable project or release",
+                ));
+            }
         }
         Ok(())
     }
@@ -1072,12 +1082,17 @@ impl ResourceInstallRequest {
 pub enum DependencyState {
     Installed,
     Missing,
+    /// A related source receipt exists but its current file cannot be verified.
+    Unverified,
     Incompatible,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DependencyReport {
-    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_id: Option<String>,
     pub kind: DependencyKind,
     pub state: DependencyState,
 }

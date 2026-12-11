@@ -222,6 +222,54 @@ async fn mod_desk_imports_filters_toggles_and_confirms_removal_in_the_selected_i
 }
 
 #[gpui_kit::test]
+async fn batch_disable_reports_only_the_rows_reaching_the_requested_state(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = Builder::new_current_thread().build().unwrap();
+    let data = temp.path().join("data");
+    let app = app(data.clone());
+    let id = create(&app, "批量状态");
+    let dir = mods(&app, &id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plain.jar"), b"one real operation").unwrap();
+    fs::write(dir.join("both.jar"), b"active").unwrap();
+    fs::write(dir.join("both.jar.disabled"), b"other").unwrap();
+
+    let window = open(cx, runtime.handle().clone(), app, &data, &id);
+    let duration = Duration::from_secs(4);
+    cx.wait_for(window.into(), duration, |w, _| {
+        w.try_find("select-visible-mods")
+            .is_some_and(|b| b.disabled() != Some(true))
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| w.click("select-visible-mods", cx))
+        .unwrap();
+    cx.wait_for(window.into(), duration, |w, _| {
+        w.try_find("disable-selected-mods")
+            .is_some_and(|b| b.disabled() != Some(true))
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click("disable-selected-mods", cx)
+    })
+    .unwrap();
+    cx.wait_for(window.into(), duration, |w, _| {
+        w.try_find("mods-error").is_some_and(|b| {
+            b.label().is_some_and(|label| {
+                label.contains("已确认停用 1 项，1 项未完成") && label.contains("both.jar")
+            })
+        })
+    })
+    .await;
+    assert_eq!(
+        fs::read(dir.join("plain.jar.disabled")).unwrap(),
+        b"one real operation"
+    );
+    assert!(!dir.join("plain.jar").exists());
+    assert_eq!(fs::read(dir.join("both.jar")).unwrap(), b"active");
+    assert_eq!(fs::read(dir.join("both.jar.disabled")).unwrap(), b"other");
+}
+
+#[gpui_kit::test]
 async fn shared_mod_directory_is_visible_but_cannot_be_edited_through_the_native_desk(
     cx: &mut TestAppContext,
 ) {

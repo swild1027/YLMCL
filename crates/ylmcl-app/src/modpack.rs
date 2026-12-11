@@ -16,7 +16,8 @@ use ylmcl_contract::{
     InstanceComponent, InstanceSource, InstanceSourceKind,
 };
 use ylmcl_core::{
-    overrides_prefix, parse_index, IsolationFacts, ModpackError, ModpackPlan, MODRINTH_INDEX_ENTRY,
+    modrinth, overrides_prefix, parse_index, IsolationFacts, ModpackError, ModpackPlan,
+    MODRINTH_INDEX_ENTRY,
 };
 use ylmcl_download::{CancelToken, DownloadError, DownloadManager, DownloadOptions, DownloadSpec};
 use ylmcl_orchestrator::zip::PackArchive;
@@ -229,8 +230,7 @@ async fn import_modrinth_index(
             ),
         )
     })?;
-    let plan = parse_index(&index_json).map_err(modpack_error)?;
-    let overrides = checked_overrides_prefix(&overrides_prefix(&index_json))?;
+    let (plan, overrides) = modrinth_contents(&archive, &index_json)?;
     import_plan(
         service,
         job,
@@ -245,6 +245,40 @@ async fn import_modrinth_index(
         PackFormat::Modrinth(origin),
     )
     .await
+}
+
+/// Use the same selected transfer plan for cost preview and import.
+pub(crate) fn modrinth_file_plan(
+    archive: &PackArchive,
+    index: &[u8],
+) -> Result<ModpackPlan, CommandError> {
+    let json = serde_json::from_slice(index).map_err(|e| {
+        CommandError::invalid_argument(format!("无法读取 Modrinth 整合包清单：{e}"))
+    })?;
+    modrinth_contents(archive, &json).map(|(plan, _)| plan)
+}
+
+fn modrinth_contents(
+    archive: &PackArchive,
+    json: &Value,
+) -> Result<(ModpackPlan, OverridesDir), CommandError> {
+    if archive.has_duplicate_names() {
+        return Err(CommandError::invalid_argument(
+            "Modrinth 整合包包含重复的 ZIP 项目。",
+        ));
+    }
+    let mut plan = parse_index(json).map_err(modpack_error)?;
+    let mut overrides = checked_overrides_prefix(&overrides_prefix(json))?;
+    overrides.selected = Some(
+        modrinth::select_overrides(
+            &mut plan,
+            &overrides.dir.replace('\\', "/"),
+            modrinth::PackSide::Client,
+            archive.names(),
+        )
+        .map_err(modpack_error)?,
+    );
+    Ok((plan, overrides))
 }
 
 pub(crate) async fn import_curseforge(
@@ -320,10 +354,16 @@ async fn import_plan(
     source: PackFormat,
 ) -> Result<ImportModpackResponse, CommandError> {
     let LocalPack {
-        plan,
+        mut plan,
         overrides,
         name,
     } = pack;
+    // Modrinth has already selected and checked its two layers. Other
+    // adapters still meet the single-transferring-writer contract at the
+    // common import boundary, before creating a candidate or a file task.
+    if !matches!(source, PackFormat::Modrinth(_)) {
+        plan.files = modrinth::resolve_pack_files(plan.files).map_err(modpack_error)?;
+    }
     let (adapter, format) = match source {
         PackFormat::Modrinth(_) => (MODRINTH_ADAPTER, "mrpack"),
         PackFormat::CurseForge(_) => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
@@ -793,6 +833,7 @@ struct OverridesDir {
     exclude: Vec<String>,
     prism_patch: Option<prism::LaunchPatch>,
     mapped: Vec<(String, String)>,
+    selected: Option<std::collections::BTreeMap<String, String>>,
     memory_mb: Option<i32>,
     archives: Vec<ComponentArchive>,
 }
@@ -840,11 +881,18 @@ async fn populate(
         service.file_downloader(Some(job))?
     };
     let cache = service.configured_file_cache(Some(job))?.map(Arc::new);
+    let transfers = plan
+        .files
+        .iter()
+        .map(|file| {
+            let checksum = ylmcl_storage::FileHash::new(&file.hash_format, &file.hash)
+                .map_err(|e| CommandError::invalid_argument(format!("{}：{e}", file.path)))?;
+            Ok((file, checksum))
+        })
+        .collect::<Result<Vec<_>, CommandError>>()?;
     let installed = service
         .installed_artifact_sources(
-            plan.files.iter().filter_map(|file| {
-                ylmcl_storage::FileHash::new(&file.hash_format, &file.hash).ok()
-            }),
+            transfers.iter().map(|(_, checksum)| checksum.clone()),
             cache.as_deref().map(PathBuf::as_path),
             hints.predecessor,
             game_dir,
@@ -853,14 +901,9 @@ async fn populate(
     let cache_lock_timeout = service.config.cache_lock_timeout;
     let keep_resumable_parts = service.config.keep_resumable_parts;
     let archives = overrides.archives;
-    // Only the private candidate and a single final writer per Windows
-    // name qualify. An overlay following this transfer invalidates the proof.
-    let record_files = hints.record_members && archives.is_empty() && {
-        let mut names = std::collections::BTreeSet::new();
-        plan.files
-            .iter()
-            .all(|f| names.insert(f.path.to_lowercase()))
-    };
+    // A validated transfer targets one final path. Later component
+    // archives still invalidate this evidence for adapters that have them.
+    let record_files = hints.record_members && archives.is_empty();
     job.import_update(&PackImportUpdate::FilesPlanned {
         extract_overrides: archive.is_some(),
         files: plan.files.len(),
@@ -880,25 +923,34 @@ async fn populate(
         let result = tokio::task::spawn_blocking(move || {
             let staging = destination.join(format!(".import-{}", std::process::id()));
             let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
-            let mut receipts = archive
-                .extract_recorded(
+            let checkpoint = || blocking_checkpoint(&token).map_err(|error| error.message);
+            let mut receipts = match overrides.selected.as_ref() {
+                Some(files) => archive.extract_selected(
+                    files,
+                    &staging.join(&overrides.dir),
+                    &mut remaining,
+                    &wanted,
+                    &checkpoint,
+                ),
+                None => archive.extract_recorded(
                     Path::new(&overrides.dir),
                     &staging,
                     &overrides.exclude,
                     &overrides.mapped,
                     &mut remaining,
                     &wanted,
-                    &|| blocking_checkpoint(&token).map_err(|error| error.message),
+                    &checkpoint,
+                ),
+            }
+            .map_err(|error| {
+                if token.is_cancelled() {
+                    return cancellation_error("while extracting pack");
+                }
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("cannot extract the modpack container: {error}"),
                 )
-                .map_err(|error| {
-                    if token.is_cancelled() {
-                        return cancellation_error("while extracting pack");
-                    }
-                    CommandError::new(
-                        ErrorCode::InstallFailed,
-                        format!("cannot extract the modpack container: {error}"),
-                    )
-                })?;
+            })?;
             let source = staging.join(&overrides.dir);
             let (count, copied) = if source.is_dir() {
                 merge_directory(&source, &destination, &token)?
@@ -934,31 +986,31 @@ async fn populate(
         });
     }
     let mut set = JoinSet::new();
-    let mut files = plan.files.iter();
+    let mut files = transfers.into_iter();
     let mut completed = 0;
     let mut verified_files = std::collections::BTreeMap::new();
     let mut last_report = std::time::Instant::now();
     loop {
         while set.len() < download.work_window() {
-            let Some(file) = files.next() else { break };
+            let Some((file, checksum)) = files.next() else {
+                break;
+            };
             let token = token.clone();
             let download = download.clone();
             let cache = cache.clone();
             let game_dir = game_dir.to_path_buf();
             let target = game_dir.join(&file.path);
-            let hash_format = file.hash_format.clone();
-            let hash = file.hash.clone();
             let size = file.size;
             let proof_path = record_files.then(|| file.path.clone());
             let sources = file.downloads.clone();
             let installed = installed.clone();
             set.spawn(async move {
-                let checksum = ylmcl_storage::FileHash::new(&hash_format, hash)
-                    .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
                 if !token.ready().await {
                     return Err(cancellation_error("before downloading pack file"));
                 }
-                if target.is_file() {
+                if std::fs::metadata(&target).is_ok_and(|meta| {
+                    meta.is_file() && size.is_none_or(|expected| expected == meta.len())
+                }) {
                     if let Ok(actual) = ylmcl_storage::hash_file(&target, checksum.algorithm).await
                     {
                         if actual.value == checksum.value {
@@ -1376,6 +1428,7 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
         exclude: Vec::new(),
         prism_patch: None,
         mapped: Vec::new(),
+        selected: None,
         memory_mb: None,
         archives: Vec::new(),
     })
@@ -1394,7 +1447,7 @@ async fn open_pack(path: &Path) -> Result<PackArchive, CommandError> {
 fn modpack_error(error: ModpackError) -> CommandError {
     CommandError::new(
         ErrorCode::InvalidArgument,
-        format!("modpack cannot be imported: {error}"),
+        format!("无法导入整合包：{error}"),
     )
 }
 
@@ -2990,6 +3043,250 @@ mod tests {
         .unwrap();
         validate(rd, &right.id).unwrap();
         crate::managed_sharing::validate_launch(None, None, ld).unwrap();
+    }
+
+    #[tokio::test]
+    async fn modrinth_rejects_conflicting_destinations_before_scheduling_transfers() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", server.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let reverse_delays = Arc::new(AtomicBool::new(false));
+        let worker = tokio::spawn({
+            let requests = requests.clone();
+            let reverse_delays = reverse_delays.clone();
+            async move {
+                while let Ok((mut socket, _)) = server.accept().await {
+                    let mut request = [0; 4096];
+                    let Ok(n) = socket.read(&mut request).await else {
+                        continue;
+                    };
+                    let first = String::from_utf8_lossy(&request[..n]);
+                    let is_a = first.starts_with("GET /aaa ");
+                    let is_b = first.starts_with("GET /bbb ");
+                    if !(is_a || is_b) {
+                        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        continue;
+                    }
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    let slow = is_a ^ reverse_delays.load(Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        if slow {
+                            tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+                        }
+                        let bytes = if is_a { b"aaa" } else { b"bbb" };
+                        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n").await;
+                        let _ = socket.write_all(bytes).await;
+                    });
+                }
+            }
+        });
+        let data = data_dir();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            modrinth_api_url: endpoint.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        let file = |path, bytes: &'static [u8], name| {
+            serde_json::json!({
+                "path":path, "fileSize": bytes.len(), "hashes":{"sha1":ylmcl_storage::sha1_hex(bytes)},
+                "downloads":[format!("{endpoint}/{name}")]
+            })
+        };
+        let index = |files| {
+            serde_json::json!({
+            "formatVersion":1, "game":"minecraft", "versionId":"duplicates", "name":"duplicates",
+            "dependencies":{"minecraft":"1.20.1"}, "files":files
+        }).to_string()
+        };
+        let request = |path, name| ImportModpackRequest {
+            path,
+            name: Some(name),
+            java: None,
+            keep_repair_materials: None,
+            update_from: None,
+        };
+        let a = file("mods/z.jar", b"aaa", "aaa");
+        let b = file("mods/z.jar", b"bbb", "bbb");
+        for (n, declarations) in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]]
+            .into_iter()
+            .enumerate()
+        {
+            reverse_delays.store(n != 0, Ordering::SeqCst);
+            let path = data.path().join(format!("conflict-{n}.mrpack"));
+            std::fs::write(&path, pack(&index(declarations), false)).unwrap();
+            let problem = service
+                .import_modpack(request(path, format!("case-{n}")))
+                .await
+                .unwrap_err();
+            assert_eq!(problem.code, ErrorCode::InvalidArgument);
+            assert!(
+                problem.message.contains("mods/z.jar"),
+                "{}",
+                problem.message
+            );
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        assert!(service.list_instances().unwrap().instances.is_empty());
+
+        let mut settings = ylmcl_contract::LauncherSettings::default();
+        settings.download.cache_dir = Some(data.path().join("cache"));
+        service
+            .set_launcher_settings(ylmcl_contract::SetLauncherSettingsRequest { settings })
+            .unwrap();
+        let mut case = a.clone();
+        case["path"] = serde_json::json!("mods/Z.jar");
+        let path = data.path().join("case-alias.mrpack");
+        std::fs::write(&path, pack(&index(vec![a.clone(), case]), false)).unwrap();
+        assert!(service
+            .import_modpack(request(path, "case-alias".into()))
+            .await
+            .is_err());
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+
+        // Identical declarations coalesce; a fresh candidate can then use
+        // the verified cache with the HTTP source completely closed.
+        let mut without_size = a.clone();
+        without_size.as_object_mut().unwrap().remove("fileSize");
+        for (n, files) in [vec![a.clone(), without_size.clone()], vec![without_size, a]]
+            .into_iter()
+            .enumerate()
+        {
+            let path = data.path().join(format!("identical-{n}.mrpack"));
+            std::fs::write(&path, pack(&index(files), false)).unwrap();
+            let row = service
+                .import_modpack(request(path, format!("identical-{n}")))
+                .await
+                .unwrap();
+            assert_eq!(row.managed_files, 1);
+            assert_eq!(
+                std::fs::read(row.instance.game_dir.join("mods/z.jar")).unwrap(),
+                b"aaa"
+            );
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            if n == 0 {
+                worker.abort();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn modrinth_client_overrides_drive_import_preview_receipt_and_repair() {
+        use ylmcl_core::environment::FileAction;
+        let data = data_dir();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            // Local cover lookup is optional and must not use the public API
+            // in this offline fixture.
+            modrinth_api_url: endpoint.clone(),
+            http_timeout: std::time::Duration::from_millis(400),
+            ..Default::default()
+        })
+        .unwrap();
+        let make = |version, bytes: &[u8]| {
+            let index = serde_json::json!({
+                "formatVersion":1, "game":"minecraft", "versionId":version, "name":"Layered",
+                "dependencies":{"minecraft":"1.20.1"},
+                "files":[{"path":"config/a.cfg", "fileSize":3,
+                    "hashes":{"sha1":ylmcl_storage::sha1_hex(b"net")},
+                    "downloads":[format!("{endpoint}/shadowed")]}],
+            });
+            zip(&[
+                (MODRINTH_INDEX_ENTRY, index.to_string().as_bytes()),
+                // ZIP member ordering deliberately differs from layer order.
+                ("client-overrides/config/a.cfg", bytes),
+                ("server-overrides/config/c.cfg", b"server"),
+                ("overrides/config/a.cfg", b"common"),
+                ("client-overrides/mods/b.jar", b"client mod"),
+            ])
+        };
+        let request = |path, update_from| ImportModpackRequest {
+            path,
+            name: None,
+            java: None,
+            keep_repair_materials: Some(true),
+            update_from,
+        };
+        let old_path = data.path().join("old.mrpack");
+        let next_path = data.path().join("next.mrpack");
+        std::fs::write(&old_path, make("a", b"client default")).unwrap();
+        std::fs::write(&next_path, make("b", b"client updated")).unwrap();
+        let imported = service
+            .import_modpack(request(old_path, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            imported.managed_files, 0,
+            "there is no transfer for a shadowed target"
+        );
+        assert_eq!(imported.overrides, 2);
+        let game = &imported.instance.game_dir;
+        let id = &imported.instance.id;
+        let loaded = instances::load(data.path(), id).unwrap();
+        let receipt: Value = serde_json::from_slice(
+            &std::fs::read(loaded.dir.join("pack-materials/index.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            receipt["members"]["config/a.cfg"]["archive_entry"],
+            "client-overrides/config/a.cfg"
+        );
+        assert_eq!(
+            receipt["members"]["config/a.cfg"]["sha1"],
+            ylmcl_storage::sha1_hex(b"client default")
+        );
+        assert_eq!(
+            std::fs::read(game.join("config/a.cfg")).unwrap(),
+            b"client default"
+        );
+        assert_eq!(
+            std::fs::read(game.join("mods/b.jar")).unwrap(),
+            b"client mod"
+        );
+        assert!(!game.join("config/c.cfg").exists());
+        std::fs::remove_file(game.join("mods/b.jar")).unwrap();
+        let repair = service.pack_repair_preview(id).await.unwrap().unwrap();
+        assert_eq!(repair.missing, ["mods/b.jar"]);
+        assert_eq!(
+            service
+                .repair_pack_members(id, &repair.plan_token, "layered-repair")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            std::fs::read(game.join("mods/b.jar")).unwrap(),
+            b"client mod"
+        );
+        let quote = service
+            .pack_update_preview(id, next_path.clone())
+            .await
+            .unwrap();
+        assert!(quote
+            .differences
+            .iter()
+            .any(|d| d.path == "config/a.cfg" && d.action == FileAction::AuthorChanged));
+        let mut binding = quote.binding;
+        binding.merge_token = quote.merge_token;
+        let newer = service
+            .import_modpack(request(next_path, Some(binding)))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(newer.instance.game_dir.join("config/a.cfg")).unwrap(),
+            b"client updated"
+        );
+        assert_eq!(
+            std::fs::read(game.join("config/a.cfg")).unwrap(),
+            b"client default"
+        );
+        // Any body request against this listener would have stalled rather
+        // than allowed the import to claim a successful shadowed transfer.
     }
 
     #[tokio::test]

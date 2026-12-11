@@ -416,73 +416,73 @@ async fn modrinth(
     let mut pack = PackArchive::open(archive)?;
     let bytes = pack.read(modrinth::MODRINTH_INDEX_ENTRY, 8 * 1024 * 1024)?;
     let index = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let plan = modrinth::parse_server_index(&index).map_err(|e| e.to_string())?;
+    if pack.has_duplicate_names() {
+        return Err("Modrinth 整合包包含重复的 ZIP 项目。".into());
+    }
+    let mut plan = modrinth::parse_server_index(&index).map_err(|e| e.to_string())?;
     if plan.minecraft != game {
         return Err("整合包的 Minecraft 版本与所选版本不一致".into());
     }
-    let mut overlays = BTreeMap::new();
-    for prefix in ["overrides/", "server-overrides/"] {
-        let items: Vec<_> = pack
-            .names()
-            .filter_map(|name| {
-                name.strip_prefix(prefix)
-                    .filter(|tail| !tail.is_empty())
-                    .map(|tail| (name, tail))
-            })
-            .collect();
-        validate_names(items.iter().map(|(_, tail)| *tail))?;
-        for (name, tail) in items.into_iter().filter(|(_, tail)| !tail.ends_with('/')) {
-            overlays.insert(tail.to_lowercase(), (name.to_owned(), tail.to_owned()));
-        }
-    }
-    validate_names(plan.files.iter().map(|file| file.path.as_str()))?;
+    let overlays = modrinth::select_overrides(
+        &mut plan,
+        &modrinth::overrides_prefix(&index),
+        modrinth::PackSide::Server,
+        pack.names(),
+    )
+    .map_err(|e| e.to_string())?;
+    let files = plan
+        .files
+        .into_iter()
+        .map(|file| {
+            let urls: Vec<_> = file
+                .downloads
+                .into_iter()
+                .filter(|url| {
+                    upstream(
+                        url,
+                        &[
+                            "cdn.modrinth.com",
+                            "github.com",
+                            "raw.githubusercontent.com",
+                            "gitlab.com",
+                        ],
+                    )
+                })
+                .collect();
+            if urls.is_empty() {
+                return Err(format!("模组缺少可用的下载来源：{}", file.path));
+            }
+            if file.size.is_some_and(|n| n == 0 || n > MAX_ARTIFACT) {
+                return Err(format!("下载文件大小超出限制：{}", file.path));
+            }
+            Ok((file.path, urls, file.hash, file.size))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     build.phase(Phase::Mods).await?;
     let mut fetch = tokio::task::JoinSet::new();
-    for file in plan.files {
-        // Server overrides take precedence over common overrides and index files.
-        if overlays.contains_key(&file.path.to_lowercase()) {
-            continue;
-        }
-        let urls: Vec<_> = file
-            .downloads
-            .iter()
-            .filter(|url| {
-                upstream(
-                    url,
-                    &[
-                        "cdn.modrinth.com",
-                        "github.com",
-                        "raw.githubusercontent.com",
-                        "gitlab.com",
-                    ],
-                )
-            })
-            .cloned()
-            .collect();
-        if urls.is_empty() {
-            fetch.shutdown().await;
-            return Err(format!("模组缺少可用的下载来源：{}", file.path));
-        }
+    for (name, urls, sha1, size) in files {
         let build = build.clone();
-        let target = root.join(&file.path);
+        let target = root.join(&name);
         if fetch.len() == 6 {
             next_transfer(&mut fetch).await?;
         }
         fetch.spawn(async move {
-            download(&build, &target, urls, &file.hash, file.size, false)
+            download(&build, &target, urls, &sha1, size, false)
                 .await
-                .map_err(|e| format!("{}：{e}", file.path))
+                .map_err(|e| format!("{name}：{e}"))
         });
     }
     while !fetch.is_empty() {
         next_transfer(&mut fetch).await?;
     }
     build.phase(Phase::Extract).await?;
-    pack.extract(
-        Path::new("."),
+    let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
+    pack.extract_selected(
+        &overlays,
         root,
-        &[],
-        &overlays.into_values().collect::<Vec<_>>(),
+        &mut remaining,
+        &Default::default(),
+        &|| Ok(()),
     )?;
     Ok(plan.loader)
 }

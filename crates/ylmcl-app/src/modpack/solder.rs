@@ -76,6 +76,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<LocalPack, CommandError> {
             exclude: Vec::new(),
             prism_patch: None,
             mapped: Vec::new(),
+            selected: None,
             memory_mb: build.memory,
             archives,
         },

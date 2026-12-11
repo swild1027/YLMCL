@@ -253,18 +253,16 @@ async fn game_quote_uses_the_real_asset_index_without_creating_a_game_or_install
     let data = temp.path().join("data");
     let game = temp.path().join("not-created");
     let service = AppService::new(AppConfig {
-        data_dir: Some(data),
+        data_dir: Some(data.clone()),
         ..config(&server)
     })
     .unwrap();
-    let result = service
-        .player_tool(ylmcl_contract::player::PlayerRequest::GameCost {
-            version: VERSION.into(),
-            game_dir: game.clone(),
-            components: vec![],
-        })
-        .await
-        .unwrap();
+    let request = || ylmcl_contract::player::PlayerRequest::GameCost {
+        version: VERSION.into(),
+        game_dir: game.clone(),
+        components: vec![],
+    };
+    let result = service.player_tool(request()).await.unwrap();
     let ylmcl_contract::player::PlayerResult::Cost(quote) = result else {
         panic!("wrong result")
     };
@@ -274,6 +272,76 @@ async fn game_quote_uses_the_real_asset_index_without_creating_a_game_or_install
     );
     assert!(quote.unresolved.is_empty());
     assert!(!game.exists());
+
+    let catalog = data.join("material-library.json");
+    let malformed = b"{ unreadable donor catalog";
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(&catalog, malformed).unwrap();
+    let preserved = service.player_tool(request()).await.unwrap();
+    let ylmcl_contract::player::PlayerResult::Cost(preserved) = preserved else {
+        panic!("wrong result")
+    };
+    assert_eq!(
+        preserved.estimated_network_bytes,
+        quote.estimated_network_bytes
+    );
+    assert_eq!(preserved.estimated_donor_bytes, 0);
+    assert_eq!(preserved.unresolved.len(), 1);
+    assert!(service
+        .player_tool(ylmcl_contract::player::PlayerRequest::ListDonors)
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(catalog).unwrap(), malformed);
+    assert!(!game.exists());
+}
+
+#[tokio::test]
+async fn pack_quote_prices_only_the_final_client_downloads() {
+    use std::io::Write;
+    use ylmcl_contract::player::{PlayerRequest, PlayerResult};
+    let server = MockServer::start().await;
+    let dir = scratch_game_dir();
+    let service = AppService::new(AppConfig {
+        data_dir: Some(dir.path().join("profile")),
+        ..config(&server)
+    })
+    .unwrap();
+    let archive = dir.path().join("layers.mrpack");
+    let mut pack = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    pack.start_file(ylmcl_core::MODRINTH_INDEX_ENTRY, options)
+        .unwrap();
+    let dl = |path, bytes: &[u8]| {
+        json!({
+            "path": path, "downloads": ["https://cdn.modrinth.com/data/example/file.bin"],
+            "hashes": {"sha1": sha1_hex(bytes)}, "fileSize": bytes.len(),
+        })
+    };
+    pack.write_all(&serde_json::to_vec(&json!({
+        "formatVersion":1,"game":"minecraft","versionId":"1","name":"Layer quote",
+        "dependencies":{"minecraft":"1.20.1"},
+        "files":[dl("config/replaced.cfg", b"remote overridden"), dl("config/remote.cfg", b"on-wire")]
+    })).unwrap()).unwrap();
+    pack.start_file("overrides/config/replaced.cfg", options)
+        .unwrap();
+    pack.write_all(b"common").unwrap();
+    pack.start_file("client-overrides/config/replaced.cfg", options)
+        .unwrap();
+    pack.write_all(b"client").unwrap();
+    pack.start_file("server-overrides/config/remote.cfg", options)
+        .unwrap();
+    pack.write_all(b"must not shadow the client download")
+        .unwrap();
+    pack.finish().unwrap();
+    let PlayerResult::Cost(quote) = service
+        .player_tool(PlayerRequest::PackCost { archive })
+        .await
+        .unwrap()
+    else {
+        panic!("expected cost")
+    };
+    assert_eq!(quote.materials, 1);
+    assert_eq!(quote.estimated_network_bytes, 7);
 }
 
 fn manifest_document(server: &MockServer, id: &str) -> Vec<u8> {

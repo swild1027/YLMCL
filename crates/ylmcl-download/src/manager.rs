@@ -20,7 +20,7 @@ use ylmcl_storage::atomic::atomic_replace;
 use ylmcl_storage::atomic::AtomicFile;
 use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm, Integrity, StorageError};
 
-use crate::admission::{Admission, RequestClass, RequestPermit};
+use crate::admission::{Admission, RequestClass, RequestPermit, TaskAdmission};
 use crate::error::DownloadError;
 use crate::health::{SourceHealth, SourceHealthConfig};
 use crate::mirror::{expand_sources, DownloadSourceMode};
@@ -488,19 +488,19 @@ impl DownloadRuntime {
                 reason: "speed_limit must be greater than zero",
             });
         }
-        let materials = match &self.library {
-            Some(library) => library.snapshot().map_err(|source| StorageError::Io {
-                op: "read_material_library",
-                path: library.path.clone(),
-                source,
-            })?,
-            None => Arc::default(),
-        };
         Ok(DownloadManager {
-            materials,
+            materials: self
+                .library
+                .clone()
+                .map(crate::materials::TaskMaterials::new)
+                .map(Arc::new),
             request_class: RequestClass::Artifact,
             runtime: self.clone(),
-            task: self.next_task.fetch_add(1, Ordering::Relaxed),
+            task: TaskAdmission {
+                id: self.next_task.fetch_add(1, Ordering::Relaxed),
+                total_limit: config.concurrency,
+                origin_limit: config.origin_concurrency,
+            },
             network_bytes: Arc::new(AtomicU64::new(0)),
             config: Arc::new(config),
             abort: AbortHandle::default(),
@@ -538,10 +538,10 @@ impl DownloadRuntime {
 
 #[derive(Clone)]
 pub struct DownloadManager {
-    pub(crate) materials: Arc<crate::materials::MaterialLookup>,
+    pub(crate) materials: Option<Arc<crate::materials::TaskMaterials>>,
     request_class: RequestClass,
     runtime: DownloadRuntime,
-    task: u64,
+    task: TaskAdmission,
     config: Arc<DownloadConfig>,
     network_bytes: Arc<AtomicU64>,
     abort: AbortHandle,
@@ -1094,7 +1094,7 @@ impl DownloadManager {
         // only report AllSourcesCooling when the wait would be longer. The
         // announcement is per host and per trip, so a hundred files do not
         // print the same cooldown line a hundred times.
-        let mut waited = Duration::ZERO;
+        let mut cooldown_left = cooldown_wait_limit;
         let mut available = loop {
             let now = Instant::now();
             for host in self.runtime.health.take_announcements(now) {
@@ -1128,41 +1128,20 @@ impl DownloadManager {
                     retry_after: None,
                 });
             };
-            if earliest > cooldown_wait_limit
-                || waited.saturating_add(earliest) > cooldown_wait_limit
+            if !self
+                .wait_for_cooling(
+                    &mut cooldown_left,
+                    earliest,
+                    &state.options.cancel,
+                    &diagnostics[0],
+                )
+                .await?
             {
                 return Err(DownloadError::AllSourcesCooling {
                     sources: diagnostics.clone(),
                     retry_after: Some(earliest),
                 });
             }
-            let sleep_for = earliest + Duration::from_millis(20);
-            if self.config.verbose {
-                ylmcl_storage::diagnostic!(
-                    "waiting {} ms for a cooling download source to return",
-                    sleep_for.as_millis()
-                );
-            }
-            tokio::select! {
-                biased;
-                _ = wait_optional_cancel(state.options.cancel.as_ref()) => {
-                    return Err(DownloadError::Cancelled {
-                        url: diagnostics[0].clone(),
-                    });
-            }
-            _ = self.abort.wait() => {
-                    return Err(DownloadError::CircuitOpen {
-                        url: diagnostics[0].clone(),
-                    });
-                }
-                _ = tokio::time::sleep(sleep_for) => {}
-            }
-            if state.is_cancelled() {
-                return Err(DownloadError::Cancelled {
-                    url: diagnostics[0].clone(),
-                });
-            }
-            waited += sleep_for;
         };
 
         let mut last_error = None;
@@ -1217,6 +1196,28 @@ impl DownloadManager {
                         }
                         Ok(SourceAttempt::Paused) => continue,
                         Ok(SourceAttempt::Complete(report)) => break Ok(report),
+                        Err(
+                            error @ DownloadError::AllSourcesCooling {
+                                retry_after: Some(delay),
+                                ..
+                            },
+                        ) => {
+                            // A request can encounter a new deadline while
+                            // queued for admission or following a redirect.
+                            if !self.a_route_is_ready(&available[position + 1..])
+                                && self
+                                    .wait_for_cooling(
+                                        &mut cooldown_left,
+                                        delay,
+                                        &state.options.cancel,
+                                        diagnostic,
+                                    )
+                                    .await?
+                            {
+                                continue;
+                            }
+                            break Err(error);
+                        }
                         Err(error) => break Err(error),
                     }
                 };
@@ -1246,17 +1247,9 @@ impl DownloadManager {
                             &error,
                             DownloadError::Storage(StorageError::ChecksumMismatch { .. })
                         );
-                        let retry_after = error.retry_after();
-                        let alternate_available = retry_after.is_some_and(|delay| !delay.is_zero())
-                            && available[position + 1..].iter().any(|(_, alternate)| {
-                                let alternate = Url::parse(alternate).expect("validated source");
-                                self.runtime
-                                    .health
-                                    .remaining(&alternate, Instant::now())
-                                    .is_none()
-                            });
                         let retryable = error.is_retryable();
                         let fatal = error.is_fatal();
+                        let retry_after = error.retry_after();
                         let affects_host = matches!(
                             &error,
                             DownloadError::Http { .. } | DownloadError::NetworkTimeout { .. }
@@ -1297,48 +1290,44 @@ impl DownloadManager {
                         if fatal {
                             return Err(last_error.take().expect("last error is set"));
                         }
-                        if alternate_available {
+                        if let Some(delay) = retry_after.filter(|d| !d.is_zero() && retryable) {
+                            let cooling_origin = responding_source.to_owned();
+                            // Another request may have extended the server's
+                            // deadline. Keep that fact distinct from this
+                            // transfer's remaining willingness to wait.
+                            let delay = Url::parse(&cooling_origin)
+                                .ok()
+                                .and_then(|url| self.runtime.health.remaining(&url, Instant::now()))
+                                .unwrap_or(delay);
+                            if !self.a_route_is_ready(&available[position + 1..])
+                                && attempt < self.config.max_attempts
+                                && self
+                                    .wait_for_cooling(
+                                        &mut cooldown_left,
+                                        delay,
+                                        &state.options.cancel,
+                                        &cooling_origin,
+                                    )
+                                    .await?
+                            {
+                                continue;
+                            }
+                            last_error = Some(DownloadError::AllSourcesCooling {
+                                sources: vec![cooling_origin],
+                                retry_after: Some(delay),
+                            });
                             break;
                         }
-                        // A bad checksum is retried once on the same source;
-                        // the next mismatch is allowed to fall back to the
-                        // next source (for example the official host).
-                        if checksum_mismatch
-                            && !checksum_retried
-                            && attempt < self.config.max_attempts
-                        {
-                            checksum_retried = true;
-                            tokio::select! {
-                                                biased;
-                                                _ = wait_optional_cancel(state.options.cancel.as_ref()) => {
-                                                    return Err(DownloadError::Cancelled {
-                                                        url: diagnostic.clone(),
-                                                    });
-                            }
-                            _ = self.abort.wait() => {
-                                                    return Err(DownloadError::CircuitOpen {
-                                                        url: diagnostic.clone(),
-                                                    });
-                                                }
-                                                _ = self.sleep_before_retry(attempt, None) => {}
-                                            }
-                            continue;
-                        }
-                        if retryable && attempt < self.config.max_attempts {
-                            tokio::select! {
-                                                biased;
-                                                _ = wait_optional_cancel(state.options.cancel.as_ref()) => {
-                                                    return Err(DownloadError::Cancelled {
-                                                        url: diagnostic.clone(),
-                                                    });
-                            }
-                            _ = self.abort.wait() => {
-                                                    return Err(DownloadError::CircuitOpen {
-                                                        url: diagnostic.clone(),
-                                                    });
-                                                }
-                                                _ = self.sleep_before_retry(attempt, retry_after) => {}
-                                            }
+                        // A bad checksum may be retried once on the same route.
+                        let retry_checksum = checksum_mismatch && !checksum_retried;
+                        if (retry_checksum || retryable) && attempt < self.config.max_attempts {
+                            checksum_retried |= retry_checksum;
+                            self.wait_before_retry(
+                                retry_after.unwrap_or_else(|| self.backoff(attempt)),
+                                &state.options.cancel,
+                                diagnostic,
+                            )
+                            .await?;
                             continue;
                         }
                         break;
@@ -1370,6 +1359,9 @@ impl DownloadManager {
                 self.runtime
                     .health
                     .defer(response.url(), Instant::now(), delay);
+                if !delay.is_zero() {
+                    self.runtime.admission.cooling(response.url().as_str());
+                }
             }
         }
         DownloadError::Status {
@@ -1788,9 +1780,50 @@ impl DownloadManager {
         Ok(SourceAttempt::Complete(report))
     }
 
-    async fn sleep_before_retry(&self, attempt: u32, retry_after: Option<Duration>) {
-        let delay = retry_after.unwrap_or_else(|| self.backoff(attempt));
-        tokio::time::sleep(delay).await;
+    fn a_route_is_ready(&self, routes: &[(usize, String)]) -> bool {
+        let now = Instant::now();
+        routes.iter().any(|(_, source)| {
+            let source = Url::parse(source).expect("validated source");
+            self.runtime.health.remaining(&source, now).is_none()
+        })
+    }
+
+    // This budget covers deliberate cooldown waits, not transfer, ordinary
+    // error backoff, or time already spent independently waiting for a slot.
+    async fn wait_for_cooling(
+        &self,
+        budget: &mut Duration,
+        delay: Duration,
+        cancel: &Option<CancelToken>,
+        url: &str,
+    ) -> Result<bool, DownloadError> {
+        if delay > *budget {
+            return Ok(false);
+        }
+        if self.config.verbose {
+            ylmcl_storage::diagnostic!(
+                "waiting {} ms for a cooling download source to return",
+                delay.as_millis()
+            );
+        }
+        let started = Instant::now();
+        self.wait_before_retry(delay, cancel, url).await?;
+        *budget = budget.saturating_sub(started.elapsed());
+        Ok(true)
+    }
+
+    async fn wait_before_retry(
+        &self,
+        delay: Duration,
+        cancel: &Option<CancelToken>,
+        url: &str,
+    ) -> Result<(), DownloadError> {
+        tokio::select! {
+            biased;
+            _ = wait_optional_cancel(cancel.as_ref()) => Err(DownloadError::Cancelled { url: url.to_owned() }),
+            _ = self.abort.wait() => Err(DownloadError::CircuitOpen { url: url.to_owned() }),
+            _ = tokio::time::sleep(delay) => Ok(()),
+        }
     }
 
     fn backoff(&self, attempt: u32) -> Duration {
