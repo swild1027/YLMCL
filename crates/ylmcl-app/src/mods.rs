@@ -30,6 +30,9 @@ use ylmcl_storage::{
 
 use crate::{resource_install, resource_source, runtime, AppService};
 
+mod batch;
+pub use batch::{ModBatchReport, ModToggleOutcome};
+
 const MAX_METADATA_BYTES: usize = 1024 * 1024;
 const METADATA_ENTRIES: &[&str] = &[
     "fabric.mod.json",

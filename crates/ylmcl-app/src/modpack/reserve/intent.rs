@@ -34,6 +34,24 @@ pub(super) struct Pending {
     after: Selection,
 }
 
+/// Single-entry journals keep their old representation. Older readers reject
+/// rather than silently ignore an interrupted multi-entry mutation.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum PendingChanges {
+    One(Pending),
+    Many(Vec<Pending>),
+}
+
+impl PendingChanges {
+    fn entries(self) -> Vec<Pending> {
+        match self {
+            Self::One(entry) => vec![entry],
+            Self::Many(entries) => entries,
+        }
+    }
+}
+
 /// The official CDN's project slot is evidence; an arbitrary URL isn't.
 pub(in crate::modpack) fn project(raw: &str) -> Option<String> {
     let url = reqwest::Url::parse(raw).ok()?;
@@ -87,37 +105,162 @@ pub(super) fn observe_pending(
     instance: &instances::LoadedInstance,
     index: &mut Reserve,
 ) -> Result<(), CommandError> {
+    let root = instance.game_dir();
+    reconcile_pending(index, |path, sha| observe(&root, path, sha))
+}
+
+fn reconcile_pending(
+    index: &mut Reserve,
+    mut inspect: impl FnMut(&str, &str) -> Result<Option<Choice>, CommandError>,
+) -> Result<(), CommandError> {
     let Some(pending) = index.pending.take() else {
         return Ok(());
     };
-    if !ylmcl_core::pack_repair::eligible(&pending.path)
-        || !(index
-            .members
-            .get(&pending.path)
-            .is_some_and(|m| m.sha1 == pending.after.sha1)
-            || index
-                .choices
+    let mut effective = index.effective.take();
+    for pending in pending.entries() {
+        if !ylmcl_core::pack_repair::eligible(&pending.path)
+            || !(index
+                .members
                 .get(&pending.path)
-                .is_some_and(|c| c.sha1 == pending.after.sha1))
-    {
-        return Err(error("Mod 意图回执与发行清单不一致。"));
-    }
-    match observe(&instance.game_dir(), &pending.path, &pending.after.sha1)? {
-        Some(state) if state == pending.after.action => {
-            let mut effective = index.effective().ok_or_else(|| error("缺少生效基线"))?;
-            put(
-                &mut effective,
-                &pending.path,
-                pending.after.sha1.clone(),
-                state,
-            );
-            index.effective = Some(effective);
-            index.choices.insert(pending.path, pending.after);
+                .is_some_and(|m| m.sha1 == pending.after.sha1)
+                || index
+                    .choices
+                    .get(&pending.path)
+                    .is_some_and(|c| c.sha1 == pending.after.sha1))
+        {
+            return Err(error("Mod 意图回执与发行清单不一致。"));
         }
-        Some(state) if state == pending.before => {}
-        _ => return Err(error("上次 Mod 操作后的磁盘状态无法确认；请检查对应文件。")),
+        match inspect(&pending.path, &pending.after.sha1)? {
+            Some(state) if state == pending.after.action => {
+                if effective.is_none() {
+                    effective = super::as_baseline(index);
+                }
+                put(
+                    effective.as_mut().ok_or_else(|| error("缺少生效基线"))?,
+                    &pending.path,
+                    pending.after.sha1.clone(),
+                    state,
+                );
+                index.choices.insert(pending.path, pending.after);
+            }
+            Some(state) if state == pending.before => {}
+            _ => return Err(error("上次 Mod 操作后的磁盘状态无法确认；请检查对应文件。")),
+        }
     }
+    index.effective = effective;
     Ok(())
+}
+
+/// One owned copy of the pack declaration for a homogeneous Mod batch.
+/// Journal once before renames, then reconcile actual outcomes once. The
+/// normal readers already know how to recover this journal after interruption.
+pub(crate) struct BatchChoices<'a> {
+    instance: &'a instances::LoadedInstance,
+    index: Reserve,
+    project_counts: BTreeMap<String, usize>,
+    prepared: Vec<Pending>,
+}
+
+fn prior(index: &Reserve, path: &str) -> Option<(String, Option<String>)> {
+    index
+        .members
+        .get(path)
+        .map(|m| {
+            (
+                m.sha1.clone(),
+                m.identity
+                    .clone()
+                    .or_else(|| m.public_url.as_deref().and_then(project)),
+            )
+        })
+        .or_else(|| {
+            index
+                .choices
+                .get(path)
+                .map(|c| (c.sha1.clone(), c.project.clone()))
+        })
+}
+
+impl<'a> BatchChoices<'a> {
+    pub(crate) fn open(
+        instance: &'a instances::LoadedInstance,
+        root: &Path,
+    ) -> Result<Option<Self>, CommandError> {
+        let Some(index) = read_index(instance)? else {
+            return Ok(None);
+        };
+        if index.base_components.is_none()
+            || fs::canonicalize(instance.game_dir()).map_err(error)?
+                != fs::canonicalize(root).map_err(error)?
+        {
+            return Ok(None);
+        }
+        let mut project_counts = BTreeMap::new();
+        for identity in index.identities().into_values() {
+            *project_counts.entry(identity).or_default() += 1;
+        }
+        Ok(Some(Self {
+            instance,
+            index,
+            project_counts,
+            prepared: Vec::new(),
+        }))
+    }
+
+    pub(crate) fn note(
+        &mut self,
+        path: &str,
+        before: Choice,
+        after: Choice,
+        read_sha1: impl FnOnce() -> Result<Option<String>, CommandError>,
+    ) -> Result<(), CommandError> {
+        if !path.starts_with("mods/") || !ylmcl_core::pack_repair::eligible(path) {
+            return Ok(());
+        }
+        let Some((sha1, project)) = prior(&self.index, path) else {
+            return Ok(());
+        };
+        if read_sha1()?.as_deref() != Some(sha1.as_str()) {
+            // A legitimate personal replacement is not an issued pack member.
+            return Ok(());
+        }
+        let project = project.filter(|id| self.project_counts.get(id).copied().unwrap_or(0) <= 1);
+        self.prepared.push(Pending {
+            path: path.into(),
+            before,
+            after: Selection {
+                action: after,
+                sha1,
+                project,
+                deferred: false,
+            },
+        });
+        Ok(())
+    }
+
+    pub(crate) fn journal(&mut self) -> Result<(), CommandError> {
+        if self.prepared.is_empty() {
+            return Ok(());
+        }
+        let mut records = std::mem::take(&mut self.prepared);
+        self.index.pending = Some(if records.len() == 1 {
+            PendingChanges::One(records.pop().expect("first choice"))
+        } else {
+            PendingChanges::Many(records)
+        });
+        publish_index(self.instance, &self.index)
+    }
+
+    pub(crate) fn settle(
+        mut self,
+        inspect: impl FnMut(&str, &str) -> Result<Option<Choice>, CommandError>,
+    ) -> Result<(), CommandError> {
+        if self.index.pending.is_none() {
+            return Ok(());
+        }
+        reconcile_pending(&mut self.index, inspect)?;
+        publish_index(self.instance, &self.index)
+    }
 }
 
 pub(crate) struct Change {
@@ -156,24 +299,7 @@ pub(crate) fn prepare(
     let Some(mut index) = read_index(&instance)? else {
         return Ok(None);
     };
-    let prior = index
-        .members
-        .get(path)
-        .map(|m| {
-            (
-                m.sha1.clone(),
-                m.identity
-                    .clone()
-                    .or_else(|| m.public_url.as_deref().and_then(project)),
-            )
-        })
-        .or_else(|| {
-            index
-                .choices
-                .get(path)
-                .map(|selection| (selection.sha1.clone(), selection.project.clone()))
-        });
-    let Some((sha1, project)) = prior else {
+    let Some((sha1, project)) = prior(&index, path) else {
         return Ok(None);
     };
     let project = project.filter(|id| {
@@ -197,7 +323,7 @@ pub(crate) fn prepare(
     if before == Choice::Removed {
         return Ok(None);
     }
-    index.pending = Some(Pending {
+    index.pending = Some(PendingChanges::One(Pending {
         path: path.into(),
         before,
         after: Selection {
@@ -206,7 +332,7 @@ pub(crate) fn prepare(
             project,
             deferred: false,
         },
-    });
+    }));
     publish_index(&instance, &index)?;
     Ok(Some(Change {
         instance: Some(instance),
@@ -346,6 +472,40 @@ pub(super) fn validate(index: &Reserve) -> Result<(), CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_batch_recovers_only_the_renames_that_reached_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path();
+        fs::create_dir_all(game.join("mods")).unwrap();
+        let a = ylmcl_storage::sha1_hex(b"first");
+        let b = ylmcl_storage::sha1_hex(b"second");
+        let record = |path: &str, sha: &str| {
+            serde_json::json!({
+                "path":path, "before":"keep",
+                "after":{"action":"disabled","sha1":sha}
+            })
+        };
+        let mut index: Reserve = serde_json::from_value(serde_json::json!({
+            "base_components":[], "owner":"pack-fixture", "source_sha1":a,
+            "retained":false, "bytes":0, "components":0,
+            "members":{
+                "mods/a.jar":{"sha1":a,"size":5,"archive_entry":null},
+                "mods/b.jar":{"sha1":b,"size":6,"archive_entry":null},
+            },
+            "pending":[record("mods/a.jar",&a),record("mods/b.jar",&b)]
+        }))
+        .unwrap();
+        fs::write(game.join("mods/a.jar.disabled"), b"first").unwrap();
+        fs::write(game.join("mods/b.jar"), b"second").unwrap();
+        reconcile_pending(&mut index, |path, sha| observe(game, path, sha)).unwrap();
+        assert!(index.pending.is_none());
+        assert!(index.choices.contains_key("mods/a.jar"));
+        assert!(!index.choices.contains_key("mods/b.jar"));
+        let effective = index.effective().unwrap();
+        assert!(effective.files.contains_key("mods/a.jar.disabled"));
+        assert!(effective.files.contains_key("mods/b.jar"));
+    }
 
     fn snapshot(path: &str, hash: &str) -> EnvironmentSnapshot {
         EnvironmentSnapshot {

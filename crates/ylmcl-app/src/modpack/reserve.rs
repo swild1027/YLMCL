@@ -78,7 +78,7 @@ pub(super) struct Reserve {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     choices: intent::Choices,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pending: Option<intent::Pending>,
+    pending: Option<intent::PendingChanges>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) platform: Option<ylmcl_contract::PlatformPackOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

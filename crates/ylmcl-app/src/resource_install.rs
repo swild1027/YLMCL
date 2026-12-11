@@ -42,14 +42,20 @@ pub(crate) fn resource_root(
     let instance = registry
         .find(instance_id)
         .ok_or_else(|| CommandError::invalid_argument("instance disappeared"))?;
-    let root = instance.game_dir();
-    let writable =
-        instance.writable_game_dir(&instance.runtime_version()?, instance.isolation_override()?);
-    Ok(ResourceDirs {
-        shared: instance.is_local() && writable == root,
-        root,
-        writable,
-    })
+    ResourceDirs::for_instance(instance)
+}
+
+impl ResourceDirs {
+    pub(crate) fn for_instance(instance: &instances::LoadedInstance) -> Result<Self, CommandError> {
+        let root = instance.game_dir();
+        let writable = instance
+            .writable_game_dir(&instance.runtime_version()?, instance.isolation_override()?);
+        Ok(Self {
+            shared: instance.is_local() && writable == root,
+            root,
+            writable,
+        })
+    }
 }
 
 /// Reject a file write into a shared external game root. The player must pick
@@ -926,8 +932,8 @@ impl<'a> From<&'a ResourceReceipt> for DependencySubject<'a> {
     }
 }
 
-impl DependencySubject<'_> {
-    fn satisfies(&self, source: &str, rule: &ResourceDependency) -> bool {
+impl<'a> DependencySubject<'a> {
+    pub(crate) fn satisfies(&self, source: &str, rule: &ResourceDependency) -> bool {
         self.source_id == source
             && (rule.project_id.is_some() || rule.file_id.is_some())
             && rule
@@ -937,7 +943,7 @@ impl DependencySubject<'_> {
             && rule.file_id.as_deref().is_none_or(|id| self.pin_id() == id)
     }
 
-    pub(crate) fn pin_id(&self) -> &str {
+    pub(crate) fn pin_id(&self) -> &'a str {
         // Modrinth's dependency field is version_id, not a JAR/loader id.
         // Providers with file-level pins refer to the concrete file id.
         if self.source_id == "modrinth-v2" {
@@ -975,6 +981,19 @@ pub(crate) fn assess_dependency_transition(
     before: Option<&ResourceReceipt>,
     after: Option<DependencySubject<'_>>,
 ) -> DependencyAssessment {
+    assess_observed_transition(receipts.iter(), before, after, |receipt| {
+        dependency_artifact_present(game_dir, receipt)
+    })
+}
+
+/// Uses the same platform rules with a caller's operation-scoped evidence.
+/// The observer returns a verified active body, an unverified body, or absent.
+pub(crate) fn assess_observed_transition<'a>(
+    receipts: impl IntoIterator<Item = &'a ResourceReceipt>,
+    before: Option<&ResourceReceipt>,
+    after: Option<DependencySubject<'_>>,
+    mut observe_active: impl FnMut(&ResourceReceipt) -> Option<bool>,
+) -> DependencyAssessment {
     let prior = before.map(DependencySubject::from);
     let owner = after
         .or(prior)
@@ -982,7 +1001,7 @@ pub(crate) fn assess_dependency_transition(
     let mut unverified = Vec::new();
     let mut peers = Vec::new();
     let relevant = receipts
-        .iter()
+        .into_iter()
         .filter(|r| {
             before.is_none_or(|old| old.receipt_id != r.receipt_id)
                 && after.is_none_or(|new| !r.relative_path.eq_ignore_ascii_case(new.relative_path))
@@ -1010,7 +1029,7 @@ pub(crate) fn assess_dependency_transition(
     // A receipt is a source claim, not proof that today's file still has the
     // same bytes. A replacement must not become compatibility evidence.
     for receipt in relevant {
-        match dependency_artifact_present(game_dir, receipt) {
+        match observe_active(receipt) {
             Some(true) => peers.push(DependencySubject::from(receipt)),
             Some(false) => unverified.push(DependencySubject::from(receipt)),
             None => {}
@@ -1120,9 +1139,7 @@ pub(crate) fn assess_dependency_transition(
                     && !peers.iter().any(|r| r.satisfies(dependent.source_id, rule))
                 {
                     if *verified_old.get_or_insert_with(|| {
-                        before.is_some_and(|receipt| {
-                            dependency_artifact_present(game_dir, receipt) == Some(true)
-                        })
+                        before.is_some_and(|receipt| observe_active(receipt) == Some(true))
                     }) {
                         block(
                             AcquisitionFailureReason::DependencyMissing,
@@ -1145,8 +1162,7 @@ pub(crate) fn assess_dependency_transition(
                     && !after.is_some_and(|new| new.satisfies(dependent.source_id, rule))
                     && !peers.iter().any(|r| r.satisfies(dependent.source_id, rule))
                     && *verified_old.get_or_insert_with(|| {
-                        before
-                            .is_some_and(|r| dependency_artifact_present(game_dir, r) == Some(true))
+                        before.is_some_and(|r| observe_active(r) == Some(true))
                     })
                 {
                     assessment.warnings.push(format!(
@@ -1242,6 +1258,41 @@ pub(crate) fn set_resource_slot(
             ErrorCode::InstallFailed,
             "文件位置已变化，未确认启用状态。请刷新后检查。",
         ));
+    }
+    Ok(())
+}
+
+/// Change the directory entry and its receipt using the existing reversible
+/// write protocol. Dependency authorization is supplied before this step.
+pub(crate) fn apply_receipted_slot(
+    data_dir: &Path,
+    active: &Path,
+    disabled: &Path,
+    observed: bool,
+    enabled: bool,
+    receipt: &mut ResourceReceipt,
+) -> Result<(), CommandError> {
+    set_resource_slot(active, disabled, observed, enabled)?;
+    if receipt.enabled != enabled {
+        let mut next = receipt.clone();
+        next.enabled = enabled;
+        if let Err(error) = write_receipt(data_dir, &next) {
+            if observed != enabled {
+                let (from, to) = if observed {
+                    (disabled, active)
+                } else {
+                    (active, disabled)
+                };
+                ylmcl_storage::atomic::rename_noclobber_blocking(from, to).map_err(|rollback| {
+                    CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("{}; cannot restore file name: {rollback}", error.message),
+                    )
+                })?;
+            }
+            return Err(error);
+        }
+        *receipt = next;
     }
     Ok(())
 }
@@ -1529,31 +1580,14 @@ impl AppService {
                     }
                 }
             }
-            set_resource_slot(&active, &disabled, observed, request.enabled)?;
-            if receipt.enabled != request.enabled {
-                receipt.enabled = request.enabled;
-                if let Err(error) = write_receipt(&data_dir, &receipt) {
-                    if observed != request.enabled {
-                        let (from, to) = if observed {
-                            (&disabled, &active)
-                        } else {
-                            (&active, &disabled)
-                        };
-                        ylmcl_storage::atomic::rename_noclobber_blocking(from, to).map_err(
-                            |rollback| {
-                                CommandError::new(
-                                    ErrorCode::InstallFailed,
-                                    format!(
-                                        "{}; cannot restore file name: {rollback}",
-                                        error.message
-                                    ),
-                                )
-                            },
-                        )?;
-                    }
-                    return Err(error);
-                }
-            }
+            apply_receipted_slot(
+                &data_dir,
+                &active,
+                &disabled,
+                observed,
+                request.enabled,
+                &mut receipt,
+            )?;
             Ok(ResourceToggleOutcome {
                 receipt,
                 dependency_warnings,

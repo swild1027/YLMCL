@@ -68,6 +68,7 @@ mod server_hangar;
 pub use cache_maintenance::{CacheCleanup, CacheCleanupResult, CacheReview, SharedCacheReview};
 pub use modpack::PackMaterialUsage;
 mod mods;
+pub use mods::{ModBatchReport, ModToggleOutcome};
 mod player;
 mod raster;
 mod recipe;

@@ -42,6 +42,15 @@ impl CheckedFile {
         })
     }
 
+    /// SHA-1 of this opened object, without a second path lookup.
+    pub fn sha1(&mut self) -> io::Result<String> {
+        use std::io::Seek;
+        self.0.rewind()?;
+        let mut digest = sha1::Sha1::new();
+        io::copy(&mut self.0, &mut digest)?;
+        Ok(hex::encode(digest.finalize()))
+    }
+
     pub fn digest(&mut self) -> io::Result<(String, String)> {
         use std::io::{Read, Seek};
         self.0.rewind()?;

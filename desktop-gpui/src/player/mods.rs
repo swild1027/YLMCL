@@ -20,7 +20,7 @@ use ylmcl_contract::{
     CheckModUpdatesRequest, CheckModUpdatesResponse, DownloadRecipe, DownloadTaskSnapshot,
     DownloadTaskState, GetVersionSettingsRequest, InstallLocalModRequest, ListLocalModsRequest,
     ListLocalModsResponse, LocalModRow, ModUpdateApplyRequest, ModUpdateApplyResponse,
-    ModUpdateRow, ModUpdateState, RemoveLocalModRequest, SetLocalModEnabledRequest,
+    ModUpdateRow, ModUpdateState, RemoveLocalModRequest,
 };
 
 #[cfg(all(test, feature = "headless-ui"))]
@@ -159,30 +159,42 @@ fn modify(
     location: &std::path::Path,
     change: Change,
 ) -> Result<String, String> {
-    let resolved = s.instance_directories(id).map_err(|e| e.message)?;
-    if resolved.shared_writable_dir || resolved.writable_dir.join("mods") != location {
-        return Err("此实例的 Mod 目录已变化或当前为共享目录，未写入。请刷新核对。".into());
+    if !matches!(&change, Change::Power(..)) {
+        let resolved = s.instance_directories(id).map_err(|e| e.message)?;
+        if resolved.shared_writable_dir || resolved.writable_dir.join("mods") != location {
+            return Err("此实例的 Mod 目录已变化或当前为共享目录，未写入。请刷新核对。".into());
+        }
     }
     match change {
         Change::Power(rows, enabled) => {
+            let ids: Vec<_> = rows.iter().map(|(row, _name)| row.clone()).collect();
+            let names: std::collections::HashMap<_, _> = rows.into_iter().collect();
+            let report = s
+                .set_local_mods_enabled(id, Some(location), &ids, enabled)
+                .map_err(|problem| problem.message)?;
             let mut failed = Vec::new();
             let mut succeeded = 0;
             let mut warnings = Vec::new();
-            for (row_id, name) in rows {
-                match s.set_local_mod_enabled(SetLocalModEnabledRequest {
-                    instance_id: id.into(),
-                    row_id,
-                    enabled,
-                }) {
-                    Ok(row) if row.enabled == enabled => {
+            for outcome in report.outcomes {
+                match outcome.result {
+                    Ok(notes) => {
                         succeeded += 1;
-                        warnings.extend(row.dependency_warnings);
+                        warnings.extend(notes);
                     }
-                    Ok(_) => failed.push(format!("{name}：未确认所请求的状态，请刷新列表。")),
-                    Err(problem) => failed.push(format!("{name}：{}", problem.message)),
+                    Err(problem) => {
+                        let name = names.get(&outcome.row_id).unwrap_or(&outcome.row_id);
+                        failed.push(format!("{name}：{}", problem.message));
+                    }
                 }
             }
             let label = if enabled { "启用" } else { "停用" };
+            if let Some(error) = report.intent_error {
+                failed.push(format!("文件状态与玩家意图记录需要核对：{}", error.message));
+                return Err(format!(
+                    "已确认{label} {succeeded} 项；意图记录尚未完成。\n{}",
+                    failed.join("\n")
+                ));
+            }
             if failed.is_empty() {
                 Ok(with_dependency_warnings(
                     format!("{succeeded} 个 Mod 已处于{label}状态。"),

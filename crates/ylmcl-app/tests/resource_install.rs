@@ -1565,6 +1565,9 @@ async fn a_file_the_player_modified_is_not_removed() {
     assert_eq!(std::fs::read(&active).unwrap(), b"the player replaced this");
 }
 
+#[path = "support/mod_batch.rs"]
+mod mod_batch;
+
 fn publish_dependent(source: &MockSource, kind: &str) {
     publish_dependent_pinned(source, kind, "ver-001");
 }
