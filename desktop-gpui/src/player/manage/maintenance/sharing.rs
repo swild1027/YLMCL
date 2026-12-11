@@ -389,13 +389,15 @@ impl Render for Panel {
                             (_, false) => format!("当前共享 {members} 个文件"),
                         },
                     ))
-                    .child(quiet(
-                        format!(
-                            "整个共享池实际少分配 {}。",
-                            bytes(report.saved_file_allocation_bytes)
-                        ),
-                        cx,
-                    ));
+                    .when(report.enrolled_instances > 0, |d| {
+                        d.child(quiet(
+                            format!(
+                                "整个共享池实际少分配 {}。",
+                                bytes(report.saved_file_allocation_bytes)
+                            ),
+                            cx,
+                        ))
+                    });
                 if !view.affected.is_empty() {
                     let names = view
                         .affected
@@ -479,6 +481,11 @@ impl Render for Panel {
                                     })),
                             );
                     }
+                } else if pending == 0 {
+                    body = body.child(quiet(
+                        "共享需要两个有发行记录的整合包实例，目前没有可选配对。",
+                        cx,
+                    ));
                 }
                 if !view.files.is_empty() {
                     body = body.child(
@@ -523,57 +530,73 @@ impl Render for Panel {
                         );
                     }
                 }
-                body = body.child(
-                    actions(cx)
-                        .when(pending > 0, |d| {
-                            d.child(
-                                Button::new("sharing-leave")
-                                    .outline()
-                                    .label(if stopped {
-                                        "继续退出共享"
-                                    } else {
-                                        "退出此实例的共享"
-                                    })
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.confirm = Some(Confirmation::Leave);
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .when(report.enrolled_instances > 0, |d| {
-                            d.child(
-                                Button::new("sharing-audit")
-                                    .ghost()
-                                    .label("核对共享文件")
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.run(SharingAction::Status, "正在核对共享文件内容…", cx)
-                                    })),
-                            )
-                        })
-                        .when(report.enabled, |d| {
-                            d.child(
-                                Button::new("sharing-stop-new")
-                                    .ghost()
-                                    .label("停止全局新增")
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.run(SharingAction::Disable, "正在停止新增共享…", cx)
-                                    })),
-                            )
-                        })
-                        .when(report.unused_anchor_allocation_bytes > 0, |d| {
-                            d.child(
-                                Button::new("sharing-collect")
-                                    .ghost()
-                                    .label("回收未使用的共享文件")
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.run(SharingAction::Collect, "正在回收…", cx)
-                                    })),
-                            )
-                        }),
+                body = body.when(
+                    pending > 0
+                        || report.enrolled_instances > 0
+                        || report.enabled
+                        || report.unused_anchor_allocation_bytes > 0,
+                    |d| {
+                        d.child(
+                            actions(cx)
+                                .when(pending > 0, |d| {
+                                    d.child(
+                                        Button::new("sharing-leave")
+                                            .outline()
+                                            .label(if stopped {
+                                                "继续退出共享"
+                                            } else {
+                                                "退出此实例的共享"
+                                            })
+                                            .disabled(self.busy)
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.confirm = Some(Confirmation::Leave);
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .when(report.enrolled_instances > 0, |d| {
+                                    d.child(
+                                        Button::new("sharing-audit")
+                                            .ghost()
+                                            .label("核对共享文件")
+                                            .disabled(self.busy)
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.run(
+                                                    SharingAction::Status,
+                                                    "正在核对共享文件内容…",
+                                                    cx,
+                                                )
+                                            })),
+                                    )
+                                })
+                                .when(report.enabled, |d| {
+                                    d.child(
+                                        Button::new("sharing-stop-new")
+                                            .ghost()
+                                            .label("停止全局新增")
+                                            .disabled(self.busy)
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.run(
+                                                    SharingAction::Disable,
+                                                    "正在停止新增共享…",
+                                                    cx,
+                                                )
+                                            })),
+                                    )
+                                })
+                                .when(report.unused_anchor_allocation_bytes > 0, |d| {
+                                    d.child(
+                                        Button::new("sharing-collect")
+                                            .ghost()
+                                            .label("回收未使用的共享文件")
+                                            .disabled(self.busy)
+                                            .on_click(cx.listener(|s, _, _, cx| {
+                                                s.run(SharingAction::Collect, "正在回收…", cx)
+                                            })),
+                                    )
+                                }),
+                        )
+                    },
                 );
             }
         }

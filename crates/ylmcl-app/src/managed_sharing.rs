@@ -1301,16 +1301,18 @@ impl AppService {
                 id: row.id().to_owned(),
                 label: row.document.name.clone(),
             };
-            view.choices = registry
-                .instances
-                .iter()
-                .filter(|row| {
-                    row.id() != id
-                        && !row.preserves_existing_layout()
-                        && row.dir.join("pack-materials/index.json").is_file()
-                })
-                .map(peer)
-                .collect();
+            if instance.dir.join("pack-materials/index.json").is_file() {
+                view.choices = registry
+                    .instances
+                    .iter()
+                    .filter(|row| {
+                        row.id() != id
+                            && !row.preserves_existing_layout()
+                            && row.dir.join("pack-materials/index.json").is_file()
+                    })
+                    .map(peer)
+                    .collect();
+            }
             let Some(store) = store else {
                 view.report.free_bytes = deployment::available_space(&game).map_err(failure)?;
                 return Ok(view);
