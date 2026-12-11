@@ -46,6 +46,30 @@ try {
     cargo +1.100.0 test --locked -p ylmcl-storage --lib refs_path_stage_uses_blocks_but_preserves_independent_writes -- --ignored --nocapture
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     cargo +1.100.0 test --locked -p ylmcl-storage --lib independent_materialization_volume_probe -- --ignored --nocapture
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $sources = @(
+        @('2.9.0','6D0EBE7E6BE18FB74B4FC920916CC5710E142A3F885072D324DA05244D398B16'),
+        @('2.9.2','29B7DF378D66C31EAC220DDC1AA490E9C826F57C7B8538BECE718E1957AE2997')
+    )
+    foreach ($source in $sources) {
+        $version = $source[0]
+        $name = "GT_New_Horizons_${version}_Java_17-26.zip"
+        $archive = Join-Path $directory $name
+        curl.exe --fail --location --retry 2 --max-time 220 --max-filesize 810000000 --output $archive "https://downloads.gtnewhorizons.com/Multi_mc_downloads/$name"
+        if ($LASTEXITCODE) { throw "Official GTNH archive $version unavailable." }
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $source[1]) { throw 'Archive does not match the pinned public release.' }
+        $jars = Join-Path $refs $version
+        New-Item -ItemType Directory -Path $jars | Out-Null
+        $zip=[IO.Compression.ZipFile]::OpenRead($archive)
+        try {
+            foreach ($e in $zip.Entries) {
+                if ($e.FullName -notmatch '(^|/)mods/[^/]+\.jar$') { continue }
+                if ($e.Name -notmatch '^[^\\/:]+\.jar$' -or $e.Length -gt 128MB) { throw 'Invalid benchmark entry.' }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($e,(Join-Path $jars $e.Name),$false)
+            }
+        } finally { $zip.Dispose() }
+    }
+    cargo +1.100.0 test --locked -p ylmcl-storage --test refs_pack_lab -- --ignored --nocapture
     exit $LASTEXITCODE
 } finally {
     if (Test-Path -LiteralPath $vhd -PathType Leaf) {
