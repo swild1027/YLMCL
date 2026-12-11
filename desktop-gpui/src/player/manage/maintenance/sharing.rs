@@ -233,6 +233,14 @@ impl Panel {
                 let stop = view
                     .update(cx, |s, cx| {
                         s.notice = Some(format!("还需处理 {left} 个条目。"));
+                        if let Some(view) = &mut s.overview {
+                            view.report.free_bytes = report.free_bytes;
+                            view.report.saved_file_allocation_bytes =
+                                report.saved_file_allocation_bytes;
+                            if let Some(row) = report.instances.get(&id) {
+                                view.report.instances.insert(id.clone(), row.clone());
+                            }
+                        }
                         cx.notify();
                         s.pause
                     })
@@ -367,8 +375,7 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body=div().flex().flex_col().gap_3().child(quiet(
-            "只节省兼容的发行文件占用，不会合并实例、存档或配置。共享文件需要改写时，请先转为独立文件。",cx));
+        let mut body = div().flex().flex_col().gap_3();
         if let Some(view) = &self.overview {
             let report = &view.report;
             let row = report.instances.get(&self.target.instance.id);
@@ -386,7 +393,7 @@ impl Render for Panel {
                         match (members, stopped) {
                             (0, _) => "当前实例独立".into(),
                             (_, true) => format!("已停止新增 · 仍有 {members} 个共享文件"),
-                            (_, false) => format!("当前共享 {members} 个文件"),
+                            (_, false) => format!("当前通过硬链接共享 {members} 个发行 Mod"),
                         },
                     ))
                     .when(report.enrolled_instances > 0, |d| {
@@ -419,14 +426,20 @@ impl Render for Panel {
                         .free_bytes
                         .map(bytes)
                         .unwrap_or_else(|| "未知".into());
+                    let peak = row.map_or(0, |r| r.next_batch_peak_bytes);
                     body = body.child(quiet(
-                        format!(
-                            "完整退出预计写回 {}，本卷可用 {}。每一批还需短期事务空间。",
-                            bytes(copy),
-                            free
-                        ),
+                        format!("退出需另存约 {} · 本卷可用 {}", bytes(copy), free),
                         cx,
                     ));
+                    if peak > 0 {
+                        let next = if report.free_bytes.is_some_and(|free| free < peak) {
+                            "空间不足以处理一整批。会先尝试较小的批次；若仍不够，可腾出空间后继续。"
+                                .to_owned()
+                        } else {
+                            format!("下一整批预计需要约 {}，含临时回退空间。", bytes(peak))
+                        };
+                        body = body.child(quiet(next, cx));
+                    }
                 }
                 if stopped {
                     body = body.child(
@@ -452,20 +465,28 @@ impl Render for Panel {
                             .disabled(self.busy),
                     );
                     if let Some(estimate) = &self.preview {
-                        body = body
-                            .child(quiet(
-                                format!(
-                                    "约 {} 个匹配文件，最多省 {}（预计，部署时复核）。",
-                                    estimate.candidates,
-                                    bytes(estimate.logical_savings_bytes)
-                                ),
-                                cx,
-                            ))
+                        body = if estimate.candidates == 0 {
+                            body.child(quiet("这两个实例没有可新增共享的发行 Mod。", cx))
+                        } else {
+                            body.child(
+                                div().flex().flex_col().gap_1()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                                        format!("预计最多节省 {}", bytes(estimate.logical_savings_bytes)),
+                                    ))
+                                    .child(quiet(format!(
+                                        "约 {} 个发行 Mod 将使用 NTFS 硬链接；游戏目录、存档和配置仍各自独立。",
+                                        estimate.candidates
+                                    ), cx))
+                                    .child(quiet(
+                                        "在启动器内可照常更新、停用或删除。不要直接改写共享的 Mod 文件；用外部工具编辑前，可先将该文件转为独立。也可以随时退出共享。",
+                                        cx,
+                                    )),
+                            )
                             .child(
                                 Button::new("sharing-deploy")
                                     .primary()
                                     .label("为这两个实例启用共享")
-                                    .disabled(self.busy || estimate.candidates == 0)
+                                    .disabled(self.busy)
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         if let Some(right) = s.peer.clone() {
                                             s.run(
@@ -479,7 +500,8 @@ impl Render for Panel {
                                             );
                                         }
                                     })),
-                            );
+                            )
+                        };
                     }
                 } else if pending == 0 {
                     body = body.child(quiet(

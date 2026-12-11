@@ -967,7 +967,16 @@ impl AppService {
             .map_err(|error| storage_error(staged.path(), "sync", error))?;
         drop(input);
         let staged = staged.into_temp_path();
+        let relative_path = relative_path(&root, &writable, &file_name);
         if request.overwrite {
+            if enabled || disabled {
+                crate::managed_sharing::remember_local_replacement(
+                    data_dir,
+                    &request.instance_id,
+                    &writable,
+                    &relative_path,
+                )?;
+            }
             ylmcl_storage::atomic::atomic_replace_blocking(&staged, &destination)
                 .map_err(|error| storage_error(&destination, "publish", error))?;
         } else {
@@ -975,7 +984,6 @@ impl AppService {
                 .persist_noclobber(&destination)
                 .map_err(|error| storage_error(&destination, "publish", error))?;
         }
-        let relative_path = relative_path(&root, &writable, &file_name);
         current_row(data_dir, &request.instance_id, &relative_path)
     }
 

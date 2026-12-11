@@ -15,7 +15,7 @@ use std::{
 use ylmcl_contract::{CommandError, ErrorCode};
 use ylmcl_storage::{
     deployment::{self, CheckedFile, Identity},
-    ExpectedSha1, FileLease, InstallTransaction, Integrity,
+    FileLease, InstallTransaction, Integrity, StorageError,
 };
 
 const POOL: &str = "managed-sharing";
@@ -73,11 +73,13 @@ pub struct SharingReport {
     pub instances: BTreeMap<String, InstanceSharing>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct InstanceSharing {
     pub enabled: bool,
     pub remaining: usize,
     pub remaining_copy_bytes: u64,
+    /// Approximate payload for the next full batch, including rollback.
+    pub next_batch_peak_bytes: u64,
     pub opted_out: usize,
     /// Includes records whose live path was replaced independently. Leaving
     /// processes this count in batches, not just the physically linked count.
@@ -313,23 +315,26 @@ impl Store {
         fs::remove_file(marker).map_err(failure)
     }
 
+    fn settle_stage(&self, game: &Path, name: &str, key: &str) -> Result<(), CommandError> {
+        let path = stage_name(game, name)?;
+        match CheckedFile::open(&path) {
+            Ok(file)
+                if Some(file.state().map_err(failure)?.id) == self.ledger.objects[key].identity =>
+            {
+                drop(file);
+                fs::remove_file(&path).map_err(failure)
+            }
+            Ok(_) => Err(failure("存在不属于部署记录的暂存文件，已保留")),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(failure(e)),
+        }
+    }
+
     fn settle_stages(&self) -> Result<(), CommandError> {
         for enrollment in self.ledger.instances.values() {
             let game = checked(&self.data, &enrollment.game)?;
             for (name, key) in &enrollment.files {
-                let path = stage_name(&game, name)?;
-                match CheckedFile::open(&path) {
-                    Ok(f)
-                        if Some(f.state().map_err(failure)?.id)
-                            == self.ledger.objects[key].identity =>
-                    {
-                        drop(f);
-                        fs::remove_file(&path).map_err(failure)?;
-                    }
-                    Ok(_) => return Err(failure("存在不属于部署记录的暂存文件，已保留")),
-                    Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    Err(e) => return Err(failure(e)),
-                }
+                self.settle_stage(&game, name, key)?;
             }
         }
         Ok(())
@@ -452,7 +457,7 @@ impl Store {
                 pending_paths: enrollment.files.len(),
                 ..Default::default()
             };
-            for (name, key) in &enrollment.files {
+            for (index, (name, key)) in enrollment.files.iter().enumerate() {
                 match names_for(&game, name) {
                     Ok(names) => {
                         for (_, _, file) in names {
@@ -462,6 +467,9 @@ impl Store {
                                 r.remaining_copy_bytes += state.len;
                                 row.remaining += 1;
                                 row.remaining_copy_bytes += state.len;
+                                if index < BATCH {
+                                    row.next_batch_peak_bytes += exit_payload_bytes(state.len);
+                                }
                                 *active.entry(key.as_str()).or_default() += 1;
                             } else if state.links > 1 {
                                 r.issues.push(format!("{instance} / {name}：未知文件别名"));
@@ -883,6 +891,26 @@ fn collect(store: &mut Store) -> Result<SharingReport, CommandError> {
     Ok(report)
 }
 
+// A batch holds the independent replacements and rollback copies at once.
+fn exit_payload_bytes(len: u64) -> u64 {
+    len.saturating_mul(2)
+}
+
+fn fits_exit_batch(free: Option<u64>, planned: u64, next: u64) -> bool {
+    free.is_none_or(|free| planned.saturating_add(next) <= free)
+}
+
+fn detach_error(error: StorageError) -> CommandError {
+    match &error {
+        StorageError::Io { source, .. } | StorageError::AtomicReplace { source, .. }
+            if source.kind() == ErrorKind::StorageFull =>
+        {
+            failure("本卷空间不足，本批未完成。已经完成的批次保留；释放空间后可继续。")
+        }
+        _ => failure(error),
+    }
+}
+
 async fn detach(
     data: &Path,
     coordination: &SharedCoordination,
@@ -922,7 +950,6 @@ async fn detach(
         .map(|(a, b)| (a.clone(), b.clone()))
         .collect::<Vec<_>>();
     store.save()?;
-    store.settle_stages()?;
     if targets.is_empty() {
         store.finish_leave(id, &game)?;
         return store.report(false);
@@ -930,13 +957,15 @@ async fn detach(
     let _install = ylmcl_orchestrator::lock_client_root(&game)
         .await
         .map_err(crate::install_events::install_error)?;
-    let mut tx = InstallTransaction::begin(&game).await.map_err(failure)?;
-    let mut clear = Vec::new();
-    let mut detached = 0;
+    // Recovery under the root lock can free abandoned staging before this check.
+    let free = deployment::available_space(&game).map_err(failure)?;
+    let mut planned_bytes = 0_u64;
+    let mut planned = Vec::new();
     for (name, key) in targets {
         let object = &store.ledger.objects[&key];
-        let files = names_for(&game, &name)?;
-        for (path, _, mut f) in files {
+        let mut members = Vec::new();
+        let mut bytes = 0_u64;
+        for (path, source, f) in names_for(&game, &name)? {
             let seen = f.state().map_err(failure)?;
             if Some(seen.id) != object.identity {
                 if seen.links > 1 {
@@ -944,34 +973,89 @@ async fn detach(
                 }
                 continue;
             }
-            let (sha, strong) = f.digest().map_err(failure)?;
-            if (strong != key || sha != object.sha1) && !(keep_changed && one.is_some()) {
+            bytes = bytes.saturating_add(exit_payload_bytes(seen.len));
+            members.push((path, source, f, seen));
+        }
+        if !fits_exit_batch(free, planned_bytes, bytes) {
+            if planned.is_empty() {
+                let free = free.expect("a limited batch has a free-space estimate");
                 return Err(failure(format!(
-                    "{path} 已改变；若确认保留此改动，请对这个文件明确使用 --keep-changed"
+                    "本卷空间不足：下一项及临时回退约需 {bytes} 字节，当前可用 {free} 字节。已停止新增共享；释放空间后可继续。"
                 )));
             }
-            tx.stage_independent(
-                Path::new(&path),
-                Integrity::Sha1(ExpectedSha1::new(sha, Some(seen.len)).map_err(failure)?),
-            )
-            .await
-            .map_err(failure)?;
-            detached += 1;
+            break;
         }
-        clear.push(name);
+        // Remove only this batch's interrupted aliases, never a peer's.
+        store.settle_stage(&game, &name, &key)?;
+        planned_bytes += bytes;
+        planned.push((name, key, members));
+    }
+
+    let mut tx = InstallTransaction::begin(&game)
+        .await
+        .map_err(detach_error)?;
+    let mut clear = Vec::with_capacity(planned.len());
+    let mut detached = 0;
+    let staged = async {
+        for (name, key, members) in planned {
+            let object = &store.ledger.objects[&key];
+            for (path, source, mut f, seen) in members {
+                let relative = Path::new(&path);
+                if keep_changed && one.is_some() {
+                    // Keep actual bytes, not the distribution default.
+                    let (sha, _) = f.digest().map_err(failure)?;
+                    tx.stage_independent(
+                        relative,
+                        Integrity::sha1(&sha, Some(seen.len)).map_err(failure)?,
+                    )
+                    .await
+                    .map_err(detach_error)?;
+                } else {
+                    // Verify both digests while copying, without another read.
+                    let integrity =
+                        Integrity::sha1(&object.sha1, Some(object.size)).map_err(failure)?;
+                    if let Err(error) = tx
+                        .stage_path(relative, &source, integrity, Some(&key))
+                        .await
+                    {
+                        return Err(match error {
+                            StorageError::ChecksumMismatch { .. }
+                            | StorageError::SizeMismatch { .. } => failure(format!(
+                                "{path} 已改变；如要保留现有内容，请单独将此文件转为独立文件。"
+                            )),
+                            error => detach_error(error),
+                        });
+                    }
+                    tx.require_current(relative, Some(object.sha1.clone()))
+                        .map_err(failure)?;
+                }
+                tx.require_observed_file(relative, seen.id)
+                    .map_err(failure)?;
+                detached += 1;
+            }
+            clear.push(name);
+        }
+        if detached != 0 {
+            tx.stage_json(".ylmcl/sharing-detached.json", &clear)
+                .await
+                .map_err(detach_error)?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = staged {
+        tx.abort().await.map_err(detach_error)?;
+        return Err(error);
     }
     if detached > 0 {
-        tx.stage_json(".ylmcl/sharing-detached.json", &clear)
-            .await
-            .map_err(failure)?;
         tx.commit_retained()
             .await
-            .map_err(failure)?
+            .map_err(detach_error)?
             .cleanup()
             .await
             .map_err(failure)?;
     } else {
-        tx.abort().await.map_err(failure)?;
+        tx.abort().await.map_err(detach_error)?;
     }
     let row = store.ledger.instances.get_mut(id).unwrap();
     for name in clear {
@@ -982,6 +1066,45 @@ async fn detach(
     let mut result = store.report(false)?;
     result.detached = detached;
     Ok(result)
+}
+
+/// A player-selected JAR replacement is now independent storage. Persist
+/// that choice before changing the directory entry. If publication fails,
+/// the old alias stays valid; the preference only prevents future projection.
+/// Call under the existing game-writer guard.
+pub(crate) fn remember_local_replacement(
+    data: &Path,
+    instance: &str,
+    game: &Path,
+    relative: &str,
+) -> Result<(), CommandError> {
+    if !member_path(relative) || !game.join(MARK).try_exists().map_err(failure)? {
+        return Ok(());
+    }
+    let Some(mut store) = Store::open(data, false)? else {
+        return Err(failure("找不到共享关系记录"));
+    };
+    let row = store
+        .ledger
+        .instances
+        .get_mut(instance)
+        .ok_or_else(|| failure("找不到实例共享关系记录"))?;
+    if checked(&store.data, &row.game)? != local(game)? {
+        return Err(failure("实例的运行目录已改变"));
+    }
+    // Windows accepts a different spelling of the same existing JAR name.
+    // Persist using the release's registered spelling, not the source name.
+    let relative_folded = relative.to_lowercase();
+    if let Some(path) = row
+        .files
+        .keys()
+        .find(|path| path.to_lowercase() == relative_folded)
+    {
+        if row.opted_out.insert(path.clone()) {
+            store.save()?;
+        }
+    }
+    Ok(())
 }
 
 async fn repair(
@@ -1021,7 +1144,7 @@ async fn repair(
     {
         return Err(failure("附加内容正在管理此路径，请用原有附加内容流程"));
     }
-    store.settle_stages()?;
+    store.settle_stage(&game, &name, &key)?;
     let object = &store.ledger.objects[&key];
     let member = crate::modpack::sharing_member(&instance, &name, &object.sha1, object.size)?;
     let pool = store.dir.clone();
