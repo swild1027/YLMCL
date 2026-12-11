@@ -1,0 +1,22 @@
+name: Isolated ReFS validation
+on:
+  push:
+    branches: [codex/stage2-refs-proof]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+jobs:
+  refs:
+    if: github.repository == 'swild1027/YLMCL'
+    runs-on: windows-2025
+    timeout-minutes: 28
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Create and test only a new runner-owned VHDX
+        run: pwsh -NoProfile -File scripts/validate-refs-runner.ps1
