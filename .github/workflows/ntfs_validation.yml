@@ -1,0 +1,20 @@
+name: Isolated NTFS space validation
+on:
+  push:
+    branches: [codex/stage2-low-space]
+permissions:
+  contents: read
+jobs:
+  ntfs:
+    if: github.repository == 'swild1027/YLMCL'
+    runs-on: windows-2025
+    timeout-minutes: 24
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prove batch retirement on one newly created runner VHDX
+        run: pwsh -NoProfile -File scripts/validate-ntfs-space-runner.ps1

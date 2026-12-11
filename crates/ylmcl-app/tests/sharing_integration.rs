@@ -161,3 +161,119 @@ async fn shared_addon_replacement_batch_exit_and_player_override_do_not_touch_th
     let preview = reopened.preview_sharing(&b.id, &c.id).await.unwrap();
     assert_eq!(preview.candidates, 19, "repair cannot rejoin implicitly");
 }
+
+#[tokio::test]
+#[ignore = "fills only a freshly mounted and marked runner NTFS VHDX"]
+async fn real_volume_space_pressure_has_a_durable_stop_and_resume() {
+    use ylmcl_storage::deployment::available_space;
+    let volume = std::path::PathBuf::from(std::env::var_os("YLMCL_NTFS_SPACE_LAB").unwrap());
+    assert!(volume.is_absolute() && volume.parent().is_none());
+    assert_eq!(
+        fs::read(volume.join("ylmcl-space-lab.marker")).unwrap(),
+        b"disposable GitHub VHDX"
+    );
+    let initial = available_space(&volume).unwrap().unwrap();
+    assert!((800 * 1024 * 1024..=1024 * 1024 * 1024).contains(&initial));
+    let temp = tempfile::tempdir_in(&volume).unwrap();
+    let data = temp.path().join("data");
+    let app = AppService::new(AppConfig {
+        data_dir: Some(data.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let pack = temp.path().join("lab.mrpack");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&pack).unwrap());
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("modrinth.index.json", options).unwrap();
+    zip.write_all(br#"{"formatVersion":1,"game":"minecraft","versionId":"space-lab","name":"Space lab","dependencies":{"minecraft":"1.20.1","fabric-loader":"0.16.9"},"files":[]}"#).unwrap();
+    let mut payload = vec![0u8; 8 * 1024 * 1024];
+    for i in 0..18 {
+        zip.start_file(format!("overrides/mods/{i:02}.jar"), options)
+            .unwrap();
+        payload[0] = i;
+        zip.write_all(&payload).unwrap();
+    }
+    zip.finish().unwrap();
+    let import = |name: &str| ImportModpackRequest {
+        path: pack.clone(),
+        name: Some(name.to_owned()),
+        java: None,
+        keep_repair_materials: Some(false),
+        update_from: None,
+    };
+    let a = app
+        .import_modpack(import("Space lab A"))
+        .await
+        .unwrap()
+        .instance;
+    let b = app
+        .import_modpack(import("Space lab B"))
+        .await
+        .unwrap()
+        .instance;
+    app.managed_sharing(SharingAction::Enable).await.unwrap();
+    let deployed = app
+        .managed_sharing(SharingAction::Deploy {
+            left: a.id.clone(),
+            right: b.id.clone(),
+            archive: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(deployed.projected, 36);
+    let leave = || SharingAction::Leave {
+        instance: a.id.clone(),
+    };
+    let first = a.game_dir.join("mods/00.jar");
+    let linked = CheckedFile::open(&first).unwrap().state().unwrap().id;
+    let filler_path = temp.path().join("only-in-this-lab-fill.bin");
+    let mut filler = fs::File::create_new(&filler_path).unwrap();
+    let free = available_space(&volume).unwrap().unwrap();
+    let total = free - 10 * 1024 * 1024;
+    let mut left = total;
+    while left != 0 {
+        let len = left.min(payload.len() as u64) as usize;
+        filler.write_all(&payload[..len]).unwrap();
+        left -= len as u64;
+    }
+    filler.sync_all().unwrap();
+    let exhausted = available_space(&volume).unwrap().unwrap();
+    assert!(
+        (1024 * 1024..16 * 1024 * 1024).contains(&exhausted),
+        "actual free: {exhausted}"
+    );
+    let blocked = app.managed_sharing(leave()).await.err().unwrap();
+    assert!(blocked.message.contains("本卷空间不足"), "{blocked:?}");
+    let stalled = app.sharing_overview(&a.id).await.unwrap().report;
+    assert!(!stalled.instances[&a.id].enabled);
+    assert_eq!(stalled.instances[&a.id].remaining, 18);
+    assert_eq!(
+        CheckedFile::open(&first).unwrap().state().unwrap().id,
+        linked
+    );
+    filler.set_len(total - 30 * 1024 * 1024).unwrap();
+    filler.sync_all().unwrap();
+    let resumed_free = available_space(&volume).unwrap().unwrap();
+    let partial = app.managed_sharing(leave()).await.unwrap();
+    assert!(partial.detached > 0 && partial.detached < 16);
+    assert_eq!(partial.instances[&a.id].remaining, 18 - partial.detached);
+    assert_eq!(partial.instances[&b.id].remaining, 18);
+    drop(filler);
+    fs::remove_file(filler_path).unwrap();
+    let mut finished = app.managed_sharing(leave()).await.unwrap();
+    while finished.instances[&a.id].pending_paths != 0 {
+        finished = app.managed_sharing(leave()).await.unwrap();
+    }
+    assert!(!a.game_dir.join(".ylmcl/managed-sharing.json").exists());
+    assert_eq!(finished.instances[&b.id].remaining, 18);
+    assert_eq!(
+        CheckedFile::open(&b.game_dir.join("mods/00.jar"))
+            .unwrap()
+            .state()
+            .unwrap()
+            .id,
+        linked
+    );
+    eprintln!("ntfs-space-proof free_at_stop={exhausted} resumed_free={resumed_free} first_batch_detached={} peer_remaining={}", partial.detached, finished.instances[&b.id].remaining);
+}
