@@ -34,7 +34,13 @@ struct Route {
     status: u16,
     body: Vec<u8>,
     delay: Option<Duration>,
-    body_gate: Option<Arc<tokio::sync::Notify>>,
+    body_gate: Option<HeldBody>,
+}
+
+#[derive(Clone, Default)]
+struct HeldBody {
+    headers_sent: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
 }
 
 struct MockServer {
@@ -99,8 +105,8 @@ impl MockServer {
         );
     }
 
-    fn hold_body(&self, path: &str) -> Arc<tokio::sync::Notify> {
-        let gate = Arc::new(tokio::sync::Notify::new());
+    fn hold_body(&self, path: &str) -> HeldBody {
+        let gate = HeldBody::default();
         self.routes
             .lock()
             .unwrap()
@@ -165,7 +171,8 @@ async fn handle(
         tokio::time::sleep(delay).await;
     }
     if let Some(gate) = gate {
-        gate.notified().await;
+        gate.headers_sent.notify_one();
+        gate.release.notified().await;
     }
     socket.write_all(&body).await?;
     socket.flush().await
@@ -756,12 +763,16 @@ async fn cancellation_is_acknowledged_before_the_job_stops() {
     let mut events = service.subscribe();
 
     let started = service.start_install(request(dir.path())).unwrap();
+    // With the test's one task slot, mandatory index work must advance to
+    // staging while the client body remains held, not wait behind prefetch.
+    tokio::time::timeout(Duration::from_secs(10), gate.headers_sent.notified())
+        .await
+        .expect("client artifact request reached the loopback origin");
     wait_for_first_file(&mut events, &started.job_id).await;
 
-    // The acknowledgement is the request being accepted, not the terminal
-    // state: the job is still running when cancel answers.
+    // The acknowledgement accepts the request before the held transfer ends.
     let cancel = service.cancel(&started.job_id).unwrap();
-    gate.notify_one();
+    gate.release.notify_one();
     assert!(cancel.cancelled);
     assert_eq!(cancel.job_id, started.job_id);
 

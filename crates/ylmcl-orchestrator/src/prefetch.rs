@@ -113,6 +113,22 @@ impl CachePreparation {
 }
 
 impl InstallOrchestrator {
+    /// Leave a task lane for the checksums or asset index that can unblock
+    /// the install. A slow speculative response must not occupy the only lane.
+    fn preparation_window(&self) -> usize {
+        if self.config.between_files_delay.is_some() {
+            return 0;
+        }
+        let capacity = self
+            .config
+            .max_concurrency
+            .min(self.config.download.concurrency)
+            .min(self.config.download.origin_concurrency);
+        self.config
+            .prefetch_concurrency
+            .min(capacity.saturating_sub(1))
+    }
+
     /// Start the same verified, bounded futures used by normal staging. No
     /// processor output or game file is published during loader execution.
     pub async fn prepare_during_loader(
@@ -120,7 +136,8 @@ impl InstallOrchestrator {
         plan: &InstallPlan,
         cancel: &CancelToken,
     ) -> Result<Option<CachePreparation>, OrchestratorError> {
-        if self.config.prefetch_concurrency == 0 || self.config.between_files_delay.is_some() {
+        let limit = self.preparation_window();
+        if limit == 0 {
             return Ok(None);
         }
         let cache = self
@@ -139,14 +156,6 @@ impl InstallOrchestrator {
             .filter(|i| !i.file.path(&plan.layout).is_file())
         {
             if let ChecksumRef::Sha1 { hex } = &index.file.checksum {
-                let limit = self
-                    .config
-                    .max_concurrency
-                    .saturating_sub(1)
-                    .min(self.config.prefetch_concurrency);
-                if limit == 0 {
-                    return Ok(None);
-                }
                 let spec = DownloadSpec::new(
                     index.file.sources.iter().map(|s| s.url.clone()),
                     hex.clone(),
@@ -361,16 +370,12 @@ impl InstallOrchestrator {
         cache: &CacheUse,
         options: &InstallOptions,
     ) -> Option<CachePreparation> {
-        if self.config.prefetch_concurrency == 0 || self.config.between_files_delay.is_some() {
+        let limit = self.preparation_window();
+        if limit == 0 {
             return None;
         }
         let mut seen = HashSet::new();
         let mut specs = Vec::new();
-        let limit = self
-            .config
-            .prefetch_concurrency
-            .min(self.config.max_concurrency)
-            .max(1);
         for file in std::iter::once(&plan.client)
             .chain(plan.libraries.iter())
             .chain(plan.natives.iter().map(|native| &native.archive))
