@@ -2870,6 +2870,7 @@ mod tests {
             .await
             .unwrap();
         service.managed_sharing(SharingAction::Drain).await.unwrap();
+        service.managed_sharing(SharingAction::Drain).await.unwrap();
         let collected = service
             .managed_sharing(SharingAction::Collect)
             .await
@@ -2878,6 +2879,15 @@ mod tests {
         assert_eq!(collected.reclaimed, 1);
         assert!(collected.issues.is_empty(), "{:?}", collected.issues);
         validate(rd, &right.id).unwrap();
+        assert!(!ld.join(".ylmcl/managed-sharing.json").exists());
+        assert!(!rd.join(".ylmcl/managed-sharing.json").exists());
+        std::fs::rename(
+            data.path().join("managed-sharing"),
+            data.path().join("retired-pool"),
+        )
+        .unwrap();
+        validate(rd, &right.id).unwrap();
+        crate::managed_sharing::validate_launch(None, None, ld).unwrap();
     }
 
     #[tokio::test]

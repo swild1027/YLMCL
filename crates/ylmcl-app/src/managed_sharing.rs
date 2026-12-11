@@ -20,6 +20,7 @@ use ylmcl_storage::{
 
 const POOL: &str = "managed-sharing";
 const MARK: &str = ".ylmcl/managed-sharing.json";
+const MARK_BYTES: &[u8] = br#"{"version":1}"#;
 const BATCH: usize = 16;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -61,6 +62,7 @@ pub struct SharingReport {
     pub detached: usize,
     pub reclaimed: usize,
     pub remaining: usize,
+    pub pending_finalize: usize,
     pub remaining_copy_bytes: u64,
     pub free_bytes: Option<u64>,
     pub saved_file_allocation_bytes: u64,
@@ -240,8 +242,29 @@ impl Store {
     }
 
     fn mark(&self, game: &Path) -> Result<(), CommandError> {
-        ylmcl_storage::write_atomic_blocking(checked(game, Path::new(MARK))?, br#"{"version":1}"#)
+        ylmcl_storage::write_atomic_blocking(checked(game, Path::new(MARK))?, MARK_BYTES)
             .map_err(failure)
+    }
+
+    fn finish_leave(&self, id: &str, game: &Path) -> Result<(), CommandError> {
+        let row = &self.ledger.instances[id];
+        if row.enabled || !row.files.is_empty() {
+            return Ok(());
+        }
+        let marker = checked(game, Path::new(MARK))?;
+        let mut proof = Vec::new();
+        match fs::File::open(&marker) {
+            Ok(f) => {
+                f.take(64).read_to_end(&mut proof).map_err(failure)?;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(failure(e)),
+        }
+        if proof != MARK_BYTES {
+            return Err(failure("退出标记不是本试点所写，已保留"));
+        }
+        check_unregistered_mods(game, &BTreeSet::new())?;
+        fs::remove_file(marker).map_err(failure)
     }
 
     fn settle_stages(&self) -> Result<(), CommandError> {
@@ -322,6 +345,14 @@ impl Store {
         let mut active = BTreeMap::<&str, u64>::new();
         for (instance, enrollment) in &self.ledger.instances {
             let game = checked(&self.data, &enrollment.game)?;
+            if (!self.ledger.enabled || !enrollment.enabled)
+                && enrollment.files.is_empty()
+                && checked(&game, Path::new(MARK))?
+                    .try_exists()
+                    .map_err(failure)?
+            {
+                r.pending_finalize += 1;
+            }
             let mut row = InstanceSharing {
                 enabled: enrollment.enabled,
                 opted_out: enrollment.opted_out.len(),
@@ -774,6 +805,7 @@ async fn detach(
     store.save()?;
     store.settle_stages()?;
     if targets.is_empty() {
+        store.finish_leave(id, &game)?;
         return store.report(false);
     }
     let _install = ylmcl_orchestrator::lock_client_root(&game)
@@ -827,6 +859,7 @@ async fn detach(
         row.files.remove(&name);
     }
     store.save()?;
+    store.finish_leave(id, &game)?;
     let mut result = store.report(false)?;
     result.detached = detached;
     Ok(result)
@@ -1027,6 +1060,9 @@ pub(crate) fn validate_launch(
             Ok(())
         };
     };
+    if !marked && row.files.is_empty() {
+        return Ok(());
+    }
     let actual = local(game)?;
     if actual != checked(&store.data, &row.game)? {
         return Err(failure("实例的运行目录已改变"));
@@ -1047,7 +1083,11 @@ pub(crate) fn validate_launch(
             }
         }
     }
-    let mods = checked(&actual, Path::new("mods"))?;
+    check_unregistered_mods(&actual, &known)
+}
+
+fn check_unregistered_mods(game: &Path, known: &BTreeSet<String>) -> Result<(), CommandError> {
+    let mods = checked(game, Path::new("mods"))?;
     if mods.try_exists().map_err(failure)? {
         for (count, entry) in fs::read_dir(mods).map_err(failure)?.enumerate() {
             if count == 4096 {
@@ -1056,7 +1096,7 @@ pub(crate) fn validate_launch(
             let entry = entry.map_err(failure)?;
             let relative =
                 format!("mods/{}", entry.file_name().to_string_lossy()).to_ascii_lowercase();
-            if relative.ends_with(".jar")
+            if (relative.ends_with(".jar") || relative.ends_with(".jar.disabled"))
                 && !known.contains(&relative)
                 && CheckedFile::open(&entry.path())
                     .and_then(|f| f.state())
@@ -1089,11 +1129,19 @@ impl AppService {
                         if store.ledger.enabled {
                             return Err(failure("请先停用全局共享，再分批解除"));
                         }
-                        store
-                            .ledger
-                            .instances
-                            .iter()
-                            .find_map(|(id, row)| (!row.files.is_empty()).then(|| id.clone()))
+                        let mut next = None;
+                        for (id, row) in &store.ledger.instances {
+                            let game = checked(&store.data, &row.game)?;
+                            if !row.files.is_empty()
+                                || checked(&game, Path::new(MARK))?
+                                    .try_exists()
+                                    .map_err(failure)?
+                            {
+                                next = Some(id.clone());
+                                break;
+                            }
+                        }
+                        next
                     };
                     if let Some(id) = next {
                         detach(&data, &coordination, &id, None, false).await
