@@ -230,14 +230,20 @@ async fn real_volume_space_pressure_has_a_durable_stop_and_resume() {
     let filler_path = temp.path().join("only-in-this-lab-fill.bin");
     let mut filler = fs::File::create_new(&filler_path).unwrap();
     let free = available_space(&volume).unwrap().unwrap();
-    let total = free - 10 * 1024 * 1024;
-    let mut left = total;
-    while left != 0 {
-        let len = left.min(payload.len() as u64) as usize;
-        filler.write_all(&payload[..len]).unwrap();
-        left -= len as u64;
-    }
-    filler.sync_all().unwrap();
+    let reserve_path = temp.path().join("release-30-mib.bin");
+    let mut release = fs::File::create_new(&reserve_path).unwrap();
+    let write = |file: &mut fs::File, mut left: u64| {
+        while left != 0 {
+            let len = left.min(payload.len() as u64) as usize;
+            file.write_all(&payload[..len]).unwrap();
+            left -= len as u64;
+        }
+        file.sync_all().unwrap();
+    };
+    write(&mut release, 30 * 1024 * 1024);
+    drop(release);
+    write(&mut filler, free - 40 * 1024 * 1024);
+    drop(filler);
     let exhausted = available_space(&volume).unwrap().unwrap();
     assert!(
         (1024 * 1024..16 * 1024 * 1024).contains(&exhausted),
@@ -252,14 +258,12 @@ async fn real_volume_space_pressure_has_a_durable_stop_and_resume() {
         CheckedFile::open(&first).unwrap().state().unwrap().id,
         linked
     );
-    filler.set_len(total - 30 * 1024 * 1024).unwrap();
-    filler.sync_all().unwrap();
+    fs::remove_file(&reserve_path).unwrap();
     let resumed_free = available_space(&volume).unwrap().unwrap();
     let partial = app.managed_sharing(leave()).await.unwrap();
     assert!(partial.detached > 0 && partial.detached < 16);
     assert_eq!(partial.instances[&a.id].remaining, 18 - partial.detached);
     assert_eq!(partial.instances[&b.id].remaining, 18);
-    drop(filler);
     fs::remove_file(filler_path).unwrap();
     let mut finished = app.managed_sharing(leave()).await.unwrap();
     while finished.instances[&a.id].pending_paths != 0 {
