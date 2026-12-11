@@ -2,6 +2,8 @@
 
 默认不共享。这个入口是适合限量验收的 CLI，不是桌面全局默认策略。它只处理同一发行档案、同一游戏组件的两个启动器管理实例中由档案提供的顶层发行 Mod JAR。玩家自己放入的文件、已关闭的 Mod、附加集合占用路径、并排升级候选、世界和运行期生成内容都不自动加入。
 
+同一摘要若已由另一发行登记，本试点保留当前文件独立，不借用另一发行的恢复来源。未来跨发行准入应把各成员的独立恢复证据与共用文件对象分别记录。
+
 ```powershell
 ylmcl-cli sharing enable --data-dir DATA
 ylmcl-cli sharing deploy --data-dir DATA --left INSTANCE_A --right INSTANCE_B --archive ORIGINAL.zip

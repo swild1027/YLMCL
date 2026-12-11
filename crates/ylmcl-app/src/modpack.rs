@@ -2832,6 +2832,53 @@ mod tests {
         assert!(report.issues.is_empty(), "{:?}", report.issues);
         let identity = |p: &std::path::Path| CheckedFile::open(p).unwrap().state().unwrap().id;
         assert_eq!(identity(&lf), identity(&rf));
+        let other = data.path().join("another-release.mrpack");
+        let mut other_index = index;
+        other_index["versionId"] = serde_json::json!("different-edition");
+        std::fs::write(
+            &other,
+            zip(&[
+                (MODRINTH_INDEX_ENTRY, other_index.to_string().as_bytes()),
+                ("overrides/mods/distribution.jar", b"distribution bytes"),
+            ]),
+        )
+        .unwrap();
+        let mut another = Vec::new();
+        for name in ["other left", "other right"] {
+            another.push(
+                service
+                    .import_modpack(ImportModpackRequest {
+                        path: other.clone(),
+                        name: Some(name.into()),
+                        java: None,
+                        keep_repair_materials: Some(false),
+                        update_from: None,
+                    })
+                    .await
+                    .unwrap()
+                    .instance,
+            );
+        }
+        let other_report = service
+            .managed_sharing(SharingAction::Deploy {
+                left: another[0].id.clone(),
+                right: another[1].id.clone(),
+                archive: other,
+            })
+            .await
+            .unwrap();
+        assert_eq!(other_report.projected, 0);
+        for each in &another {
+            let file = each.game_dir.join("mods/distribution.jar");
+            assert_ne!(identity(&file), identity(&lf));
+            assert_eq!(CheckedFile::open(&file).unwrap().state().unwrap().links, 1);
+            service
+                .managed_sharing(SharingAction::Leave {
+                    instance: each.id.clone(),
+                })
+                .await
+                .unwrap();
+        }
         assert_ne!(
             identity(&ld.join("config/private.txt")),
             identity(&rd.join("config/private.txt"))

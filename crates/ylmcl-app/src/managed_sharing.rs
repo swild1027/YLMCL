@@ -572,6 +572,18 @@ fn project_pair(
             continue;
         }
         let key = inputs[0].2.clone();
+        // A digest establishes common bytes, not another release's right to
+        // this deployment or its recovery source. The pilot holds only one
+        // release's recovery evidence per anchor. A same-digest file from
+        // another edition stays independent until it has its own evidence.
+        if store
+            .ledger
+            .objects
+            .get(&key)
+            .is_some_and(|object| object.release != release)
+        {
+            continue;
+        }
         // Unknown links are never adopted, even if their contents match.
         let old_id = store.ledger.objects.get(&key).and_then(|o| o.identity);
         if inputs.iter().enumerate().any(|(i, (_, s, _))| {
