@@ -457,7 +457,7 @@ impl Update {
             ("这是原包的同一份文件".into(), "请选择另一份候选包。".into())
         } else if preview.merge_token.is_some() {
             (
-                if preview.deferred.is_empty() { "可在新实例中保留本机改动".into() } else { "可以迁入独立改动，待核对项保持新版内容".into() },
+                if preview.deferred.is_empty() { "可在新实例中保留本机改动".into() } else { "可保留本机改动与选择；待核对项保持新版内容".into() },
                 preview.merge_note.clone().unwrap_or_else(|| "已核对旧包、本机与候选。原实例与存档保持不动。".into()),
             )
         } else {
@@ -518,7 +518,7 @@ impl Update {
                             .label(if preview.deferred.is_empty() {
                                 "迁入可确认的本机改动（不复制存档）"
                             } else {
-                                "只迁入已确认的改动（不复制存档）"
+                                "保留可迁移的改动与选择（不复制存档）"
                             })
                             .checked(self.carry)
                             .disabled(self.busy())

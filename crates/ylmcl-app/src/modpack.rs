@@ -2256,6 +2256,47 @@ mod tests {
             enabled: false,
         })
         .unwrap();
+        // A protected cohort can have a useful carry operation with no
+        // eligible file writes. Clean trial must still start without choices.
+        let intent_only = pack(9);
+        let quote = app
+            .pack_update_preview(&old.id, intent_only.clone())
+            .await
+            .unwrap();
+        assert!(quote
+            .deferred
+            .iter()
+            .any(|change| change.path == "mods/custom-1.jar"));
+        let clean = app
+            .import_modpack(request(intent_only.clone(), Some(quote.binding.clone())))
+            .await
+            .unwrap()
+            .instance;
+        let mut carry = quote.binding;
+        carry.merge_token = Some(
+            quote
+                .merge_token
+                .expect("record the deferred choice without changing the pack"),
+        );
+        let carried = app
+            .import_modpack(request(intent_only, Some(carry)))
+            .await
+            .unwrap()
+            .instance;
+        for (row, expected) in [(&clean, false), (&carried, true)] {
+            assert!(row.game_dir.join("mods/custom-9.jar").is_file());
+            assert!(!row.game_dir.join("mods/custom-9.jar.disabled").exists());
+            let owner = instances::load(data.path(), &row.id).unwrap();
+            let index: Value = serde_json::from_slice(
+                &std::fs::read(owner.dir.join("pack-materials/index.json")).unwrap(),
+            )
+            .unwrap();
+            let choice = &index["choices"]["mods/custom-1.jar"];
+            assert_eq!(choice["deferred"].as_bool(), expected.then_some(true));
+            if expected {
+                assert_eq!(choice["action"], "disabled");
+            }
+        }
         std::fs::create_dir_all(old.game_dir.join("saves/world")).unwrap();
         std::fs::write(old.game_dir.join("saves/world/level.dat"), b"not migrated").unwrap();
         let mut prior = old.clone();

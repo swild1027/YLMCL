@@ -335,7 +335,9 @@ fn coordinate(
     let has_work = !apply.is_empty()
         || !projection.placements.is_empty()
         || !projection.retained.is_empty()
-        || (hold_core.is_none() && !projection.choices.is_empty());
+        // Carrying a deferred choice is meaningful even when a protected
+        // pack cohort permits no writes. It is not permission to apply it.
+        || !projection.choices.is_empty();
     let token = if !next.files.values().any(Option::is_none)
         && (has_work || deferred.is_empty() && hold_core.is_none())
     {
@@ -448,6 +450,15 @@ pub(super) fn preview(
     } else {
         None
     };
+    if result
+        .projection
+        .choices
+        .values()
+        .any(|choice| choice.deferred)
+    {
+        let message = note.get_or_insert_with(String::new);
+        message.push_str(" 选择保留时，暂缓的 Mod 选择只记为待核对，不会改动新版文件。");
+    }
     if addons != 0 {
         let message = note.get_or_insert_with(String::new);
         message.push_str(" 附加集合与本机散落改动分开处理；可单独选择继承哪些集合。");
