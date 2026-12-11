@@ -1209,6 +1209,22 @@ pub struct ResourceHandleRequest {
     pub receipt_id: String,
 }
 
+/// Warnings belong to the operation, never to a persistent source receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceToggleOutcome {
+    #[serde(flatten)]
+    pub receipt: ResourceReceipt,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependency_warnings: Vec<String>,
+}
+
+impl std::ops::Deref for ResourceToggleOutcome {
+    type Target = ResourceReceipt;
+    fn deref(&self) -> &Self::Target {
+        &self.receipt
+    }
+}
+
 /// Read-only comparison of one receipt and its expected active/disabled file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1259,6 +1275,8 @@ pub struct ResourceInstalledResponse {
     pub instance_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub receipts: Vec<ResourceReceipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependency_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

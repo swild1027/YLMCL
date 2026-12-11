@@ -14,7 +14,7 @@ use ylmcl_contract::{
     AcquisitionCategory, AcquisitionFailureReason, CommandError, DependencyKind, DependencyReport,
     DependencyState, ErrorCode, ResourceDependency, ResourceHandleRequest, ResourceInstallRequest,
     ResourceInstallResponse, ResourceInstallTarget, ResourceInstalledResponse, ResourceReceipt,
-    ResourceSetEnabledRequest, ResourceSource,
+    ResourceSetEnabledRequest, ResourceSource, ResourceToggleOutcome,
 };
 use ylmcl_contract::{
     ImportModpackRequest, ImportModpackResponse, ModpackInstallRequest, PackImportUpdate,
@@ -963,6 +963,7 @@ pub(crate) struct DependencyAssessment {
     pub dependencies: Vec<DependencyReport>,
     pub blocking: Option<CommandError>,
     pub unverified: bool,
+    pub warnings: Vec<String>,
 }
 
 /// Evaluate only constraints affected by a single placement transition.
@@ -1051,8 +1052,16 @@ pub(crate) fn assess_dependency_transition(
                 (DependencyKind::Required, false) => {
                     block(
                         AcquisitionFailureReason::DependencyMissing,
-                        format!("{} requires {}; no enabled file with a matching source receipt was verified",
-                            new.project_id, target_label(rule)),
+                        if unverified
+                            .iter()
+                            .any(|peer| peer.satisfies(new.source_id, rule))
+                        {
+                            format!("{} requires {}; a local candidate exists but no matching source receipt could be verified",
+                                new.project_id, target_label(rule))
+                        } else {
+                            format!("{} requires {}; no enabled file with a matching source receipt was verified",
+                                new.project_id, target_label(rule))
+                        },
                     );
                     DependencyState::Missing
                 }
@@ -1126,6 +1135,29 @@ pub(crate) fn assess_dependency_transition(
                 }
             }
         }
+        for dependent in &unverified {
+            for rule in dependent
+                .dependencies
+                .iter()
+                .filter(|r| r.kind == DependencyKind::Required)
+            {
+                if old.satisfies(dependent.source_id, rule)
+                    && !after.is_some_and(|new| new.satisfies(dependent.source_id, rule))
+                    && !peers.iter().any(|r| r.satisfies(dependent.source_id, rule))
+                    && *verified_old.get_or_insert_with(|| {
+                        before
+                            .is_some_and(|r| dependency_artifact_present(game_dir, r) == Some(true))
+                    })
+                {
+                    assessment.warnings.push(format!(
+                        "「{}」的原发行版声明需要 {}，但其本地文件已修改或无法用来源收据核验，不能确认该依赖是否仍然成立。",
+                        dependent.relative_path, target_label(rule)
+                    ));
+                }
+            }
+        }
+        assessment.warnings.sort();
+        assessment.warnings.dedup();
     }
     assessment
 }
@@ -1218,16 +1250,16 @@ fn ensure_not_required(
     data_dir: &Path,
     game_dir: &Path,
     receipt: &ResourceReceipt,
-) -> Result<(), CommandError> {
+) -> Result<Vec<String>, CommandError> {
     if !active_path(game_dir, receipt)
         .symlink_metadata()
         .is_ok_and(|m| m.is_file())
     {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let receipts = instance_receipts(data_dir, &receipt.instance_id, game_dir);
     let assessment = assess_dependency_transition(game_dir, &receipts, Some(receipt), None);
-    assessment.blocking.map_or(Ok(()), Err)
+    assessment.blocking.map_or(Ok(assessment.warnings), Err)
 }
 
 impl AppService {
@@ -1272,6 +1304,7 @@ impl AppService {
         Ok(ResourceInstalledResponse {
             instance_id: instance_id.to_string(),
             receipts,
+            dependency_warnings: Vec::new(),
         })
     }
 
@@ -1344,8 +1377,10 @@ impl AppService {
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-remove".to_string());
         let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
-        self.remove_resource_locked(&request, &guard, None)?;
-        self.list_installed_resources(&request.instance_id)
+        let warnings = self.remove_resource_locked(&request, &guard, None)?;
+        let mut result = self.list_installed_resources(&request.instance_id)?;
+        result.dependency_warnings = warnings;
+        Ok(result)
     }
 
     pub(crate) fn remove_resource_locked(
@@ -1353,7 +1388,7 @@ impl AppService {
         request: &ResourceHandleRequest,
         guard: &runtime::GameWriteGuard,
         confirmed: Option<(&Path, ylmcl_storage::deployment::Identity, &str)>,
-    ) -> Result<(), CommandError> {
+    ) -> Result<Vec<String>, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?;
         let dirs = writable_resource_root(data_dir, &request.instance_id, guard)?;
@@ -1364,7 +1399,7 @@ impl AppService {
                 request.receipt_id
             ))
         })?;
-        ensure_not_required(data_dir, &dirs.root, &receipt)?;
+        let warnings = ensure_not_required(data_dir, &dirs.root, &receipt)?;
 
         let storage = |path: &Path, action: &str, error: std::io::Error| {
             CommandError::new(
@@ -1430,14 +1465,15 @@ impl AppService {
         for candidate in removable {
             std::fs::remove_file(&candidate).map_err(|e| storage(&candidate, "remove", e))?;
         }
-        std::fs::remove_file(&path).map_err(|e| storage(&path, "remove receipt", e))
+        std::fs::remove_file(&path).map_err(|e| storage(&path, "remove receipt", e))?;
+        Ok(warnings)
     }
 
     /// Keep a file on disk but take it out of (or back into) the active set.
     pub fn set_resource_enabled(
         &self,
         request: ResourceSetEnabledRequest,
-    ) -> Result<ResourceReceipt, CommandError> {
+    ) -> Result<ResourceToggleOutcome, CommandError> {
         request.validate()?;
         let instance = self.instance(&request.instance_id)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
@@ -1449,12 +1485,12 @@ impl AppService {
         &self,
         request: ResourceSetEnabledRequest,
         guard: &runtime::GameWriteGuard,
-    ) -> Result<ResourceReceipt, CommandError> {
+    ) -> Result<ResourceToggleOutcome, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?.to_path_buf();
         let dirs = writable_resource_root(&data_dir, &request.instance_id, guard)?;
         let game_dir = &dirs.root;
-        let result = (|| -> Result<ResourceReceipt, CommandError> {
+        let result = (|| -> Result<ResourceToggleOutcome, CommandError> {
             let path = receipt_path(&data_dir, &request.receipt_id);
             let mut receipt =
                 read_receipt(&path, &request.instance_id, game_dir).ok_or_else(|| {
@@ -1471,6 +1507,7 @@ impl AppService {
                     format!("{} 已缺失；请先修复文件。", receipt.file_name),
                 )
             })?;
+            let mut dependency_warnings = Vec::new();
             if observed != request.enabled {
                 let receipts = instance_receipts(&data_dir, &request.instance_id, game_dir);
                 let assessment = assess_dependency_transition(
@@ -1479,6 +1516,7 @@ impl AppService {
                     observed.then_some(&receipt),
                     request.enabled.then(|| DependencySubject::from(&receipt)),
                 );
+                dependency_warnings = assessment.warnings;
                 if let Some(problem) = assessment.blocking {
                     // The local copy can have been edited while disabled.
                     // Its platform rules are not evidence about those new
@@ -1516,7 +1554,10 @@ impl AppService {
                     return Err(error);
                 }
             }
-            Ok(receipt)
+            Ok(ResourceToggleOutcome {
+                receipt,
+                dependency_warnings,
+            })
         })();
         result
     }

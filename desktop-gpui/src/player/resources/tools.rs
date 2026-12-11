@@ -94,6 +94,7 @@ impl Resources {
             let sub = cx.subscribe(&p, |s: &mut Receipts, _, Confirm(id): &Confirm, cx| {
                 if !s.writing {
                     s.target = Some(id.clone());
+                    s.warnings.clear();
                     s.reload(cx)
                 }
             });
@@ -107,6 +108,7 @@ impl Resources {
                 error: None,
                 checks: Default::default(),
                 confirm: None,
+                warnings: Vec::new(),
                 seq: 0,
                 writing: false,
                 _sub: sub,
@@ -181,6 +183,7 @@ struct Receipts {
     rows: Option<Vec<ResourceReceipt>>,
     checks: std::collections::HashMap<String, String>,
     confirm: Option<String>,
+    warnings: Vec<String>,
     writing: bool,
     error: Option<String>,
     _sub: Subscription,
@@ -226,6 +229,7 @@ impl Receipts {
         }
         self.writing = true;
         self.error = None;
+        self.warnings.clear();
         let svc = self.svc.clone();
         let row = r.clone();
         let j = self.rt.spawn_blocking(move || {
@@ -234,14 +238,14 @@ impl Receipts {
                     instance_id: row.instance_id,
                     receipt_id: row.receipt_id,
                 })
-                .map(|_| ())
+                .map(|outcome| outcome.dependency_warnings)
             } else {
                 svc.set_resource_enabled(ResourceSetEnabledRequest {
                     instance_id: row.instance_id,
                     receipt_id: row.receipt_id,
                     enabled: !row.enabled,
                 })
-                .map(|_| ())
+                .map(|outcome| outcome.dependency_warnings)
             }
         });
         cx.spawn(async move |v, cx| {
@@ -252,7 +256,10 @@ impl Receipts {
             let _ = v.update(cx, |s, cx| {
                 s.writing = false;
                 match r {
-                    Ok(()) => s.reload(cx),
+                    Ok(warnings) => {
+                        s.warnings = warnings;
+                        s.reload(cx);
+                    }
                     Err(e) => s.error = Some(e),
                 }
                 cx.notify()
@@ -414,6 +421,21 @@ impl Render for Receipts {
                         .children(self.checks.get(&key).cloned()),
                 );
             }
+        }
+        if !self.warnings.is_empty() {
+            d = d.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "操作已完成 · 依赖待核验
+{}",
+                        self.warnings.join(
+                            "
+"
+                        )
+                    )),
+            );
         }
         if let Some(e) = &self.error {
             d = d

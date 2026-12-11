@@ -337,6 +337,7 @@ fn update_confirmation_freezes_the_exact_known_source_and_checked_checksum() {
         version_id: Some("installed-release".into()),
         file_id: Some("installed-file".into()),
         issues: vec![],
+        dependency_warnings: Vec::new(),
     };
     assert_eq!(row.metadata.source, ModMetadataSource::FileName);
     let mut update = ModUpdateRow {

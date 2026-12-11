@@ -2709,3 +2709,114 @@ async fn confirmed_mod_removal_refuses_same_length_replacements_and_preserves_no
     assert!(!path.exists());
     assert_eq!(std::fs::read(mods.join("away")).unwrap(), b"new");
 }
+
+#[tokio::test]
+async fn reverse_dependency_warning_is_specific_without_vetoing_player_edits() {
+    use ylmcl_contract::{
+        ListLocalModsRequest, RemoveLocalModRequest, ResourceHandleRequest,
+        ResourceSetEnabledRequest, SetLocalModEnabledRequest,
+    };
+
+    for action in [
+        "resource-disable",
+        "mod-disable",
+        "resource-remove",
+        "mod-remove",
+    ] {
+        for state in ["verified", "edited", "disabled", "unrelated"] {
+            let (source, _temp, app, id, target) = installed_fixture().await;
+            if state == "unrelated" {
+                publish_dependent_declaration(&source, json!([]));
+            } else {
+                publish_dependent(&source, "required");
+            }
+            let dependent = app
+                .install_resource(dependent_request(&id))
+                .await
+                .unwrap()
+                .receipt;
+            let game = app.instance(&id).unwrap().game_dir;
+            let active = game.join(&dependent.relative_path);
+            let holder = if state == "disabled" {
+                app.set_resource_enabled(ResourceSetEnabledRequest {
+                    instance_id: id.clone(),
+                    receipt_id: dependent.receipt_id.clone(),
+                    enabled: false,
+                })
+                .unwrap();
+                game.join(format!("{}.disabled", dependent.relative_path))
+            } else {
+                active
+            };
+            let source_bytes = std::fs::read(&holder).unwrap();
+            let bytes = if state == "verified" {
+                source_bytes.clone()
+            } else {
+                vec![b'!'; source_bytes.len()]
+            };
+            std::fs::write(&holder, &bytes).unwrap();
+            let listing = app
+                .list_local_mods(ListLocalModsRequest {
+                    instance_id: id.clone(),
+                })
+                .unwrap();
+            let row = listing
+                .rows
+                .iter()
+                .find(|r| r.receipt_id.as_deref() == Some(&target))
+                .unwrap();
+            let b_path = row.disk_path.clone();
+            let result = match action {
+                "resource-disable" => app
+                    .set_resource_enabled(ResourceSetEnabledRequest {
+                        instance_id: id.clone(),
+                        receipt_id: target.clone(),
+                        enabled: false,
+                    })
+                    .map(|outcome| outcome.dependency_warnings),
+                "mod-disable" => app
+                    .set_local_mod_enabled(SetLocalModEnabledRequest {
+                        instance_id: id.clone(),
+                        row_id: row.row_id.clone(),
+                        enabled: false,
+                    })
+                    .map(|outcome| outcome.dependency_warnings),
+                "resource-remove" => app
+                    .remove_resource(ResourceHandleRequest {
+                        instance_id: id.clone(),
+                        receipt_id: target.clone(),
+                    })
+                    .map(|outcome| outcome.dependency_warnings),
+                _ => {
+                    let preview = app.local_mod_remove_preview(&id, &row.row_id).unwrap();
+                    app.remove_local_mod(RemoveLocalModRequest {
+                        instance_id: id.clone(),
+                        row_id: row.row_id.clone(),
+                        confirmation: preview.confirmation,
+                    })
+                    .map(|outcome| outcome.dependency_warnings)
+                }
+            };
+            if state == "verified" {
+                assert!(
+                    result.is_err(),
+                    "{action} must protect the known active dependent"
+                );
+                assert!(b_path.exists());
+            } else {
+                let warnings = result.unwrap();
+                assert!(!b_path.exists(), "{action} was not confirmed");
+                if state == "edited" {
+                    assert_eq!(warnings.len(), 1, "{action}");
+                    assert!(
+                        warnings[0].contains("dependent.jar") && warnings[0].contains("ver-001"),
+                        "{warnings:?}"
+                    );
+                } else {
+                    assert!(warnings.is_empty(), "{action}/{state}: {warnings:?}");
+                }
+            }
+            assert_eq!(std::fs::read(&holder).unwrap(), bytes);
+        }
+    }
+}

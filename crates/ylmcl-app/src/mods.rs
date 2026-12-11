@@ -502,6 +502,7 @@ fn row_with_description(
         version_id: receipt.map(|receipt| receipt.version_id.clone()),
         file_id: receipt.map(|receipt| receipt.file_id.clone()),
         issues,
+        dependency_warnings: Vec::new(),
     }
 }
 
@@ -871,13 +872,14 @@ impl AppService {
             let found = resolve_row(&root, &writable, &request.row_id)?;
             let receipt = (is_mod_receipt(&updated)
                 && updated.relative_path.eq_ignore_ascii_case(&relative))
-            .then_some(&updated);
+            .then_some(&updated.receipt);
             if found.disk.active.is_some() != request.enabled
                 || found.disk.disabled.is_some() == request.enabled
             {
                 return Err(invalid_argument("未确认 Mod 的启用状态，请刷新后检查。"));
             }
-            let row = describe_resolved_row(data_dir, &relative, found, receipt);
+            let mut row = describe_resolved_row(data_dir, &relative, found, receipt);
+            row.dependency_warnings = updated.dependency_warnings;
             if let Some(choice) = choice {
                 choice.settle()?;
             }
@@ -937,7 +939,7 @@ impl AppService {
             &observed.relative_path,
             crate::modpack::pack_intent::Choice::Removed,
         )?;
-        if let Some(receipt) = observed.receipt {
+        let dependency_warnings = if let Some(receipt) = observed.receipt {
             self.remove_resource_locked(
                 &ResourceHandleRequest {
                     instance_id: request.instance_id.clone(),
@@ -945,11 +947,12 @@ impl AppService {
                 },
                 &guard,
                 Some((path, observed.identity, &observed.sha1)),
-            )?;
+            )?
         } else {
             require_mod_removal_identity(path, observed.identity)?;
             fs::remove_file(path).map_err(|error| storage_error(path, "remove", error))?;
-        }
+            Vec::new()
+        };
         if let Some(choice) = choice {
             choice.settle()?;
         }
@@ -958,6 +961,7 @@ impl AppService {
             row_id: request.row_id,
             relative_path: observed.relative_path,
             removed: true,
+            dependency_warnings,
         })
     }
 
@@ -1238,6 +1242,7 @@ impl AppService {
             ));
         }
 
+        let mut dependency_warnings = Vec::new();
         if enabled {
             let assessment = resource_install::assess_dependency_transition(
                 &dirs.root,
@@ -1252,6 +1257,7 @@ impl AppService {
                     dependencies: &file.dependencies,
                 }),
             );
+            dependency_warnings = assessment.warnings;
             if let Some(problem) = assessment.blocking {
                 return Err(problem);
             }
@@ -1282,15 +1288,17 @@ impl AppService {
             &next,
             staged,
         )?;
+        let mut row = describe_row(
+            data_dir,
+            relative,
+            row.base,
+            &installed,
+            enabled,
+            Some(&next),
+        );
+        row.dependency_warnings = dependency_warnings;
         Ok(ModUpdateApplyResponse {
-            row: describe_row(
-                data_dir,
-                relative,
-                row.base,
-                &installed,
-                enabled,
-                Some(&next),
-            ),
+            row,
             instance_id: request.instance_id,
             previous_sha1: Some(old.sha1.clone()),
             previous_file_id: Some(old.file_id.clone()),
@@ -1657,6 +1665,7 @@ mod tests {
             version_id: Some("v1".into()),
             file_id: Some("f1".into()),
             issues: Vec::new(),
+            dependency_warnings: Vec::new(),
         }
     }
 

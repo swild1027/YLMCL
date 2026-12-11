@@ -2030,6 +2030,9 @@ async fn run_mods(raw: &[String]) -> i32 {
                     serde_json::to_value(&response).expect("remove response serializes")
                 } else {
                     println!("removed: {}", response.relative_path);
+                    for warning in response.dependency_warnings {
+                        println!("dependency unverified: {warning}");
+                    }
                     serde_json::Value::Null
                 }
             }),
@@ -2122,6 +2125,9 @@ fn print_local_mod_row(row: &LocalModRow) {
     );
     for issue in &row.issues {
         println!("  issue {}: {}", issue.code.as_str(), issue.message);
+    }
+    for warning in &row.dependency_warnings {
+        println!("  dependency unverified: {warning}");
     }
 }
 

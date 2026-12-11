@@ -19,8 +19,8 @@ use ylmcl_app::AppService;
 use ylmcl_contract::{
     CheckModUpdatesRequest, CheckModUpdatesResponse, DownloadRecipe, DownloadTaskSnapshot,
     DownloadTaskState, GetVersionSettingsRequest, InstallLocalModRequest, ListLocalModsRequest,
-    ListLocalModsResponse, LocalModRow, ModUpdateApplyRequest, ModUpdateRow, ModUpdateState,
-    RemoveLocalModRequest, SetLocalModEnabledRequest,
+    ListLocalModsResponse, LocalModRow, ModUpdateApplyRequest, ModUpdateApplyResponse,
+    ModUpdateRow, ModUpdateState, RemoveLocalModRequest, SetLocalModEnabledRequest,
 };
 
 #[cfg(all(test, feature = "headless-ui"))]
@@ -127,6 +127,32 @@ fn has_observed_file(svc: &AppService, id: &str, expected: &LocalModRow) -> Resu
         .any(|row| same_observed_file(row, expected)))
 }
 
+fn with_dependency_warnings(message: String, warnings: impl IntoIterator<Item = String>) -> String {
+    let unique: std::collections::BTreeSet<_> = warnings.into_iter().collect();
+    if unique.is_empty() {
+        return message;
+    }
+    let total = unique.len();
+    let details = unique.into_iter().take(3).collect::<Vec<_>>().join(
+        "
+",
+    );
+    let more = if total > 3 {
+        format!(
+            "
+另有 {} 项依赖待核验。",
+            total - 3
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{message}
+依赖待核验：
+{details}{more}"
+    )
+}
+
 fn modify(
     s: &AppService,
     id: &str,
@@ -141,20 +167,27 @@ fn modify(
         Change::Power(rows, enabled) => {
             let mut failed = Vec::new();
             let mut succeeded = 0;
+            let mut warnings = Vec::new();
             for (row_id, name) in rows {
                 match s.set_local_mod_enabled(SetLocalModEnabledRequest {
                     instance_id: id.into(),
                     row_id,
                     enabled,
                 }) {
-                    Ok(row) if row.enabled == enabled => succeeded += 1,
+                    Ok(row) if row.enabled == enabled => {
+                        succeeded += 1;
+                        warnings.extend(row.dependency_warnings);
+                    }
                     Ok(_) => failed.push(format!("{name}：未确认所请求的状态，请刷新列表。")),
                     Err(problem) => failed.push(format!("{name}：{}", problem.message)),
                 }
             }
             let label = if enabled { "启用" } else { "停用" };
             if failed.is_empty() {
-                Ok(format!("{succeeded} 个 Mod 已处于{label}状态。"))
+                Ok(with_dependency_warnings(
+                    format!("{succeeded} 个 Mod 已处于{label}状态。"),
+                    warnings,
+                ))
             } else {
                 let total = failed.len();
                 let first = failed.into_iter().take(3).collect::<Vec<_>>().join("\n");
@@ -163,7 +196,10 @@ fn modify(
                 } else {
                     format!("已确认{label} {succeeded} 项，{total} 项未完成。")
                 };
-                Err(format!("{summary}\n{first}"))
+                Err(with_dependency_warnings(
+                    format!("{summary}\n{first}"),
+                    warnings,
+                ))
             }
         }
         Change::Import(path) => {
@@ -181,13 +217,17 @@ fn modify(
             name,
             confirmation,
         } => {
-            s.remove_local_mod(RemoveLocalModRequest {
-                instance_id: id.into(),
-                row_id,
-                confirmation,
-            })
-            .map_err(|e| e.message)?;
-            Ok(format!("已删除 {name}。"))
+            let result = s
+                .remove_local_mod(RemoveLocalModRequest {
+                    instance_id: id.into(),
+                    row_id,
+                    confirmation,
+                })
+                .map_err(|e| e.message)?;
+            Ok(with_dependency_warnings(
+                format!("已删除 {name}。"),
+                result.dependency_warnings,
+            ))
         }
     }
 }
@@ -608,7 +648,15 @@ impl ModDesk {
         match r {
             Ok(item) if item.state == DownloadTaskState::Succeeded => {
                 self.reload(cx);
-                self.notice = Some("Mod 更新已完成。".into());
+                let warnings = item
+                    .result
+                    .and_then(|v| serde_json::from_value::<ModUpdateApplyResponse>(v).ok())
+                    .map(|v| v.row.dependency_warnings)
+                    .unwrap_or_default();
+                self.notice = Some(with_dependency_warnings(
+                    "Mod 更新已完成。".into(),
+                    warnings,
+                ));
             }
             Ok(item) => {
                 self.notice = Some(format!(

@@ -148,6 +148,8 @@ pub struct LocalModRow {
     pub file_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<ModIssue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependency_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +198,8 @@ pub struct RemoveLocalModResponse {
     /// True only when this call actually removed the file. A file whose bytes
     /// no longer match its receipt is kept and reported as an error instead.
     pub removed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependency_warnings: Vec<String>,
 }
 
 /// Copy one local JAR into the instance's writable `mods/` directory. This does
@@ -428,6 +432,7 @@ mod tests {
             version_id: None,
             file_id: None,
             issues: Vec::new(),
+            dependency_warnings: Vec::new(),
         };
         let value = serde_json::to_value(&row).unwrap();
         assert_eq!(value["metadata"]["source"], "file_name");
