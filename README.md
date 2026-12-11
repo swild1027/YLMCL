@@ -18,7 +18,7 @@ YLMCL 是面向 Windows 的 **Minecraft: Java Edition 启动器**。玩家端管
 ## 开发与参与
 
 - [从干净检出构建和测试](docs/DEVELOPMENT.md)
-- [架构与关键工程取舍](docs/ARCHITECTURE.md) · [接口](docs/INTERFACES.md)
+- [架构与关键工程取舍](docs/ARCHITECTURE.md) · [接口](docs/INTERFACES.md) · [第二阶段收官记录](docs/research/STAGE2-CLOSEOUT.md)
 - [参与开发](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [首次公开前检查与第三方来源](docs/PUBLICATION.md)
 
 ## 许可与声明
