@@ -438,3 +438,61 @@ async fn pack_maintenance_candidate_is_bound_and_creates_a_separate_instance(
     assert!(next.game_dir.join("mods/new.jar").is_file());
     assert!(!game.join("mods/new.jar").exists());
 }
+
+#[cfg(windows)]
+#[gpui_kit::test]
+async fn storage_desk_revalidates_a_stale_exit_confirmation(cx: &mut TestAppContext) {
+    use ylmcl_app::SharingAction;
+    use ylmcl_storage::deployment::CheckedFile;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = app(tmp.path());
+    let rt = rt();
+    let path = tmp.path().join("storage.mrpack");
+    fs::write(&path, ORIGINAL).unwrap();
+    let a = rt
+        .block_on(svc.import_modpack(import(path.clone())))
+        .unwrap()
+        .instance;
+    let mut request = import(path);
+    request.name = Some("同发行对照".into());
+    let b = rt.block_on(svc.import_modpack(request)).unwrap().instance;
+    rt.block_on(svc.managed_sharing(SharingAction::Enable))
+        .unwrap();
+    rt.block_on(svc.managed_sharing(SharingAction::Deploy {
+        left: a.id.clone(),
+        right: b.id.clone(),
+        archive: None,
+    }))
+    .unwrap();
+    let a_file = a.game_dir.join("mods/shared.jar");
+    let b_file = b.game_dir.join("mods/shared.jar");
+    let identity = |p: &Path| CheckedFile::open(p).unwrap().state().unwrap().id;
+    let before = identity(&b_file);
+
+    let (w, _) = open(cx, svc, a.clone(), super::sharing::Panel::new);
+    cx.wait_for(w.into(), WAIT, |w, _| w.try_find("sharing-leave").is_some())
+        .await;
+    cx.update_window(w.into(), |_, w, cx| w.click("sharing-leave", cx))
+        .unwrap();
+    fs::rename(
+        tmp.path().join("data/managed-sharing/ledger.json"),
+        tmp.path().join("withheld-ledger.json"),
+    )
+    .unwrap();
+    cx.update_window(w.into(), |_, w, cx| w.click("sharing-confirm", cx))
+        .unwrap();
+    cx.wait_for(w.into(), WAIT, |w, _| {
+        w.try_find("sharing-unverified").is_some()
+    })
+    .await;
+    cx.update_window(w.into(), |_, w, _| {
+        assert!(w.try_find("sharing-migrate").is_some());
+        assert!(w.try_find("sharing-confirm").is_none());
+        assert!(w.try_find("sharing-progress").is_none());
+    })
+    .unwrap();
+    assert!(a.game_dir.join(".ylmcl/managed-sharing.json").exists());
+    assert_eq!(identity(&a_file), before);
+    assert_eq!(identity(&b_file), before);
+}

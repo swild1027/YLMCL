@@ -346,8 +346,9 @@ impl Plan {
         // the appointment. At and after the deadline, wait for the manager's
         // receipt without refreshing the whole form or invalidating its draft.
         let now = Local::now().timestamp().max(0) as u64;
-        let delay = if waiting.at > now {
-            (waiting.at - now).min(45)
+        let deadline = waiting.at;
+        let delay = if deadline > now {
+            (deadline - now).min(45)
         } else {
             2
         };
@@ -394,6 +395,11 @@ impl Plan {
                                 cx.notify();
                             }
                         }
+                    }
+                    if now < deadline && deadline <= Local::now().timestamp().max(0) as u64 {
+                        // The time boundary changes which action is valid even
+                        // if the manager hasn't published a new receipt yet.
+                        cx.notify();
                     }
                     s.observe_schedule(w, cx);
                 })
@@ -818,6 +824,8 @@ impl Render for Plan {
         }
         match &snap.schedule {
             Ok(Some(sc)) => {
+                let can_cancel =
+                    sc.state == "waiting" && sc.at > Local::now().timestamp().max(0) as u64;
                 let state = match sc.state.as_str() {
                     "waiting" => "等待管理器执行回执",
                     "done" => "已完成",
@@ -835,9 +843,7 @@ impl Render for Plan {
                             .child(format!("{} · {state}", moment(sc.at))),
                     )
                     .children(sc.error.as_ref().map(|e| quiet(e.clone(), cx)));
-                if sc.state == "waiting"
-                    && let Some(id) = sc.request["requestId"].as_str()
-                {
+                if can_cancel && let Some(id) = sc.request["requestId"].as_str() {
                     let token = id.to_owned();
                     out = out.child(
                         row().child(

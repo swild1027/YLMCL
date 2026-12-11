@@ -7,9 +7,9 @@ use tokio::fs;
 use tokio::io::AsyncRead;
 
 use crate::atomic::{absolute_path, atomic_replace, io_error, write_atomic, AtomicFile};
-use crate::checksum::{sha1_file, ExpectedSha1, Integrity};
+use crate::checksum::{ExpectedSha1, Integrity};
 use crate::error::StorageError;
-use crate::file_hash::sha1_file_and_size;
+use crate::file_hash::{sha1_file_and_size, sha1_opened};
 use crate::file_identity::{self, Identity, Observation};
 
 /// File name of the transaction manifest inside a staging directory.
@@ -23,9 +23,9 @@ pub const STAGED_FILES_DIR_NAME: &str = "files";
 /// Directory holding pre-replacement backups inside a staging directory.
 pub const BACKUP_DIR_NAME: &str = "backup";
 const PHYSICAL_BACKUP_DIR_NAME: &str = "physical-backup";
-// Older readers cannot restore the independent physical backup or distinguish
-// a same-byte replacement by ID. They must leave new in-flight journals alone.
-const MANIFEST_VERSION: u32 = 3;
+// Older readers may restore over a later edit. Keep v4 journals out of that
+// path, while still understanding older manifests without inventing evidence.
+const MANIFEST_VERSION: u32 = 4;
 static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
 static RELOCATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 static MANIFEST_NANOS: AtomicU64 = AtomicU64::new(0);
@@ -56,6 +56,7 @@ enum TxnState {
     Committed,
     Aborted,
     RollbackFailed,
+    RolledBack,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,27 +94,38 @@ struct Manifest {
     state: TxnState,
 }
 
-/// Durable record that one entry was about to be applied.
-///
-/// The old file is backed up *before* this marker is written, and the marker
-/// records whether the target existed at that moment. Recovery uses that fact
-/// instead of guessing from the current bytes: two installs of the same
-/// version produce identical bytes, so a hash match proves nothing about who
-/// created the file.
+/// A durable proof of what is about to change, written before publication.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct AppliedMarker {
     sha1: String,
     existed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    physical: Option<PhysicalWrite>,
+    witness: Option<WriteWitness>,
+    #[serde(default, rename = "physical", skip_serializing_if = "Option::is_none")]
+    legacy_physical: Option<LegacyPhysicalWrite>,
+}
+
+// v3 recorded the physical relationship, but not the old payload digest.
+// Only legacy removals recorded that digest in the manifest entry itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LegacyPhysicalWrite {
+    previous: Identity,
+    published: Option<Identity>,
+    backup: Identity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct PhysicalWrite {
-    previous: Identity,
-    /// None means an unlink. The independent backup has its own identity.
+struct WriteWitness {
+    previous: Option<Identity>,
+    /// None means that the operation unlinks the recorded prior object.
     published: Option<Identity>,
-    backup: Identity,
+    backup: Option<BackupWitness>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct BackupWitness {
+    identity: Identity,
+    sha1: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,8 +210,9 @@ pub enum CommitState {
 /// Read the durable commit point of transaction `id` under `state_dir`.
 ///
 /// - `Ok(Some(Committed))`: the manifest says the commit finished.
-/// - `Ok(Some(Uncommitted))`: the manifest says it did not, or the staging
-///   directory exists without a manifest (nothing was ever applied).
+/// - `Ok(Some(Uncommitted))`: no completed decision is proven, either because
+///   the manifest says it did not commit or because the leftover directory
+///   lacks its manifest. Recovery checks whether that directory has evidence.
 /// - `Ok(None)`: there is no such directory; an earlier recovery already
 ///   settled it and the caller has no record to ask.
 /// - `Err`: the manifest exists but cannot be trusted. Callers keep their
@@ -274,9 +287,11 @@ pub(crate) fn transaction_evidence(
     }
     Ok(TransactionEvidence::Decision(match manifest.state {
         TxnState::Committed => CommitState::Committed,
-        TxnState::Staging | TxnState::Applying | TxnState::Aborted | TxnState::RollbackFailed => {
-            CommitState::Uncommitted
-        }
+        TxnState::Staging
+        | TxnState::Applying
+        | TxnState::Aborted
+        | TxnState::RollbackFailed
+        | TxnState::RolledBack => CommitState::Uncommitted,
     }))
 }
 
@@ -819,9 +834,9 @@ impl InstallTransaction {
     }
 
     /// Scan a state directory (`<target root>/.ylmcl`) for abandoned
-    /// transaction directories and make their state consistent: committed ones
-    /// are cleaned, uncommitted ones are rolled back from their hard-link
-    /// backups, then removed.
+    /// transaction directories and make their state consistent. Committed
+    /// ones are cleaned. An interrupted write is rolled back only when its
+    /// target and backup still agree with the durable write witness.
     ///
     /// Ownership is checked against `state_dir.parent()`, the target root.
     pub async fn recover(state_dir: impl AsRef<Path>) -> Result<RecoveryReport, StorageError> {
@@ -842,89 +857,122 @@ impl InstallTransaction {
             .join(STAGED_FILES_DIR_NAME)
             .join(&entry.relative);
         let target = self.target_root.join(&entry.relative);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|source| io_error("create_target", parent, source))?;
-            ensure_within_root(&self.target_root, parent).await?;
-        }
+        let parent = target.parent().expect("relative transaction path");
+        fs::create_dir_all(parent)
+            .await
+            .map_err(|source| io_error("create_target", parent, source))?;
+        ensure_within_root(&self.target_root, parent).await?;
 
-        // Decide and persist the pre-state before the target changes. The
-        // backup must exist before the applied marker, otherwise a crash in
-        // between would leave a marker claiming a restore point that was never
-        // written.
-        let existed = match fs::symlink_metadata(&target).await {
-            Ok(metadata) if metadata.file_type().is_file() => true,
-            Ok(_) => {
-                return Err(io_error(
-                    "apply_target",
-                    &target,
-                    std::io::Error::other("target exists and is not a regular file"),
-                ));
-            }
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => false,
-            Err(source) => return Err(io_error("stat_target", &target, source)),
-        };
+        // On Windows the open handle denies writes through all aliases. It
+        // still allows our rename (and does not block OS-wide directory edits).
+        let live = observe_optional(&target, true).await?;
         let detach = self.detach.get(&entry.relative);
-        if let Some(expected) = self.expected.get(&entry.relative) {
-            let live = if existed {
-                Some(sha1_file(&target).await?)
+        let expected = self.expected.get(&entry.relative);
+        let mut observed_sha1 = None;
+        let live = if let Some((file, seen)) = live {
+            if detach.is_some_and(|id| *id != seen.identity) {
+                return Err(StorageError::PathConflict { path: target });
+            }
+            let file = if let Some(expected) = expected {
+                let (file, sha1) = sha1_opened(&target, file).await?;
+                if expected.as_deref() != Some(sha1.as_str()) {
+                    return Err(StorageError::PathConflict { path: target });
+                }
+                if detach.is_none() && !entry.remove && sha1 == entry.sha1 {
+                    return Ok(());
+                }
+                observed_sha1 = Some(sha1);
+                file
             } else {
-                None
+                file
             };
-            if &live != expected {
+            Some((file, seen))
+        } else {
+            if expected.is_some_and(Option::is_some) || detach.is_some() || entry.remove {
                 return Err(StorageError::PathConflict { path: target });
             }
-            if detach.is_none() && !entry.remove && live.as_deref() == Some(&entry.sha1) {
-                return Ok(());
+            None
+        };
+
+        let previous = live.as_ref().map(|(_, seen)| seen.identity);
+        let (staged_guard, published) = if entry.remove {
+            (None, None)
+        } else {
+            let (file, seen) = observe_file(&staged, true).await?;
+            if seen.links != 1 || Some(seen.identity) == previous {
+                return Err(StorageError::PathConflict { path: staged });
             }
-        }
-        if existed {
-            let (file, observed) = observe_file(&target, false).await?;
-            if detach.is_some_and(|expected| *expected != observed.identity) {
-                return Err(StorageError::PathConflict { path: target });
-            }
-            if observed.links != 1 || detach.is_some() {
-                drop(file);
-                return self
-                    .apply_physical(entry, &target, &staged, observed.identity)
-                    .await;
-            }
-        }
-        if entry.remove {
-            let backup = self
-                .staging_root
-                .join(BACKUP_DIR_NAME)
-                .join(&entry.relative);
-            let parent = backup.parent().expect("relative transaction path");
+            (Some(file), Some(seen.identity))
+        };
+        let backup_path = self
+            .staging_root
+            .join(BACKUP_DIR_NAME)
+            .join(&entry.relative);
+        let mut move_to_backup = false;
+        let (previous_guard, backup) = if let Some((file, seen)) = live {
+            let parent = backup_path.parent().expect("relative transaction path");
             fs::create_dir_all(parent)
                 .await
                 .map_err(|source| io_error("create_backup", parent, source))?;
-            atomic_replace(&target, &backup).await?;
-            #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
-            interrupt("material");
-            return Ok(());
-        }
-        if existed {
-            let backup = self
-                .staging_root
-                .join(BACKUP_DIR_NAME)
-                .join(&entry.relative);
-            if let Some(parent) = backup.parent() {
-                fs::create_dir_all(parent)
-                    .await
-                    .map_err(|source| io_error("create_backup", parent, source))?;
-            }
-            if fs::hard_link(&target, &backup).await.is_err() {
-                // Only a complete copy may occupy the recoverable backup path.
-                let mut source = fs::File::open(&target)
-                    .await
-                    .map_err(|source| io_error("open_backup_source", &target, source))?;
-                let mut copy = AtomicFile::create(&backup, Integrity::None).await?;
-                copy.copy_from(&mut source).await?;
-                copy.commit().await?;
-            }
-        }
+            let may_link = seen.links == 1 && detach.is_none();
+            let (guard, saved) = if entry.remove && may_link {
+                // A single-link removal can move the exact old file instead
+                // of duplicating it. The witness must precede the move.
+                move_to_backup = true;
+                let Some(sha1) = observed_sha1 else {
+                    return Err(StorageError::PathConflict { path: target });
+                };
+                (
+                    file,
+                    BackupWitness {
+                        identity: seen.identity,
+                        sha1,
+                    },
+                )
+            } else if may_link && fs::hard_link(&target, &backup_path).await.is_ok() {
+                let (_, saved) = observe_file(&backup_path, false).await?;
+                if saved.identity != seen.identity || saved.links != 2 {
+                    return Err(StorageError::PathConflict { path: backup_path });
+                }
+                let (file, sha1) = match observed_sha1 {
+                    Some(sha1) => (file, sha1),
+                    None => sha1_opened(&target, file).await?,
+                };
+                (
+                    file,
+                    BackupWitness {
+                        identity: saved.identity,
+                        sha1,
+                    },
+                )
+            } else {
+                // Shared objects need an independent old copy. Calculate its
+                // digest while copying rather than reading the copy back.
+                let integrity = match observed_sha1 {
+                    Some(sha1) => Integrity::sha1(sha1, None)?,
+                    None => Integrity::None,
+                };
+                let mut guard = fs::File::from_std(file);
+                let sha1 = copy_backup(&backup_path, &mut guard, integrity).await?;
+                let (_, saved) = observe_file(&backup_path, false).await?;
+                if saved.links != 1
+                    || saved.identity == seen.identity
+                    || published == Some(saved.identity)
+                {
+                    return Err(StorageError::PathConflict { path: backup_path });
+                }
+                (
+                    guard.into_std().await,
+                    BackupWitness {
+                        identity: saved.identity,
+                        sha1,
+                    },
+                )
+            };
+            (Some(guard), Some(saved))
+        } else {
+            (None, None)
+        };
 
         let applied = self
             .staging_root
@@ -932,8 +980,13 @@ impl InstallTransaction {
             .join(&entry.relative);
         let marker = AppliedMarker {
             sha1: entry.sha1.clone(),
-            existed,
-            physical: None,
+            existed: previous.is_some(),
+            legacy_physical: None,
+            witness: Some(WriteWitness {
+                previous,
+                published,
+                backup,
+            }),
         };
         let bytes = serde_json::to_vec(&marker).map_err(|source| StorageError::Json {
             path: applied.clone(),
@@ -949,91 +1002,18 @@ impl InstallTransaction {
                 std::io::Error::new(std::io::ErrorKind::StorageFull, "fault-lab: disk full"),
             ));
         }
-        atomic_replace(&staged, &target).await?;
-        #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
-        interrupt(if entry.is_marker {
-            "marker"
-        } else {
-            "material"
-        });
-        Ok(())
-    }
-
-    async fn apply_physical(
-        &self,
-        entry: &Entry,
-        target: &Path,
-        staged: &Path,
-        previous: Identity,
-    ) -> Result<(), StorageError> {
-        let (guard, observed) = observe_file(target, true).await?;
-        if observed.identity != previous {
-            return Err(StorageError::PathConflict {
-                path: target.to_owned(),
-            });
-        }
-        // Keep the Windows deny-write handle through publication; any open
-        // writer on another link prevents this operation from beginning.
-        let mut source = fs::File::from_std(guard);
-        let backup = self
-            .staging_root
-            .join(PHYSICAL_BACKUP_DIR_NAME)
-            .join(&entry.relative);
-        let integrity = match self
-            .expected
-            .get(&entry.relative)
-            .and_then(Option::as_deref)
-        {
-            Some(sha) => Integrity::sha1(sha, None)?,
-            None => Integrity::None,
-        };
-        copy_backup(&backup, &mut source, integrity).await?;
-        let (_, saved) = observe_file(&backup, false).await?;
-        let published = if entry.remove {
-            None
-        } else {
-            let (_, new) = observe_file(staged, false).await?;
-            if new.links != 1 || new.identity == previous {
-                return Err(StorageError::PathConflict {
-                    path: staged.to_owned(),
-                });
-            }
-            Some(new.identity)
-        };
-        if saved.links != 1 || saved.identity == previous || published == Some(saved.identity) {
-            return Err(StorageError::PathConflict { path: backup });
-        }
-        let marker = AppliedMarker {
-            sha1: entry.sha1.clone(),
-            existed: true,
-            physical: Some(PhysicalWrite {
-                previous,
-                published,
-                backup: saved.identity,
-            }),
-        };
-        let applied = self
-            .staging_root
-            .join(APPLIED_DIR_NAME)
-            .join(&entry.relative);
-        let bytes = serde_json::to_vec(&marker).map_err(|source| StorageError::Json {
-            path: applied.clone(),
-            source,
-        })?;
-        write_atomic(&applied, &bytes).await?;
-        if observe_file(target, false).await?.1.identity != previous {
-            return Err(StorageError::PathConflict {
-                path: target.to_owned(),
-            });
-        }
-        if entry.remove {
-            fs::remove_file(target)
+        require_identity(&target, previous, false).await?;
+        if move_to_backup {
+            atomic_replace(&target, &backup_path).await?;
+        } else if entry.remove {
+            fs::remove_file(&target)
                 .await
-                .map_err(|e| io_error("unlink_shared", target, e))?;
+                .map_err(|source| io_error("unlink_shared", &target, source))?;
         } else {
-            atomic_replace(staged, target).await?;
+            require_identity(&staged, published, true).await?;
+            atomic_replace(&staged, &target).await?;
         }
-        drop(source);
+        drop((previous_guard, staged_guard));
         #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
         interrupt(if entry.is_marker {
             "marker"
@@ -1045,17 +1025,19 @@ impl InstallTransaction {
 
     async fn rollback_entries(&self, entries: &[usize]) -> Result<(), StorageError> {
         for &index in entries.iter().rev() {
-            rollback_entry(&self.target_root, &self.staging_root, &self.entries[index]).await?;
+            rollback_entry(
+                &self.target_root,
+                &self.staging_root,
+                &self.entries[index],
+                MANIFEST_VERSION,
+            )
+            .await?;
         }
         Ok(())
     }
 
     async fn cleanup(&self) -> Result<(), StorageError> {
-        match fs::remove_dir_all(&self.staging_root).await {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(io_error("cleanup_staging", &self.staging_root, source)),
-        }
+        cleanup_staging(&self.staging_root).await
     }
 
     fn ensure_staging(&self) -> Result<(), StorageError> {
@@ -1137,7 +1119,7 @@ async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, 
         }
 
         let manifest_path = path.join(MANIFEST_FILE_NAME);
-        let manifest = match fs::read(&manifest_path).await {
+        let mut manifest = match fs::read(&manifest_path).await {
             Ok(bytes) => match serde_json::from_slice::<Manifest>(&bytes) {
                 Ok(manifest) => manifest,
                 Err(source) => {
@@ -1150,9 +1132,19 @@ async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, 
                 }
             },
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-                let _ = fs::remove_dir_all(&path).await;
-                report.cleaned += 1;
-                report.outcomes.push(RecoveryOutcome::Cleaned { id: name });
+                match remove_never_applied(&path).await {
+                    Ok(()) => {
+                        report.cleaned += 1;
+                        report.outcomes.push(RecoveryOutcome::Cleaned { id: name });
+                    }
+                    Err(error) => {
+                        report.skipped += 1;
+                        report.outcomes.push(RecoveryOutcome::Skipped {
+                            id: name,
+                            reason: error.to_string(),
+                        });
+                    }
+                }
                 continue;
             }
             Err(source) => {
@@ -1207,26 +1199,34 @@ async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, 
         // commit point. A target marker with the expected bytes can be left
         // over from an earlier, complete install of the same version; treating
         // it as proof would delete the backups of a half-applied transaction.
-        if manifest.state == TxnState::Committed {
-            let _ = fs::remove_dir_all(&path).await;
-            report.cleaned += 1;
-            report
-                .outcomes
-                .push(RecoveryOutcome::Cleaned { id: manifest.id });
-            continue;
-        }
-
-        match rollback_manifest(&manifest, &path).await {
-            Ok(files) => {
-                let _ = fs::remove_dir_all(&path).await;
+        let result = match manifest.state {
+            TxnState::Committed => Ok(RecoveryOutcome::Cleaned {
+                id: manifest.id.clone(),
+            }),
+            TxnState::RolledBack => Ok(RecoveryOutcome::RolledBack {
+                id: manifest.id.clone(),
+                files: 0,
+            }),
+            _ => rollback_and_record_completion(&mut manifest, &path)
+                .await
+                .map(|files| {
+                    if files != 0 {
+                        report.rolled_back += 1;
+                    }
+                    RecoveryOutcome::RolledBack {
+                        id: manifest.id.clone(),
+                        files,
+                    }
+                }),
+        };
+        let result = match result {
+            Ok(outcome) => cleanup_staging(&path).await.map(|()| outcome),
+            failed => failed,
+        };
+        match result {
+            Ok(outcome) => {
                 report.cleaned += 1;
-                if files > 0 {
-                    report.rolled_back += 1;
-                }
-                report.outcomes.push(RecoveryOutcome::RolledBack {
-                    id: manifest.id,
-                    files,
-                });
+                report.outcomes.push(outcome);
             }
             Err(error) => {
                 report.skipped += 1;
@@ -1241,6 +1241,98 @@ async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, 
     Ok(report)
 }
 
+async fn rollback_and_record_completion(
+    manifest: &mut Manifest,
+    path: &Path,
+) -> Result<usize, StorageError> {
+    let restored = rollback_manifest(manifest, path).await?;
+    // Cleanup can itself be interrupted. Persist the fact that no target
+    // needs more rollback before removing any remaining witnesses.
+    manifest.state = TxnState::RolledBack;
+    manifest.version = MANIFEST_VERSION;
+    let manifest_path = path.join(MANIFEST_FILE_NAME);
+    let bytes = serde_json::to_vec(manifest).map_err(|source| StorageError::Json {
+        path: manifest_path.clone(),
+        source,
+    })?;
+    write_atomic(&manifest_path, &bytes).await?;
+    Ok(restored)
+}
+
+/// Only pristine staging may be discarded without a manifest.
+async fn remove_never_applied(path: &Path) -> Result<(), StorageError> {
+    for name in [APPLIED_DIR_NAME, BACKUP_DIR_NAME, PHYSICAL_BACKUP_DIR_NAME] {
+        let evidence = path.join(name);
+        let mut entries = match fs::read_dir(&evidence).await {
+            Ok(entries) => entries,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(io_error("inspect_orphan_transaction", &evidence, source)),
+        };
+        if entries
+            .next_entry()
+            .await
+            .map_err(|source| io_error("inspect_orphan_transaction", &evidence, source))?
+            .is_some()
+        {
+            return Err(StorageError::PathConflict { path: evidence });
+        }
+    }
+    cleanup_staging(path).await
+}
+
+async fn cleanup_staging(path: &Path) -> Result<(), StorageError> {
+    let mut entries = match fs::read_dir(path).await {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io_error("scan_staging_cleanup", path, source)),
+    };
+    // Snapshot direct children before removing any of them: the filesystem
+    // need not enumerate a directory deterministically while it is changing.
+    let mut children = Vec::new();
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|source| io_error("read_staging_cleanup", path, source))?
+    {
+        if entry.file_name() != MANIFEST_FILE_NAME {
+            children.push(entry);
+        }
+    }
+    drop(entries);
+    for entry in children {
+        let child = entry.path();
+        let kind = entry
+            .file_type()
+            .await
+            .map_err(|source| io_error("inspect_staging_child", &child, source))?;
+        let cleanup = if kind.is_dir() {
+            fs::remove_dir_all(&child).await
+        } else {
+            fs::remove_file(&child).await
+        };
+        if let Err(source) = cleanup {
+            if source.kind() != std::io::ErrorKind::NotFound {
+                return Err(io_error("cleanup_staging_child", &child, source));
+            }
+        }
+    }
+    // The commit decision is the last entry removed. An empty directory
+    // left by a crash can be cleaned without guessing that a publish happened.
+    let manifest = path.join(MANIFEST_FILE_NAME);
+    if let Err(source) = fs::remove_file(&manifest).await {
+        if source.kind() != std::io::ErrorKind::NotFound {
+            return Err(io_error("remove_settled_manifest", &manifest, source));
+        }
+    }
+    #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
+    interrupt("empty-staging");
+    match fs::remove_dir(path).await {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io_error("cleanup_staging", path, source)),
+    }
+}
+
 fn state_name(state: TxnState) -> &'static str {
     match state {
         TxnState::Staging => "staging",
@@ -1248,6 +1340,7 @@ fn state_name(state: TxnState) -> &'static str {
         TxnState::Committed => "committed",
         TxnState::Aborted => "aborted",
         TxnState::RollbackFailed => "rollback_failed",
+        TxnState::RolledBack => "rolled_back",
     }
 }
 
@@ -1351,7 +1444,7 @@ async fn rollback_manifest(manifest: &Manifest, staging: &Path) -> Result<usize,
     validate_manifest_entries(manifest)?;
     let mut restored = 0;
     for entry in manifest.entries.iter().rev() {
-        if rollback_entry(&manifest.target_root, staging, entry).await? {
+        if rollback_entry(&manifest.target_root, staging, entry, manifest.version).await? {
             restored += 1;
             #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
             interrupt("recovery");
@@ -1364,153 +1457,245 @@ async fn rollback_entry(
     target_root: &Path,
     staging_root: &Path,
     entry: &Entry,
+    version: u32,
 ) -> Result<bool, StorageError> {
     validate_relative(&entry.relative, target_root)?;
     let applied = staging_root.join(APPLIED_DIR_NAME).join(&entry.relative);
     let target = target_root.join(&entry.relative);
-    let physical_backup = staging_root
-        .join(PHYSICAL_BACKUP_DIR_NAME)
-        .join(&entry.relative);
-    let has_physical_backup = match fs::symlink_metadata(&physical_backup).await {
-        Ok(_) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(io_error("inspect_physical_backup", &physical_backup, e)),
-    };
-    if has_physical_backup {
-        let marker = match fs::read(&applied).await {
-            Ok(bytes) => serde_json::from_slice::<AppliedMarker>(&bytes).map_err(|source| {
-                StorageError::Json {
-                    path: applied.clone(),
-                    source,
-                }
-            })?,
-            // The backup is written before the marker. If the marker was
-            // never published the live path has not been touched.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(io_error("read_physical_marker", &applied, e)),
-        };
-        let Some(witness) = marker.physical else {
-            return Err(StorageError::PathConflict {
-                path: physical_backup,
-            });
-        };
-        let parent = target.parent().expect("relative transaction path");
-        ensure_within_root(target_root, parent).await?;
-        let (_, saved) = observe_file(&physical_backup, false).await?;
-        if saved.identity != witness.backup || saved.links != 1 {
-            return Err(StorageError::PathConflict {
-                path: physical_backup,
-            });
-        }
-        match observe_file(&target, true).await {
-            Ok((_, live)) if live.identity == witness.previous => return Ok(false),
-            Ok((guard, live)) if witness.published == Some(live.identity) && live.links == 1 => {
-                if sha1_file(&target).await? != marker.sha1
-                    || observe_file(&target, false).await?.1.identity != live.identity
-                {
-                    return Err(StorageError::PathConflict { path: target });
-                }
-                atomic_replace(&physical_backup, &target).await?;
-                drop(guard);
-            }
-            Err(StorageError::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound && witness.published.is_none() =>
-            {
-                atomic_replace(&physical_backup, &target).await?;
-            }
-            _ => return Err(StorageError::PathConflict { path: target }),
-        }
-        return Ok(true);
-    }
     let backup = staging_root.join(BACKUP_DIR_NAME).join(&entry.relative);
     let staged = staging_root
         .join(STAGED_FILES_DIR_NAME)
         .join(&entry.relative);
-    match fs::symlink_metadata(&backup).await {
-        Ok(metadata) if metadata.file_type().is_file() => {
-            if entry.remove {
-                // An independently recreated file is not ours to overwrite.
-                match fs::symlink_metadata(&target).await {
-                    Ok(_) => return Err(StorageError::PathConflict { path: target }),
-                    Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(source) => return Err(io_error("stat_target", &target, source)),
-                }
-            }
-            // A payload still in staging has never replaced the target.
-            if fs::try_exists(&staged)
-                .await
-                .map_err(|source| io_error("stat_staged", &staged, source))?
-            {
-                return Ok(false);
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .await
-                    .map_err(|source| io_error("create_target", parent, source))?;
-                ensure_within_root(target_root, parent).await?;
-            }
-            // The backup is published atomically before the target changes.
-            // Its bytes remain useful even if the applied marker is damaged.
-            atomic_replace(&backup, &target).await?;
-            let _ = fs::remove_file(&applied).await;
-            return Ok(true);
-        }
-        Ok(_) => {
-            return Err(io_error(
-                "stat_backup",
-                &backup,
-                std::io::Error::other("backup is not a regular file"),
-            ));
-        }
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_error("stat_backup", &backup, source)),
-    }
-
-    let marker: AppliedMarker = match fs::read(&applied).await {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|source| StorageError::Json {
-            path: applied.clone(),
-            source,
-        })?,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(source) => return Err(io_error("read_applied_marker", &applied, source)),
-    };
-    if let Some(witness) = marker.physical {
-        // The restore itself can have finished before recovery was interrupted.
-        let (_, live) = observe_file(&target, false).await?;
-        return if live.identity == witness.backup {
-            Ok(false)
-        } else {
-            Err(StorageError::PathConflict { path: target })
+    let parent = target.parent().expect("relative transaction path");
+    let marker =
+        match fs::read(&applied).await {
+            Ok(bytes) => Some(serde_json::from_slice::<AppliedMarker>(&bytes).map_err(
+                |source| StorageError::Json {
+                    path: applied.clone(),
+                    source,
+                },
+            )?),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => return Err(io_error("read_applied_marker", &applied, source)),
         };
+    let backup_file = observe_optional(&backup, true).await?;
+    if backup_file.is_some() {
+        ensure_within_root(
+            staging_root,
+            backup.parent().expect("relative transaction path"),
+        )
+        .await?;
     }
-    // No backup. Only a marker that explicitly says "the target did not exist"
-    // may delete it, and only when the bytes are the ones we published. A
-    // hash match alone is not ownership: an earlier install of the same version
-    // leaves identical bytes.
-    if marker.existed || marker.sha1 != entry.sha1 {
+    if marker.is_none()
+        && backup_file.is_none()
+        && !entry.remove
+        && observe_optional(&staged, false).await?.is_some()
+        && (version == MANIFEST_VERSION
+            || observe_optional(
+                &staging_root
+                    .join(PHYSICAL_BACKUP_DIR_NAME)
+                    .join(&entry.relative),
+                false,
+            )
+            .await?
+            .is_none())
+    {
+        // A staged payload with no write evidence is not ours to roll back.
+        // Its target might already be occupied by a user-created directory.
         return Ok(false);
     }
-    match fs::symlink_metadata(&target).await {
-        Ok(metadata) if metadata.file_type().is_file() => {}
-        Ok(_) => return Ok(false),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-            let _ = fs::remove_file(&applied).await;
-            return Ok(false);
-        }
-        Err(source) => return Err(io_error("stat_target", &target, source)),
-    }
-    if let Some(parent) = target.parent() {
+    let mut live = observe_optional(&target, true).await?;
+    if live.is_some() {
         ensure_within_root(target_root, parent).await?;
     }
-    let actual = sha1_file(&target).await?;
-    if actual != marker.sha1 {
+    if version < MANIFEST_VERSION {
+        let old_physical = staging_root
+            .join(PHYSICAL_BACKUP_DIR_NAME)
+            .join(&entry.relative);
+        let old_physical_file = observe_optional(&old_physical, true).await?;
+        if entry.remove {
+            let saved = match (backup_file, old_physical_file, marker.as_ref()) {
+                // v1–v3 ordinary removal moved the old name without an
+                // applied marker. The planned removal already carried SHA-1.
+                (Some((file, seen)), None, None) => Some((backup, file, seen)),
+                (None, Some((file, seen)), Some(marker))
+                    if marker.existed
+                        && marker.sha1 == entry.sha1
+                        && marker.legacy_physical.as_ref().is_some_and(|witness| {
+                            witness.published.is_none()
+                                && witness.previous != witness.backup
+                                && witness.backup == seen.identity
+                        }) =>
+                {
+                    Some((old_physical, file, seen))
+                }
+                (None, None, _) => None,
+                _ => return Err(StorageError::PathConflict { path: target }),
+            };
+            if let Some((path, file, seen)) = saved {
+                if live.is_some() || seen.links != 1 {
+                    return Err(StorageError::PathConflict { path: target });
+                }
+                ensure_within_root(
+                    staging_root,
+                    path.parent().expect("relative transaction path"),
+                )
+                .await?;
+                let (guard, sha1) = sha1_opened(&path, file).await?;
+                if sha1 != entry.sha1 {
+                    return Err(StorageError::PathConflict { path });
+                }
+                ensure_within_root(target_root, parent).await?;
+                require_identity(&path, Some(seen.identity), true).await?;
+                require_identity(&target, None, true).await?;
+                atomic_replace(&path, &target).await?;
+                drop(guard);
+                return Ok(true);
+            }
+            // A preexisting or earlier-restored target is not ours to change.
+            if live.is_some() {
+                return Ok(false);
+            }
+            return Err(StorageError::PathConflict { path: target });
+        }
+        // Earlier journals can still be retired when they need no mutation.
+        // Absence of a saved digest or a published identity means an
+        // ambiguous replacement must be left for manual inspection.
+        let staged_present = observe_optional(&staged, false).await?.is_some();
+        if old_physical_file.is_some()
+            || ((backup_file.is_some()
+                || marker
+                    .as_ref()
+                    .is_some_and(|m| !m.existed && live.is_some()))
+                && !staged_present)
+        {
+            return Err(StorageError::PathConflict { path: target });
+        }
         return Ok(false);
     }
+
+    let Some(marker) = marker else {
+        // With no durable witness, only a still-staged replacement (or a
+        // never-started removal) is clearly untouched. Never discard a backup
+        // when the marker has been lost or the stage is already gone.
+        if backup_file.is_some()
+            || (entry.remove && live.is_none())
+            || (!entry.remove && observe_optional(&staged, false).await?.is_none())
+        {
+            return Err(StorageError::PathConflict { path: target });
+        }
+        return Ok(false);
+    };
+    let Some(witness) = marker.witness else {
+        return Err(StorageError::PathConflict { path: applied });
+    };
+    if marker.sha1 != entry.sha1
+        || marker.existed != witness.previous.is_some()
+        || marker.existed != witness.backup.is_some()
+        || entry.remove == witness.published.is_some()
+        || witness
+            .published
+            .is_some_and(|id| Some(id) == witness.previous)
+    {
+        return Err(StorageError::PathConflict { path: applied });
+    }
+
+    if let Some(saved) = &witness.backup {
+        let current = live.as_ref().map(|(_, seen)| seen.identity);
+        if current == witness.previous || (current == Some(saved.identity) && backup_file.is_none())
+        {
+            // Never applied, or an earlier recovery completed the rename.
+            // Even a subsequent edit of that object is not ours to overwrite.
+            return Ok(false);
+        }
+        let Some((backup_file, seen)) = backup_file else {
+            return Err(StorageError::PathConflict { path: backup });
+        };
+        if seen.identity != saved.identity || seen.links != 1 {
+            return Err(StorageError::PathConflict { path: backup });
+        }
+        let (backup_guard, sha1) = sha1_opened(&backup, backup_file).await?;
+        if sha1 != saved.sha1 {
+            return Err(StorageError::PathConflict { path: backup });
+        }
+        let target_guard =
+            require_published(&target, entry, witness.published, live.take()).await?;
+        ensure_within_root(target_root, parent).await?;
+        require_identity(&backup, Some(saved.identity), true).await?;
+        require_identity(&target, witness.published, true).await?;
+        atomic_replace(&backup, &target).await?;
+        drop((target_guard, backup_guard));
+        return Ok(true);
+    }
+
+    if backup_file.is_some() {
+        return Err(StorageError::PathConflict { path: backup });
+    }
+    if live.is_none() {
+        // A new-file publish never happened, or an earlier recovery removed it.
+        return Ok(false);
+    }
+    let target_guard = require_published(&target, entry, witness.published, live).await?;
+    require_identity(&target, witness.published, true).await?;
     fs::remove_file(&target)
         .await
         .map_err(|source| io_error("remove_new_file", &target, source))?;
-    let _ = fs::remove_file(&applied).await;
+    drop(target_guard);
     Ok(true)
+}
+
+/// Read bytes from the identified object, not from a second path lookup.
+async fn require_published(
+    path: &Path,
+    entry: &Entry,
+    published: Option<Identity>,
+    live: Option<(std::fs::File, Observation)>,
+) -> Result<Option<std::fs::File>, StorageError> {
+    match (published, live) {
+        (None, None) => Ok(None),
+        (Some(id), Some((file, seen))) if seen.identity == id && seen.links == 1 => {
+            let (guard, sha1) = sha1_opened(path, file).await?;
+            if sha1 == entry.sha1 {
+                Ok(Some(guard))
+            } else {
+                Err(StorageError::PathConflict {
+                    path: path.to_owned(),
+                })
+            }
+        }
+        _ => Err(StorageError::PathConflict {
+            path: path.to_owned(),
+        }),
+    }
+}
+
+async fn observe_optional(
+    path: &Path,
+    deny_write: bool,
+) -> Result<Option<(std::fs::File, Observation)>, StorageError> {
+    match observe_file(path, deny_write).await {
+        Ok(seen) => Ok(Some(seen)),
+        Err(StorageError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn require_identity(
+    path: &Path,
+    expected: Option<Identity>,
+    independent: bool,
+) -> Result<(), StorageError> {
+    match (expected, observe_optional(path, false).await?) {
+        (None, None) => Ok(()),
+        (Some(id), Some((_, seen))) if seen.identity == id && (!independent || seen.links == 1) => {
+            Ok(())
+        }
+        _ => Err(StorageError::PathConflict {
+            path: path.to_owned(),
+        }),
+    }
 }
 
 async fn observe_file(
@@ -1539,14 +1724,10 @@ async fn copy_backup(
     backup: &Path,
     source: &mut fs::File,
     integrity: Integrity,
-) -> Result<(), StorageError> {
-    let parent = backup.parent().expect("relative transaction path");
-    fs::create_dir_all(parent)
-        .await
-        .map_err(|e| io_error("create_backup", parent, e))?;
-    let mut copy = AtomicFile::create(backup, integrity).await?;
+) -> Result<String, StorageError> {
+    let mut copy = AtomicFile::create_with_sha1(backup, integrity).await?;
     copy.copy_from(source).await?;
-    copy.commit().await
+    copy.commit_with_sha1().await
 }
 
 /// Move a verified part file into the staging tree.
@@ -1947,7 +2128,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_matching_marker_from_an_older_install_does_not_prove_commit() {
+    async fn a_matching_marker_in_a_legacy_journal_does_not_prove_ownership() {
         let dir = test_dir();
         let root = dir.path().join("game");
         fs::create_dir_all(&root).unwrap();
@@ -1970,7 +2151,7 @@ mod tests {
         fs::write(staging.join(BACKUP_DIR_NAME).join("marker.json"), previous).unwrap();
 
         let manifest = json!({
-            "version": MANIFEST_VERSION,
+            "version": 3,
             "id": "test",
             "target_root": root,
             "marker": "marker.json",
@@ -1989,9 +2170,9 @@ mod tests {
         .unwrap();
 
         let report = InstallTransaction::recover(&state_dir).await.unwrap();
-        assert_eq!(report.rolled_back, 1);
-        assert_eq!(fs::read(root.join("marker.json")).unwrap(), previous);
-        assert!(!staging.exists());
+        assert_eq!(report.skipped, 1);
+        assert_eq!(fs::read(root.join("marker.json")).unwrap(), old);
+        assert!(staging.exists());
     }
 
     /// Build a half-applied transaction fixture without running `commit`.
@@ -2012,11 +2193,6 @@ mod tests {
         fs::create_dir_all(staging.join(BACKUP_DIR_NAME)).unwrap();
         let applied = staging.join(APPLIED_DIR_NAME).join(relative);
         fs::create_dir_all(applied.parent().unwrap()).unwrap();
-        fs::write(
-            &applied,
-            serde_json::to_vec(&json!({ "sha1": sha1, "existed": existed })).unwrap(),
-        )
-        .unwrap();
         if let Some(bytes) = target_bytes {
             fs::write(root.join(relative), bytes).unwrap();
         }
@@ -2025,6 +2201,24 @@ mod tests {
             fs::create_dir_all(backup.parent().unwrap()).unwrap();
             fs::write(backup, bytes).unwrap();
         }
+        let mut marker = json!({ "sha1": sha1, "existed": existed });
+        if version == MANIFEST_VERSION {
+            let identity = |path: &Path| {
+                let file = file_identity::open(path, false).unwrap();
+                file_identity::observe(&file).unwrap().identity
+            };
+            let backup = backup_bytes.map(|bytes| BackupWitness {
+                identity: identity(&staging.join(BACKUP_DIR_NAME).join(relative)),
+                sha1: sha1_hex(bytes),
+            });
+            let witness = WriteWitness {
+                previous: backup.as_ref().map(|saved| saved.identity),
+                published: target_bytes.map(|_| identity(&root.join(relative))),
+                backup,
+            };
+            marker["witness"] = serde_json::to_value(witness).unwrap();
+        }
+        fs::write(&applied, serde_json::to_vec(&marker).unwrap()).unwrap();
         let manifest = json!({
             "version": version,
             "id": "crash",
@@ -2102,7 +2296,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recovery_restores_a_published_backup_when_the_marker_is_lost_or_damaged() {
+    async fn recovery_preserves_a_published_backup_when_the_marker_is_lost_or_damaged() {
         for damaged in [false, true] {
             let dir = test_dir();
             let root = dir.path().join("game");
@@ -2127,9 +2321,13 @@ mod tests {
             let report = InstallTransaction::recover(state_dir_for(&root))
                 .await
                 .unwrap();
-            assert_eq!(report.rolled_back, 1);
-            assert_eq!(fs::read(root.join("marker.json")).unwrap(), b"old!");
-            assert!(!staging.exists());
+            assert_eq!(report.skipped, 1);
+            assert_eq!(fs::read(root.join("marker.json")).unwrap(), b"new!");
+            assert!(staging.exists());
+            assert_eq!(
+                fs::read(staging.join(BACKUP_DIR_NAME).join("marker.json")).unwrap(),
+                b"old!"
+            );
         }
     }
 
@@ -2147,7 +2345,7 @@ mod tests {
             false,
             Some(bytes),
             None,
-            1,
+            MANIFEST_VERSION,
             "Applying",
         );
         let report = InstallTransaction::recover(state_dir_for(&root))
@@ -2178,7 +2376,7 @@ mod tests {
             true,
             Some(new_bytes),
             Some(old_bytes),
-            1,
+            MANIFEST_VERSION,
             "Applying",
         );
         let report = InstallTransaction::recover(state_dir_for(&root))

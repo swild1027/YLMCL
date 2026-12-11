@@ -6,21 +6,23 @@ async fn publishing_child() {
     let Some(root) = std::env::var_os("YLMCL_TXN_TEST_ROOT").map(PathBuf::from) else {
         return;
     };
-    if std::env::var("YLMCL_TXN_TEST_CRASH").unwrap() == "recovery" {
+    let operation = std::env::var("YLMCL_TXN_TEST_OPERATION").ok();
+    let point = std::env::var("YLMCL_TXN_TEST_CRASH").unwrap();
+    if point == "recovery" || operation.as_deref() == Some("recover-cleanup") {
         InstallTransaction::recover(state_dir_for(&root))
             .await
             .unwrap();
     } else {
         let mut tx = InstallTransaction::begin(&root).await.unwrap();
-        match std::env::var("YLMCL_TXN_TEST_OPERATION").as_deref() {
-            Ok("detach") => tx
+        match operation.as_deref() {
+            Some("detach") => tx
                 .stage_independent(
                     Path::new("revision.json"),
                     Integrity::Sha1(ExpectedSha1::of_bytes(br#""old-revision""#)),
                 )
                 .await
                 .unwrap(),
-            Ok("unlink") => tx
+            Some("unlink") => tx
                 .stage_remove(
                     Path::new("revision.json"),
                     crate::sha1_hex(br#""old-revision""#),
@@ -32,7 +34,10 @@ async fn publishing_child() {
                 .unwrap(),
         }
         tx.stage_json("version.json", &"new-version").await.unwrap();
-        let _receipt = tx.commit_retained().await.unwrap();
+        let receipt = tx.commit_retained().await.unwrap();
+        if point == "empty-staging" {
+            receipt.cleanup().await.unwrap();
+        }
         interrupt("committed");
     }
 }
@@ -124,5 +129,192 @@ async fn reopening_after_process_exit_uses_the_commit_decision_even_if_recovery_
                 )
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_interruption_preserves_post_publish_edits_and_untrusted_backups() {
+    for change in [
+        "edited-in-place",
+        "replaced-with-same-bytes",
+        "missing-target",
+        "rewritten-backup-alias",
+        "marker-lost",
+        "marker-damaged",
+        "manifest-lost",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let live = root.join("revision.json");
+        let old = br#""old-revision""#;
+        let new = br#""new-revision""#;
+        let edited = br#""own-revision""#;
+        std::fs::write(&live, old).unwrap();
+        run_interruption(root, "material");
+        let transaction = transaction_dirs(&state_dir_for(root)).pop().unwrap();
+        let backup = transaction.join(BACKUP_DIR_NAME).join("revision.json");
+        let marker = transaction.join(APPLIED_DIR_NAME).join("revision.json");
+        assert_eq!(std::fs::read(&live).unwrap(), new);
+        assert_eq!(std::fs::read(&backup).unwrap(), old);
+
+        let expected_live: Option<&[u8]> = match change {
+            "edited-in-place" => {
+                std::fs::write(&live, edited).unwrap();
+                Some(edited)
+            }
+            "replaced-with-same-bytes" => {
+                let replacement = root.join("replacement");
+                std::fs::write(&replacement, new).unwrap();
+                crate::atomic::atomic_replace_blocking(&replacement, &live).unwrap();
+                Some(new)
+            }
+            "missing-target" => {
+                std::fs::remove_file(&live).unwrap();
+                None
+            }
+            "rewritten-backup-alias" => {
+                // The old inode can be rewritten through another name even
+                // when the saved name and its final link count are unchanged.
+                let alias = root.join("backup-alias");
+                std::fs::hard_link(&backup, &alias).unwrap();
+                std::fs::write(&alias, edited).unwrap();
+                std::fs::remove_file(&alias).unwrap();
+                Some(new)
+            }
+            "marker-lost" => {
+                std::fs::remove_file(marker).unwrap();
+                Some(new)
+            }
+            "marker-damaged" => {
+                std::fs::write(marker, b"{").unwrap();
+                Some(new)
+            }
+            "manifest-lost" => {
+                std::fs::remove_file(transaction.join(MANIFEST_FILE_NAME)).unwrap();
+                Some(new)
+            }
+            _ => unreachable!(),
+        };
+        for _ in 0..2 {
+            let report = InstallTransaction::recover(state_dir_for(root))
+                .await
+                .unwrap();
+            assert_eq!(report.skipped, 1, "{change}: {report:?}");
+            assert_eq!(report.cleaned, 0, "{change}");
+            assert_eq!(
+                std::fs::read(&live).ok().as_deref(),
+                expected_live,
+                "{change}"
+            );
+            assert_eq!(
+                std::fs::read(&backup).unwrap().as_slice(),
+                if change == "rewritten-backup-alias" {
+                    edited
+                } else {
+                    old
+                },
+                "{change}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_new_file_with_equal_bytes_but_a_different_identity_is_not_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    run_interruption(root, "material");
+    let live = root.join("revision.json");
+    let replacement = root.join("replacement");
+    let published = std::fs::read(&live).unwrap();
+    std::fs::write(&replacement, &published).unwrap();
+    crate::atomic::atomic_replace_blocking(&replacement, &live).unwrap();
+    let report = InstallTransaction::recover(state_dir_for(root))
+        .await
+        .unwrap();
+    assert_eq!(report.skipped, 1, "{report:?}");
+    assert_eq!(std::fs::read(&live).unwrap(), published);
+}
+
+fn run_interruption(root: &Path, point: &str) {
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "install::crash_tests::publishing_child"])
+        .env("YLMCL_TXN_TEST_ROOT", root)
+        .env("YLMCL_TXN_TEST_CRASH", point)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73), "{point}");
+}
+
+#[tokio::test]
+async fn removal_restores_only_the_expected_absence_not_a_recreated_file() {
+    for recreated in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("revision.json");
+        let old = br#""old-revision""#;
+        let edited = br#""own-revision""#;
+        std::fs::write(&path, old).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "install::crash_tests::publishing_child"])
+            .env("YLMCL_TXN_TEST_ROOT", root)
+            .env("YLMCL_TXN_TEST_CRASH", "material")
+            .env("YLMCL_TXN_TEST_OPERATION", "unlink")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        assert!(!path.exists());
+        if recreated {
+            std::fs::write(&path, edited).unwrap();
+        }
+        let report = InstallTransaction::recover(state_dir_for(root))
+            .await
+            .unwrap();
+        assert_eq!(report.skipped, usize::from(recreated));
+        assert_eq!(report.rolled_back, usize::from(!recreated));
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            if recreated { edited } else { old }
+        );
+    }
+}
+
+#[tokio::test]
+async fn interrupted_final_cleanup_leaves_no_ambiguous_witnesses() {
+    for recovered in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let live = root.join("revision.json");
+        std::fs::write(&live, br#""old-revision""#).unwrap();
+        if recovered {
+            run_interruption(root, "material");
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", "install::crash_tests::publishing_child"])
+            .env("YLMCL_TXN_TEST_ROOT", root)
+            .env("YLMCL_TXN_TEST_CRASH", "empty-staging")
+            .stdout(Stdio::null());
+        if recovered {
+            child.env("YLMCL_TXN_TEST_OPERATION", "recover-cleanup");
+        }
+        assert_eq!(child.status().unwrap().code(), Some(73));
+        let path = transaction_dirs(&state_dir_for(root)).pop().unwrap();
+        assert!(std::fs::read_dir(path).unwrap().next().is_none());
+        let report = InstallTransaction::recover(state_dir_for(root))
+            .await
+            .unwrap();
+        assert_eq!(report.skipped, 0, "{report:?}");
+        assert_eq!(report.cleaned, 1);
+        assert_eq!(
+            std::fs::read(&live).unwrap(),
+            if recovered {
+                br#""old-revision""#
+            } else {
+                br#""new-revision""#
+            }
+        );
     }
 }

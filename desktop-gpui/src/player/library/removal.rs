@@ -149,6 +149,7 @@ impl Delete {
         let request = DeleteLocalVersionRequest {
             instance_id: preview.instance_id.clone(),
             confirmed_path: preview.version_dir.clone(),
+            confirmation: preview.confirmation.clone(),
         };
         self.busy = true;
         self.error = None;
@@ -173,6 +174,7 @@ impl Delete {
                 Err(e) => {
                     let _ = form.update(cx, |s, cx| {
                         s.busy = false;
+                        s.preview = None;
                         s.error = Some(e);
                         cx.notify();
                     });
@@ -264,6 +266,12 @@ impl Render for Delete {
                                 .danger()
                                 .label(if self.busy {
                                     "正在删除…"
+                                } else if self
+                                    .preview
+                                    .as_ref()
+                                    .is_some_and(|p| !p.version_dir_exists)
+                                {
+                                    "仅移除登记"
                                 } else {
                                     "确认删除版本"
                                 })

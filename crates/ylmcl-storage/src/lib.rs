@@ -37,6 +37,7 @@ pub use atomic::{write_atomic, write_atomic_blocking, write_json_atomic_blocking
 pub use checksum::{sha1_digest, sha1_file, sha1_file_blocking, sha1_hex, ExpectedSha1, Integrity};
 pub use error::StorageError;
 pub use file_hash::{hash_bytes, hash_file, FileHash, HashAlgorithm};
+pub use file_identity::directory_identity;
 pub use install::{
     backup_dir, manifest_timing, set_manifest_timing, staged_files_dir, state_dir_for,
     transaction_commit_state, transaction_dirs, CommitState, InstallTransaction, RecoveryOutcome,

@@ -227,7 +227,46 @@ async fn hash_on_worker(path: &Path, algorithm: HashAlgorithm) -> Result<ReadHas
     })?
 }
 
+/// Hash the exact object this caller already observed, keeping its handle and
+/// restoring the file cursor for a possible rollback copy.
+pub(crate) async fn sha1_opened(
+    path: &Path,
+    mut file: std::fs::File,
+) -> Result<(std::fs::File, String), StorageError> {
+    let path = path.to_owned();
+    let diagnostic = path.clone();
+    tokio::task::spawn_blocking(move || {
+        let hashes = read_hashes_from(&mut file, &path, HashAlgorithm::Sha1, || false)?;
+        file.rewind().map_err(|source| StorageError::Io {
+            op: "rewind_file",
+            path,
+            source,
+        })?;
+        Ok((file, hashes.value))
+    })
+    .await
+    .map_err(|source| StorageError::Io {
+        op: "hash_opened_file",
+        path: diagnostic,
+        source: std::io::Error::other(source),
+    })?
+}
+
 fn read_hashes(
+    path: &Path,
+    algorithm: HashAlgorithm,
+    cancelled: impl Fn() -> bool,
+) -> Result<ReadHashes, StorageError> {
+    let mut file = std::fs::File::open(path).map_err(|source| StorageError::Io {
+        op: "open_hash_file",
+        path: path.to_owned(),
+        source,
+    })?;
+    read_hashes_from(&mut file, path, algorithm, cancelled)
+}
+
+fn read_hashes_from(
+    file: &mut std::fs::File,
     path: &Path,
     algorithm: HashAlgorithm,
     cancelled: impl Fn() -> bool,
@@ -237,7 +276,6 @@ fn read_hashes(
         path: path.to_path_buf(),
         source,
     };
-    let mut file = std::fs::File::open(path).map_err(io_error)?;
     let mut buffer = [0u8; 64 * 1024];
     let read_block = |file: &mut std::fs::File, buffer: &mut [u8]| {
         if cancelled() {
@@ -255,7 +293,7 @@ fn read_hashes(
     let mut length = 0;
     if algorithm == HashAlgorithm::Murmur2 {
         loop {
-            let read = read_block(&mut file, &mut buffer)?;
+            let read = read_block(file, &mut buffer)?;
             if read == 0 {
                 break;
             }
@@ -270,7 +308,7 @@ fn read_hashes(
     let mut sha1 = (algorithm != HashAlgorithm::Sha1).then(Sha1::new);
     let mut size = 0;
     loop {
-        let read = read_block(&mut file, &mut buffer)?;
+        let read = read_block(file, &mut buffer)?;
         if read == 0 {
             break;
         }

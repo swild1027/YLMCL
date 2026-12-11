@@ -12,6 +12,7 @@ pub enum ModsAction {
     List,
     Enable,
     Disable,
+    RemovePreview,
     Remove,
     Install,
     Updates,
@@ -25,6 +26,7 @@ pub struct ModsArgs {
     pub instance: String,
     /// Row actions: the opaque row id from `mods list`.
     pub row: Option<String>,
+    pub confirmation: Option<String>,
     /// Install only: the local JAR to copy in.
     pub path: Option<PathBuf>,
     pub overwrite: bool,
@@ -41,7 +43,7 @@ pub struct ModsArgs {
 }
 
 pub fn mods_usage() -> &'static str {
-    "ylmcl-cli mods list --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli mods enable --data-dir <DIR> --instance <ID> --row <ROW_ID> [--json]\n       ylmcl-cli mods disable --data-dir <DIR> --instance <ID> --row <ROW_ID> [--json]\n       ylmcl-cli mods remove --data-dir <DIR> --instance <ID> --row <ROW_ID> [--json]\n       ylmcl-cli mods install --data-dir <DIR> --instance <ID> --path <FILE.jar> [--overwrite] [--json]\n       ylmcl-cli mods updates --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli mods apply-update --data-dir <DIR> --instance <ID> --row <ROW_ID> --source <ID> --project <ID> --version <ID> --file <FILE_ID> --sha1 <40HEX> --file-name <NAME> [--json]"
+    "ylmcl-cli mods list --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli mods enable --data-dir <DIR> --instance <ID> --row <ROW_ID> [--json]\n       ylmcl-cli mods disable --data-dir <DIR> --instance <ID> --row <ROW_ID> [--json]\n       ylmcl-cli mods remove-preview --data-dir <DIR> --instance <ID> --row <ROW_ID> [--json]\n       ylmcl-cli mods remove --data-dir <DIR> --instance <ID> --row <ROW_ID> --confirm-token <TOKEN> [--json]\n       ylmcl-cli mods install --data-dir <DIR> --instance <ID> --path <FILE.jar> [--overwrite] [--json]\n       ylmcl-cli mods updates --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli mods apply-update --data-dir <DIR> --instance <ID> --row <ROW_ID> --source <ID> --project <ID> --version <ID> --file <FILE_ID> --sha1 <40HEX> --file-name <NAME> [--json]"
 }
 
 fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
@@ -59,6 +61,7 @@ pub fn parse_mods_args(args: &[String]) -> Result<ModsArgs, CliError> {
     let mut data_dir = None;
     let mut instance = None;
     let mut row = None;
+    let mut confirmation = None;
     let mut path = None;
     let mut overwrite = false;
     let mut source = None;
@@ -88,6 +91,10 @@ pub fn parse_mods_args(args: &[String]) -> Result<ModsArgs, CliError> {
             }
             "--instance" => {
                 instance = Some(take_value(args, index, "--instance")?);
+                index += 2;
+            }
+            "--confirm-token" => {
+                confirmation = Some(take_value(args, index, "--confirm-token")?);
                 index += 2;
             }
             "--row" => {
@@ -140,18 +147,19 @@ pub fn parse_mods_args(args: &[String]) -> Result<ModsArgs, CliError> {
         Some("list") => ModsAction::List,
         Some("enable") => ModsAction::Enable,
         Some("disable") => ModsAction::Disable,
+        Some("remove-preview") => ModsAction::RemovePreview,
         Some("remove") => ModsAction::Remove,
         Some("install") => ModsAction::Install,
         Some("updates") => ModsAction::Updates,
         Some("apply-update") => ModsAction::ApplyUpdate,
         Some(other) => {
             return Err(CliError::Args(format!(
-                "unknown mods action: {other} (expected list, enable, disable, remove, install, updates or apply-update)"
+                "unknown mods action: {other} (expected list, enable, disable, remove-preview, remove, install, updates or apply-update)"
             )))
         }
         None => {
             return Err(CliError::Args(
-                "expected a mods action: list, enable, disable, remove, install, updates or apply-update"
+                "expected a mods action: list, enable, disable, remove-preview, remove, install, updates or apply-update"
                     .to_string(),
             ))
         }
@@ -159,7 +167,10 @@ pub fn parse_mods_args(args: &[String]) -> Result<ModsArgs, CliError> {
     let data_dir = data_dir.ok_or_else(|| CliError::Args("--data-dir is required".to_string()))?;
     let instance = instance.ok_or_else(|| CliError::Args("--instance is required".to_string()))?;
     match action {
-        ModsAction::Enable | ModsAction::Disable | ModsAction::Remove => {
+        ModsAction::Enable
+        | ModsAction::Disable
+        | ModsAction::RemovePreview
+        | ModsAction::Remove => {
             if row.is_none() {
                 return Err(CliError::Args(
                     "--row is required for this action".to_string(),
@@ -192,11 +203,17 @@ pub fn parse_mods_args(args: &[String]) -> Result<ModsArgs, CliError> {
         }
         ModsAction::List | ModsAction::Updates => {}
     }
+    if action == ModsAction::Remove && confirmation.is_none() {
+        return Err(CliError::Args(
+            "--confirm-token is required for mods remove; use remove-preview first".into(),
+        ));
+    }
     Ok(ModsArgs {
         action,
         data_dir,
         instance,
         row,
+        confirmation,
         path,
         overwrite,
         source,
@@ -244,6 +261,32 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("--instance"));
+    }
+
+    #[test]
+    fn remove_requires_confirmation_but_preview_does_not() {
+        let preview = parse_mods_args(&args(&[
+            "remove-preview",
+            "--data-dir",
+            "C:/data",
+            "--instance",
+            "i-1",
+            "--row",
+            "row-1",
+        ]))
+        .unwrap();
+        assert_eq!(preview.action, ModsAction::RemovePreview);
+        let rejected = parse_mods_args(&args(&[
+            "remove",
+            "--data-dir",
+            "C:/data",
+            "--instance",
+            "i-1",
+            "--row",
+            "row-1",
+        ]))
+        .unwrap_err();
+        assert!(rejected.to_string().contains("--confirm-token"));
     }
 
     #[test]

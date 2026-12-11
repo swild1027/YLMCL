@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -38,7 +38,9 @@ pub struct Service {
     registry: Mutex<()>,
     routes: registry::Lookup,
     disk: tokio::sync::Semaphore,
-    schedule: Mutex<()>,
+    // Serializes plan changes and the start of execution. Keep an in-process
+    // claim while maintenance runs, without putting slow work under this lock.
+    schedule: Mutex<HashSet<String>>,
     pub(crate) plan_changed: tokio::sync::Notify,
     servers: Mutex<HashMap<String, Arc<Mutex<Server>>>>,
 }
@@ -140,7 +142,7 @@ impl Service {
             data,
             registry: Mutex::new(()),
             disk: tokio::sync::Semaphore::new(2),
-            schedule: Mutex::new(()),
+            schedule: Mutex::new(HashSet::new()),
             plan_changed: tokio::sync::Notify::new(),
             servers: Mutex::new(HashMap::new()),
         }
@@ -151,27 +153,33 @@ impl Service {
             let id = field(row, "id")?;
             let dir = self.data.join("servers").join(id);
             let file = dir.join("schedule.json");
-            let plan = read_optional(&file)?;
-            if plan["state"] != "waiting" {
-                continue;
-            }
-            let due = plan["at"].as_u64().ok_or("无效维护日期")?;
-            if due > now() {
-                next_due = Some(next_due.map_or(due, |other| other.min(due)));
-                continue;
-            }
+            let (plan, due) = {
+                let mut executing = self.schedule.lock().map_err(|e| e.to_string())?;
+                let plan = read_optional(&file)?;
+                if plan["state"] != "waiting" || executing.contains(id) {
+                    continue;
+                }
+                let due = plan["at"].as_u64().ok_or("无效维护日期")?;
+                if due > now() {
+                    next_due = Some(next_due.map_or(due, |other| other.min(due)));
+                    continue;
+                }
+                executing.insert(id.to_owned());
+                (plan, due)
+            };
             let request = plan["request"].clone();
             let result = if now().saturating_sub(due) > 300 {
                 Err("已错过执行窗口，请重新安排".to_owned())
             } else {
                 self.dispatch(request.clone())
             };
+            let mut executing = self.schedule.lock().map_err(|e| e.to_string())?;
+            executing.remove(id);
             if result.as_ref().err().is_some_and(|e| e == DISK_BUSY) {
                 let retry = now().saturating_add(5);
                 next_due = Some(next_due.map_or(retry, |other| other.min(retry)));
                 continue;
             }
-            let _guard = self.schedule.lock().map_err(|e| e.to_string())?;
             if read_optional(&file)? == plan {
                 let state = if result.is_ok() { "done" } else { "failed" };
                 let error = result.err();
@@ -768,24 +776,38 @@ impl Service {
             "scheduleInfo" => return read_optional(&dir.join("schedule.json")),
             "schedule" | "cancelSchedule" => {
                 let save = || {
-                    let _guard = self.schedule.lock().map_err(|e| e.to_string())?;
-                    let file = dir.join("schedule.json");
-                    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                    let old = read_optional(&file)?;
-                    if old["state"] == "waiting" && old["at"].as_u64().is_some_and(|at| at <= now())
-                    {
-                        return Err("计划已到执行时间，请查看结果".into());
+                    let executing = self.schedule.lock().map_err(|e| e.to_string())?;
+                    if executing.contains(id) {
+                        return Err("预约正在执行，请查看执行结果".into());
                     }
+                    let file = dir.join("schedule.json");
+                    let old = read_optional(&file)?;
                     if op == "cancelSchedule" {
-                        if req.get("scheduledRequest").is_some()
-                            && old["request"]["requestId"] != req["scheduledRequest"]
-                        {
+                        let request = crate::duty::key(field(&req, "scheduledRequest")?)?;
+                        if old.is_null() {
+                            return Err("没有可取消的预约，请刷新状态".into());
+                        }
+                        if old["request"]["requestId"].as_str() != Some(request) {
                             return Err("预约已更换，请刷新后再取消".into());
+                        }
+                        if old["state"] != "waiting" {
+                            return Err("预约已不再等待执行，请查看结果".into());
+                        }
+                        let at = old["at"]
+                            .as_u64()
+                            .ok_or("无法确认预约执行时间，请刷新状态")?;
+                        if at <= now() {
+                            return Err("计划已到执行时间，请查看结果".into());
                         }
                         store(&file, &Value::Null)?;
                         self.plan_changed.notify_one();
                         return Ok(Value::Null);
                     }
+                    if old["state"] == "waiting" && old["at"].as_u64().is_some_and(|at| at <= now())
+                    {
+                        return Err("计划已到执行时间，请查看结果".into());
+                    }
+                    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                     let at = req["at"]
                         .as_u64()
                         .filter(|t| *t > now())
@@ -1375,6 +1397,65 @@ pub(crate) fn read_optional(path: &Path) -> Result<Value, String> {
 #[cfg(test)]
 mod schedule_tests {
     use super::*;
+
+    #[test]
+    fn cancel_only_clears_the_exact_future_waiting_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("manager");
+        let root = temp.path().join("server");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("server.properties"), "server-port=25565").unwrap();
+
+        let svc = Service::new(data.clone());
+        let registered = registry::register(&data, &root).unwrap();
+        let id = registered["id"].as_str().unwrap();
+        let dir = data.join("servers").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("schedule.json");
+        let first = "ab".repeat(32);
+        let second = "ef".repeat(32);
+        let plan = |state, at, request: &str| json!({"state":state,"at":at,"request":{"requestId":request}});
+        let cancel = |request: &str| {
+            svc.dispatch(json!({"op":"cancelSchedule","id":id,"scheduledRequest":request}))
+        };
+
+        let future = now() + 3600;
+        for state in ["executing", "done", "failed"] {
+            let original = plan(state, future, &first);
+            store(&file, &original).unwrap();
+            assert!(cancel(&first).is_err(), "must keep {state}");
+            assert_eq!(read_optional(&file).unwrap(), original);
+        }
+        let due = plan("waiting", now(), &first);
+        store(&file, &due).unwrap();
+        assert!(cancel(&first).unwrap_err().contains("已到"));
+        assert_eq!(read_optional(&file).unwrap(), due);
+        let unknown = json!({"state":"waiting","at":null,"request":{"requestId":first}});
+        store(&file, &unknown).unwrap();
+        assert!(cancel(&first).is_err());
+        assert_eq!(read_optional(&file).unwrap(), unknown);
+
+        let waiting = plan("waiting", future, &second);
+        store(&file, &waiting).unwrap();
+        assert!(cancel(&first).unwrap_err().contains("已更换"));
+        assert!(svc
+            .dispatch(json!({"op":"cancelSchedule","id":id}))
+            .is_err());
+        assert_eq!(read_optional(&file).unwrap(), waiting);
+
+        // The manager has already claimed this request. Even a later wall
+        // clock observation that makes it appear future again cannot cancel.
+        svc.schedule.lock().unwrap().insert(id.to_owned());
+        assert!(cancel(&second).unwrap_err().contains("正在执行"));
+        assert_eq!(read_optional(&file).unwrap(), waiting);
+        svc.schedule.lock().unwrap().remove(id);
+
+        assert_eq!(cancel(&second).unwrap(), Value::Null);
+        assert_eq!(read_optional(&file).unwrap(), Value::Null);
+        assert!(cancel(&second).is_err());
+        assert_eq!(read_optional(&file).unwrap(), Value::Null);
+    }
 
     #[test]
     fn empty_clock_parks_and_waiting_clock_uses_the_earliest_deadline() {

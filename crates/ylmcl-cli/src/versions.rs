@@ -53,6 +53,7 @@ pub struct VersionsArgs {
     pub overwrite: bool,
     /// `delete` only: the exact path shown by `delete-preview`.
     pub confirm_path: Option<PathBuf>,
+    pub confirmation: Option<String>,
     /// `settings set` only: drop the previous overrides instead of merging flags
     /// into the saved document.
     pub reset: bool,
@@ -61,7 +62,7 @@ pub struct VersionsArgs {
 }
 
 pub fn versions_usage() -> &'static str {
-    "ylmcl-cli versions list --data-dir <DIR> [--json]\n       ylmcl-cli versions bootstrap --data-dir <DIR> [--json]\n       ylmcl-cli versions scan --data-dir <DIR> [--fixed-volumes] [--wait] [--timeout <MS>] [--json]\n       ylmcl-cli versions status --data-dir <DIR> --scan-id <ID> [--json]\n       ylmcl-cli versions cancel --data-dir <DIR> --scan-id <ID> [--json]\n       ylmcl-cli versions add --data-dir <DIR> --path <GAME_ROOT> [--json]\n       ylmcl-cli versions repair --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions delete-preview --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions delete --data-dir <DIR> --instance <ID> --confirm-path <VERSION_DIR> [--json]\n       ylmcl-cli versions export --data-dir <DIR> --instance <ID> --target <FILE.zip> [--overwrite] [--json]\n       ylmcl-cli versions settings get --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions settings set --data-dir <DIR> --instance <ID> [--json] [--isolation <true|false>] [--display-name <TEXT>] [--description <TEXT>] [--favorite <true|false>] [--window-title <TEXT>] [--custom-info <TEXT>] [--java <EXE>] [--memory <follow_global|auto|MB>] [--gc <follow_global|standard_g1|unspecified>] [--jvm-arg <ARG>] [--game-arg <ARG>] [--pre-launch <COMMAND>] [--auto-join <SERVER>] [--login <inherit|offline|online>] [--login-account <ID>] [--disable-mod-updates <true|false>] [--java-warning <true|false>] [--file-check <true|false>] [--reset]"
+    "ylmcl-cli versions list --data-dir <DIR> [--json]\n       ylmcl-cli versions bootstrap --data-dir <DIR> [--json]\n       ylmcl-cli versions scan --data-dir <DIR> [--fixed-volumes] [--wait] [--timeout <MS>] [--json]\n       ylmcl-cli versions status --data-dir <DIR> --scan-id <ID> [--json]\n       ylmcl-cli versions cancel --data-dir <DIR> --scan-id <ID> [--json]\n       ylmcl-cli versions add --data-dir <DIR> --path <GAME_ROOT> [--json]\n       ylmcl-cli versions repair --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions delete-preview --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions delete --data-dir <DIR> --instance <ID> --confirm-path <VERSION_DIR> --confirm-token <TOKEN> [--json]\n       ylmcl-cli versions export --data-dir <DIR> --instance <ID> --target <FILE.zip> [--overwrite] [--json]\n       ylmcl-cli versions settings get --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions settings set --data-dir <DIR> --instance <ID> [--json] [--isolation <true|false>] [--display-name <TEXT>] [--description <TEXT>] [--favorite <true|false>] [--window-title <TEXT>] [--custom-info <TEXT>] [--java <EXE>] [--memory <follow_global|auto|MB>] [--gc <follow_global|standard_g1|unspecified>] [--jvm-arg <ARG>] [--game-arg <ARG>] [--pre-launch <COMMAND>] [--auto-join <SERVER>] [--login <inherit|offline|online>] [--login-account <ID>] [--disable-mod-updates <true|false>] [--java-warning <true|false>] [--file-check <true|false>] [--reset]"
 }
 
 fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
@@ -130,6 +131,7 @@ pub fn parse_versions_args(args: &[String]) -> Result<VersionsArgs, CliError> {
     let mut target = None;
     let mut overwrite = false;
     let mut confirm_path = None;
+    let mut confirmation = None;
     let mut jvm_arguments: Vec<String> = Vec::new();
     let mut game_arguments: Vec<String> = Vec::new();
     let mut login_mode: Option<String> = None;
@@ -162,6 +164,10 @@ pub fn parse_versions_args(args: &[String]) -> Result<VersionsArgs, CliError> {
             }
             "--target" => {
                 target = Some(PathBuf::from(take_value(args, index, "--target")?));
+                index += 2;
+            }
+            "--confirm-token" => {
+                confirmation = Some(take_value(args, index, "--confirm-token")?);
                 index += 2;
             }
             "--confirm-path" => {
@@ -388,9 +394,11 @@ pub fn parse_versions_args(args: &[String]) -> Result<VersionsArgs, CliError> {
                     "--target is required for versions export".to_string(),
                 ));
             }
-            if action == VersionsAction::Delete && confirm_path.is_none() {
+            if action == VersionsAction::Delete
+                && (confirm_path.is_none() || confirmation.is_none())
+            {
                 return Err(CliError::Args(
-                    "--confirm-path is required for versions delete; use delete-preview first"
+                    "--confirm-path and --confirm-token are required for versions delete; use delete-preview first"
                         .to_string(),
                 ));
             }
@@ -415,6 +423,7 @@ pub fn parse_versions_args(args: &[String]) -> Result<VersionsArgs, CliError> {
         target,
         overwrite,
         confirm_path,
+        confirmation,
         reset,
         json,
         help,
@@ -671,6 +680,8 @@ mod tests {
             "i-1",
             "--confirm-path",
             "C:/game/versions/1.20.1",
+            "--confirm-token",
+            "preview-token",
         ]))
         .unwrap();
         assert_eq!(parsed.action, VersionsAction::Delete);

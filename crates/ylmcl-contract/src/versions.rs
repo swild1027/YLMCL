@@ -320,22 +320,25 @@ pub struct LocalVersionDeletePreview {
     pub version_dir: PathBuf,
     /// False when the directory is already gone; the registration is still there.
     pub version_dir_exists: bool,
+    pub confirmation: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub managed: bool,
 }
 
-/// Delete one external version. `confirmed_path` must equal the previewed
-/// `version_dir`; a changed directory is refused instead of deleting elsewhere.
+/// Delete only the exact target and scope observed by the removal preview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteLocalVersionRequest {
     pub instance_id: String,
     pub confirmed_path: PathBuf,
+    #[serde(default)]
+    pub confirmation: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteLocalVersionResponse {
     pub instance_id: String,
     pub deleted_path: PathBuf,
+    pub directory_deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -161,3 +161,145 @@ async fn shared_addon_replacement_batch_exit_and_player_override_do_not_touch_th
     let preview = reopened.preview_sharing(&b.id, &c.id).await.unwrap();
     assert_eq!(preview.candidates, 19, "repair cannot rejoin implicitly");
 }
+
+#[tokio::test]
+async fn unavailable_sharing_records_preserve_both_aliases_and_allow_independent_migration() {
+    use std::io::Read;
+    use ylmcl_app::SharingState;
+
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let app = AppService::new(AppConfig {
+        data_dir: Some(data.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let pack = temp.path().join("pack.mrpack");
+    archive(&pack);
+    let import = |name: &str| ImportModpackRequest {
+        path: pack.clone(),
+        name: Some(name.to_owned()),
+        java: None,
+        keep_repair_materials: Some(false),
+        update_from: None,
+    };
+    let a = app
+        .import_modpack(import("Sharing A"))
+        .await
+        .unwrap()
+        .instance;
+    let b = app
+        .import_modpack(import("Sharing B"))
+        .await
+        .unwrap()
+        .instance;
+    app.managed_sharing(SharingAction::Enable).await.unwrap();
+    app.managed_sharing(SharingAction::Deploy {
+        left: a.id.clone(),
+        right: b.id.clone(),
+        archive: None,
+    })
+    .await
+    .unwrap();
+    let pool = data.join("managed-sharing/ledger.json");
+    let original = fs::read(&pool).unwrap();
+    let mut incomplete: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    incomplete["instances"]
+        .as_object_mut()
+        .unwrap()
+        .remove(&a.id);
+    let mark = a.game_dir.join(".ylmcl/managed-sharing.json");
+    let left = a.game_dir.join("mods/00.jar");
+    let peer = b.game_dir.join("mods/00.jar");
+    let state = |path: &Path| CheckedFile::open(path).unwrap().state().unwrap();
+    let identity = state(&peer).id;
+    let bytes = fs::read(&peer).unwrap();
+    assert_eq!(state(&left).id, identity);
+    assert_eq!(
+        app.sharing_overview(&a.id).await.unwrap().state,
+        SharingState::Enrolled
+    );
+
+    for (label, ledger) in [
+        ("missing", None),
+        ("invalid", Some(b"not a sharing ledger".to_vec())),
+        (
+            "missing-row",
+            Some(serde_json::to_vec(&incomplete).unwrap()),
+        ),
+    ] {
+        fs::remove_file(&pool).unwrap();
+        if let Some(ledger) = &ledger {
+            fs::write(&pool, ledger).unwrap();
+        }
+        assert!(matches!(
+            app.sharing_overview(&a.id).await.unwrap().state,
+            SharingState::Unverified(_)
+        ));
+        assert!(app
+            .managed_sharing(SharingAction::Leave {
+                instance: a.id.clone(),
+            })
+            .await
+            .is_err());
+        assert!(app.managed_sharing(SharingAction::Status).await.is_err());
+        assert!(app.preview_sharing(&a.id, &b.id).await.is_err());
+        if ledger.is_none() {
+            assert!(app.managed_sharing(SharingAction::Enable).await.is_err());
+            assert!(
+                !pool.exists(),
+                "a new ledger must not replace missing evidence"
+            );
+        }
+        let staged_name = format!(
+            ".ylmcl-deployment-{}",
+            ylmcl_storage::sha1_hex(b"mods/00.jar")
+        );
+        let staged = a.game_dir.join("mods").join(&staged_name);
+        fs::hard_link(&left, &staged).unwrap();
+        let archive = temp.path().join(format!("migration-{label}.zip"));
+        app.export_game_data(&a.id, &archive).unwrap();
+        let mut zip = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
+        let mut recovered = Vec::new();
+        zip.by_name("mods/00.jar")
+            .unwrap()
+            .read_to_end(&mut recovered)
+            .unwrap();
+        assert_eq!(recovered, bytes);
+        let extracted = temp.path().join(format!("extracted-{label}.jar"));
+        fs::write(&extracted, &recovered).unwrap();
+        assert_eq!(state(&extracted).links, 1);
+        assert_ne!(state(&extracted).id, identity);
+        assert!(zip.by_name(&format!("mods/{staged_name}")).is_err());
+        assert!(zip.by_name(".ylmcl/managed-sharing.json").is_err());
+        let manifest: serde_json::Value =
+            serde_json::from_reader(zip.by_name("YLMCL-MIGRATION.json").unwrap()).unwrap();
+        assert!(manifest["sharing_note"].is_string());
+        assert!(mark.is_file());
+        assert_eq!(state(&peer).id, identity);
+        assert_eq!(state(&left).id, identity);
+        assert_eq!(fs::read(&peer).unwrap(), bytes);
+        fs::remove_file(&staged).unwrap();
+        if let Some(ledger) = ledger {
+            assert_eq!(fs::read(&pool).unwrap(), ledger);
+        }
+        fs::write(&pool, &original).unwrap();
+    }
+    let leave = || SharingAction::Leave {
+        instance: a.id.clone(),
+    };
+    for remaining in [4, 0] {
+        assert_eq!(
+            app.managed_sharing(leave()).await.unwrap().instances[&a.id].pending_paths,
+            remaining
+        );
+    }
+    assert_eq!(
+        app.sharing_overview(&a.id).await.unwrap().state,
+        SharingState::Independent
+    );
+    assert!(!mark.exists());
+    assert_eq!(state(&left).links, 1);
+    assert_eq!(state(&peer).id, identity);
+    assert_eq!(fs::read(&peer).unwrap(), bytes);
+}

@@ -326,8 +326,9 @@ try {
     at: Math.floor(Date.now() / 1000) + 3600,
   });
   await assert.rejects(rpc("retireManager"), /待执行的维护计划/);
-  assert.equal((await rpc("scheduleInfo")).state, "waiting");
-  await rpc("cancelSchedule");
+  const scheduled = await rpc("scheduleInfo");
+  assert.equal(scheduled.state, "waiting");
+  await rpc("cancelSchedule", { scheduledRequest: scheduled.request.requestId });
   // This is a fresh registration of a restored fixture, with no vault yet.
   const unusable = path.join(data, "servers", id, "backups");
   await fs.writeFile(

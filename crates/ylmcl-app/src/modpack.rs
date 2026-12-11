@@ -1993,6 +1993,10 @@ mod tests {
         app.remove_local_mod(RemoveLocalModRequest {
             instance_id: first.id.clone(),
             row_id: row("remove.jar"),
+            confirmation: app
+                .local_mod_remove_preview(&first.id, &row("remove.jar"))
+                .unwrap()
+                .confirmation,
         })
         .unwrap();
         app.set_local_mod_enabled(SetLocalModEnabledRequest {

@@ -328,13 +328,15 @@ fn deleting_a_managed_version_removes_only_its_confirmed_directory() {
     assert!(service
         .delete_local_version_confirmed(DeleteLocalVersionRequest {
             instance_id: a.id.clone(),
-            confirmed_path: b.game_dir.clone()
+            confirmed_path: b.game_dir.clone(),
+            confirmation: target.confirmation.clone(),
         })
         .is_err());
     service
         .delete_local_version_confirmed(DeleteLocalVersionRequest {
             instance_id: a.id,
             confirmed_path: target.version_dir.clone(),
+            confirmation: target.confirmation.clone(),
         })
         .unwrap();
     assert!(!target.version_dir.exists());
@@ -719,13 +721,23 @@ fn local_delete_protects_inheritance_and_jar_references_then_removes_only_confir
         service.local_version_delete_path(&registered.id).unwrap(),
         parent
     );
-    assert!(service.delete_local_version(&registered.id, &root).is_err());
+    let preview = service
+        .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+            instance_id: registered.id.clone(),
+        })
+        .unwrap();
+    let confirm = |path: &std::path::Path| {
+        service.delete_local_version_confirmed(DeleteLocalVersionRequest {
+            instance_id: registered.id.clone(),
+            confirmed_path: path.to_owned(),
+            confirmation: preview.confirmation.clone(),
+        })
+    };
+    assert!(confirm(&root).is_err());
 
     for key in ["inheritsFrom", "jar"] {
         version(&root, "child", json!({"id": "child", (key): "parent"}));
-        let error = service
-            .delete_local_version(&registered.id, &parent)
-            .unwrap_err();
+        let error = confirm(&parent).unwrap_err();
         assert!(
             error.message.contains("child") && error.message.contains(key),
             "{error}"
@@ -733,9 +745,7 @@ fn local_delete_protects_inheritance_and_jar_references_then_removes_only_confir
         assert!(parent.join("saves").join("owned").is_file());
     }
     let sibling = version(&root, "child", json!({"id": "child"}));
-    service
-        .delete_local_version(&registered.id, &parent)
-        .unwrap();
+    confirm(&parent).unwrap();
     assert!(!parent.exists());
     assert!(sibling.join("child.json").is_file());
     assert_eq!(

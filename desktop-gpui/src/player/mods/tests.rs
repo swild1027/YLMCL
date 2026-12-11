@@ -166,24 +166,43 @@ async fn mod_desk_imports_filters_toggles_and_confirms_removal_in_the_selected_i
     .await;
     assert!(first.join("imported.jar.disabled").is_file());
 
-    cx.update_window(window.into(), |_, w, cx| w.click(details, cx))
-        .unwrap();
-    cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
-        w.try_find("ask-remove-mod").is_some_and(|b| b.visible())
-    })
-    .await;
-    cx.update_window(window.into(), |_, w, cx| w.click("ask-remove-mod", cx))
-        .unwrap();
-    cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
-        w.try_find("ok").is_some_and(|b| b.visible())
-    })
-    .await;
-    cx.update_window(window.into(), |_, w, cx| w.click("ok", cx))
-        .unwrap();
-    cx.wait_for(window.into(), Duration::from_secs(4), |_, _| {
-        !first.join("imported.jar.disabled").exists()
-    })
-    .await;
+    let disabled = first.join("imported.jar.disabled");
+    for stale in [true, false] {
+        cx.update_window(window.into(), |_, w, cx| w.click(details.clone(), cx))
+            .unwrap();
+        cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
+            w.try_find("ask-remove-mod").is_some_and(|b| b.visible())
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| w.click("ask-remove-mod", cx))
+            .unwrap();
+        cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
+            w.try_find("ok").is_some_and(|b| b.visible())
+        })
+        .await;
+        if stale {
+            let len = fs::metadata(&disabled).unwrap().len() as usize;
+            fs::write(&disabled, vec![b'x'; len]).unwrap();
+        }
+        cx.update_window(window.into(), |_, w, cx| w.click("ok", cx))
+            .unwrap();
+        cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
+            if stale {
+                w.try_find("mods-error").is_some()
+                    && w.try_find(details.clone())
+                        .is_some_and(|b| b.disabled() != Some(true))
+            } else {
+                !disabled.exists()
+            }
+        })
+        .await;
+        if stale {
+            assert!(
+                disabled.is_file(),
+                "old approval must not delete the new bytes"
+            );
+        }
+    }
     assert_eq!(
         fs::read(other.join("imported.jar")).unwrap(),
         b"other fixture"

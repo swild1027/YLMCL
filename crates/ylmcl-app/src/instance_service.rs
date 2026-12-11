@@ -63,31 +63,6 @@ impl AppService {
         )
     }
 
-    /// Remove the confirmed external version directory and its launcher registration.
-    pub fn delete_local_version(
-        &self,
-        instance_id: &str,
-        confirmed_path: &Path,
-    ) -> Result<(), CommandError> {
-        let data_dir = self.require_data_dir()?;
-        let registry = instances::find(data_dir, instance_id)?;
-        let instance = registry
-            .find(instance_id)
-            .expect("instance found in registry");
-        if instances::local_delete_path(instance)? != confirmed_path {
-            return Err(CommandError::invalid_argument(
-                "the confirmed version directory has changed",
-            ));
-        }
-        let owner = runtime::BusyOwner::Config("delete local version".to_string());
-        let game_scope = runtime::SessionScope::for_instance(instance);
-        let _game =
-            runtime::GameWriteGuard::acquire(&self.coordination, game_scope, owner.clone())?;
-        let metadata = runtime::SessionScope::for_instance_metadata(instance);
-        let _metadata = runtime::ScopeGuard::acquire(&self.coordination, metadata, owner)?;
-        instances::delete_local_version(data_dir, instance_id, confirmed_path)
-    }
-
     /// Resolve the directories used for opening folders and addressing game data.
     pub fn instance_directories(
         &self,

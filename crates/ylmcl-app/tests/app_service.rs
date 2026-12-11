@@ -2153,6 +2153,7 @@ mod local_versions {
             .delete_local_version_confirmed(DeleteLocalVersionRequest {
                 instance_id: instance_id.clone(),
                 confirmed_path: wrong,
+                confirmation: preview.confirmation.clone(),
             })
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);
@@ -2162,6 +2163,7 @@ mod local_versions {
             .delete_local_version_confirmed(DeleteLocalVersionRequest {
                 instance_id: instance_id.clone(),
                 confirmed_path: preview.version_dir,
+                confirmation: preview.confirmation,
             })
             .unwrap();
         assert!(!root.path().join("versions/1.20.1").exists());
@@ -2169,6 +2171,66 @@ mod local_versions {
 
         let listed = service.list_version_pools().unwrap();
         assert_eq!(listed.pools[0].versions.len(), 0);
+    }
+
+    #[test]
+    fn registration_only_confirmation_cannot_delete_a_returning_world() {
+        let data = TempDir::new().unwrap();
+        let root = game_root();
+        let service = service(data.path());
+        let added = service
+            .add_version_root(AddVersionRootRequest {
+                path: root.path().to_owned(),
+            })
+            .unwrap();
+        let id = added.versions[0].instance_id.clone().unwrap();
+        let version = root.path().join("versions/1.20.1");
+        let away = root.path().join("away");
+        let inspect = || {
+            service.local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+                instance_id: id.clone(),
+            })
+        };
+        let remove = |preview: ylmcl_contract::LocalVersionDeletePreview| {
+            service.delete_local_version_confirmed(DeleteLocalVersionRequest {
+                instance_id: id.clone(),
+                confirmed_path: preview.version_dir,
+                confirmation: preview.confirmation,
+            })
+        };
+        let existed = inspect().unwrap();
+        std::fs::rename(&version, &away).unwrap();
+        let absent = inspect().unwrap();
+        assert!(!absent.version_dir_exists);
+        std::fs::rename(&away, &version).unwrap();
+        std::fs::create_dir_all(version.join("saves")).unwrap();
+        std::fs::write(
+            version.join("saves/original.dat"),
+            b"returned original directory",
+        )
+        .unwrap();
+        assert!(remove(absent).is_err());
+        assert!(version.join("saves/original.dat").is_file());
+        std::fs::rename(&version, &away).unwrap();
+        std::fs::create_dir_all(version.join("saves")).unwrap();
+        let world = version.join("saves/level.dat");
+        std::fs::write(&world, b"a returning world").unwrap();
+        assert!(
+            remove(existed).is_err(),
+            "a different directory at the same path is not approved"
+        );
+        assert_eq!(std::fs::read(&world).unwrap(), b"a returning world");
+        assert!(service.instance(&id).is_ok());
+
+        // A non-directory in that slot is not a missing version.
+        std::fs::rename(&version, root.path().join("still-owned")).unwrap();
+        std::fs::write(&version, b"not a directory").unwrap();
+        assert!(inspect().is_err());
+        std::fs::remove_file(&version).unwrap();
+        let preview = inspect().unwrap();
+        assert!(!remove(preview).unwrap().directory_deleted);
+        assert!(service.instance(&id).is_err());
+        assert!(root.path().join("still-owned/saves/level.dat").is_file());
     }
 
     #[test]
@@ -2201,17 +2263,17 @@ mod local_versions {
             .find(|entry| entry.version_id == "fabric-loader-0.16.9-1.20.1")
             .and_then(|entry| entry.instance_id.clone())
             .unwrap();
-        let parent_path = service
+        let parent_preview = service
             .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
                 instance_id: parent_id.clone(),
             })
-            .unwrap()
-            .version_dir;
+            .unwrap();
 
         let error = service
             .delete_local_version_confirmed(DeleteLocalVersionRequest {
                 instance_id: parent_id.clone(),
-                confirmed_path: parent_path.clone(),
+                confirmed_path: parent_preview.version_dir.clone(),
+                confirmation: parent_preview.confirmation.clone(),
             })
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);
@@ -2219,22 +2281,23 @@ mod local_versions {
         assert!(root.path().join("versions/1.20.1").is_dir());
 
         // Removing the child first releases the reference.
-        let child_path = service
+        let child_preview = service
             .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
                 instance_id: child_id.clone(),
             })
-            .unwrap()
-            .version_dir;
+            .unwrap();
         service
             .delete_local_version_confirmed(DeleteLocalVersionRequest {
                 instance_id: child_id,
-                confirmed_path: child_path,
+                confirmed_path: child_preview.version_dir,
+                confirmation: child_preview.confirmation,
             })
             .unwrap();
         service
             .delete_local_version_confirmed(DeleteLocalVersionRequest {
                 instance_id: parent_id,
-                confirmed_path: parent_path,
+                confirmed_path: parent_preview.version_dir,
+                confirmation: parent_preview.confirmation,
             })
             .unwrap();
         assert!(!root.path().join("versions/1.20.1").exists());
@@ -2272,6 +2335,7 @@ mod local_versions {
             .delete_local_version_confirmed(DeleteLocalVersionRequest {
                 instance_id: parent_id,
                 confirmed_path: preview.version_dir,
+                confirmation: preview.confirmation,
             })
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);
@@ -2563,6 +2627,10 @@ mod local_mods {
         let removed = service
             .remove_local_mod(RemoveLocalModRequest {
                 instance_id: instance.id.clone(),
+                confirmation: service
+                    .local_mod_remove_preview(&instance.id, &player.row_id)
+                    .unwrap()
+                    .confirmation,
                 row_id: player.row_id,
             })
             .unwrap();

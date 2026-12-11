@@ -148,15 +148,21 @@ async function renderMaintenance(view, lineage, reviewed, status) {
           "按本机时间安排已核对的清单，不是定时备份。",
         );
     if (planTime) {
+      const canCancel =
+        planTime.state === "waiting" &&
+        planTime.at > Math.floor(Date.now() / 1000) &&
+        typeof planTime.request?.requestId === "string";
+      const states = {
+        waiting: canCancel ? "等待执行" : "等待执行回执",
+        done: "已完成",
+        failed: "失败",
+      };
       entry(
         timing,
         new Date(planTime.at * 1000).toLocaleString(),
-        planTime.error ||
-          { waiting: "等待执行", done: "已完成", failed: "失败" }[
-            planTime.state
-          ],
+        planTime.error || states[planTime.state],
       );
-      if (planTime.state === "waiting")
+      if (canCancel)
         timing.append(
           button("取消计划", async () => {
             await rpc("cancelSchedule", {

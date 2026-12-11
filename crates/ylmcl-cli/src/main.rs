@@ -1614,6 +1614,7 @@ async fn run_versions(raw: &[String]) -> i32 {
             .delete_local_version_confirmed(DeleteLocalVersionRequest {
                 instance_id: args.instance.clone().unwrap_or_default(),
                 confirmed_path: args.confirm_path.clone().unwrap_or_default(),
+                confirmation: args.confirmation.clone().unwrap_or_default(),
             })
             .map(|response| {
                 print_delete_response(&response, args.json);
@@ -1911,9 +1912,16 @@ fn print_delete_preview(preview: &LocalVersionDeletePreview, json: bool) {
         preview.version_dir.display(),
         preview.version_dir_exists
     );
+    let scope = if preview.version_dir_exists {
+        "directory and registration"
+    } else {
+        "registration only"
+    };
+    println!("scope: {scope}");
     println!(
-        "confirm with --confirm-path {}",
-        preview.version_dir.display()
+        "confirm with --confirm-path \"{}\" --confirm-token {}",
+        preview.version_dir.display(),
+        preview.confirmation
     );
 }
 
@@ -1922,7 +1930,14 @@ fn print_delete_response(response: &DeleteLocalVersionResponse, json: bool) {
         write_json(&serde_json::to_value(response).expect("delete response serializes"));
         return;
     }
-    println!("deleted: {}", response.deleted_path.display());
+    if response.directory_deleted {
+        println!("directory deleted: {}", response.deleted_path.display());
+    } else {
+        println!(
+            "registration removed; no directory was deleted: {}",
+            response.deleted_path.display()
+        );
+    }
 }
 
 fn print_version_export(response: &ExportVersionZipResponse, json: bool) {
@@ -1989,12 +2004,35 @@ async fn run_mods(raw: &[String]) -> i32 {
                     serde_json::Value::Null
                 }
             }),
+        ModsAction::RemovePreview => service
+            .local_mod_remove_preview(&args.instance, args.row.as_deref().unwrap_or_default())
+            .map(|preview| {
+                if args.json {
+                    serde_json::to_value(&preview).expect("remove preview serializes")
+                } else {
+                    println!(
+                        "remove file: {} ({} bytes)",
+                        preview.disk_path.display(),
+                        preview.size_bytes
+                    );
+                    println!("confirm with --confirm-token {}", preview.confirmation);
+                    serde_json::Value::Null
+                }
+            }),
         ModsAction::Remove => service
             .remove_local_mod(RemoveLocalModRequest {
                 instance_id: args.instance.clone(),
                 row_id: args.row.clone().unwrap_or_default(),
+                confirmation: args.confirmation.clone().unwrap_or_default(),
             })
-            .map(|response| serde_json::to_value(&response).expect("remove response serializes")),
+            .map(|response| {
+                if args.json {
+                    serde_json::to_value(&response).expect("remove response serializes")
+                } else {
+                    println!("removed: {}", response.relative_path);
+                    serde_json::Value::Null
+                }
+            }),
         ModsAction::Install => service
             .install_local_mod(InstallLocalModRequest {
                 instance_id: args.instance.clone(),

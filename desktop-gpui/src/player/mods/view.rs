@@ -451,27 +451,75 @@ impl ModDesk {
         if self.blocked() || !self.writable() {
             return;
         }
-        let owner = cx.weak_entity();
-        w.open_alert_dialog(cx, move |d, _, _| {
-            let owner = owner.clone();
-            let record = row.clone();
-            d.confirm()
-                .centered()
-                .title(format!("删除「{}」？", row.metadata.name))
-                .description(format!(
-                    "将从当前实例的 Mod 文件夹移除 {}。这不是停用，文件会被删除。",
-                    row.file_name
-                ))
-                .ok_text("确认删除")
-                .cancel_text("取消")
-                .ok_variant(ButtonVariant::Danger)
-                .on_ok(move |_, _, cx| {
-                    let _ = owner.update(cx, |s, cx| {
-                        s.change(Change::Remove(Box::new(record.clone())), cx)
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let service = self.service.clone();
+        let id = self.id.clone();
+        let row_id = row.row_id.clone();
+        let window = w.window_handle();
+        let preview = self
+            .files
+            .run(move || service.local_mod_remove_preview(&id, &row_id));
+        cx.spawn(async move |owner, cx| {
+            let preview = preview.await.and_then(|r| r.map_err(|e| e.message));
+            let _ = window.update(cx, |_, w, cx| {
+                let _ = owner.update(cx, |desk, cx| {
+                    desk.busy = false;
+                    cx.notify();
+                    let target = match preview {
+                        Ok(p) if p.disk_path == row.disk_path => p,
+                        Ok(_) => {
+                            desk.error = Some("Mod 位置已改变，请刷新后重新检查。".into());
+                            return;
+                        }
+                        Err(message) => {
+                            desk.error = Some(message);
+                            return;
+                        }
+                    };
+                    if !desk.writable() || w.has_active_dialog(cx) {
+                        return;
+                    }
+                    let name = target
+                        .disk_path
+                        .file_name()
+                        .expect("Mod file name")
+                        .to_string_lossy()
+                        .into_owned();
+                    let owner = cx.weak_entity();
+                    w.open_alert_dialog(cx, move |d, _, _| {
+                        let owner = owner.clone();
+                        let name = name.clone();
+                        let row_id = row.row_id.clone();
+                        let confirmation = target.confirmation.clone();
+                        d.confirm()
+                            .centered()
+                            .title("删除 Mod 文件？")
+                            .description(format!(
+                                "将从当前实例删除「{name}」。若只想让它不参与游戏，请选择停用。"
+                            ))
+                            .ok_text("删除文件")
+                            .cancel_text("取消")
+                            .ok_variant(ButtonVariant::Danger)
+                            .on_ok(move |_, _, cx| {
+                                let _ = owner.update(cx, |s, cx| {
+                                    s.change(
+                                        Change::Remove {
+                                            row_id: row_id.clone(),
+                                            name: name.clone(),
+                                            confirmation: confirmation.clone(),
+                                        },
+                                        cx,
+                                    )
+                                });
+                                true
+                            })
                     });
-                    true
-                })
-        });
+                });
+            });
+        })
+        .detach();
     }
     fn review_update(
         &mut self,
@@ -604,9 +652,16 @@ impl Render for ModDesk {
                             .on_click(cx.listener(|s, _, w, cx| {
                                 super::super::checklist::open(
                                     super::super::checklist::Target {
-                                        id: s.id.clone(), name: None, directory: s.data.clone(),
-                                        service: s.service.clone(), files: s.files.clone(),
-                                    }, super::super::checklist::Purpose::Declaration, w, cx);
+                                        id: s.id.clone(),
+                                        name: None,
+                                        directory: s.data.clone(),
+                                        service: s.service.clone(),
+                                        files: s.files.clone(),
+                                    },
+                                    super::super::checklist::Purpose::Declaration,
+                                    w,
+                                    cx,
+                                );
                             })),
                     )
                     .child(

@@ -200,7 +200,7 @@ async fn marker_must_be_unique() {
 }
 
 #[tokio::test]
-async fn recover_restores_a_hard_link_backup_after_a_crash_mid_apply() {
+async fn recover_preserves_a_legacy_backup_without_recorded_identity_or_digest() {
     let dir = test_dir();
     let versions = dir.path().join("versions");
     let instance = std::path::absolute(versions.join("1.20.1")).unwrap();
@@ -248,14 +248,23 @@ async fn recover_restores_a_hard_link_backup_after_a_crash_mid_apply() {
     .unwrap();
 
     let report = InstallTransaction::recover(&state_dir).await.unwrap();
-    assert_eq!(report.rolled_back, 1);
-    assert_eq!(report.cleaned, 1);
+    assert_eq!(report.rolled_back, 0);
+    assert_eq!(report.skipped, 1);
     assert_eq!(
         fs::read(instance.join("libraries/a.jar")).await.unwrap(),
-        b"old"
+        b"new-a"
     );
     assert!(!instance.join("1.20.1.json").exists());
-    assert!(transaction_dirs(&instance.join(".ylmcl")).is_empty());
+    assert_eq!(
+        transaction_dirs(&instance.join(".ylmcl")),
+        vec![staging.clone()]
+    );
+    assert_eq!(
+        fs::read(staging.join("backup/libraries/a.jar"))
+            .await
+            .unwrap(),
+        b"old"
+    );
 }
 
 #[tokio::test]
@@ -448,4 +457,33 @@ async fn stage_part_requires_a_checksum_and_keeps_the_part_for_a_retry() {
     assert!(matches!(error, StorageError::MissingChecksum { .. }));
     assert!(part.exists());
     assert!(!instance.join("client.jar").exists());
+}
+
+#[tokio::test]
+async fn recover_restores_legacy_removal_only_when_the_backup_matches_its_digest() {
+    for trusted in [false, true] {
+        let dir = test_dir();
+        let root = std::path::absolute(dir.path()).unwrap();
+        let state = root.join(".ylmcl");
+        let transaction = state.join(".ylmcl-txn-old-removal");
+        let file = transaction.join("backup/stale.jar");
+        fs::create_dir_all(file.parent().unwrap()).await.unwrap();
+        fs::write(&file, if trusted { b"original" } else { b"modified" })
+            .await
+            .unwrap();
+        fs::write(transaction.join(MANIFEST_FILE_NAME), json!({
+            "version": 3, "id": "old-removal", "target_root": root, "marker":"receipt.json",
+            "entries": [{"relative":"stale.jar","sha1":sha1_hex(b"original"),"size":0,"remove":true,"is_marker":false}],
+            "state":"Applying"
+        }).to_string()).await.unwrap();
+        let report = InstallTransaction::recover(&state).await.unwrap();
+        assert_eq!(report.skipped, usize::from(!trusted), "{report:?}");
+        assert_eq!(report.rolled_back, usize::from(trusted));
+        if trusted {
+            assert_eq!(fs::read(root.join("stale.jar")).await.unwrap(), b"original");
+        } else {
+            assert_eq!(fs::read(&file).await.unwrap(), b"modified");
+            assert!(!root.join("stale.jar").exists());
+        }
+    }
 }

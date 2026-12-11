@@ -141,6 +141,9 @@ fn category(path: &Path, worlds: &BTreeSet<&str>, core_file: Option<&str>) -> &'
     if worlds.contains(first) {
         return "world";
     }
+    if crate::worldpoints::is_beconomy_ledger(path.iter().map(|part| part.to_str().unwrap_or(""))) {
+        return "pluginData";
+    }
     match first {
         "plugins" | "mods" if names.clone().count() == 1 && (ext == "jar" || ext == "disabled") => {
             "plugin"

@@ -16,15 +16,18 @@ use serde_json::Value;
 use ylmcl_contract::{
     AcquisitionCategory, CheckModUpdatesRequest, CheckModUpdatesResponse, CommandError,
     DependencyKind, DependencyState, ErrorCode, InstallLocalModRequest, ListLocalModsRequest,
-    ListLocalModsResponse, LocalModMetadata, LocalModRow, ModIssue, ModIssueCode,
-    ModMetadataSource, ModUpdateApplyRequest, ModUpdateApplyResponse, ModUpdateCandidate,
-    ModUpdateRow, ModUpdateState, PageRequest, RemoveLocalModRequest, RemoveLocalModResponse,
-    ResourceFile, ResourceFilesRequest, ResourceHandleRequest, ResourceInstallRequest,
-    ResourceReceipt, ResourceSetEnabledRequest, ResourceSource, SetLocalModEnabledRequest,
-    VersionPoolIssue,
+    ListLocalModsResponse, LocalModMetadata, LocalModRemovePreview, LocalModRow, ModIssue,
+    ModIssueCode, ModMetadataSource, ModUpdateApplyRequest, ModUpdateApplyResponse,
+    ModUpdateCandidate, ModUpdateRow, ModUpdateState, PageRequest, RemoveLocalModRequest,
+    RemoveLocalModResponse, ResourceFile, ResourceFilesRequest, ResourceHandleRequest,
+    ResourceInstallRequest, ResourceReceipt, ResourceSetEnabledRequest, ResourceSource,
+    SetLocalModEnabledRequest, VersionPoolIssue,
 };
 use ylmcl_orchestrator::zip::PackArchive;
-use ylmcl_storage::sha1_hex;
+use ylmcl_storage::{
+    deployment::{CheckedFile, Identity},
+    hash_bytes, sha1_hex, HashAlgorithm,
+};
 
 use crate::{resource_install, resource_source, runtime, AppService};
 
@@ -631,6 +634,92 @@ fn resolve_row(root: &Path, writable: &Path, wanted: &str) -> Result<ResolvedRow
     )))
 }
 
+struct ModRemoval {
+    preview: LocalModRemovePreview,
+    relative_path: String,
+    receipt: Option<ResourceReceipt>,
+    identity: Identity,
+    sha1: String,
+    // On Windows keep the selected object protected from ordinary in-place
+    // writers until the final comparison and unlink finish.
+    _file: CheckedFile,
+}
+
+fn inspect_mod_removal(
+    data: &Path,
+    instance_id: &str,
+    row_id: &str,
+    dirs: &resource_install::ResourceDirs,
+) -> Result<ModRemoval, CommandError> {
+    let row = resolve_row(&dirs.root, &dirs.writable, row_id)?;
+    let relative_path = relative_path(&dirs.root, &dirs.writable, &row.base);
+    let path = match (row.disk.active, row.disk.disabled) {
+        (Some(path), None) | (None, Some(path)) => path,
+        _ => return Err(invalid_argument("启用与停用位置存在冲突，未确认删除对象。")),
+    };
+    let mods_dir = dirs.writable.join("mods");
+    let writable = dirs
+        .writable
+        .canonicalize()
+        .map_err(|e| storage_error(&dirs.writable, "inspect", e))?;
+    if mods_dir
+        .canonicalize()
+        .map_err(|e| storage_error(&mods_dir, "inspect", e))?
+        != writable.join("mods")
+    {
+        return Err(invalid_argument("Mod 目录已重定向，不能确认删除范围。"));
+    }
+    let mut file = CheckedFile::open(&path).map_err(|e| storage_error(&path, "inspect", e))?;
+    let state = file
+        .state()
+        .map_err(|e| storage_error(&path, "inspect", e))?;
+    let (sha1, strong) = file
+        .digest()
+        .map_err(|e| storage_error(&path, "verify", e))?;
+    let receipt =
+        mod_receipts(data, instance_id, &dirs.root).remove(&relative_path.to_ascii_lowercase());
+    let subject = serde_json::to_vec(&(
+        "mod-removal-v1",
+        instance_id,
+        row_id,
+        &path,
+        state.id,
+        state.len,
+        strong,
+        receipt
+            .as_ref()
+            .map(|r| (&r.receipt_id, &r.sha1, r.enabled)),
+    ))
+    .map_err(|e| invalid_argument(e.to_string()))?;
+    Ok(ModRemoval {
+        preview: LocalModRemovePreview {
+            disk_path: path,
+            size_bytes: state.len,
+            confirmation: hash_bytes(&subject, HashAlgorithm::Sha256),
+        },
+        relative_path,
+        receipt,
+        identity: state.id,
+        sha1,
+        _file: file,
+    })
+}
+
+pub(crate) fn require_mod_removal_identity(
+    path: &Path,
+    identity: Identity,
+) -> Result<(), CommandError> {
+    let seen = CheckedFile::open(path)
+        .and_then(|f| f.state())
+        .map_err(|e| storage_error(path, "verify deletion target", e))?;
+    if seen.id != identity {
+        return Err(invalid_argument(
+            "Mod 文件已被替换，未删除它。请刷新后重新确认。",
+        ));
+    }
+    Ok(())
+}
+
 fn current_row(
     data_dir: &Path,
     instance_id: &str,
@@ -835,66 +924,65 @@ impl AppService {
         ))
     }
 
-    /// Remove one row. Managed files keep the receipt sha1 guard; a player file
-    /// is removed directly. A missing row is reported instead of guessed.
+    /// Read only the selected JAR, not all Mod contents.
+    pub fn local_mod_remove_preview(
+        &self,
+        instance_id: &str,
+        row_id: &str,
+    ) -> Result<LocalModRemovePreview, CommandError> {
+        let data = self.require_data_dir()?;
+        let dirs = resource_install::resource_root(data, instance_id)?;
+        resource_install::ensure_writable(&dirs)?;
+        Ok(inspect_mod_removal(data, instance_id, row_id, &dirs)?.preview)
+    }
+
     pub fn remove_local_mod(
         &self,
         request: RemoveLocalModRequest,
     ) -> Result<RemoveLocalModResponse, CommandError> {
-        let data_dir = self.require_data_dir()?;
+        let data = self.require_data_dir()?;
         let instance = self.instance(&request.instance_id)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
-        let owner = runtime::BusyOwner::Config("mod-remove".to_string());
-        let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
-        let dirs =
-            resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
-        let root = dirs.root;
-        let writable = dirs.writable;
-        let resolved = resolve_row(&root, &writable, &request.row_id)?;
-        let relative_path = relative_path(&root, &writable, &resolved.base);
-        let receipt = resource_install::instance_receipts(data_dir, &request.instance_id, &root)
-            .into_iter()
-            .filter(is_mod_receipt)
-            .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative_path));
+        let guard = runtime::GameWriteGuard::acquire(
+            &self.coordination,
+            scope,
+            runtime::BusyOwner::Config("mod-remove".into()),
+        )?;
+        let dirs = resource_install::writable_resource_root(data, &request.instance_id, &guard)?;
+        let observed = inspect_mod_removal(data, &request.instance_id, &request.row_id, &dirs)?;
+        if request.confirmation != observed.preview.confirmation {
+            return Err(invalid_argument(
+                "Mod 文件或删除范围已变化，未删除它。请刷新后重新确认。",
+            ));
+        }
+        let path = &observed.preview.disk_path;
         let choice = crate::modpack::pack_intent::prepare(
-            data_dir,
+            data,
             &request.instance_id,
-            &root,
-            &relative_path,
+            &dirs.root,
+            &observed.relative_path,
             crate::modpack::pack_intent::Choice::Removed,
         )?;
-        if let Some(receipt) = receipt {
+        if let Some(receipt) = observed.receipt {
             self.remove_resource_locked(
                 &ResourceHandleRequest {
                     instance_id: request.instance_id.clone(),
                     receipt_id: receipt.receipt_id,
                 },
                 &guard,
+                Some((path, observed.identity, &observed.sha1)),
             )?;
-            if let Some(choice) = choice {
-                choice.settle()?;
-            }
-            return Ok(RemoveLocalModResponse {
-                instance_id: request.instance_id,
-                row_id: request.row_id,
-                relative_path,
-                removed: true,
-            });
+        } else {
+            require_mod_removal_identity(path, observed.identity)?;
+            fs::remove_file(path).map_err(|error| storage_error(path, "remove", error))?;
         }
-
-        let path = resolved
-            .disk
-            .active
-            .or(resolved.disk.disabled)
-            .ok_or_else(|| invalid_argument("row has no file on disk"))?;
-        fs::remove_file(&path).map_err(|error| storage_error(&path, "remove", error))?;
         if let Some(choice) = choice {
             choice.settle()?;
         }
         Ok(RemoveLocalModResponse {
             instance_id: request.instance_id,
             row_id: request.row_id,
-            relative_path,
+            relative_path: observed.relative_path,
             removed: true,
         })
     }

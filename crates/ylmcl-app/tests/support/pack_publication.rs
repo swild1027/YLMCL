@@ -66,7 +66,7 @@ async fn pack_publication_recovers_without_modifying_its_predecessor() {
         ("material", false, false),
         ("marker", false, false),
         ("committed", false, false),
-        ("committed", true, false),
+        ("empty-staging", true, false),
         ("after-cleanup", false, false),
         ("committed", false, true),
     ] {
@@ -163,16 +163,17 @@ async fn pack_publication_recovers_without_modifying_its_predecessor() {
             serde_json::from_slice(&fs::read(candidate.join("instance.json")).unwrap()).unwrap();
         let task = metadata["pack_candidate"]["task"].as_str().unwrap();
         // A completed inner addon transaction is still not a public pack.
-        let committed = !inherit_addon && matches!(point, "committed" | "after-cleanup");
+        let committed =
+            !inherit_addon && matches!(point, "committed" | "empty-staging" | "after-cleanup");
         if interrupted_cleanup {
-            // Simulate the committed staging directory being partly removed.
-            // The prepared marker may be hidden until recovery, but dismissal
-            // must not destroy a package that could already have been visible.
+            // Crash after the cleanup removed all artifacts and the manifest
+            // last, but before it removed the empty staging directory. Only
+            // this state is safe to auto-clean without the decision record.
             let dirs = ylmcl_storage::install::transaction_dirs(
                 &ylmcl_storage::install::state_dir_for(&candidate),
             );
             assert_eq!(dirs.len(), 1);
-            fs::remove_file(dirs[0].join(ylmcl_storage::install::MANIFEST_FILE_NAME)).unwrap();
+            assert!(fs::read_dir(&dirs[0]).unwrap().next().is_none());
             assert!(service(&data).dismiss_download(task).is_err());
             assert!(candidate.join("instance.json").is_file());
         }

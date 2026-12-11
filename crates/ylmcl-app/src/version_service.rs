@@ -17,6 +17,101 @@ use ylmcl_contract::{
 
 use crate::{instances, runtime, version_pools, version_settings, AppService};
 
+use ylmcl_storage::{deployment::Identity, directory_identity, hash_bytes, HashAlgorithm};
+
+struct VersionDeletion {
+    preview: LocalVersionDeletePreview,
+    directory: Option<Identity>,
+}
+
+impl VersionDeletion {
+    fn observe(instance: &instances::LoadedInstance) -> Result<Self, CommandError> {
+        let managed = !instance.is_local();
+        let version_dir = if managed {
+            instance.dir.clone()
+        } else {
+            instances::local_delete_path(instance)?
+        };
+        let game_root = instance.game_dir();
+        let inspect = |path: &Path| {
+            directory_identity(path).map_err(|e| {
+                CommandError::invalid_argument(format!(
+                    "无法确认 {}，未删除目录：{e}",
+                    path.display(),
+                ))
+            })
+        };
+        let registration = inspect(&instance.dir)?.ok_or_else(Self::changed)?;
+        let directory = if managed {
+            Some(registration)
+        } else {
+            inspect(&version_dir)?
+        };
+        let game = inspect(&game_root)?;
+        if (managed || directory.is_some()) && game.is_none() {
+            return Err(Self::changed());
+        }
+        if directory.is_some() {
+            // Opening the directory distinguishes unreadable from absent
+            // without walking a potentially large world tree.
+            let verify_read = |path: &Path| {
+                std::fs::read_dir(path).map(|_| ()).map_err(|e| {
+                    CommandError::invalid_argument(format!(
+                        "无法读取 {}，未删除目录：{e}",
+                        path.display(),
+                    ))
+                })
+            };
+            verify_read(&version_dir)?;
+            if managed {
+                verify_read(&game_root)?;
+            }
+        }
+        let version_id = instance.runtime_version()?;
+        let subject = serde_json::to_vec(&(
+            "version-removal-v1",
+            instance.id(),
+            &version_id,
+            &game_root,
+            &version_dir,
+            managed,
+            registration,
+            directory,
+            game,
+        ))
+        .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+        Ok(Self {
+            directory,
+            preview: LocalVersionDeletePreview {
+                instance_id: instance.id().to_owned(),
+                version_id,
+                game_root,
+                version_dir,
+                version_dir_exists: directory.is_some(),
+                managed,
+                confirmation: hash_bytes(&subject, HashAlgorithm::Sha256),
+            },
+        })
+    }
+
+    fn changed() -> CommandError {
+        CommandError::invalid_argument("删除对象或范围已变化，未删除目录。请重新检查。")
+    }
+
+    fn confirmed(
+        instance: &instances::LoadedInstance,
+        request: &DeleteLocalVersionRequest,
+    ) -> Result<Self, CommandError> {
+        let observed = Self::observe(instance)?;
+        if request.confirmed_path != observed.preview.version_dir
+            || request.confirmation != observed.preview.confirmation
+        {
+            return Err(Self::changed());
+        }
+        Ok(observed)
+    }
+}
+
 /// Artwork and organization for one registered instance; independent of the
 /// presence of an installed version directory.
 pub struct InstanceCard {
@@ -381,59 +476,56 @@ impl AppService {
         ))
     }
 
-    /// Preview the exact external version directory a delete removes. The
-    /// shell must show this path; deletion confirms it verbatim.
+    /// Show the actual deletion scope using a witness that can cross CLI
+    /// process boundaries. This does not enumerate directory contents.
     pub fn local_version_delete_preview(
         &self,
         request: &LocalVersionDeletePreviewRequest,
     ) -> Result<LocalVersionDeletePreview, CommandError> {
-        let registry = instances::find(self.require_data_dir()?, &request.instance_id)?;
-        let instance = registry
-            .find(&request.instance_id)
-            .expect("instance found in registry");
-        let managed = !instance.is_local();
-        let version_dir = if managed {
-            instance.dir.clone()
-        } else {
-            instances::local_delete_path(instance)?
-        };
-        let version_id = instance.runtime_version()?;
-        Ok(LocalVersionDeletePreview {
-            instance_id: request.instance_id.clone(),
-            version_id,
-            game_root: instance.game_dir(),
-            version_dir_exists: version_dir.is_dir(),
-            version_dir,
-            managed,
-        })
+        let instance = instances::load(self.require_data_dir()?, &request.instance_id)?;
+        Ok(VersionDeletion::observe(&instance)?.preview)
     }
 
-    /// Delete the confirmed external version directory and its registration.
-    /// A confirmed path that no longer matches the current target is refused.
     pub fn delete_local_version_confirmed(
         &self,
         request: DeleteLocalVersionRequest,
     ) -> Result<DeleteLocalVersionResponse, CommandError> {
-        let registry = instances::find(self.require_data_dir()?, &request.instance_id)?;
-        let instance = registry
-            .find(&request.instance_id)
-            .expect("instance found in registry");
-        if instance.is_local() {
-            self.delete_local_version(&request.instance_id, &request.confirmed_path)?;
+        let data_dir = self.require_data_dir()?;
+        let instance = instances::load(data_dir, &request.instance_id)?;
+        // Do not create a lock inside a missing or redirected game directory.
+        let before = VersionDeletion::confirmed(&instance, &request)?;
+        let owner = runtime::BusyOwner::Config("delete version".into());
+        let scope = runtime::SessionScope::for_instance(&instance);
+        let _metadata = if instance.is_local() {
+            Some(runtime::ScopeGuard::acquire(
+                &self.coordination,
+                runtime::SessionScope::for_instance_metadata(&instance),
+                owner.clone(),
+            )?)
         } else {
-            if request.confirmed_path != instance.dir {
-                return Err(CommandError::invalid_argument(
-                    "the confirmed managed instance directory has changed",
-                ));
-            }
-            let scope = runtime::SessionScope::for_instance(instance);
-            let guard = runtime::GameWriteGuard::acquire(
+            None
+        };
+        let guard = if before.directory.is_some() {
+            Some(runtime::GameWriteGuard::acquire(
                 &self.coordination,
                 scope.clone(),
-                runtime::BusyOwner::Config("delete managed version".into()),
+                owner,
+            )?)
+        } else {
+            None
+        };
+        let instance = instances::load(data_dir, &request.instance_id)?;
+        let confirmed = VersionDeletion::confirmed(&instance, &request)?;
+        if instance.is_local() {
+            instances::delete_local_version(
+                data_dir,
+                &request.instance_id,
+                &request.confirmed_path,
+                confirmed.directory,
             )?;
+        } else {
             instances::remove_managed_version_contents(
-                instance,
+                &instance,
                 &request.confirmed_path,
                 &scope.lock_path,
             )?;
@@ -443,6 +535,7 @@ impl AppService {
         Ok(DeleteLocalVersionResponse {
             instance_id: request.instance_id,
             deleted_path: request.confirmed_path,
+            directory_deleted: confirmed.directory.is_some(),
         })
     }
 

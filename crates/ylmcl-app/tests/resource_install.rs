@@ -1011,6 +1011,10 @@ async fn a_reopened_launcher_checks_the_game_before_mutating_resources() {
         .remove_local_mod(RemoveLocalModRequest {
             instance_id: fixture.update.instance_id.clone(),
             row_id: fixture.update.row_id.clone(),
+            confirmation: reopened
+                .local_mod_remove_preview(&fixture.update.instance_id, &fixture.update.row_id)
+                .unwrap()
+                .confirmation,
         })
         .unwrap();
     assert!(removed.removed);
@@ -1893,6 +1897,10 @@ async fn confirmed_platform_upgrade_uses_the_same_reconciliation_and_origin_rece
     app.remove_local_mod(ylmcl_contract::RemoveLocalModRequest {
         instance_id: prior.id.clone(),
         row_id: mods.rows[0].row_id.clone(),
+        confirmation: app
+            .local_mod_remove_preview(&prior.id, &mods.rows[0].row_id)
+            .unwrap()
+            .confirmation,
     })
     .unwrap();
     let mut next = pack_request(None);
@@ -2304,4 +2312,51 @@ async fn a_target_must_name_the_same_instance() {
         traversal.validate().unwrap_err().code,
         ErrorCode::InvalidArgument
     );
+}
+
+#[tokio::test]
+async fn confirmed_mod_removal_refuses_same_length_replacements_and_preserves_normal_remove() {
+    let source = MockSource::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let app = service(&source, data.path());
+    let inst = installed_instance(&app, mod_instance("confirm", "1.20.1"));
+    let mods = inst.game_dir.join("mods");
+    std::fs::create_dir_all(&mods).unwrap();
+    let path = mods.join("mine.jar");
+    std::fs::write(&path, b"old").unwrap();
+    let listing = app
+        .list_local_mods(ylmcl_contract::ListLocalModsRequest {
+            instance_id: inst.id.clone(),
+        })
+        .unwrap();
+    let row = &listing.rows[0].row_id;
+    let observe = || {
+        app.local_mod_remove_preview(&inst.id, row)
+            .unwrap()
+            .confirmation
+    };
+    let remove = |confirmation| {
+        app.remove_local_mod(ylmcl_contract::RemoveLocalModRequest {
+            instance_id: inst.id.clone(),
+            row_id: row.clone(),
+            confirmation,
+        })
+    };
+    let stale = observe();
+    std::fs::write(&path, b"new").unwrap();
+    assert!(
+        remove(stale).is_err(),
+        "in-place content changed with the same size"
+    );
+    let stale = observe();
+    std::fs::rename(&path, mods.join("away")).unwrap();
+    std::fs::write(&path, b"new").unwrap();
+    assert!(
+        remove(stale).is_err(),
+        "same bytes at the path are a different file object"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    assert!(remove(observe()).unwrap().removed);
+    assert!(!path.exists());
+    assert_eq!(std::fs::read(mods.join("away")).unwrap(), b"new");
 }

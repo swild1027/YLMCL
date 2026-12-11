@@ -31,14 +31,15 @@ fn local_detach_preserves_files_and_saved_records_for_same_directory_reentry() {
         "text":"server-port=25566\nmotd=keep this draft\n"})).unwrap();
     let draft = rpc("pending").unwrap();
 
+    let scheduled = "12".repeat(32);
     store(
         &server_record.join("schedule.json"),
-        &json!({"state":"waiting","at":now()+3600}),
+        &json!({"state":"waiting","at":now()+3600,"request":{"requestId":scheduled}}),
     )
     .unwrap();
     assert!(rpc("detach").unwrap_err().contains("计划"));
     assert_eq!(svc.dispatch(json!({"op":"list"})).unwrap(), json!([a, b]));
-    svc.dispatch(json!({"op":"cancelSchedule","id":id}))
+    svc.dispatch(json!({"op":"cancelSchedule","id":id,"scheduledRequest":scheduled}))
         .unwrap();
     let lease = FileLease::try_acquire(&server_record.join("registration.lease"), true)
         .unwrap()

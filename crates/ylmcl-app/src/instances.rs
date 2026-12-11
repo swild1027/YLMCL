@@ -904,6 +904,7 @@ pub(crate) fn delete_local_version(
     data_dir: &Path,
     id: &str,
     confirmed_path: &Path,
+    expected: Option<ylmcl_storage::deployment::Identity>,
 ) -> Result<(), CommandError> {
     let registry = find(data_dir, id)?;
     let instance = registry.find(id).expect("instance found in registry");
@@ -924,36 +925,42 @@ pub(crate) fn delete_local_version(
             "the local registration is outside its expected directory",
         ));
     }
-    match fs::canonicalize(&version_dir) {
-        Ok(target) => {
-            let game_root = instance.game_dir();
-            let root = fs::canonicalize(&game_root)
-                .map_err(|error| storage_error(&game_root, "resolve", error))?;
-            let folder = instance
-                .document
-                .layout
-                .local_version
-                .as_deref()
-                .expect("local version");
-            let pool = target.parent().ok_or_else(|| {
-                invalid_argument("the version directory no longer belongs to this game root")
-            })?;
-            if pool.parent() != Some(root.as_path())
-                || !pool
-                    .file_name()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("versions"))
-                || target.file_name() != Some(std::ffi::OsStr::new(folder))
-                || local_instance_id(&root, folder) != id
-            {
-                return Err(invalid_argument(
-                    "the version directory no longer belongs to this game root",
-                ));
-            }
-            ensure_no_local_version_references(pool, folder)?;
-            fs::remove_dir_all(&target).map_err(|error| storage_error(&target, "delete", error))?;
+    // Registration-only never enters the recursive delete path, even if
+    // another program puts a directory back at this name.
+    if let Some(expected) = expected {
+        let target = fs::canonicalize(&version_dir)
+            .map_err(|error| storage_error(&version_dir, "resolve", error))?;
+        let game_root = instance.game_dir();
+        let root = fs::canonicalize(&game_root)
+            .map_err(|error| storage_error(&game_root, "resolve", error))?;
+        let folder = instance
+            .document
+            .layout
+            .local_version
+            .as_deref()
+            .expect("local version");
+        let pool = target.parent().ok_or_else(|| {
+            invalid_argument("the version directory no longer belongs to this game root")
+        })?;
+        if pool.parent() != Some(root.as_path())
+            || !pool
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("versions"))
+            || target.file_name() != Some(std::ffi::OsStr::new(folder))
+            || local_instance_id(&root, folder) != id
+        {
+            return Err(invalid_argument(
+                "the version directory no longer belongs to this game root",
+            ));
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(storage_error(&version_dir, "resolve", error)),
+        ensure_no_local_version_references(pool, folder)?;
+        if ylmcl_storage::directory_identity(&target)
+            .map_err(|error| storage_error(&target, "inspect", error))?
+            != Some(expected)
+        {
+            return Err(invalid_argument("版本目录已经变化，请重新检查删除范围。"));
+        }
+        fs::remove_dir_all(&target).map_err(|error| storage_error(&target, "delete", error))?;
     }
     if registry.selected_instance_id.as_deref() == Some(id) {
         update_launcher_document(data_dir, |state| {

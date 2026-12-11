@@ -99,8 +99,13 @@ fn inventory(svc: &AppService, id: &str) -> Result<Inventory, String> {
 enum Change {
     Power(Vec<(String, String)>, bool),
     Import(PathBuf),
-    Remove(Box<LocalModRow>),
+    Remove {
+        row_id: String,
+        name: String,
+        confirmation: String,
+    },
 }
+
 fn same_observed_file(row: &LocalModRow, expected: &LocalModRow) -> bool {
     row.row_id == expected.row_id
         && row.disk_path == expected.disk_path
@@ -167,19 +172,18 @@ fn modify(
                 .map_err(|e| e.message)?;
             Ok(format!("已安装 {}。", row.file_name))
         }
-        Change::Remove(expected) => {
-            // A confirmation identifies the file previously displayed, not a
-            // new row that took over while the dialog was open. The engine
-            // still re-resolves the key and enforces receipt and write guards.
-            if !has_observed_file(s, id, &expected)? {
-                return Err("此 Mod 文件在你确认前已变化，请核对当前列表。".into());
-            }
+        Change::Remove {
+            row_id,
+            name,
+            confirmation,
+        } => {
             s.remove_local_mod(RemoveLocalModRequest {
                 instance_id: id.into(),
-                row_id: expected.row_id.clone(),
+                row_id,
+                confirmation,
             })
             .map_err(|e| e.message)?;
-            Ok(format!("已删除 {}。", expected.file_name))
+            Ok(format!("已删除 {name}。"))
         }
     }
 }

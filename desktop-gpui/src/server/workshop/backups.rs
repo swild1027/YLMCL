@@ -36,10 +36,13 @@ struct CopyRow {
     run: Option<super::super::TrialRun>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Rollback {
     token: String,
     count: u64,
     targets: Vec<String>,
+    #[serde(default)]
+    preserves_player_ledgers: bool,
 }
 const CATEGORIES: [(&str, &str); 7] = [
     ("", "全部文件"),
@@ -492,6 +495,12 @@ struct Restore {
     receipt: String,
 }
 impl Restore {
+    fn approved_plan(&self) -> Option<&Rollback> {
+        self.result
+            .as_ref()
+            .filter(|p| p.count > 0 && (!self.config || p.preserves_player_ledgers))
+    }
+
     fn preview(&mut self, cx: &mut Context<Self>) {
         self.seq += 1;
         self.result = None;
@@ -528,7 +537,7 @@ impl Restore {
         if self.working {
             return;
         }
-        let Some(plan) = self.result.as_ref().filter(|p| p.count > 0) else {
+        let Some(token) = self.approved_plan().map(|plan| plan.token.clone()) else {
             return;
         };
         let still_target = self.owner.upgrade().is_some_and(|s| {
@@ -542,7 +551,7 @@ impl Restore {
             return;
         }
         self.working = true;
-        let args = json!({"backupId":self.backup.id,"scope":{"world":self.world,"config":self.config},"planToken":plan.token,"requestId":self.receipt});
+        let args = json!({"backupId":self.backup.id,"scope":{"world":self.world,"config":self.config},"planToken":token,"requestId":self.receipt});
         let b = self.b.clone();
         let owner = self.owner.clone();
         let win = self.win;
@@ -552,10 +561,12 @@ impl Restore {
                 Ok(r) => {
                     w.close_dialog(cx);
                     let _ = owner.update(cx, |s, cx| {
-                        s.notice = Some(Ok(format!(
-                            "已恢复 {} 处；恢复前的状态已留在时间轴。",
-                            r["count"]
-                        )));
+                        let detail = if r["safetyBackupId"].as_str().is_some() {
+                            "恢复前的相关内容已在时间轴留底。"
+                        } else {
+                            "本次未替换既有内容，未创建安全备份。"
+                        };
+                        s.notice = Some(Ok(format!("已恢复 {} 处。{detail}", r["count"])));
                         s.load(w, cx)
                     });
                 }
@@ -609,12 +620,24 @@ impl Render for Restore {
                         s.config = *v;
                         s.preview(cx)
                     })),
-            )
-            .child(quiet("仅覆写预览列出的项目，保留备份未列出的文件。", cx));
-        if let Some(p) = &self.result {
+            );
+        if self.config
+            && self
+                .result
+                .as_ref()
+                .is_some_and(|p| !p.preserves_player_ledgers)
+        {
+            d = d.child(quiet(
+                "当前服主套件不能确认会保留玩家余额账本。请更新后再恢复配置与 Mod，或只选地图。",
+                cx,
+            ));
+        } else if let Some(p) = &self.result {
+            if self.config {
+                d = d.child(quiet("恢复所选配置和 Mod，不替换玩家余额账本。", cx));
+            }
             d = d
                 .child(format!(
-                    "将恢复 {} 处。管理器先为当前状态创建安全备份。",
+                    "将恢复 {} 处。替换既有内容前会留下安全备份。",
                     p.count
                 ))
                 .child(
@@ -656,13 +679,11 @@ impl Render for Restore {
                     Button::new("apply-rollback")
                         .danger()
                         .label(if self.working {
-                            "正在创建安全备份并恢复…"
+                            "正在恢复…"
                         } else {
                             "确认恢复"
                         })
-                        .disabled(
-                            self.working || !self.result.as_ref().is_some_and(|p| p.count > 0),
-                        )
+                        .disabled(self.working || self.approved_plan().is_none())
                         .on_click(cx.listener(|s, _, _, cx| s.confirm(cx))),
                 ),
         )

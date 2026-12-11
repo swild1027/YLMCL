@@ -150,6 +150,16 @@ impl Collector<'_> {
                 if save_root && same_name(&name, "session.lock") {
                     continue;
                 }
+                if relative.components().count() == 1
+                    && same_name(relative.as_os_str(), "mods")
+                    && name
+                        .to_str()
+                        .is_some_and(crate::managed_sharing::is_deployment_stage)
+                {
+                    // An interrupted sharing deployment may leave another
+                    // name for the same file, not another installed Mod.
+                    continue;
+                }
                 if !names.insert(name.to_string_lossy().to_lowercase()) {
                     return Err(invalid_argument(format!(
                         "资料中有名称仅大小写不同的文件，无法安全迁出：{}",
@@ -293,7 +303,7 @@ impl AppService {
         let entries = collector.entries + 1;
         included.sort_unstable();
         skipped.sort_unstable();
-        let manifest = json!({
+        let mut manifest = json!({
             "format": "ylmcl-native-game-data",
             "version": 1,
             "components": info.components,
@@ -303,6 +313,13 @@ impl AppService {
             "intended_use": "Create a compatible Minecraft and loader profile, close the game, then extract the native game files into a new game directory. The archive is for personal migration, not a shared modpack.",
             "excluded": ["launcher credentials and state", "game and Java runtimes", "world session.lock files", "unlisted top-level items"],
         });
+        // An independent archive contains the current file bytes. Export is
+        // also the escape route when the pool is lost, so don't read or lock it.
+        if !matches!(crate::managed_sharing::sharing_marker(&source), Ok(false)) {
+            manifest["sharing_note"] = json!(
+                "The source sharing state was not verified. Files are exported as independent bytes; this archive does not repair or detach the source instance."
+            );
+        }
         writer.add_bytes(
             MANIFEST,
             &serde_json::to_vec_pretty(&manifest)

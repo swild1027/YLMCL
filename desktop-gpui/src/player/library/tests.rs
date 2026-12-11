@@ -382,6 +382,38 @@ async fn virtual_library_delete_confirms_the_exact_directory_and_preserves_its_n
         })
         .await;
         assert!(target_path.is_dir(), "inspection alone must not delete");
+        if confirm {
+            let original = game.join("test-original");
+            let returned = game.join("test-returned");
+            std::fs::rename(&target_path, &original).unwrap();
+            std::fs::create_dir_all(target_path.join("saves")).unwrap();
+            std::fs::write(target_path.join("saves/new.world"), b"keep").unwrap();
+            cx.update_window(window.into(), |_, w, cx| {
+                w.click("confirm-library-delete", cx)
+            })
+            .unwrap();
+            cx.wait_for(window.into(), WAIT, |w, _| {
+                w.try_find("library-delete-error").is_some()
+                    && w.try_find("confirm-library-delete").is_none()
+            })
+            .await;
+            assert_eq!(
+                std::fs::read(target_path.join("saves/new.world")).unwrap(),
+                b"keep"
+            );
+            assert!(app.instance(&target).is_ok());
+            std::fs::rename(&target_path, &returned).unwrap();
+            std::fs::rename(&original, &target_path).unwrap();
+            cx.update_window(window.into(), |_, w, cx| {
+                w.click("retry-library-delete", cx)
+            })
+            .unwrap();
+            cx.wait_for(window.into(), WAIT, |w, _| {
+                w.try_find("confirm-library-delete")
+                    .is_some_and(|e| e.disabled() != Some(true))
+            })
+            .await;
+        }
         cx.update_window(window.into(), |_, w, cx| {
             w.click(
                 if confirm {

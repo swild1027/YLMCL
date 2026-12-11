@@ -1142,7 +1142,7 @@ impl AppService {
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-remove".to_string());
         let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
-        self.remove_resource_locked(&request, &guard)?;
+        self.remove_resource_locked(&request, &guard, None)?;
         self.list_installed_resources(&request.instance_id)
     }
 
@@ -1150,6 +1150,7 @@ impl AppService {
         &self,
         request: &ResourceHandleRequest,
         guard: &runtime::GameWriteGuard,
+        confirmed: Option<(&Path, ylmcl_storage::deployment::Identity, &str)>,
     ) -> Result<(), CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?;
@@ -1185,12 +1186,16 @@ impl AppService {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(storage(&candidate, "inspect", error)),
             };
+            let matches_receipt = if let Some((path, _, sha1)) = confirmed {
+                candidate == path && sha1.eq_ignore_ascii_case(&receipt.sha1)
+            } else {
+                file_sha1(&candidate).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&receipt.sha1))
+            };
             if !meta.is_file()
                 || !candidate
                     .canonicalize()
                     .is_ok_and(|path| path.starts_with(&root))
-                || !file_sha1(&candidate)
-                    .is_some_and(|sha1| sha1.eq_ignore_ascii_case(&receipt.sha1))
+                || !matches_receipt
             {
                 return Err(CommandError::new(
                     ErrorCode::InstallFailed,
@@ -1201,6 +1206,14 @@ impl AppService {
                 ));
             }
             removable.push(candidate);
+        }
+        if let Some((path, id, _)) = confirmed {
+            if removable.len() != 1 {
+                return Err(CommandError::invalid_argument(
+                    "Mod 文件位置已变化，未删除。请重新检查。",
+                ));
+            }
+            crate::mods::require_mod_removal_identity(path, id)?;
         }
         for candidate in removable {
             std::fs::remove_file(&candidate).map_err(|e| storage(&candidate, "remove", e))?;

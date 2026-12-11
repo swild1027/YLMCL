@@ -53,6 +53,48 @@ pub(crate) fn open(path: &Path, deny_write: bool) -> io::Result<File> {
     Err(io::Error::other("expected an ordinary file"))
 }
 
+/// Observe a directory without following a link at its last component.
+/// Only a genuine missing directory returns None.
+pub fn directory_identity(path: &Path) -> io::Result<Option<Identity>> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES,
+        };
+        let file = match File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other("expected an ordinary directory"));
+        }
+        file
+    };
+    #[cfg(not(windows))]
+    let file = {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(io::Error::other("expected an ordinary directory")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        let file = File::open(path)?;
+        if !file.metadata()?.is_dir() {
+            return Err(io::Error::other("expected an ordinary directory"));
+        }
+        file
+    };
+    observe(&file).map(|seen| Some(seen.identity))
+}
+
 #[cfg(windows)]
 pub(crate) fn observe(file: &File) -> io::Result<Observation> {
     use std::os::windows::io::AsRawHandle;

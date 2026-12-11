@@ -3,7 +3,7 @@
 use super::*;
 use crate::picker::{self, Choice, Confirm, Field, Picker};
 use gpui_kit::component::Disableable;
-use ylmcl_app::{SharingAction, SharingOverview, SharingPreview, SharingReport};
+use ylmcl_app::{SharingAction, SharingOverview, SharingPreview, SharingReport, SharingState};
 
 pub(super) struct Panel {
     target: Target,
@@ -74,6 +74,12 @@ impl Panel {
     }
 
     fn load_view(&mut self, view: SharingOverview, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(view.state, SharingState::Unverified(_)) {
+            self.peer = None;
+            self.file = None;
+            self.preview = None;
+            self.confirm = None;
+        }
         if self
             .peer
             .as_ref()
@@ -128,6 +134,8 @@ impl Panel {
         }
         self.busy = true;
         self.preview = None;
+        self.confirm = None;
+        self.notice = None;
         self.error = None;
         let target = self.target.clone();
         cx.spawn(async move |view, cx| {
@@ -148,7 +156,10 @@ impl Panel {
                     s.busy = false;
                     match result {
                         Ok(data) => s.load_view(data, w, cx),
-                        Err(e) => s.error = Some(e),
+                        Err(e) => {
+                            s.overview = None;
+                            s.error = Some(e);
+                        }
                     }
                     cx.notify();
                 });
@@ -181,7 +192,11 @@ impl Panel {
                 s.busy = false;
                 match result {
                     Ok(p) => s.preview = Some(p),
-                    Err(e) => s.error = Some(e),
+                    Err(e) => {
+                        s.overview = None;
+                        s.notice = None;
+                        s.error = Some(e);
+                    }
                 }
                 cx.notify();
             });
@@ -276,27 +291,26 @@ impl Panel {
                     s.busy = false;
                     s.writing = false;
                     s.leaving = false;
-                    match result {
-                        Ok(report) => {
-                            s.notice = Some(s.result_message(&report, leaving, auditing));
-                            if let Some(data) = &mut s.overview {
-                                data.report = report;
-                            }
-                        }
-                        Err(e) => {
-                            s.error = Some(e);
-                            s.notice = None;
-                        }
-                    }
-                    match snapshot {
-                        Ok(mut data) => {
-                            if auditing && let Some(previous) = s.overview.as_mut() {
-                                data.report.issues = std::mem::take(&mut previous.report.issues);
+                    s.notice = None;
+                    match (result, snapshot) {
+                        (result, Ok(mut data)) => {
+                            let unverified = matches!(data.state, SharingState::Unverified(_));
+                            match result {
+                                Ok(report) if !unverified => {
+                                    s.notice = s.result_message(&report, &data, leaving, auditing);
+                                    if auditing {
+                                        data.report.issues = report.issues;
+                                    }
+                                }
+                                Err(e) if !unverified => s.error = Some(e),
+                                _ => {}
                             }
                             s.load_view(data, w, cx);
                         }
-                        Err(e) if s.error.is_none() => s.error = Some(e),
-                        Err(_) => {}
+                        (result, Err(e)) => {
+                            s.overview = None;
+                            s.error = Some(result.err().unwrap_or(e));
+                        }
                     }
                     cx.notify();
                 });
@@ -306,17 +320,32 @@ impl Panel {
         cx.notify();
     }
 
-    fn result_message(&self, report: &SharingReport, leaving: bool, auditing: bool) -> String {
+    fn result_message(
+        &self,
+        report: &SharingReport,
+        current: &SharingOverview,
+        leaving: bool,
+        auditing: bool,
+    ) -> Option<String> {
         if leaving {
-            match report
-                .instances
-                .get(&self.target.instance.id)
-                .map_or(0, |i| i.pending_paths)
-            {
-                0 => "这个实例已完全独立。".into(),
-                n => format!("已暂停，仍有 {n} 个条目。不会新增共享，可随时继续。"),
-            }
-        } else if auditing {
+            return match &current.state {
+                SharingState::Independent => Some("这个实例已完全独立。".into()),
+                SharingState::Enrolled => {
+                    let pending = current
+                        .report
+                        .instances
+                        .get(&self.target.instance.id)
+                        .map_or(0, |row| row.pending_paths);
+                    Some(if pending == 0 {
+                        "共享登记仍在；请继续退出或刷新状态。".into()
+                    } else {
+                        format!("已暂停，仍有 {pending} 个条目。不会新增共享，可随时继续。")
+                    })
+                }
+                SharingState::Unverified(_) => None,
+            };
+        }
+        Some(if auditing {
             if report.issues.is_empty() {
                 "未发现共享文件异常。".into()
             } else {
@@ -332,7 +361,7 @@ impl Panel {
             "已停止新增共享。已有共享文件保持原状，可从对应实例逐步退出。".into()
         } else {
             "共享设置已更新。".into()
-        }
+        })
     }
 
     fn repair(&mut self, source: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -379,21 +408,28 @@ impl Render for Panel {
         if let Some(view) = &self.overview {
             let report = &view.report;
             let row = report.instances.get(&self.target.instance.id);
-            if !view.supported {
-                body = body.child(quiet(
-                    "这里继续使用独立文件。额外共享只适用于启动器管理的本机 NTFS 实例。",
-                    cx,
-                ));
+            if let SharingState::Unverified(reason) = &view.state {
+                body = body
+                    .child(message("sharing-unverified", "暂时无法确认共享状态", true, cx))
+                    .child(quiet(reason.clone(), cx))
+                    .child(quiet(
+                        "不会继续拆分。若有原共享记录，可恢复后刷新；也可把现有玩家资料迁出成独立副本。迁出不会解除原实例的共享关系。",
+                        cx,
+                    ));
+            } else if !view.supported {
+                body = body.child(quiet("额外共享只适用于启动器管理的本机 NTFS 实例。", cx));
             } else {
                 let members = row.map_or(0, |r| r.remaining);
                 let pending = row.map_or(0, |r| r.pending_paths);
                 let stopped = row.is_some_and(|r| !r.enabled);
+                let enrolled = matches!(view.state, SharingState::Enrolled);
                 body = body
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(
-                        match (members, stopped) {
-                            (0, _) => "当前实例独立".into(),
-                            (_, true) => format!("已停止新增 · 仍有 {members} 个共享文件"),
-                            (_, false) => format!("当前通过硬链接共享 {members} 个发行 Mod"),
+                        match (members, stopped, &view.state) {
+                            (0, _, SharingState::Independent) => "当前实例独立".into(),
+                            (0, _, _) => "共享登记仍在 · 当前未发现已登记的链接".into(),
+                            (_, true, _) => format!("已停止新增 · 仍有 {members} 个共享文件"),
+                            (_, false, _) => format!("当前通过硬链接共享 {members} 个发行 Mod"),
                         },
                     ))
                     .when(report.enrolled_instances > 0, |d| {
@@ -553,14 +589,14 @@ impl Render for Panel {
                     }
                 }
                 body = body.when(
-                    pending > 0
+                    enrolled
                         || report.enrolled_instances > 0
                         || report.enabled
                         || report.unused_anchor_allocation_bytes > 0,
                     |d| {
                         d.child(
                             actions(cx)
-                                .when(pending > 0, |d| {
+                                .when(enrolled, |d| {
                                     d.child(
                                         Button::new("sharing-leave")
                                             .outline()
@@ -686,6 +722,14 @@ impl Render for Panel {
             .as_ref()
             .map(|v| v.report.issues.as_slice())
             .unwrap_or_default();
+        if self.overview.is_none() && !self.busy {
+            body = body.child(message(
+                "sharing-unverified",
+                "暂时无法确认共享状态",
+                true,
+                cx,
+            ));
+        }
         body = body
             .children(issues.iter().take(5).map(|line| quiet(line.clone(), cx)))
             .when(issues.len() > 5, |d| {

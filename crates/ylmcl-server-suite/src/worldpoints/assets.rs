@@ -3,6 +3,18 @@ use super::*;
 pub(super) const LEDGER: &str = "config/beconomy/user";
 pub(super) const STAGED: &str = ".ylmcl-beconomy-users";
 
+/// A balance ledger is player data, even though BEconomy stores it under config.
+/// Classify by its known root regardless of the current database setting: an old
+/// or temporarily inactive ledger still belongs to players.
+pub(crate) fn is_beconomy_ledger<'a>(parts: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut parts = parts.into_iter();
+    LEDGER.split('/').all(|expected| {
+        parts
+            .next()
+            .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+    })
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum ScopeSource {

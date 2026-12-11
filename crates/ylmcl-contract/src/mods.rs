@@ -174,9 +174,18 @@ pub struct SetLocalModEnabledRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModRemovePreview {
+    pub disk_path: PathBuf,
+    pub size_bytes: u64,
+    pub confirmation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoveLocalModRequest {
     pub instance_id: String,
     pub row_id: String,
+    #[serde(default)]
+    pub confirmation: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

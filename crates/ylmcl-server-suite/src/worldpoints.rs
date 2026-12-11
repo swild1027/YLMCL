@@ -17,6 +17,7 @@ use std::{
 };
 use ylmcl_storage::FileLease;
 
+pub(crate) use assets::is_beconomy_ledger;
 pub(crate) use portable::export_history;
 pub(crate) use recovery::{add_recovery_key, recovery_keys, remove_recovery_key};
 

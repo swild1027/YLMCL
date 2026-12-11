@@ -171,9 +171,15 @@ function confirmRollback(view, backup, lineage) {
         scope: selected,
       });
       if (turn !== revision || !dialog.open) return;
+      if (selected.config && result.preservesPlayerLedgers !== true) {
+        report.textContent =
+          "当前服主套件不能确认会保留玩家余额账本。请更新后再恢复配置与 Mod，或只选地图。";
+        return;
+      }
       plan = result;
+      const preservation = selected.config ? "不替换玩家余额账本。" : "";
       report.textContent = result.count
-        ? `将恢复 ${result.count} 处。套件先为当前状态创建安全备份。`
+        ? `将恢复 ${result.count} 处。替换既有内容前会留下安全备份。${preservation}`
         : "此快照在所选范围内没有可恢复项。";
       for (const path of result.targets) paths.append(el("li", path));
       if (result.count > result.targets.length)
@@ -191,7 +197,7 @@ function confirmRollback(view, backup, lineage) {
     active = busy = true;
     const selected = scope();
     apply.disabled = cancel.disabled = world.disabled = config.disabled = true;
-    report.textContent = "正在校验数据并创建安全备份…";
+    report.textContent = "正在校验并恢复…";
     try {
       const result = await rpc("restoreScoped", {
         id,
@@ -203,7 +209,11 @@ function confirmRollback(view, backup, lineage) {
       dialog.close();
       if (!view.isConnected) return;
       await show("backups");
-      note("已恢复 " + result.count + " 处。恢复前状态已保存到时间轴。");
+      const detail =
+        typeof result.safetyBackupId === "string"
+          ? "恢复前的相关内容已在时间轴留底。"
+          : "本次未替换既有内容，未创建安全备份。";
+      note(`已恢复 ${result.count} 处。${detail}`);
     } catch (error) {
       report.textContent = error.message;
       apply.disabled =

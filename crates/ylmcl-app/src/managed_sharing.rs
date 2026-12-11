@@ -21,6 +21,7 @@ use ylmcl_storage::{
 const POOL: &str = "managed-sharing";
 const MARK: &str = ".ylmcl/managed-sharing.json";
 const MARK_BYTES: &[u8] = br#"{"version":1}"#;
+const STAGE_NAME_PREFIX: &str = ".ylmcl-deployment-";
 const BATCH: usize = 16;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -89,10 +90,20 @@ pub struct InstanceSharing {
 /// Read on explicit entry to the storage screen, never on ordinary launch.
 pub struct SharingOverview {
     pub supported: bool,
+    pub state: SharingState,
     pub report: SharingReport,
     pub choices: Vec<SharingPeer>,
     pub affected: Vec<SharingPeer>,
     pub files: Vec<SharingFile>,
+}
+
+/// Independent and unverified are different outcomes even if there are no
+/// countable names in the optional ledger.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SharingState {
+    Independent,
+    Enrolled,
+    Unverified(String),
 }
 
 pub struct SharingPeer {
@@ -202,6 +213,65 @@ fn local(path: &Path) -> Result<PathBuf, CommandError> {
     Ok(canonical)
 }
 
+/// The ordinary launch path stops at this single missing-marker probe. On
+/// marked instances, do not follow a redirected or unfamiliar marker.
+pub(crate) fn sharing_marker(game: &Path) -> Result<bool, CommandError> {
+    match fs::symlink_metadata(game.join(MARK)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(failure(e)),
+        Ok(m) if !m.is_file() => return Err(failure("共享标记无法验证")),
+        Ok(_) => {}
+    }
+    let mut proof = Vec::new();
+    fs::File::open(checked(game, Path::new(MARK))?)
+        .and_then(|file| file.take(64).read_to_end(&mut proof))
+        .map_err(failure)?;
+    if proof != MARK_BYTES {
+        return Err(failure("共享标记无法验证"));
+    }
+    Ok(true)
+}
+
+fn enrollment<'a>(
+    store: Option<&'a Store>,
+    id: &str,
+    game: &Path,
+    marked: bool,
+) -> Result<Option<&'a Enrollment>, CommandError> {
+    let Some(store) = store else {
+        return if marked {
+            Err(failure("共享标记仍在，但找不到共享关系记录"))
+        } else {
+            Ok(None)
+        };
+    };
+    let Some(row) = store.ledger.instances.get(id) else {
+        return if marked {
+            Err(failure("共享标记仍在，但总账中没有此实例的记录"))
+        } else {
+            Ok(None)
+        };
+    };
+    if (!marked && !row.files.is_empty()) || checked(&store.data, &row.game)? != local(game)? {
+        return Err(failure("共享记录与实例的当前目录或标记不符"));
+    }
+    Ok(Some(row))
+}
+
+// Global commands are explicit pool inspection, never part of ordinary
+// startup. A ledger cannot report on marked instances missing from itself.
+fn verify_registered_enrollments(data: &Path, store: Option<&Store>) -> Result<(), CommandError> {
+    for instance in instances::load_registry(data)?.instances {
+        if !instance.preserves_existing_layout() {
+            let game = instance.game_dir();
+            if sharing_marker(&game)? {
+                enrollment(store, instance.id(), &game, true)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Store {
     data: PathBuf,
     dir: PathBuf,
@@ -299,20 +369,12 @@ impl Store {
         if row.enabled || !row.files.is_empty() {
             return Ok(());
         }
-        let marker = checked(game, Path::new(MARK))?;
-        let mut proof = Vec::new();
-        match fs::File::open(&marker) {
-            Ok(f) => {
-                f.take(64).read_to_end(&mut proof).map_err(failure)?;
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(failure(e)),
-        }
-        if proof != MARK_BYTES {
-            return Err(failure("退出标记不是本试点所写，已保留"));
-        }
+        let marked = sharing_marker(game)?;
         check_unregistered_mods(game, &BTreeSet::new(), true)?;
-        fs::remove_file(marker).map_err(failure)
+        if marked {
+            fs::remove_file(checked(game, Path::new(MARK))?).map_err(failure)?;
+        }
+        Ok(())
     }
 
     fn settle_stage(&self, game: &Path, name: &str, key: &str) -> Result<(), CommandError> {
@@ -540,11 +602,16 @@ fn names_for(game: &Path, name: &str) -> Result<Vec<(String, PathBuf, CheckedFil
     Ok(files)
 }
 
+pub(crate) fn is_deployment_stage(name: &str) -> bool {
+    name.strip_prefix(STAGE_NAME_PREFIX)
+        .is_some_and(|key| hex(key, 40))
+}
+
 fn stage_name(game: &Path, name: &str) -> Result<PathBuf, CommandError> {
     checked(
         game,
         &Path::new("mods").join(format!(
-            ".ylmcl-deployment-{}",
+            "{STAGE_NAME_PREFIX}{}",
             ylmcl_storage::sha1_hex(name.as_bytes())
         )),
     )
@@ -623,6 +690,18 @@ fn project_pair(
     }
     let (left_game, left_path) = visible_game(&store.data, &left)?;
     let (right_game, right_path) = visible_game(&store.data, &right)?;
+    enrollment(
+        Some(store),
+        left.id(),
+        &left_game,
+        sharing_marker(&left_game)?,
+    )?;
+    enrollment(
+        Some(store),
+        right.id(),
+        &right_game,
+        sharing_marker(&right_game)?,
+    )?;
     let materials = paired_materials(
         &left,
         &right,
@@ -924,16 +1003,26 @@ async fn detach(
         SessionScope::for_instance(&instance),
         BusyOwner::Install("解除共享".into()),
     )?;
-    let Some(mut store) = Store::open(data, false)? else {
-        return Ok(SharingReport::default());
-    };
-    let (game, relative) = visible_game(&store.data, &instance)?;
-    let Some(row) = store.ledger.instances.get_mut(id) else {
-        return Err(failure("此实例不在共享试点中"));
-    };
-    if row.game != relative {
-        return Err(failure("实例位置已经改变"));
+    let (game, _) = visible_game(&local(data)?, &instance)?;
+    let marked = sharing_marker(&game)?;
+    if !marked {
+        // A repeated Leave is a no-op only after observing the actual names.
+        // It still does not open a pool unrelated to this instance.
+        check_unregistered_mods(&game, &BTreeSet::new(), true)?;
+        return if one.is_none() {
+            Ok(SharingReport::default())
+        } else {
+            Err(failure("此实例没有需要拆分的受管文件"))
+        };
     }
+    let mut store = Store::open(data, false)?;
+    enrollment(store.as_ref(), id, &game, true)?;
+    let store = store.as_mut().expect("marked enrollment requires a ledger");
+    let row = store
+        .ledger
+        .instances
+        .get_mut(id)
+        .expect("enrollment just checked");
     if let Some(name) = &one {
         if !member_path(name) {
             return Err(failure("请输入 mods/ 下的原始发行 JAR 路径"));
@@ -1078,7 +1167,7 @@ pub(crate) fn remember_local_replacement(
     game: &Path,
     relative: &str,
 ) -> Result<(), CommandError> {
-    if !member_path(relative) || !game.join(MARK).try_exists().map_err(failure)? {
+    if !member_path(relative) || !sharing_marker(game)? {
         return Ok(());
     }
     let Some(mut store) = Store::open(data, false)? else {
@@ -1329,23 +1418,17 @@ pub(crate) fn validate_launch(
 ) -> Result<(), CommandError> {
     // The durable marker is published before the first alias and removed only
     // after independent exit. Ordinary instances do not open the optional pool.
-    if !game.join(MARK).try_exists().map_err(failure)? {
+    if !sharing_marker(game)? {
         return Ok(());
     }
     let (Some(data), Some(instance)) = (data, instance) else {
         return Err(failure("请使用已登记的实例入口启动，或先独立迁出"));
     };
-    let store =
-        Store::open_with_lease(data, false, true)?.ok_or_else(|| failure("找不到共享关系记录"))?;
-    let row = store
-        .ledger
-        .instances
-        .get(instance.id())
-        .ok_or_else(|| failure("找不到实例共享关系记录"))?;
+    let store = Store::open_with_lease(data, false, true)?;
+    let row = enrollment(store.as_ref(), instance.id(), game, true)?
+        .expect("marked enrollment requires a row");
+    let store = store.as_ref().expect("marked enrollment requires a ledger");
     let actual = local(game)?;
-    if actual != checked(&store.data, &row.game)? {
-        return Err(failure("实例的运行目录已改变"));
-    }
     let mut active = BTreeMap::new();
     let mut known = BTreeSet::new();
     for (name, key) in &row.files {
@@ -1379,11 +1462,14 @@ fn check_unregistered_mods(
                 return Err(failure("mods 目录超过试点可验证范围"));
             }
             let entry = entry.map_err(failure)?;
-            let relative =
-                format!("mods/{}", entry.file_name().to_string_lossy()).to_ascii_lowercase();
+            let basename = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let relative = format!("mods/{basename}");
+            let orphan_stage =
+                include_disabled && known.is_empty() && is_deployment_stage(&basename);
             if (relative.ends_with(".jar")
-                || (include_disabled && relative.ends_with(".jar.disabled")))
-                && !known.contains(&relative)
+                || (include_disabled && relative.ends_with(".jar.disabled"))
+                || orphan_stage)
+                && !known.contains(relative.strip_suffix(".disabled").unwrap_or(&relative))
                 && CheckedFile::open(&entry.path())
                     .and_then(|f| f.state())
                     .map_err(failure)?
@@ -1410,16 +1496,56 @@ impl AppService {
                 && CheckedFile::open(&instance.instance_file()).is_ok_and(|f| f.eligible_volume());
             let mut view = SharingOverview {
                 supported,
+                state: SharingState::Independent,
                 report: Default::default(),
                 choices: Vec::new(),
                 affected: Vec::new(),
                 files: Vec::new(),
             };
+            let game = instance.game_dir();
+            let marked = match sharing_marker(&game) {
+                Ok(marked) => marked,
+                Err(e) => {
+                    view.state = SharingState::Unverified(e.message);
+                    return Ok(view);
+                }
+            };
             if !supported {
+                if marked {
+                    view.state = SharingState::Unverified(
+                        failure("此目录带有共享标记，但无法在这里核对该共享实例").message,
+                    );
+                }
                 return Ok(view);
             }
             let (game, _) = visible_game(&data, instance)?;
-            let store = Store::open_with_lease(&data, false, true)?;
+            let store = match Store::open_with_lease(&data, false, true) {
+                Ok(store) => store,
+                Err(e) => {
+                    view.state = SharingState::Unverified(e.message);
+                    return Ok(view);
+                }
+            };
+            let row = match enrollment(store.as_ref(), &id, &game, marked) {
+                Ok(row) => row,
+                Err(e) => {
+                    view.state = SharingState::Unverified(e.message);
+                    return Ok(view);
+                }
+            };
+            if marked {
+                let names = row
+                    .expect("marked enrollment requires a row")
+                    .files
+                    .keys()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect();
+                if let Err(e) = check_unregistered_mods(&game, &names, true) {
+                    view.state = SharingState::Unverified(e.message);
+                    return Ok(view);
+                }
+                view.state = SharingState::Enrolled;
+            }
             let peer = |row: &LoadedInstance| SharingPeer {
                 id: row.id().to_owned(),
                 label: row.document.name.clone(),
@@ -1436,29 +1562,36 @@ impl AppService {
                     .map(peer)
                     .collect();
             }
-            let Some(store) = store else {
+            let Some(store) = store.as_ref() else {
                 view.report.free_bytes = deployment::available_space(&game).map_err(failure)?;
                 return Ok(view);
             };
             view.report = store.report(false)?;
-            let Some(row) = store.ledger.instances.get(&id) else {
+            let Some(row) = row else {
                 return Ok(view);
             };
-            if checked(&data, &row.game)? != game {
-                return Err(failure("实例的运行目录已改变"));
-            }
             let mut interests = BTreeSet::new();
             for (name, key) in &row.files {
                 for (path, _, file) in names_for(&game, name)? {
                     let seen = file.state().map_err(failure)?;
                     if Some(seen.id) == store.ledger.objects[key].identity {
+                        if seen.links <= 1 {
+                            view.state = SharingState::Unverified(
+                                failure(format!("{name} 的链接数与共享记录不符")).message,
+                            );
+                            return Ok(view);
+                        }
                         interests.insert(key.as_str());
                         view.files.push(SharingFile {
                             name: name.to_owned(),
                             disabled: path != *name,
                             size: seen.len,
                         });
-                        break;
+                    } else if seen.links > 1 {
+                        view.state = SharingState::Unverified(
+                            failure(format!("{name} 存在未知别名")).message,
+                        );
+                        return Ok(view);
                     }
                 }
             }
@@ -1521,6 +1654,8 @@ impl AppService {
             let (l, _) = visible_game(&data, &left)?;
             let (r, _) = visible_game(&data, &right)?;
             let store = Store::open_with_lease(&data, false, true)?;
+            enrollment(store.as_ref(), left.id(), &l, sharing_marker(&l)?)?;
+            enrollment(store.as_ref(), right.id(), &r, sharing_marker(&r)?)?;
             let ledger = store.as_ref().map(|s| &s.ledger);
             let materials = paired_materials(&left, &right, [&l, &r], ledger)?;
             let owner = CheckedFile::open(&left.instance_file()).map_err(failure)?;
@@ -1586,7 +1721,9 @@ impl AppService {
             match action {
                 SharingAction::Drain => {
                     let next = {
-                        let Some(store) = Store::open(&data, false)? else {
+                        let store = Store::open(&data, false)?;
+                        verify_registered_enrollments(&data, store.as_ref())?;
+                        let Some(store) = store else {
                             return Ok(SharingReport::default());
                         };
                         if store.ledger.enabled {
@@ -1640,7 +1777,11 @@ impl AppService {
                 }
                 other => tokio::task::spawn_blocking(move || {
                     let create = matches!(other, SharingAction::Enable);
-                    let Some(mut store) = Store::open(&data, create)? else {
+                    let store = Store::open(&data, create)?;
+                    if matches!(other, SharingAction::Status) || create {
+                        verify_registered_enrollments(&data, store.as_ref())?;
+                    }
+                    let Some(mut store) = store else {
                         return if matches!(
                             other,
                             SharingAction::Status | SharingAction::Disable | SharingAction::Collect
@@ -1702,5 +1843,51 @@ impl AppService {
         })
         .await
         .map_err(failure)?
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use crate::AppConfig;
+    use ylmcl_contract::CreateInstanceRequest;
+
+    #[test]
+    fn launch_uses_marker_before_consulting_an_unavailable_pool() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let app = AppService::new(AppConfig {
+            data_dir: Some(data.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        let tracked = app
+            .create_instance(CreateInstanceRequest::new("Tracked", "1.20.1"))
+            .unwrap();
+        let ordinary = app
+            .create_instance(CreateInstanceRequest::new("Ordinary", "1.20.1"))
+            .unwrap();
+        let loaded = instances::load(&data, &tracked.id).unwrap();
+        fs::create_dir_all(tracked.game_dir.join(".ylmcl")).unwrap();
+        fs::write(tracked.game_dir.join(MARK), MARK_BYTES).unwrap();
+
+        let admit = || validate_launch(Some(&data), Some(&loaded), &tracked.game_dir);
+        assert!(admit().unwrap_err().message.contains("找不到共享关系记录"));
+        let pool = data.join(POOL);
+        fs::create_dir_all(&pool).unwrap();
+        fs::write(pool.join("ledger.json"), b"!").unwrap();
+        assert!(admit().is_err());
+        fs::write(
+            pool.join("ledger.json"),
+            br#"{"version":1,"enabled":true,"instances":{},"objects":{}}"#,
+        )
+        .unwrap();
+        assert!(admit().unwrap_err().message.contains("没有此实例的记录"));
+        let _lease = FileLease::try_acquire(&pool.join("lease"), false)
+            .unwrap()
+            .unwrap();
+        validate_launch(Some(&data), None, &ordinary.game_dir).unwrap();
+        assert!(admit().is_err());
+        assert_eq!(fs::read(tracked.game_dir.join(MARK)).unwrap(), MARK_BYTES);
     }
 }

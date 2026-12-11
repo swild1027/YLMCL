@@ -100,6 +100,9 @@ fn config_file(parts: &[&str]) -> bool {
     let Some(file) = parts.last() else {
         return false;
     };
+    if crate::worldpoints::is_beconomy_ledger(parts.iter().copied()) {
+        return false;
+    }
     if matches!(
         parts,
         ["server.properties" | "bukkit.yml" | "spigot.yml" | "paper.yml" | "purpur.yml"]
@@ -177,6 +180,12 @@ fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
     let mut digest = Sha256::new();
     digest.update(&bytes);
     digest.update([u8::from(scope.world), u8::from(scope.config)]);
+    // The same manifest and requested scope can select a different set after a
+    // classification change. Confirm the selected paths, not just the input.
+    for path in &units {
+        digest.update(path.as_os_str().as_encoded_bytes());
+        digest.update([0]);
+    }
     Ok(Plan {
         source,
         files,
@@ -188,7 +197,8 @@ fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
 pub(crate) fn preview(vault: &Path, id: &str, scope: Scope) -> Result<Value, String> {
     let plan = plan(vault, id, scope)?;
     Ok(
-        json!({"token":plan.token,"targets":plan.units.iter().take(80).collect::<Vec<_>>(),"count":plan.units.len()}),
+        json!({"token":plan.token,"targets":plan.units.iter().take(80).collect::<Vec<_>>(),
+               "count":plan.units.len(),"preservesPlayerLedgers":true}),
     )
 }
 
@@ -754,6 +764,126 @@ mod tests {
         assert_eq!(
             fs::read(root.join("server.properties")).unwrap(),
             b"installed"
+        );
+    }
+
+    #[tokio::test]
+    async fn stopped_config_restore_preserves_existing_and_new_player_ledgers() {
+        use crate::service::Service;
+        use std::sync::Arc;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path().canonicalize().unwrap();
+        let root = base.join("server");
+        let data = base.join("manager");
+        fs::create_dir(&data).unwrap();
+        let config = "config/beconomy/config.json";
+        let ledger = "config/beconomy/user/00000000-0000-0000-0000-000000000001.json";
+        let new_player = "config/beconomy/user/00000000-0000-0000-0000-000000000002.json";
+        let server_config = "server.properties";
+        let scope = json!({"world":false,"config":true});
+        put(&root, server_config, "motd=old");
+        put(&root, config, r#"{"localSave":true,"databaseSave":false}"#);
+        put(&root, ledger, r#"{"balance":10}"#);
+        put(&root, "mods/example.jar", "old mod");
+
+        let svc = Arc::new(Service::new(data.clone()));
+        let server = svc
+            .call(json!({"protocol":1,"op":"register","root":root}))
+            .await
+            .unwrap();
+        let instance = server["id"].as_str().unwrap();
+        let vault = data.join("servers").join(instance).join("backups");
+        let backup = svc
+            .call(json!({"protocol":1,"op":"backup","id":instance,"requestId":"aaaa1111"}))
+            .await
+            .unwrap();
+        let backup_id = backup["id"].as_str().unwrap();
+        put(&root, server_config, "motd=new");
+        put(&root, config, r#"{"localSave":false,"databaseSave":true}"#);
+        put(&root, ledger, r#"{"balance":90}"#);
+        put(&root, new_player, r#"{"balance":28}"#);
+        put(&root, "mods/example.jar", "new mod");
+
+        let inventory = svc
+            .call(json!({"protocol":1,"op":"backupInventory","id":instance,"backupId":backup_id}))
+            .await
+            .unwrap();
+        let records = inventory["rows"].as_array().unwrap();
+        assert!(records
+            .iter()
+            .any(
+                |entry| Path::new(entry["path"].as_str().unwrap()) == Path::new(ledger)
+                    && entry["category"] == "pluginData"
+            ));
+        let preview_args = json!({"protocol":1,"op":"previewRollback","id":instance,"backupId":backup_id,"scope":scope});
+        let preview = svc.call(preview_args.clone()).await.unwrap();
+        assert_eq!(preview["count"], 3);
+        assert_eq!(preview["preservesPlayerLedgers"], true);
+        assert!(preview["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| Path::new(entry.as_str().unwrap()) != Path::new(ledger)));
+
+        let apply = |request_id, token: &Value| {
+            json!({"protocol":1,"op":"restoreScoped","id":instance,"requestId":request_id,
+                   "backupId":backup_id,"scope":scope,"planToken":token})
+        };
+        let result = svc
+            .call(apply("bbbb1111", &preview["token"]))
+            .await
+            .unwrap();
+        assert_eq!(result["count"], 3);
+        let safety = vault
+            .join(result["safetyBackupId"].as_str().unwrap())
+            .join("files");
+        assert_eq!(
+            fs::read_to_string(safety.join(server_config)).unwrap(),
+            "motd=new"
+        );
+        assert!(!safety.join(ledger).exists());
+        assert_eq!(
+            fs::read_to_string(root.join(server_config)).unwrap(),
+            "motd=old"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(config)).unwrap(),
+            r#"{"localSave":true,"databaseSave":false}"#
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("mods/example.jar")).unwrap(),
+            "old mod"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(ledger)).unwrap(),
+            r#"{"balance":90}"#
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(new_player)).unwrap(),
+            r#"{"balance":28}"#
+        );
+
+        // A restore that only fills missing files has nothing to retain in a
+        // safety snapshot. It still restores all reviewed configuration paths.
+        for target in [server_config, config, "mods/example.jar"] {
+            fs::remove_file(root.join(target)).unwrap();
+        }
+        let before = fs::read_dir(&vault).unwrap().count();
+        let result = svc
+            .call(apply("cccc1111", &preview["token"]))
+            .await
+            .unwrap();
+        assert_eq!(result["count"], 3);
+        assert!(result["safetyBackupId"].is_null());
+        assert_eq!(fs::read_dir(&vault).unwrap().count(), before);
+        assert_eq!(
+            fs::read_to_string(root.join(ledger)).unwrap(),
+            r#"{"balance":90}"#
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(new_player)).unwrap(),
+            r#"{"balance":28}"#
         );
     }
 
