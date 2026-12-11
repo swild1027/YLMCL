@@ -927,40 +927,9 @@ impl Render for Manage {
                                         s.show_settings(w, cx);
                                         return;
                                     }
-                                    if tab == Section::Archive && s.archive.is_none() {
-                                        s.archive = Some(cx.new(|cx| {
-                                            super::archive::Panel::new(
-                                                s.archives.clone(),
-                                                s.row.instance.id.clone(),
-                                                s.row.instance.name.clone(),
-                                                cx,
-                                            )
-                                        }));
-                                    }
-                                    #[cfg(windows)]
-                                    if tab == Section::Archive
-                                        && let Some(panel) = &s.archive
-                                    {
-                                        // The editor may have survived an install while away.
-                                        let ready = s
-                                            .owner
-                                            .upgrade()
-                                            .and_then(|d| {
-                                                d.read(cx).shelf.as_ref().and_then(|shelf| {
-                                                    shelf
-                                                        .rows
-                                                        .iter()
-                                                        .find(|r| {
-                                                            r.instance.id == s.row.instance.id
-                                                        })
-                                                        .map(|r| r.instance.installed)
-                                                })
-                                            })
-                                            .unwrap_or(s.row.instance.installed);
-                                        panel.update(cx, |p, cx| {
-                                            p.set_script_installed(ready);
-                                            cx.notify();
-                                        });
+                                    if tab == Section::Archive {
+                                        s.show_archive(cx);
+                                        return;
                                     }
                                     if tab == Section::Mods {
                                         s.show_mods(w, cx);
@@ -978,6 +947,43 @@ impl Render for Manage {
                     .clone()
                     .map(|e| div().text_color(t.danger).child(e)),
             )
+    }
+}
+
+impl Manage {
+    fn show_archive(&mut self, cx: &mut Context<Self>) {
+        if self.archive.is_none() {
+            self.archive = Some(cx.new(|cx| {
+                super::archive::Panel::new(
+                    self.archives.clone(),
+                    self.row.instance.id.clone(),
+                    self.row.instance.name.clone(),
+                    cx,
+                )
+            }));
+        }
+        #[cfg(windows)]
+        if let Some(panel) = &self.archive {
+            let ready = self
+                .owner
+                .upgrade()
+                .and_then(|d| {
+                    d.read(cx).shelf.as_ref().and_then(|shelf| {
+                        shelf
+                            .rows
+                            .iter()
+                            .find(|r| r.instance.id == self.row.instance.id)
+                            .map(|r| r.instance.installed)
+                    })
+                })
+                .unwrap_or(self.row.instance.installed);
+            panel.update(cx, |p, cx| {
+                p.set_script_installed(ready);
+                cx.notify();
+            });
+        }
+        self.tab = Section::Archive;
+        cx.notify();
     }
 }
 

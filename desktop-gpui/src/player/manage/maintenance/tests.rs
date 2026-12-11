@@ -45,6 +45,46 @@ fn import(path: PathBuf) -> ImportModpackRequest {
         update_from: None,
     }
 }
+
+#[cfg(windows)]
+#[gpui_kit::test]
+async fn storage_desk_previews_deploys_and_exits_only_the_selected_instance(cx: &mut TestAppContext) {
+    use gpui_kit::{MouseButton, test::{TestEventExt, TestQueryExt}};
+    use ylmcl_storage::deployment::CheckedFile;
+    let tmp=tempfile::tempdir().unwrap();
+    let svc=app(tmp.path());
+    let rt=rt();
+    let path=tmp.path().join("storage.mrpack");
+    fs::write(&path,ORIGINAL).unwrap();
+    let a=rt.block_on(svc.import_modpack(import(path.clone()))).unwrap().instance;
+    let mut req=import(path);
+    req.name=Some("同发行对照".into());
+    let b=rt.block_on(svc.import_modpack(req)).unwrap().instance;
+    let a_file=a.game_dir.join("mods/shared.jar");
+    let b_file=b.game_dir.join("mods/shared.jar");
+    let (w,_)=open(cx,svc.clone(),a.clone(),super::sharing::Panel::new);
+    cx.wait_for(w.into(),WAIT,|w,_|w.try_find_by_label("选择另一个实例").is_some()).await;
+    assert!(!tmp.path().join("data/managed-sharing").exists());
+    cx.update_window(w.into(),|_,w,cx| {
+        let at=w.find_by_label("选择另一个实例").bounds().center();
+        w.pointer_down(at,MouseButton::Left,cx);w.pointer_up(at,MouseButton::Left,cx);
+    }).unwrap();
+    let option = gpui_kit::SharedString::from(format!("option-{}", b.id));
+    cx.wait_for(w.into(), WAIT, |w, _| w.try_find(option.clone()).is_some()).await;
+    cx.update_window(w.into(), |_, w, cx| w.click(option.clone(), cx)).unwrap();
+    cx.wait_for(w.into(),WAIT,|w,_|w.try_find("sharing-deploy").is_some()).await;
+    assert!(!tmp.path().join("data/managed-sharing").exists(),"preview does not enroll");
+    cx.update_window(w.into(),|_,w,cx|w.click("sharing-deploy",cx)).unwrap();
+    cx.wait_for(w.into(),WAIT,|w,_|w.try_find("sharing-leave").is_some()).await;
+    assert_eq!(CheckedFile::open(&a_file).unwrap().state().unwrap().id,
+        CheckedFile::open(&b_file).unwrap().state().unwrap().id);
+    cx.update_window(w.into(),|_,w,cx|w.click("sharing-leave",cx)).unwrap();
+    cx.update_window(w.into(),|_,w,cx|w.click("sharing-confirm",cx)).unwrap();
+    cx.wait_for(w.into(),WAIT,|w,_|w.try_find("sharing-resume").is_some()).await;
+    assert_eq!(CheckedFile::open(&a_file).unwrap().state().unwrap().links,1);
+    assert_eq!(CheckedFile::open(&b_file).unwrap().state().unwrap().links,2);
+    assert!(!a.game_dir.join(".ylmcl/managed-sharing.json").exists());
+}
 fn open<T: Render + 'static>(
     cx: &mut TestAppContext,
     app: Arc<AppService>,

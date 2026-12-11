@@ -1,6 +1,7 @@
 mod addons;
 mod origin;
 mod repair;
+mod sharing;
 mod update;
 
 use super::{Desktop, Manage};
@@ -76,6 +77,15 @@ impl Manage {
                                 show(view, "查看文件来历".into(), |_| false, w, cx);
                             })),
                     )
+                    .when(cfg!(windows), |d| d.child(
+                        Button::new("open-storage-sharing").outline().label("存储共享")
+                            .on_click(cx.listener(|s,_,w,cx| {
+                                let target=s.maintenance_target(w);
+                                let title=format!("{} · 存储共享",target.instance.name);
+                                let view=cx.new(|cx|sharing::Panel::new(target,w,cx));
+                                show(view,title,sharing::Panel::committing,w,cx);
+                            })),
+                    ))
                     .when(local_pack, |d| {
                         d.child(
                             Button::new("open-pack-repair")

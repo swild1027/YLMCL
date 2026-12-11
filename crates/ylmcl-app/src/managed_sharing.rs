@@ -79,6 +79,35 @@ pub struct InstanceSharing {
     pub remaining: usize,
     pub remaining_copy_bytes: u64,
     pub opted_out: usize,
+    /// Includes records whose live path was replaced independently. Leaving
+    /// processes this count in batches, not just the physically linked count.
+    pub pending_paths: usize,
+}
+
+/// Read on explicit entry to the storage screen, never on ordinary launch.
+pub struct SharingOverview {
+    pub supported: bool,
+    pub report: SharingReport,
+    pub choices: Vec<SharingPeer>,
+    pub affected: Vec<SharingPeer>,
+    pub files: Vec<SharingFile>,
+}
+
+pub struct SharingPeer {
+    pub id: String,
+    pub label: String,
+}
+
+pub struct SharingFile {
+    /// The registered path, even if its live name has a disabled suffix.
+    pub name: String,
+    pub disabled: bool,
+    pub size: u64,
+}
+
+pub struct SharingPreview {
+    pub candidates: usize,
+    pub logical_savings_bytes: u64,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -420,6 +449,7 @@ impl Store {
             let mut row = InstanceSharing {
                 enabled: enrollment.enabled,
                 opted_out: enrollment.opted_out.len(),
+                pending_paths: enrollment.files.len(),
                 ..Default::default()
             };
             for (name, key) in &enrollment.files {
@@ -513,19 +543,65 @@ fn stage_name(game: &Path, name: &str) -> Result<PathBuf, CommandError> {
 }
 
 fn visible_game(
-    store: &Store,
+    data: &Path,
     instance: &LoadedInstance,
 ) -> Result<(PathBuf, PathBuf), CommandError> {
     if instance.preserves_existing_layout() {
         return Err(failure("试点只接受启动器管理的独立实例目录"));
     }
     let game = local(&instance.game_dir())?;
-    let relative = game.strip_prefix(&store.data).map_err(failure)?.to_owned();
+    let relative = game.strip_prefix(data).map_err(failure)?.to_owned();
     if relative.as_os_str().is_empty() {
         return Err(failure("不能共享整个启动器数据目录"));
     }
-    checked(&store.data, &relative)?;
+    checked(data, &relative)?;
     Ok((game, relative))
+}
+
+struct PairMaterials {
+    same_release: bool,
+    files: Vec<(String, (String, u64))>,
+}
+
+fn paired_materials(
+    left: &LoadedInstance,
+    right: &LoadedInstance,
+    games: [&Path; 2],
+    ledger: Option<&Ledger>,
+) -> Result<PairMaterials, CommandError> {
+    if games[0] == games[1] {
+        return Err(failure("请选择两个独立实例"));
+    }
+    let (left_release, a) = crate::modpack::sharing_release(left)?;
+    let (right_release, b) = crate::modpack::sharing_release(right)?;
+    let claims = [
+        crate::addons::claims(games[0])?.1,
+        crate::addons::claims(games[1])?.1,
+    ];
+    let enrolled =
+        [left.id(), right.id()].map(|id| ledger.and_then(|ledger| ledger.instances.get(id)));
+    if enrolled.iter().flatten().any(|row| !row.enabled) {
+        return Err(failure(
+            "有实例已经退出共享；要重新参与，请先明确允许再次共享",
+        ));
+    }
+    let files = a
+        .into_iter()
+        .filter(|(name, identity)| {
+            b.get(name) == Some(identity)
+                && !claims
+                    .iter()
+                    .any(|paths| paths.contains(&name.to_ascii_lowercase()))
+                && !enrolled
+                    .iter()
+                    .flatten()
+                    .any(|row| row.opted_out.contains(name))
+        })
+        .collect();
+    Ok(PairMaterials {
+        same_release: left_release == right_release,
+        files,
+    })
 }
 
 fn project_pair(
@@ -537,23 +613,20 @@ fn project_pair(
     if !cfg!(windows) || !store.ledger.enabled {
         return Err(failure("请先显式开启全局试点（仅本机 NTFS）"));
     }
-    let (left_game, left_path) = visible_game(store, &left)?;
-    let (right_game, right_path) = visible_game(store, &right)?;
-    if left_game == right_game {
-        return Err(failure("请选择两个独立实例"));
-    }
-    let (release, a) = crate::modpack::sharing_release(&left)?;
-    let (edition, b) = crate::modpack::sharing_release(&right)?;
+    let (left_game, left_path) = visible_game(&store.data, &left)?;
+    let (right_game, right_path) = visible_game(&store.data, &right)?;
+    let materials = paired_materials(
+        &left,
+        &right,
+        [&left_game, &right_game],
+        Some(&store.ledger),
+    )?;
     // Back-compatible optional hint; a repair verifies it against its own
     // release. No archive read or existence check happens during deployment.
     let archive = archive
         .map(std::path::absolute)
         .transpose()
         .map_err(failure)?;
-    let claims = [
-        crate::addons::claims(&left_game)?.1,
-        crate::addons::claims(&right_game)?.1,
-    ];
     let roots = [
         (left.id(), left_game, left_path),
         (right.id(), right_game, right_path),
@@ -574,7 +647,7 @@ fn project_pair(
         if row.game != *relative || !row.enabled {
             return Err(failure("该实例已经退出共享，请保留其选择"));
         }
-        if archive.is_some() && (position == 0 || release == edition) {
+        if archive.is_some() && (position == 0 || materials.same_release) {
             row.archive_hint = archive.clone();
         }
     }
@@ -589,17 +662,7 @@ fn project_pair(
     fs::create_dir_all(checked(&store.dir, Path::new("objects"))?).map_err(failure)?;
     let mut projected = 0;
     let mut pending = Vec::new();
-    for (name, (sha, size)) in a {
-        if b.get(&name) != Some(&(sha.clone(), size))
-            || claims
-                .iter()
-                .any(|paths| paths.contains(&name.to_ascii_lowercase()))
-            || roots
-                .iter()
-                .any(|(id, _, _)| store.ledger.instances[*id].opted_out.contains(&name))
-        {
-            continue;
-        }
+    for (name, (sha, size)) in materials.files {
         let paths = roots
             .iter()
             .map(|(_, game, _)| checked(game, Path::new(&name)))
@@ -836,7 +899,7 @@ async fn detach(
     let Some(mut store) = Store::open(data, false)? else {
         return Ok(SharingReport::default());
     };
-    let (game, relative) = visible_game(&store, &instance)?;
+    let (game, relative) = visible_game(&store.data, &instance)?;
     let Some(row) = store.ledger.instances.get_mut(id) else {
         return Err(failure("此实例不在共享试点中"));
     };
@@ -940,7 +1003,7 @@ async fn repair(
         BusyOwner::Install("独立修复共享文件".into()),
     )?;
     let mut store = Store::open(data, false)?.ok_or_else(|| failure("缺少共享记录"))?;
-    let (game, relative) = visible_game(&store, &instance)?;
+    let (game, relative) = visible_game(&store.data, &instance)?;
     let row = store
         .ledger
         .instances
@@ -1212,6 +1275,180 @@ fn check_unregistered_mods(
 }
 
 impl AppService {
+    pub async fn sharing_overview(&self, id: &str) -> Result<SharingOverview, CommandError> {
+        let data = self.require_data_dir()?.to_path_buf();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let data = local(&data)?;
+            let registry = instances::load_registry(&data)?;
+            let instance = registry.find(&id).ok_or_else(|| failure("找不到该实例"))?;
+            let supported = cfg!(windows)
+                && visible_game(&data, instance).is_ok()
+                && CheckedFile::open(&instance.instance_file()).is_ok_and(|f| f.eligible_volume());
+            let mut view = SharingOverview {
+                supported,
+                report: Default::default(),
+                choices: Vec::new(),
+                affected: Vec::new(),
+                files: Vec::new(),
+            };
+            if !supported {
+                return Ok(view);
+            }
+            let (game, _) = visible_game(&data, instance)?;
+            let store = Store::open_with_lease(&data, false, true)?;
+            let peer = |row: &LoadedInstance| SharingPeer {
+                id: row.id().to_owned(),
+                label: row.document.name.clone(),
+            };
+            view.choices = registry
+                .instances
+                .iter()
+                .filter(|row| {
+                    row.id() != id
+                        && !row.preserves_existing_layout()
+                        && row.dir.join("pack-materials/index.json").is_file()
+                })
+                .map(peer)
+                .collect();
+            let Some(store) = store else {
+                view.report.free_bytes = deployment::available_space(&game).map_err(failure)?;
+                return Ok(view);
+            };
+            view.report = store.report(false)?;
+            let Some(row) = store.ledger.instances.get(&id) else {
+                return Ok(view);
+            };
+            if checked(&data, &row.game)? != game {
+                return Err(failure("实例的运行目录已改变"));
+            }
+            let mut interests = BTreeSet::new();
+            for (name, key) in &row.files {
+                for (path, _, file) in names_for(&game, name)? {
+                    let seen = file.state().map_err(failure)?;
+                    if Some(seen.id) == store.ledger.objects[key].identity {
+                        interests.insert(key.as_str());
+                        view.files.push(SharingFile {
+                            name: name.to_owned(),
+                            disabled: path != *name,
+                            size: seen.len,
+                        });
+                        break;
+                    }
+                }
+            }
+            for (other, row) in &store.ledger.instances {
+                if other == &id {
+                    continue;
+                }
+                let mut game = None;
+                let mut matched = false;
+                for (name, key) in &row.files {
+                    if !interests.contains(key.as_str()) {
+                        continue;
+                    }
+                    if game.is_none() {
+                        game = Some(checked(&data, &row.game)?);
+                    }
+                    let identity = store.ledger.objects[key].identity;
+                    for (_, _, file) in names_for(game.as_deref().unwrap(), name)? {
+                        if Some(file.state().map_err(failure)?.id) == identity {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if matched {
+                        break;
+                    }
+                }
+                if matched {
+                    view.affected
+                        .push(
+                            registry
+                                .find(other)
+                                .map(peer)
+                                .unwrap_or_else(|| SharingPeer {
+                                    id: other.clone(),
+                                    label: other.clone(),
+                                }),
+                        );
+                }
+            }
+            Ok(view)
+        })
+        .await
+        .map_err(failure)?
+    }
+
+    /// Fast estimate against issued names and live allocation candidates.
+    /// Deployment still re-observes and hashes both files under game leases.
+    pub async fn preview_sharing(
+        &self,
+        left: &str,
+        right: &str,
+    ) -> Result<SharingPreview, CommandError> {
+        let data = self.require_data_dir()?.to_owned();
+        let (left, right) = (left.to_owned(), right.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let data = local(&data)?;
+            let left = instances::load(&data, &left)?;
+            let right = instances::load(&data, &right)?;
+            let (l, _) = visible_game(&data, &left)?;
+            let (r, _) = visible_game(&data, &right)?;
+            let store = Store::open_with_lease(&data, false, true)?;
+            let ledger = store.as_ref().map(|s| &s.ledger);
+            let materials = paired_materials(&left, &right, [&l, &r], ledger)?;
+            let owner = CheckedFile::open(&left.instance_file()).map_err(failure)?;
+            if !owner.eligible_volume() {
+                return Err(failure("只支持本机 NTFS 独立实例"));
+            }
+            let volume = owner.state().map_err(failure)?.id;
+            let mut preview = SharingPreview {
+                candidates: 0,
+                logical_savings_bytes: 0,
+            };
+            for (name, (_, size)) in materials.files {
+                let mut ids = Vec::new();
+                for (game, id) in [(&l, left.id()), (&r, right.id())] {
+                    let f = match CheckedFile::open(&checked(game, Path::new(&name))?) {
+                        Ok(file) => file,
+                        Err(e) if e.kind() == ErrorKind::NotFound => break,
+                        Err(e) => return Err(failure(e)),
+                    };
+                    let seen = f.state().map_err(failure)?;
+                    if !seen.id.same_volume(volume) || !f.eligible_volume() {
+                        return Err(failure("两实例必须在同一 NTFS 卷"));
+                    }
+                    if seen.len != size {
+                        break;
+                    }
+                    if seen.links > 1
+                        && !ledger.is_some_and(|ledger| {
+                            ledger
+                                .instances
+                                .get(id)
+                                .and_then(|row| row.files.get(&name))
+                                .and_then(|key| ledger.objects.get(key))
+                                .and_then(|o| o.identity)
+                                == Some(seen.id)
+                        })
+                    {
+                        break;
+                    }
+                    ids.push(seen.id);
+                }
+                if ids.len() == 2 && ids[0] != ids[1] {
+                    preview.candidates += 1;
+                    preview.logical_savings_bytes =
+                        preview.logical_savings_bytes.saturating_add(size);
+                }
+            }
+            Ok(preview)
+        })
+        .await
+        .map_err(failure)?
+    }
+
     pub async fn managed_sharing(
         &self,
         action: SharingAction,
