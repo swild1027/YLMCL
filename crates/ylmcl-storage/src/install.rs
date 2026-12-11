@@ -2071,8 +2071,43 @@ mod tests {
         tx.commit_retained().await.unwrap().cleanup().await.unwrap();
         let target = root.join(relative);
         assert_eq!(std::fs::read(&target).unwrap(), payload);
-        std::fs::write(target, b"new target content").unwrap();
+        let edited = b"new target content";
+        std::fs::write(&target, edited).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), payload);
+
+        // Exercise the current publication witness and rollback, not only
+        // the initial empty-target publish through this materializer.
+        let mut replace = InstallTransaction::begin(&root).await.unwrap();
+        replace
+            .require_current(relative, Some(sha1_hex(edited)))
+            .unwrap();
+        let kind = replace
+            .stage_path(
+                relative,
+                &source,
+                Integrity::sha1(sha1_hex(&payload), Some(payload.len() as u64)).unwrap(),
+                Some(&strong),
+            )
+            .await
+            .unwrap();
+        assert_eq!(kind, path);
+        replace
+            .stage_bytes("z-blocker".as_ref(), b"must not publish", false)
+            .await
+            .unwrap();
+        std::fs::create_dir(root.join("z-blocker")).unwrap();
+        assert!(replace.commit_retained().await.is_err());
+        assert_eq!(std::fs::read(target).unwrap(), edited);
         assert_eq!(std::fs::read(source).unwrap(), payload);
+        assert!(root.join("z-blocker").is_dir());
+        assert_eq!(
+            InstallTransaction::recover(state_dir_for(&root))
+                .await
+                .unwrap()
+                .skipped,
+            0
+        );
+        println!("path replacement and rollback: {kind:?}");
     }
 
     #[tokio::test]
