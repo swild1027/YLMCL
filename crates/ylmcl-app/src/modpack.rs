@@ -642,6 +642,7 @@ async fn import_plan(
             },
         )
         .await?;
+        job.set_phase("finalizing_import");
         let mut index = match materials {
             Some(materials) => Some(reserve::retain(&instance, materials, &stats, job).await?),
             None => None,
@@ -751,6 +752,7 @@ async fn import_plan(
             },
         )
         .await?;
+        job.finish_stage("finalizing_import");
         Ok::<_, CommandError>(stats)
     }
     .await;
@@ -778,7 +780,7 @@ async fn import_plan(
                     ),
                 ));
             }
-            job.forget_instance();
+            job.forget_instance(Some(&id));
             Err(error)
         }
     }

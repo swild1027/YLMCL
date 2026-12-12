@@ -1111,9 +1111,14 @@ impl Job {
         }
         self.save_record()
     }
-    pub(crate) fn forget_instance(&self) {
+    pub(crate) fn forget_instance(&self, removed: Option<&str>) {
         if let Some(record) = self.task_record.lock().unwrap().as_mut() {
-            record.owned_instance = None;
+            // A published instance is no longer ours to clean up, but it is
+            // still a valid destination for the task's "view instance" link.
+            if removed.is_some() && record.facts.instance_id.as_deref() == removed {
+                record.facts.instance_id = None;
+            }
+            record.release_instance();
         }
         self.persist();
     }
@@ -1159,35 +1164,37 @@ impl Job {
             return Ok(());
         };
         if let Some(instance) = crate::instances::pack_candidate::load(data_dir, &id)? {
+            if !crate::instances::pack_candidate::owns(&instance, &self.id) {
+                self.forget_instance(None);
+                return Ok(());
+            }
             // Published (including legacy visible) instances may already have
             // player files. Only the task's private candidate is disposable.
-            if crate::instances::pack_candidate::owns(&instance, &self.id) {
-                let scope = crate::runtime::SessionScope::for_instance(&instance);
-                self.reserve_scope(coordination, scope)?;
-                let live = crate::instances::pack_candidate::load(data_dir, &id)?
-                    .ok_or_else(|| error("候选实例在核对期间消失"))?;
-                if crate::instances::pack_candidate::visible(&live)? {
-                    self.forget_instance();
-                    return Ok(());
-                }
-                if !crate::instances::pack_candidate::owns(&live, &self.id) {
-                    return Err(error("候选实例的所有者发生变化，未删除。"));
-                }
-                if !crate::instances::pack_candidate::is_preparing(&live) {
-                    // A committed transaction can be interrupted while
-                    // removing its journal. Settle it before deleting anything.
-                    return Err(error("候选实例还有未结算的发布记录；请先重试任务以恢复。"));
-                }
-                let guard = self
-                    .scope_guard
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .expect("scope reserved");
-                crate::modpack::remove_import_under_guard(&live, guard)?;
+            let scope = crate::runtime::SessionScope::for_instance(&instance);
+            self.reserve_scope(coordination, scope)?;
+            let live = crate::instances::pack_candidate::load(data_dir, &id)?
+                .ok_or_else(|| error("候选实例在核对期间消失"))?;
+            if crate::instances::pack_candidate::visible(&live)? {
+                self.forget_instance(None);
+                return Ok(());
             }
+            if !crate::instances::pack_candidate::owns(&live, &self.id) {
+                return Err(error("候选实例的所有者发生变化，未删除。"));
+            }
+            if !crate::instances::pack_candidate::is_preparing(&live) {
+                // A committed transaction can be interrupted while
+                // removing its journal. Settle it before deleting anything.
+                return Err(error("候选实例还有未结算的发布记录；请先重试任务以恢复。"));
+            }
+            let guard = self
+                .scope_guard
+                .lock()
+                .unwrap()
+                .take()
+                .expect("scope reserved");
+            crate::modpack::remove_import_under_guard(&live, guard)?;
         }
-        self.forget_instance();
+        self.forget_instance(Some(&id));
         Ok(())
     }
     pub(crate) fn is_live(&self) -> bool {
@@ -1462,12 +1469,15 @@ impl Job {
         }
     }
     pub(crate) fn link_progress(&self, completed: u64, total: Option<u64>) {
+        self.byte_progress("downloading", completed, total);
+    }
+    fn byte_progress(&self, id: &str, completed: u64, total: Option<u64>) {
         if let Some(stage) = self
             .stages
             .lock()
             .unwrap()
             .iter_mut()
-            .find(|stage| stage.id == "downloading")
+            .find(|stage| stage.id == id)
         {
             stage.completed = Some(completed);
             stage.total = total;
@@ -1662,10 +1672,10 @@ impl Job {
             PackImportUpdate::DownloadingArchive {
                 downloaded, total, ..
             } => {
+                self.finish_stage("resolving_source");
                 self.set_phase("downloading_archive");
-                if let Some(total) = total {
-                    self.stage_count("downloading_archive", *downloaded, *total, "bytes");
-                }
+                // A transport count is not proof that the archive has been accepted.
+                self.byte_progress("downloading_archive", *downloaded, *total);
             }
             PackImportUpdate::ProcessingFiles { completed, total } => {
                 self.set_phase("processing_files");
@@ -2070,6 +2080,46 @@ impl AppService {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn archive_byte_counts_do_not_prove_a_stage_finished_or_invent_a_total() {
+        let job = Job::new("pack".into(), PathBuf::new(), "preview".into());
+        job.import_update(&PackImportUpdate::ResolvingSource);
+        for total in [None, Some(1024)] {
+            job.import_update(&PackImportUpdate::DownloadingArchive {
+                name: "pack.zip".into(),
+                downloaded: 1024,
+                total,
+            });
+            let stages = job.stages.lock().unwrap();
+            let archive = stages
+                .iter()
+                .find(|s| s.id == "downloading_archive")
+                .unwrap();
+            assert_eq!(archive.unit.as_deref(), Some("bytes"));
+            assert_eq!((archive.completed, archive.total), (Some(1024), total));
+            assert_eq!(archive.state, StageState::Active);
+            assert_eq!(
+                stages
+                    .iter()
+                    .find(|s| s.id == "resolving_source")
+                    .unwrap()
+                    .state,
+                StageState::Done
+            );
+        }
+        job.import_update(&PackImportUpdate::ReadingManifest);
+        assert_eq!(
+            job.stages
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|s| s.id == "downloading_archive")
+                .unwrap()
+                .state,
+            StageState::Done
+        );
+    }
 
     #[test]
     fn history_index_preserves_ties_and_tracks_replacement_and_dismissal() {

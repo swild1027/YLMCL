@@ -43,8 +43,7 @@ async fn yielding_before_the_first_request_keeps_resume_bytes_and_charges_only_t
     )
     .await
     .unwrap()
-    .err()
-    .expect("cold download yields");
+    .expect_err("cold download yields");
     let DownloadError::InitialCooldown {
         until,
         remaining_budget,

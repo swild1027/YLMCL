@@ -3,6 +3,8 @@
 mod launch;
 mod link;
 mod log;
+mod progress;
+use progress::{stage_amount, stage_label, task_activity};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, WindowExt,
@@ -37,7 +39,7 @@ pub(crate) struct Badge {
 impl Badge {
     pub fn description(&self, submitting: bool) -> String {
         if self.count > 0 {
-            format!("{} 个进行中的下载任务 · {}", self.count, self.phase)
+            format!("{} 项任务 · {}", self.count, self.phase)
         } else if submitting {
             "正在提交安装".into()
         } else {
@@ -74,7 +76,7 @@ pub(crate) fn observe_badge(
                         phase: live
                             .tasks
                             .first()
-                            .map(|t| stage_label(&t.phase).to_owned())
+                            .map(|t| task_activity(t.state, &t.kind, &t.phase).to_owned())
                             .unwrap_or_default(),
                         attention: live
                             .latest_finished
@@ -459,30 +461,6 @@ pub(crate) fn bytes(n: u64) -> String {
         format!("{n} B")
     }
 }
-fn stage_label(id: &str) -> &str {
-    match id {
-        "preparing" => "准备任务",
-        "recovering" => "核对已有文件",
-        "planning" => "解析安装计划",
-        "prefetching" => "预取元数据",
-        "resolving_sidecars" => "解析附加文件",
-        "transaction_open" => "建立安装事务",
-        "downloading" => "下载文件",
-        "hydrating_assets" => "准备游戏资源",
-        "client" => "游戏主程序",
-        "library" => "运行库",
-        "native" => "平台运行库",
-        "asset_index" => "资源索引",
-        "logging" => "日志配置",
-        "retrying" => "重试未完成文件",
-        "asset_object" => "资源对象",
-        "staging" => "写入暂存区",
-        "extracting_natives" => "解压平台运行库",
-        "staging_marker" => "准备版本标记",
-        "committing" => "提交安装",
-        other => other,
-    }
-}
 impl Render for Transfers {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = div().flex().flex_col().gap_3().child(
@@ -548,21 +526,26 @@ impl Render for Transfers {
                     state(detail.state),
                     detail.attempt
                 ));
-            if let Some(a) = &detail.execution.activity {
+            if matches!(detail.state, State::Running | State::Paused) {
+                let label = stage_label(&detail.kind, &detail.phase);
+                let meter = detail.stages.iter().find(|s| s.id == detail.phase).and_then(stage_amount);
+                let line = meter.map_or_else(|| label.to_owned(), |n| format!("{label}　{n}"));
                 body = body.child(
                     div()
+                        .id("task-current-stage")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(line.clone())
                         .text_color(cx.theme().muted_foreground)
-                        .child(a.title.clone()),
-                )
+                        .child(line),
+                );
             }
             if let Some(progress) = detail.execution.progress {
-                let mut facts = div().flex().flex_col().gap_1().child(format!(
-                    "已处理 {} / {} 个文件",
-                    progress.completed,
-                    progress
-                        .total
-                        .map_or_else(|| "待确认".into(), |n| n.to_string())
-                ));
+                let summary = match progress.total {
+                    Some(total) => format!("已处理 {} / {total} 个文件", progress.completed),
+                    None => format!("已处理 {} 个文件", progress.completed),
+                };
+                let mut facts = div().flex().flex_col().gap_1().child(summary);
                 if let Some(total) = progress.total.filter(|n| *n > 0) {
                     facts = facts.child(
                         div()
@@ -611,7 +594,15 @@ impl Render for Transfers {
                     )
                 }
             }
-            if let Some(id) = &detail.instance_id {
+            // During import the task already owns an ID, but its private
+            // candidate is not a destination the player can open yet.
+            let importing = matches!(detail.kind.as_str(), "pack" | "pack_import")
+                && matches!(detail.state, State::Running | State::Paused | State::Cancelling)
+                && !detail.stages.iter().any(|stage| {
+                    stage.id == "finalizing_import"
+                        && stage.state == ylmcl_contract::DownloadStageState::Done
+                });
+            if let Some(id) = &detail.instance_id && !importing {
                 let id = id.clone();
                 controls = controls.child(
                     Button::new("task-instance")
@@ -875,16 +866,18 @@ impl Render for Transfers {
             for stage in detail.stages.iter().filter(|_| self.stage_fold.open()) {
                 use ylmcl_contract::DownloadStageState::*;
                 let (caption, ink) = match stage.state {
+                    Waiting if !matches!(detail.state, State::Running | State::Paused | State::Cancelling) =>
+                        ("未开始", cx.theme().muted_foreground),
                     Waiting => ("等待", cx.theme().muted_foreground),
+                    Active if detail.state != State::Running => (state(detail.state), cx.theme().muted_foreground),
                     Active => ("进行中", cx.theme().primary),
                     Done => ("完成", cx.theme().foreground),
+                    Incomplete if matches!(detail.state, State::Cancelled | State::RequiresResume) =>
+                        ("未完成", cx.theme().muted_foreground),
                     Incomplete => ("未完成", cx.theme().danger),
                 };
-                let progress = match (stage.completed, stage.total) {
-                    (Some(n), Some(total)) => format!("{n} / {total}"),
-                    (Some(n), None) => n.to_string(),
-                    _ => String::new(),
-                };
+                let progress = stage_amount(stage).unwrap_or_default();
+                let label = stage_label(&detail.kind, &stage.id);
                 body = body.child(
                     div()
                         .flex()
@@ -893,7 +886,11 @@ impl Render for Transfers {
                         .py_2()
                         .border_t_1()
                         .border_color(cx.theme().border)
-                        .child(div().flex_1().child(stage_label(&stage.id).to_owned()))
+                        .id(SharedString::from(format!("task-stage-{}", stage.id)))
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_label(format!("{label} · {caption} {progress}").trim_end().to_string())
+                        .child(div().flex_1().child(label))
                         .child(
                             div()
                                 .text_sm()

@@ -128,6 +128,7 @@ fn allows_pause(phase: &str) -> bool {
             | "processing_files"
             | "downloading_components"
             | "extracting_components"
+            | "finalizing_import"
             | "extracting_java"
     )
 }

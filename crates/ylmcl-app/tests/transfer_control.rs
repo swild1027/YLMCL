@@ -165,6 +165,7 @@ async fn pack_pause_resume_cancel_stops_writers_before_removing_instance() {
         .unwrap()
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Cancelled);
+    assert!(app.download_status(&id).unwrap().instance_id.is_none());
     assert!(app.list_instances().unwrap().instances.is_empty());
     assert!(app.list_instances().unwrap().selected_instance_id.is_none());
     tokio::time::sleep(Duration::from_millis(150)).await;
