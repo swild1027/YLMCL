@@ -1351,6 +1351,7 @@ mod tests {
         let target = dir.path().join("installer.jar");
         let cancel = CancelToken::default();
         let task_cancel = cancel.clone();
+        let bytes_received = download.network_counter();
         let task_target = target.clone();
         let task = tokio::spawn(async move {
             fetch_installer_artifact(
@@ -1364,11 +1365,23 @@ mod tests {
             )
             .await
         });
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // Observe the first body read, not an assumed delay for cache setup
+        // and loopback. At 1 B/s the body cannot have finished by then.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while bytes_received.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                assert!(
+                    !task.is_finished(),
+                    "installer exited before the first body read"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("installer never reached the rate-limited body");
         cancel.cancel();
         let error = tokio::time::timeout(std::time::Duration::from_secs(1), task)
             .await
-            .unwrap()
+            .expect("the rate-limited installer did not stop within one second")
             .unwrap()
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Cancelled);
