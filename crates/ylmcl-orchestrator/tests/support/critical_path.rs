@@ -244,3 +244,26 @@ async fn vanilla_index_can_start_before_two_same_origin_bodies_finish() {
     assert_eq!(server.hits("/lib"), 1);
     assert!(outcome.marker.is_file());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn interrupted_loader_joins_waiting_prefetch_without_opening_a_new_request() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let plan = with_sidecar(&root, &home, &server, false);
+    let client = server.gate("/execution-slow/client");
+    let engine = adaptive_engine(2);
+    let prep = engine
+        .prepare_during_loader(&plan, &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    wait_until(|| server.hits("/execution-slow/client") == 1).await;
+    tokio::time::timeout(Duration::from_secs(5), prep.settle())
+        .await
+        .expect("a held request must not wait for a cancelled metadata phase");
+    assert_eq!(server.hits("/execution-slow/lib"), 0);
+    assert_eq!(server.hits("/benchmark/checksum"), 0);
+    assert!(!root.join("versions/test/test.json").exists());
+    assert_no_transaction_leftovers(&root);
+    client.notify_one();
+}

@@ -70,6 +70,7 @@ pub struct CachePreparation {
     discovery: Option<Discovery>,
     pending: Pending,
     inventory_objects: Pending,
+    after_metadata: Vec<oneshot::Sender<()>>,
 }
 impl CachePreparation {
     fn new(stop: CancelToken) -> Self {
@@ -78,8 +79,17 @@ impl CachePreparation {
             discovery: None,
             pending: Pending::new(),
             inventory_objects: Pending::new(),
+            after_metadata: Vec::new(),
         }
     }
+    /// The same bounded prefetches can fill the freed lanes while the
+    /// transaction and inventory are prepared, not only at final staging.
+    pub(super) fn metadata_ready(&mut self) {
+        for start in self.after_metadata.drain(..) {
+            let _ = start.send(());
+        }
+    }
+
     pub(super) fn handoff(&mut self) {
         if let Some(shared) = self.discovery.take() {
             if let Some(pending) = shared.lock().unwrap().take() {
@@ -440,9 +450,9 @@ impl InstallOrchestrator {
             );
         }
         let mut reserved = HashMap::<String, usize>::new();
-        let mut considered = 0;
+
         for file in index.into_iter().chain(files) {
-            if considered == limit {
+            if specs.len() == limit {
                 break;
             }
             let ChecksumRef::Sha1 { hex } = &file.checksum else {
@@ -453,13 +463,13 @@ impl InstallOrchestrator {
             if file.path(&plan.layout).is_file() || !seen.insert(hex.to_ascii_lowercase()) {
                 continue;
             }
-            // Bound routing work even when all candidates have one busy origin.
-            considered += 1;
+
             let spec = ylmcl_download::DownloadSpec::new(
                 file.sources.iter().map(|source| source.url.clone()),
                 hex.clone(),
                 file.size,
             );
+            let mut hold = false;
             if !metadata_origins.is_empty() && file.role != FileRole::AssetIndex {
                 if let Some((origin, spare)) =
                     self.download
@@ -467,12 +477,13 @@ impl InstallOrchestrator {
                 {
                     let slots = reserved.entry(origin).or_default();
                     if *slots >= spare {
-                        continue;
+                        hold = true;
+                    } else {
+                        *slots += 1;
                     }
-                    *slots += 1;
                 }
             }
-            specs.push(spec);
+            specs.push((spec, hold));
         }
         if specs.is_empty() {
             return None;
@@ -499,7 +510,7 @@ impl InstallOrchestrator {
                 ChecksumRef::Sha1 { hex } => Some(hex),
                 _ => None,
             });
-        for spec in specs {
+        for (spec, hold) in specs {
             // Even an equal-hash artifact can be taken to hydrate the index.
             // That direct consumer cannot delegate a cold wait to the file batch.
             let kind =
@@ -508,6 +519,13 @@ impl InstallOrchestrator {
                 } else {
                     EarlyKind::Artifact
                 };
+            let gate = if matches!(kind, EarlyKind::Artifact) && hold {
+                let (start, wait) = oneshot::channel();
+                preparation.after_metadata.push(start);
+                Some(wait)
+            } else {
+                None
+            };
             let (sender, receiver) = oneshot::channel();
             preparation
                 .pending
@@ -518,6 +536,13 @@ impl InstallOrchestrator {
             options.cancel = preparation.work.stop.clone();
             let progress = Arc::clone(&progress);
             preparation.work.tasks.spawn(async move {
+                if let Some(wait) = gate {
+                    tokio::select! {
+                        biased;
+                        _ = options.cancel.wait() => return,
+                        r = wait => if r.is_err() { return; },
+                    }
+                }
                 let result = this
                     .early_fetch(
                         &cache,

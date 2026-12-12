@@ -1270,6 +1270,11 @@ impl InstallOrchestrator {
             InstallEvent::StateChanged(InstallState::ResolvingSidecars),
         );
         let sidecars = self.resolve_sidecars(&all_planned, options).await?;
+        if input.plan.asset_index.is_none() {
+            if let Some(window) = preparation.as_mut() {
+                window.metadata_ready();
+            }
+        }
 
         // Open the transaction before hydration: the asset index is a planned
         // file too, and the final inventory must include everything this
@@ -1353,6 +1358,9 @@ impl InstallOrchestrator {
             );
             Self::validate_asset_paths(&plan)?;
             index_entry = Some(entry);
+            if let Some(window) = preparation.as_mut() {
+                window.metadata_ready();
+            }
         }
         if let (Some(timing), Some(started)) = (&timing, hydrate_started) {
             InstallTiming::add(&timing.hydrate_nanos, started);
