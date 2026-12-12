@@ -30,6 +30,25 @@ pub(super) const WINDOW: &str = "游戏窗口模式";
 pub(super) const W: &str = "窗口宽度";
 pub(super) const H: &str = "窗口高度";
 pub(super) const TITLE: &str = "窗口标题";
+pub(super) const SMART: &str = "YLMCL 智能调优参数";
+pub(super) const PRIORITY: &str = "游戏进程优先级";
+pub(super) const LOCAL_SMART: &str = "本实例智能调优参数";
+pub(super) const LOCAL_PRIORITY: &str = "本实例进程优先级";
+fn priority_key(p: ProcessPriority) -> &'static str {
+    match p {
+        ProcessPriority::Normal => "normal",
+        ProcessPriority::BelowNormal => "below",
+        ProcessPriority::AboveNormal => "above",
+    }
+}
+fn priority_value(key: &str) -> Option<ProcessPriority> {
+    match key {
+        "normal" => Some(ProcessPriority::Normal),
+        "below" => Some(ProcessPriority::BelowNormal),
+        "above" => Some(ProcessPriority::AboveNormal),
+        _ => None,
+    }
+}
 pub(super) const GC: &str = "垃圾收集策略";
 pub(super) const JVM: &str = "Java 虚拟机参数";
 pub(super) const ARGS: &str = "游戏参数";
@@ -60,9 +79,27 @@ pub(super) fn options_for(key: &str) -> &'static [(&'static str, &'static str)] 
             ("max", "最大化"),
             ("sized", "指定大小"),
         ],
+        SMART => &[("off", "关闭"), ("on", "开启 · 平衡")],
+        LOCAL_SMART => &[
+            ("inherit", "跟随全局"),
+            ("off", "关闭"),
+            ("on", "开启 · 平衡"),
+        ],
+        PRIORITY => &[
+            ("below", "低于正常"),
+            ("normal", "正常"),
+            ("above", "高于正常"),
+        ],
+        LOCAL_PRIORITY => &[
+            ("inherit", "跟随全局"),
+            ("below", "低于正常"),
+            ("normal", "正常"),
+            ("above", "高于正常"),
+        ],
         GC => &[
-            ("default", "启动器默认策略"),
-            ("g1", "标准 G1GC"),
+            ("default", "跟随游戏推荐 · 通用首选"),
+            ("g1", "G1 · 通用，Java 8 起"),
+            ("zgc", "分代 ZGC · 低停顿，Java 21 起"),
             ("unspecified", "交由 JVM 或自定义参数"),
         ],
         WAIT => &[("yes", "等待命令完成"), ("no", "无需等待")],
@@ -193,12 +230,15 @@ impl Record {
                     ),
                 };
                 for (k, v) in [
+                    (SMART, if g.jvm_policy.smart { "on" } else { "off" }),
+                    (PRIORITY, priority_key(g.jvm_policy.priority)),
                     (MEMORY, m),
                     (JAVA, java),
                     (WINDOW, wm),
                     (
                         GC,
                         match g.gc {
+                            Some(GcSetting::GenerationalZgc) => "zgc",
                             Some(GcSetting::StandardG1) => "g1",
                             Some(GcSetting::Unspecified) => "unspecified",
                             _ => "default",
@@ -336,8 +376,16 @@ impl Record {
                 if changed(&[TITLE]) {
                     n.window_title = nonempty(TITLE);
                 }
+                if changed(&[SMART]) {
+                    n.jvm_policy.smart = v[SMART] == "on";
+                }
+                if changed(&[PRIORITY]) {
+                    n.jvm_policy.priority =
+                        priority_value(&v[PRIORITY]).ok_or("请选择进程优先级")?;
+                }
                 if changed(&[GC]) {
                     n.gc = match v[GC].as_str() {
+                        "zgc" => Some(GcSetting::GenerationalZgc),
                         "g1" => Some(GcSetting::StandardG1),
                         "unspecified" => Some(GcSetting::Unspecified),
                         _ => None,

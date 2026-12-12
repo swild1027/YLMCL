@@ -72,7 +72,7 @@ impl InstanceLaunch {
             ..LaunchDefaults::default()
         })
         .fields();
-        for key in [JAVA, MIN, MAX, EXE, PRE] {
+        for key in [JAVA, MIN, MAX, EXE, PRE, SMART, PRIORITY] {
             values.remove(key);
         }
         values
@@ -81,6 +81,22 @@ impl InstanceLaunch {
     pub(super) fn fields(&self) -> Values {
         let s = &self.settings;
         let mut v = self.common();
+        v.insert(
+            LOCAL_SMART,
+            match s.smart_tuning {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => "inherit",
+            }
+            .into(),
+        );
+        v.insert(
+            LOCAL_PRIORITY,
+            s.process_priority
+                .map(priority_key)
+                .unwrap_or("inherit")
+                .into(),
+        );
         let memory = v.remove(MEMORY).unwrap();
         v.insert(
             INSTANCE_MEMORY,
@@ -177,8 +193,19 @@ impl InstanceLaunch {
         if changed(AUTO_JOIN) {
             s.auto_join_server = text(AUTO_JOIN);
         }
+        if changed(LOCAL_SMART) {
+            s.smart_tuning = match v[LOCAL_SMART].as_str() {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            };
+        }
+        if changed(LOCAL_PRIORITY) {
+            s.process_priority = priority_value(&v[LOCAL_PRIORITY]);
+        }
         if changed(GC) {
             s.gc = match v[GC].as_str() {
+                "zgc" => Some(GcSetting::GenerationalZgc),
                 "g1" => Some(GcSetting::StandardG1),
                 "unspecified" => Some(GcSetting::Unspecified),
                 _ => None,

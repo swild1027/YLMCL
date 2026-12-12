@@ -7,7 +7,7 @@ use gpui_kit::component::{
 };
 use ylmcl_app::AppService;
 use ylmcl_contract::{
-    HostMemoryCapacity, MEMORY_MIN_MB,
+    HostMemoryCapacity, JvmPolicy, MEMORY_MIN_MB, ProcessPriority,
     server_jvm::{self, Heap},
 };
 
@@ -28,7 +28,13 @@ fn from_preferences(prefs: &Value) -> Result<String, String> {
     }
 }
 
-fn save_options(b: &Binding, expected: &str, source: &str) -> Result<(), String> {
+fn save_options(
+    b: &Binding,
+    expected: &str,
+    source: &str,
+    previous: Option<JvmPolicy>,
+    next: JvmPolicy,
+) -> Result<(), String> {
     // Continue to work with installed signed managers that do not understand
     // expectedJvmArgs. Read/merge/check before requesting the write; updated
     // managers also check and patch just this field in their critical section.
@@ -37,16 +43,22 @@ fn save_options(b: &Binding, expected: &str, source: &str) -> Result<(), String>
         return Err("JVM 参数已被别处改动。草稿仍在；可重读本机保存的版本。".into());
     }
     prefs["jvmArgs"] = json!(source);
-    b.call(
-        "savePreferences",
-        json!({"preferences":prefs,"expectedJvmArgs":expected}),
-    )
+    let mut request = json!({"preferences":prefs,"expectedJvmArgs":expected});
+    if let Some(previous) = previous {
+        if request["preferences"]["jvmPolicy"] != json!(previous) {
+            return Err("启动策略已在别处改动，请重读后再保存。".into());
+        }
+        request["expectedJvmPolicy"] = json!(previous);
+        request["preferences"]["jvmPolicy"] = json!(next);
+    }
+    b.call("savePreferences", request)
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Evidence {
     heap: Option<String>,
+    tuning: Option<String>,
     started_at: u64,
 }
 
@@ -59,6 +71,8 @@ pub(super) struct Editor {
     input_events: Vec<Subscription>,
     slider_event: Option<Subscription>,
     saved: Option<String>,
+    policy: JvmPolicy,
+    saved_policy: Option<JvmPolicy>,
     draft: String,
     number_draft: Option<String>,
     heap: Result<Heap, String>,
@@ -89,6 +103,8 @@ impl Editor {
             input_events: Vec::new(),
             slider_event: None,
             saved: None,
+            policy: Default::default(),
+            saved_policy: None,
             draft: String::new(),
             number_draft: None,
             heap: Ok(Heap::default()),
@@ -167,9 +183,14 @@ impl Editor {
         let svc = self.svc.clone();
         let window = w.window_handle();
         let task = b.rt.clone().spawn_blocking(move || {
-            let prefs = b
-                .call::<Value>("preferences", json!({}))
-                .and_then(|p| from_preferences(&p));
+            let prefs = b.call::<Value>("preferences", json!({})).and_then(|p| {
+                let policy = p
+                    .get("jvmPolicy")
+                    .map(|v| serde_json::from_value::<JvmPolicy>(v.clone()))
+                    .transpose()
+                    .map_err(|_| "无法读取服务器进程设置")?;
+                Ok((from_preferences(&p)?, policy))
+            });
             let capacity = svc.host_memory_capacity().map_err(|e| e.message);
             let evidence = b.call::<Option<Evidence>>("runEvidence", json!({}));
             (prefs, capacity, evidence)
@@ -180,7 +201,9 @@ impl Editor {
                 view.update(cx, |s, cx| {
                     s.reading = false;
                     match result {
-                        Ok((Ok(source), capacity, evidence)) => {
+                        Ok((Ok((source, policy)), capacity, evidence)) => {
+                            s.saved_policy = policy;
+                            s.policy = policy.unwrap_or_default();
                             s.saved = Some(source.clone());
                             s.capacity = Some(capacity);
                             s.evidence = Some(evidence);
@@ -329,7 +352,8 @@ impl Editor {
         !self.writing
             && !self.reading
             && self.number_draft.is_none()
-            && self.saved.as_ref().is_some_and(|old| old != &self.draft)
+            && (self.saved.as_ref().is_some_and(|old| old != &self.draft)
+                || self.saved_policy.is_some_and(|p| p != self.policy))
             && self
                 .heap
                 .as_ref()
@@ -346,9 +370,11 @@ impl Editor {
         let b = self.b.clone();
         let expected = self.saved.clone().expect("save requires a baseline");
         let source = self.draft.clone();
-        let task =
-            b.rt.clone()
-                .spawn_blocking(move || save_options(&b, &expected, &source).map(|()| source));
+        let previous = self.saved_policy;
+        let next = self.policy;
+        let task = b.rt.clone().spawn_blocking(move || {
+            save_options(&b, &expected, &source, previous, next).map(|()| source)
+        });
         cx.spawn(async move |view, cx| {
             let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
@@ -356,6 +382,7 @@ impl Editor {
                 match result {
                     Ok(source) => {
                         s.saved = Some(source);
+                        s.saved_policy = previous.map(|_| next);
                         s.status =
                             Some("启动参数已保存，下次开服生效；当前服务器不会重启。".into());
                     }
@@ -366,6 +393,55 @@ impl Editor {
         })
         .detach();
         cx.notify();
+    }
+
+    fn policy_controls(&self, cx: &Context<Self>) -> Div {
+        let busy = self.reading || self.writing;
+        let choices = [
+            (ProcessPriority::BelowNormal, "低于正常"),
+            (ProcessPriority::Normal, "正常"),
+            (ProcessPriority::AboveNormal, "高于正常"),
+        ];
+        let buttons = choices.into_iter().map(|(priority, label)| {
+            let button = Button::new(label).label(label).disabled(busy);
+            let button = if priority == self.policy.priority {
+                button.primary()
+            } else {
+                button.outline()
+            };
+            button.on_click(cx.listener(move |s, _, _, cx| {
+                s.policy.priority = priority;
+                s.status = None;
+                cx.notify();
+            }))
+        });
+        let note = if self.heap.as_ref().is_ok_and(|h| h.aikar) {
+            "当前使用 Aikar 固定堆，智能调优不会覆盖这组参数。"
+        } else {
+            "保留最大堆和手动参数，允许降低整合包预设的初始堆，按需增长。不会强制定时回收。"
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                Checkbox::new("server-smart")
+                    .label("YLMCL 智能调优参数")
+                    .checked(self.policy.smart)
+                    .disabled(busy)
+                    .on_click(cx.listener(|s, on, _, cx| {
+                        s.policy.smart = *on;
+                        s.status = None;
+                        cx.notify();
+                    })),
+            )
+            .child(quiet(note, cx))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(quiet("服务端进程优先级", cx))
+                    .children(buttons),
+            )
     }
 
     fn visual(&self, cx: &Context<Self>) -> Div {
@@ -394,6 +470,7 @@ impl Editor {
             .children(self.number_draft.as_ref().and_then(|_| self.maximum()).map(|max| {
                 quiet(format!("请输入 {MIN} 至 {max} MiB 的整数；未改写原参数。"), cx)
             }))
+            .children(self.saved_policy.map(|_| self.policy_controls(cx)))
             .child(Checkbox::new("server-aikar")
                 .label("Aikar 参数预设")
                 .checked(heap.is_some_and(|h| h.aikar))
@@ -408,8 +485,9 @@ impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let loaded = self.saved.is_some();
         let busy = self.reading || self.writing;
-        let dirty =
-            self.saved.as_ref().is_some_and(|s| s != &self.draft) || self.number_draft.is_some();
+        let dirty = self.saved.as_ref().is_some_and(|s| s != &self.draft)
+            || self.number_draft.is_some()
+            || self.saved_policy.is_some_and(|p| p != self.policy);
         group(cx)
             .child(
                 row()
@@ -483,9 +561,13 @@ impl Render for Editor {
                 quiet(
                     match e {
                         Ok(Some(e)) => format!(
-                            "上次实际启动 · 最大堆 {} · {}",
+                            "上次启动请求 · 最大堆 {} · {}{}",
                             e.heap.as_deref().unwrap_or("由 Java 决定"),
-                            moment(e.started_at)
+                            moment(e.started_at),
+                            e.tuning
+                                .as_ref()
+                                .map(|t| format!(" · {t}"))
+                                .unwrap_or_default()
                         ),
                         Ok(None) => "还没有由套件启动这台服的记录。".into(),
                         Err(_) => "暂时无法读取上一次启动的回执。".into(),
@@ -616,6 +698,7 @@ mod tests {
             let view = cx.new(|cx| {
                 let mut s = Editor::new(b, svc, w, cx);
                 s.saved = Some(baseline.into());
+                s.saved_policy = Some(Default::default());
                 s.capacity = Some(Ok(HostMemoryCapacity {
                     total_mb: 16384,
                     available_mb: 8192,
@@ -635,13 +718,23 @@ mod tests {
         })
         .await;
         cx.update_window(window.into(), |_, w, cx| {
+            w.click("server-smart", cx);
+            w.click("低于正常", cx);
             w.click("server-heap-exact", cx);
             w.press("ctrl-a", cx);
             w.input("3073", cx);
         })
         .unwrap();
         let expected = r#""-Dtitle=C:\two words\fixture" -Xms2G -Xmx3073M -XX:+UseZGC"#;
-        cx.update(|cx| assert_eq!(panel.read(cx).draft, expected));
+        cx.update(|cx| {
+            let s = panel.read(cx);
+            assert_eq!(s.draft, expected);
+            assert!(s.policy.smart);
+            assert_eq!(
+                s.policy.priority,
+                ylmcl_contract::ProcessPriority::BelowNormal
+            );
+        });
         cx.update_window(window.into(), |_, w, cx| w.click("server-aikar", cx))
             .unwrap();
         cx.update(|cx| {

@@ -823,6 +823,27 @@ impl Editor {
                     );
                 } else {
                     pane = pane.child(self.row(k, w, cx));
+                    if k == GC {
+                        let hint = match self.values[GC].as_str() {
+                            "zgc" => {
+                                "适合 Java 21 及以上、内存充裕的环境，优先缩短停顿。可能增加占用，不保证提高帧率。"
+                            }
+                            "g1" => "通用选择，适合较老的游戏或整合包。内存吃紧时优先试 G1。",
+                            "unspecified" => "由所选 Java 或你填写的 JVM 参数决定。",
+                            _ => {
+                                "不确定时跟随游戏推荐。G1 较省内存；分代 ZGC 更重视低停顿，适合内存充裕的设备。"
+                            }
+                        };
+                        pane = pane.child(muted(hint, cx));
+                    }
+                    if matches!(k, SMART | LOCAL_SMART) {
+                        let note = if self.values[GC] == "unspecified" {
+                            "当前由 Java 或自定义参数接管 GC，智能调优不会追加回收参数。"
+                        } else {
+                            "优先采用游戏推荐的回收器。自动内存参考可用内存和已启用模组，不改变固定上限。"
+                        };
+                        pane = pane.child(muted(note, cx));
+                    }
                 }
             }
             if label == "高级启动选项"
@@ -1018,6 +1039,15 @@ impl Editor {
         format!("跟随启动器 · {desc}")
     }
 
+    fn advanced_summary(&self, key: &'static str) -> String {
+        if self.values[key] == "on" && self.values[GC] != "unspecified" {
+            "智能调优 · 平衡".into()
+        } else if self.values[key] == "inherit" {
+            "调优跟随全局".into()
+        } else {
+            self.summary(GC)
+        }
+    }
     fn summary(&self, key: &'static str) -> String {
         options_for(key)
             .iter()
@@ -1128,7 +1158,8 @@ impl Render for Editor {
                         window.extend([W, H]);
                     }
                     window.push(TITLE);
-                    let mut advanced = vec![JVM, ARGS, GC, INSTANCE_PRE];
+                    let mut advanced =
+                        vec![LOCAL_SMART, LOCAL_PRIORITY, GC, JVM, ARGS, INSTANCE_PRE];
                     if !self.values[INSTANCE_PRE].trim().is_empty() {
                         advanced.push(WAIT);
                     }
@@ -1156,7 +1187,13 @@ impl Render for Editor {
                             cx,
                         ))
                         .children(self.instance_short_policies(w, cx))
-                        .child(self.group("高级启动选项", self.summary(GC), &advanced, w, cx));
+                        .child(self.group(
+                            "高级启动选项",
+                            self.advanced_summary(LOCAL_SMART),
+                            &advanced,
+                            w,
+                            cx,
+                        ));
                 }
                 Kind::Game => {
                     d = d.child(self.java_policy(w, cx));
@@ -1171,11 +1208,17 @@ impl Render for Editor {
                     }
                     ks.push(TITLE);
                     d = d.child(self.group("游戏窗口", self.summary(WINDOW), &ks, w, cx));
-                    let mut ks = vec![JVM, ARGS, GC, PRE];
+                    let mut ks = vec![SMART, PRIORITY, GC, JVM, ARGS, PRE];
                     if !self.values[PRE].is_empty() {
                         ks.push(WAIT)
                     }
-                    d = d.child(self.group("高级启动选项", self.summary(GC), &ks, w, cx));
+                    d = d.child(self.group(
+                        "高级启动选项",
+                        self.advanced_summary(SMART),
+                        &ks,
+                        w,
+                        cx,
+                    ));
                 }
             }
         }
