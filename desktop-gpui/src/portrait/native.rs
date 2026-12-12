@@ -1,17 +1,20 @@
-use super::native_mesh::{
-    MeshSources, NativeMeshFrame, NativeMeshSession, NativeMeshVertex, RgbaSource,
-};
+use super::native_mesh::{MeshSources, NativeMeshFrame, NativeMeshSession};
 use std::sync::Arc;
 
 use super::{font::nameplate, gpu::FrameSpec, mesh::vertices, skin::Skin};
 
 pub fn enabled() -> bool {
-    std::env::var_os("YLMCL_WARDROBE_BACKEND").is_some_and(|mode| mode == "native")
+    // The backend override belongs to this process. Don't query the
+    // environment on every drag frame.
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("YLMCL_WARDROBE_BACKEND").is_none_or(|mode| mode == "native")
+    });
+    *ENABLED
 }
 
 pub struct Preview {
     session: Arc<NativeMeshSession>,
-    inputs: Option<(Arc<Skin>, Arc<MeshSources>)>,
+    inputs: Option<Arc<MeshSources>>,
     frame: Option<Arc<NativeMeshFrame>>,
 }
 impl Preview {
@@ -35,40 +38,24 @@ impl Preview {
         if self
             .inputs
             .as_ref()
-            .is_none_or(|(old, _)| !Arc::ptr_eq(&skin, old))
+            .is_none_or(|old| !Arc::ptr_eq(&skin, &old.skin))
         {
             let tag = nameplate(&skin.name);
-            let rgba = |p: &image::RgbaImage| RgbaSource {
-                width: p.width(),
-                height: p.height(),
-                rgba: p.as_raw().clone(),
-            };
-            self.inputs = Some((
-                skin.clone(),
-                Arc::new(MeshSources {
-                    skin: rgba(&skin.pixels),
-                    nameplate: rgba(&tag),
-                }),
-            ));
+            self.inputs = Some(Arc::new(MeshSources {
+                skin,
+                nameplate: tag,
+            }));
         }
-        let sources = self.inputs.as_ref().unwrap().1.clone();
+        let sources = self.inputs.as_ref().unwrap().clone();
         let aspect = spec.width as f32 / spec.height as f32;
-        let mut mesh = vertices(skin.slim, spec.layers, spec.camera, aspect);
+        let mut mesh = vertices(sources.skin.slim, spec.layers, spec.camera, aspect);
         let body = mesh.len() as u32;
-        mesh.extend(spec.camera.label(sources.nameplate.width as f32, aspect));
-        let vertices = mesh
-            .into_iter()
-            .map(|v| {
-                let [x, y, z, w] = v.clip;
-                let [u, k] = v.uv;
-                let [r, g, b, a] = v.tint;
-                NativeMeshVertex([x, y, z, w, u, k, r, g, b, a])
-            })
-            .collect();
+        spec.camera
+            .append_label(sources.nameplate.width() as f32, aspect, &mut mesh);
         self.frame = Some(Arc::new(NativeMeshFrame {
             session: self.session.clone(),
             sources,
-            vertices,
+            vertices: mesh,
             body,
             width: spec.width,
             height: spec.height,

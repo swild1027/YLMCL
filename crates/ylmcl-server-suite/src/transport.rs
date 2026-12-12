@@ -189,11 +189,19 @@ pub async fn serve(data: PathBuf) -> Result<(), String> {
                     svc.call(req).await
                 }
                 .await;
-                let response = match result {
-                    Ok(v) => json!({"value":v}),
-                    Err(e) => json!({"error":e}),
+                // Move the value into the envelope. json! would serialize
+                // the entire log tree to another Value before writing it.
+                let (key, payload) = match result {
+                    Ok(v) => ("value", v),
+                    Err(e) => ("error", serde_json::Value::String(e)),
                 };
-                let _ = write.write_all(response.to_string().as_bytes()).await;
+                let mut response = json!({});
+                response[key] = payload;
+                bytes.clear();
+                if serde_json::to_writer(&mut bytes, &response).is_ok() {
+                    drop(response);
+                    let _ = write.write_all(&bytes).await;
+                }
             }
             let _ = write.shutdown().await;
             if retired {

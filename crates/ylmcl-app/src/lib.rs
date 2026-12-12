@@ -313,7 +313,7 @@ impl AppService {
                 config.data_dir.clone(),
             ))
         });
-        let tasks = tasks::Tasks::load(config.data_dir.as_deref())?;
+        let tasks = tasks::Tasks::deferred(config.data_dir.as_deref());
         Ok(Self {
             client,
             curseforge_client: strict_client,

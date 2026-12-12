@@ -10,8 +10,7 @@ use std::{
 };
 use tokio::runtime::Handle;
 
-const CACHE_ENTRIES: usize = 160;
-const CACHE_BYTES: usize = 10 * 1024 * 1024;
+use crate::resource_policy::Mode;
 const QUEUE_SIZE: usize = 32;
 const WORKERS: usize = 4;
 // The largest project artwork is 72 logical pixels.
@@ -61,16 +60,38 @@ pub(crate) struct Gallery {
     bytes: usize,
     changes: HashSet<String>,
     published: HashSet<String>,
+    pinned: HashMap<EntityId, HashSet<String>>,
+    limits: (usize, usize),
 }
 
 struct Cache(Entity<Gallery>);
 impl Global for Cache {}
 
+pub(crate) fn existing(cx: &App) -> Option<Entity<Gallery>> {
+    cx.try_global::<Cache>().map(|cache| cache.0.clone())
+}
+
+/// A visit can be discarded directly from navigation history. Don't rely
+/// on receiving a final viewport event from a destroyed list.
+pub(crate) fn for_viewport<T: 'static>(rt: Handle, cx: &mut Context<T>) -> Entity<Gallery> {
+    let owner = cx.entity_id();
+    let gallery = shared(rt, cx);
+    let weak = gallery.downgrade();
+    cx.on_release(move |_, cx| {
+        let _ = weak.update(cx, |g, _| g.remove_viewport(owner));
+    })
+    .detach();
+    gallery
+}
+
 pub(crate) fn shared(rt: Handle, cx: &mut App) -> Entity<Gallery> {
     if let Some(c) = cx.try_global::<Cache>() {
         return c.0.clone();
     }
+    let limits = Mode::selected(cx).limits();
     let a = cx.new(|_| Gallery {
+        limits,
+        pinned: HashMap::new(),
         rt,
         client: Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -156,6 +177,9 @@ impl Gallery {
         self.remove_viewport(owner);
         for (key, visible) in desired {
             if let Some(url) = remote(key) {
+                if visible {
+                    self.pinned.entry(owner).or_default().insert(key.to_owned());
+                }
                 self.queue(key, Input::Remote(url), Some((owner, visible)));
             }
         }
@@ -163,6 +187,7 @@ impl Gallery {
     }
 
     pub(crate) fn remove_viewport(&mut self, owner: EntityId) {
+        self.pinned.remove(&owner);
         for work in &mut self.queued {
             work.interests.retain(|(id, _)| *id != owner);
         }
@@ -292,17 +317,45 @@ impl Gallery {
         });
         self.items.insert(key.clone(), status);
         self.order.push_back(key);
-        while self.order.len() > CACHE_ENTRIES || self.bytes > CACHE_BYTES {
+        self.trim(|image| crate::portrait::retire_image(image, cx));
+        self.publish(was_pending, cx);
+    }
+
+    pub(crate) fn resident(&self) -> bool {
+        self.bytes > 0 || self.running > 0
+    }
+
+    pub(crate) fn budget(&mut self, mode: Mode, clear: bool, cx: &mut Context<Self>) {
+        let was_pending = !self.changes.is_empty();
+        self.limits = if clear { (0, 0) } else { mode.limits() };
+        self.trim(|image| crate::portrait::retire_image(image, cx));
+        self.publish(was_pending, cx);
+    }
+
+    fn trim(&mut self, mut retire: impl FnMut(Arc<RenderImage>)) {
+        // A visible row must not enter a fetch/evict loop on a tall display.
+        // Scan at most one rotation if the live viewport exceeds its budget.
+        for _ in 0..self.order.len() {
+            if self.order.len() <= self.limits.0 && self.bytes <= self.limits.1 {
+                break;
+            }
             let key = self
                 .order
                 .pop_front()
                 .expect("cache order contains resident entries");
+            if self.pinned.values().any(|keys| keys.contains(&key)) {
+                self.order.push_back(key);
+                continue;
+            }
             if let Some(Status::Ready { image, bytes }) = self.items.remove(&key) {
                 self.bytes -= bytes;
                 self.changes.insert(key);
-                crate::portrait::retire_image(image, cx);
+                retire(image);
             }
         }
+    }
+
+    fn publish(&mut self, was_pending: bool, cx: &mut Context<Self>) {
         if !was_pending && !self.changes.is_empty() {
             cx.spawn(async move |view, cx| {
                 cx.background_executor()
@@ -371,7 +424,7 @@ fn decode_thumb(buf: &[u8]) -> Option<Arc<RenderImage>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gallery, Input, QUEUE_SIZE};
+    use super::{Gallery, Input, Mode, QUEUE_SIZE};
     use gpui_kit::EntityId;
 
     fn gallery(rt: &tokio::runtime::Runtime) -> Gallery {
@@ -386,7 +439,42 @@ mod tests {
             bytes: 0,
             changes: Default::default(),
             published: Default::default(),
+            pinned: Default::default(),
+            limits: Mode::Balanced.limits(),
         }
+    }
+
+    #[test]
+    fn low_budget_keeps_shared_visible_art_and_retires_each_image_once() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut g = gallery(&rt);
+        let frame = image::Frame::new(image::RgbaImage::new(2, 2));
+        for key in ["shown", "old", "recent"] {
+            let image = std::sync::Arc::new(super::RenderImage::new(vec![frame.clone()]));
+            g.order.push_back(key.into());
+            g.items
+                .insert(key.into(), super::Status::Ready { image, bytes: 16 });
+            g.bytes += 16;
+        }
+        let left = EntityId::from(11);
+        let right = EntityId::from(12);
+        for id in [left, right] {
+            g.pinned.entry(id).or_default().insert("shown".into());
+        }
+        g.limits = (0, 0);
+        let mut retired = 0;
+        g.trim(|_| retired += 1);
+        assert_eq!((retired, g.bytes), (2, 16));
+        assert!(g.loaded(Some("shown")).is_some());
+        g.remove_viewport(left);
+        g.trim(|_| retired += 1);
+        assert_eq!((retired, g.bytes), (2, 16));
+        g.remove_viewport(right);
+        g.trim(|_| retired += 1);
+        assert_eq!((retired, g.bytes), (3, 0));
+        assert!(g.items.is_empty());
     }
 
     #[test]

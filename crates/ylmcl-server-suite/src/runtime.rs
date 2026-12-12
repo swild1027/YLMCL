@@ -233,6 +233,12 @@ fn classify(text: &str) -> &'static str {
 }
 impl Runtime {
     pub fn status(&mut self) -> Value {
+        self.observe(None)
+    }
+
+    // Keep readiness, telemetry and the requested log cursor on one side
+    // of a single output batch. Null asks for the full bounded tail.
+    pub fn observe(&mut self, cursor: Option<&Value>) -> Value {
         if let Some(p) = self.child.as_mut() {
             if let Ok(Some(status)) = p.try_wait() {
                 self.exit = if !status.success() {
@@ -278,6 +284,11 @@ impl Runtime {
                 result["localPort"] = json!(self.local_port);
                 result["telemetry"] = out.performance.snapshot(Instant::now());
             }
+            if let Some(cursor) = cursor {
+                result["logTail"] = Self::project_tail(&out, cursor);
+            }
+        } else if cursor.is_some() {
+            result["logTailError"] = json!("日志暂时不可读");
         }
         result
     }
@@ -590,25 +601,33 @@ impl Runtime {
     }
     pub fn tail(&self, cursor: &Value) -> Result<Value, String> {
         let out = self.output.lock().map_err(|e| e.to_string())?;
+        let mut reply = Self::project_tail(&out, cursor);
+        // Older clients also consume telemetry through standalone logTail.
+        reply["telemetry"] = if self.child.is_some() && out.ready {
+            out.performance.snapshot(Instant::now())
+        } else {
+            Value::Null
+        };
+        Ok(reply)
+    }
+
+    fn project_tail(out: &Output, cursor: &Value) -> Value {
         let generation = out.generation.to_string();
         let first = out.seq - out.lines.len() as u64;
         let offset = cursor["offset"]
             .as_u64()
             .filter(|&n| cursor["generation"] == generation && n >= first && n <= out.seq);
-        let (lines, channels): (Vec<&str>, Vec<&str>) = out
+        let (lines, channels) = out
             .lines
             .iter()
             .skip((offset.unwrap_or(first) - first) as usize)
-            .map(|(text, channel)| (text.as_str(), *channel))
+            .map(|(text, channel)| (Value::String(text.clone()), Value::from(*channel)))
             .unzip();
-        let telemetry = self
-            .child
-            .as_ref()
-            .and_then(|_| out.ready.then(|| out.performance.snapshot(Instant::now())));
-        Ok(
-            json!({"cursor":{"generation":generation,"offset":out.seq},"lines":lines,"reset":offset.is_none(),
-            "channels":channels,"rawLogs":out.log_paths,"captureError":out.capture_error,"telemetry":telemetry}),
-        )
+        let mut tail = json!({"cursor":{"generation":generation,"offset":out.seq},"reset":offset.is_none(),
+            "rawLogs":out.log_paths,"captureError":out.capture_error});
+        tail["lines"] = Value::Array(lines);
+        tail["channels"] = Value::Array(channels);
+        tail
     }
     fn warnings(&self) -> Vec<String> {
         self.output
@@ -813,6 +832,38 @@ mod tests {
             assert!(Instant::now() < until, "log aggregator did not complete");
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn combined_observation_preserves_legacy_cursors_without_duplicate_telemetry() {
+        let mut runtime = Runtime::default();
+        {
+            let mut out = runtime.output.lock().unwrap();
+            out.generation = 42;
+            out.ingest(("first".into(), "log"));
+        }
+        assert!(runtime.status().get("logTail").is_none());
+        let mut old = runtime.tail(&Value::Null).unwrap();
+        old.as_object_mut().unwrap().remove("telemetry");
+        let first = runtime.observe(Some(&Value::Null));
+        assert_eq!(first["logTail"], old);
+        let cursor = &first["logTail"]["cursor"];
+        let quiet = runtime.observe(Some(cursor));
+        assert_eq!(quiet["logTail"]["reset"], false);
+        assert_eq!(quiet["logTail"]["lines"], json!([]));
+        runtime
+            .output
+            .lock()
+            .unwrap()
+            .ingest(("second".into(), "warning"));
+        let next = runtime.observe(Some(cursor));
+        assert_eq!(next["logTail"]["lines"], json!(["second"]));
+        assert_eq!(next["logTail"]["channels"], json!(["warning"]));
+        assert_eq!(next["logTail"]["cursor"]["offset"], 2);
+        assert_eq!(
+            runtime.observe(Some(&json!({"generation":"41","offset":2})))["logTail"]["reset"],
+            true
+        );
     }
 
     fn reaped_fixture() -> Runtime {

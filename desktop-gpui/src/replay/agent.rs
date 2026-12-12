@@ -40,6 +40,7 @@ enum Action {
     },
     Screenshot,
     PreviewBackgroundNotice,
+    PreviewMemoryPressure,
     PreviewServerLaunchChoice,
     ServerLaunchChoiceResult,
     Resize {
@@ -367,6 +368,7 @@ fn describe() -> Value {
         "protocol":1, "backend":"gpui", "scope":"hidden fixture window only; not an OS sandbox",
         "workflow":"inspect current controls or take a screenshot, pick an action, then inspect or wait for the result",
         "actions":[
+            {"op":"preview_memory_pressure","purpose":"Apply one low-memory sample to the fixture only"},
             {"op":"inspect","optional":["query","limit"],"purpose":"Discover current visible controls by label, role or ID"},
             {"op":"move","required":["target"]},
             {"op":"sweep","required":["to","ms","steps"],"purpose":"Move over time; no button unless down was sent"},
@@ -552,6 +554,10 @@ impl Driver {
                 Ok(json!({}))
             }
             Action::Describe => Ok(describe()),
+            Action::PreviewMemoryPressure => self.update(cx, |_, cx| {
+                self.desktop.update(cx, |s, cx| s.apply_capacity(false, Some((16384, 512)), cx));
+                Ok(json!({}))
+            }),
             Action::PreviewBackgroundNotice => self.update(cx, |w, cx| {
                 crate::session_window::notify_background_work(w, cx);
                 Ok(json!({}))
@@ -665,6 +671,15 @@ impl Driver {
                         let desktop = self.desktop.read(cx);
                         let mut value = inspection(w, desktop.page, input, query, limit)?;
                         value["notifications"] = json!(notifications);
+                        if value["query"].as_str() == Some("resource-lifecycle") {
+                            value["resources"] = json!({
+                                "mode": crate::resource_policy::Mode::selected(cx),
+                                "library": desktop.library_rows.populated(),
+                                "valley": desktop.home_scene.read(cx).cached_valley(cx),
+                                "transfers": desktop.transfers.as_ref().is_some_and(|t| t.read(cx).cached()),
+                                "gallery": crate::catalog_art::existing(cx).is_some_and(|g| g.read(cx).resident()),
+                            });
+                        }
                         let catalogue_probe = value["query"].as_str() == Some("catalogue-lifecycle");
                         if (catalogue_probe || (desktop.page == Page::Resources && query_is_catalog(&value)))
                             && let Some(view) = &desktop.resources {

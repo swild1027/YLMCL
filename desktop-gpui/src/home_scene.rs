@@ -498,9 +498,9 @@ impl HomeScene {
             });
         }
         self.active = image;
-        if mode == Mode::Off {
+        if mode == Mode::Off || self.active.is_some() {
             self.retire_valley(cx);
-        } else if self.active.is_none() {
+        } else {
             self.prepare_valley();
         }
         self.config = Some(config);
@@ -521,21 +521,36 @@ impl HomeScene {
         let Some(valley) = self.valley.take() else {
             return;
         };
+        cx.defer(move |cx| valley.evict_decoded(cx));
+    }
+
+    pub(crate) fn has_backdrop(&self) -> bool {
+        self.active.is_some() || self.valley.is_some()
+    }
+
+    // A built-in scene is reproducible from its encoded source. Keep a
+    // custom photo's exact applied pixels (the source file may have changed)
+    // and evict only its uploaded copies. No advance of the rotation cursor.
+    pub(crate) fn release_backdrop(&self, cx: &mut App) {
+        let valley = self.valley.clone();
+        let active = self.active.clone();
         cx.defer(move |cx| {
-            // The image asset cache and the renderer's texture are separate owners.
-            let rendered = cx.windows().into_iter().find_map(|handle| {
-                handle
-                    .update(cx, |_, window, cx| {
-                        valley.clone().get_render_image(window, cx)
-                    })
-                    .ok()
-                    .flatten()
-            });
-            valley.remove_asset(cx);
-            if let Some(rendered) = rendered {
-                cx.drop_image(rendered, None);
+            if let Some(image) = valley {
+                image.evict_decoded(cx);
+            }
+            if let Some(applied) = active {
+                let original = applied.photo.render(0);
+                if !Arc::ptr_eq(&original, &applied.image) {
+                    cx.drop_image(original, None);
+                }
+                cx.drop_image(applied.image, None);
             }
         });
+    }
+
+    #[cfg(all(windows, feature = "ui-replay"))]
+    pub(crate) fn cached_valley(&self, cx: &App) -> bool {
+        self.valley.as_ref().is_some_and(|image| image.is_asset_cached(cx))
     }
 
     pub(crate) fn set_sample(&mut self, launch: Option<(String, String)>, cx: &mut Context<Self>) {

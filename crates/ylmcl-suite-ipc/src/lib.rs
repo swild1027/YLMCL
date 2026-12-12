@@ -35,7 +35,7 @@ fn verify_peer(
         Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
     };
     let mut pid = 0;
-    let mut name = vec![0u16; 32768];
+    let mut name = vec![0u16; 512];
     let mut len = name.len() as u32;
     let process = unsafe {
         if GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) == 0 {
@@ -46,8 +46,16 @@ fn verify_peer(
             return Err(io::Error::last_os_error());
         }
         let process = OwnedHandle::from_raw_handle(handle);
-        if QueryFullProcessImageNameW(handle, 0, name.as_mut_ptr(), &mut len) == 0 {
-            return Err(io::Error::last_os_error());
+        while QueryFullProcessImageNameW(handle, 0, name.as_mut_ptr(), &mut len) == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error()
+                != Some(windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER as i32)
+                || name.len() >= 32768
+            {
+                return Err(error);
+            }
+            name.resize(32768, 0);
+            len = name.len() as u32;
         }
         process
     };

@@ -33,6 +33,8 @@ struct Backup {
 
 #[derive(Default, Deserialize)]
 struct Community {
+    #[serde(rename = "resourceMode")]
+    resources: Option<Mode>,
     catalog: Option<BackupSource>,
     naming: Option<Naming>,
     #[serde(rename = "modTitle")]
@@ -133,6 +135,7 @@ pub(crate) fn preview(svc: &AppService, dir: &Path, source: PathBuf) -> Result<P
         biome: backup.appearance.biome,
         reduce_motion: backup.appearance.reduce_motion,
         launch_window: backup.window_policy,
+        resources: community.resources.unwrap_or(old_shell.resources),
         catalog: community.catalog.map_or(old_shell.catalog, |v| match v {
             BackupSource::All => CatalogSource::All,
             BackupSource::Modrinth => CatalogSource::Modrinth,
@@ -317,6 +320,10 @@ pub(crate) fn export(svc: &AppService, dir: &Path, target: &Path) -> Result<(), 
     let mut workspace = workbench::export(dir)?;
     workspace.extend([
         (
+            "resourceMode".into(),
+            serde_json::to_value(p.resources).map_err(|e| e.to_string())?,
+        ),
+        (
             "catalog".into(),
             serde_json::to_value(catalog).map_err(|e| e.to_string())?,
         ),
@@ -362,7 +369,7 @@ pub(crate) fn export(svc: &AppService, dir: &Path, target: &Path) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use super::{FORMAT, export, preview};
+    use super::{FORMAT, Mode, export, preview};
     use crate::preferences::{Change, ColorMode, Preferences, persist, read};
     use serde_json::json;
     use std::fs;
@@ -405,7 +412,9 @@ mod tests {
         assert!(plan.apply(&svc, dir).is_err());
         assert_eq!(svc.launch_defaults().unwrap(), initial);
 
+        persist(dir, Change::Resources(Mode::Performance)).unwrap();
         let applied = preview(&svc, dir, path).unwrap().apply(&svc, dir).unwrap();
+        assert_eq!(applied.resources, Mode::Performance);
         assert_eq!(applied.color, ColorMode::Light);
         assert_eq!(read(dir).unwrap(), applied);
         let saved = svc.launch_defaults().unwrap();
@@ -418,6 +427,10 @@ mod tests {
         assert!(!String::from_utf8_lossy(&first).contains("untouched"));
         assert!(export(&svc, dir, &output).is_err());
         assert_eq!(fs::read(&output).unwrap(), first);
-        assert!(!preview(&svc, dir, output).unwrap().changed());
+        assert!(!preview(&svc, dir, output.clone()).unwrap().changed());
+        persist(dir, Change::Resources(Mode::Economy)).unwrap();
+        let plan = preview(&svc, dir, output).unwrap();
+        assert!(plan.changed());
+        assert_eq!(plan.apply(&svc, dir).unwrap().resources, Mode::Performance);
     }
 }

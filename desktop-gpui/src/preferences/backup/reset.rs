@@ -82,7 +82,10 @@ pub(super) fn preview(svc: &AppService, dir: &Path, group: ResetGroup) -> Result
             shell.biome = defaults.biome;
             shell.reduce_motion = defaults.reduce_motion;
         }
-        ResetGroup::MusicWindowNav => shell.launch_window = defaults.launch_window,
+        ResetGroup::MusicWindowNav => {
+            shell.launch_window = defaults.launch_window;
+            shell.resources = defaults.resources;
+        }
         ResetGroup::Community => {
             shell.catalog = defaults.catalog;
             shell.naming = defaults.naming;
@@ -171,6 +174,7 @@ mod tests {
             catalog: CatalogSource::CurseForge,
             naming: Naming::Suffix,
             mod_file_first: true,
+            resources: crate::resource_policy::Mode::Performance,
             sources: Default::default(),
         };
         write_preferences(root, custom).unwrap();
@@ -274,6 +278,7 @@ mod tests {
 
         let p = apply(ResetGroup::MusicWindowNav);
         assert_eq!(p.launch_window, LaunchWindow::KeepOpen);
+        assert_eq!(p.resources, crate::resource_policy::Mode::Balanced);
         assert_eq!(p.catalog, custom.catalog);
         assert_eq!(chrome::load(root).unwrap(), chrome::Config::default());
         assert_eq!(

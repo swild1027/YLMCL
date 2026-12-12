@@ -688,7 +688,8 @@ impl Service {
         } else {
             None
         };
-        let status = server.runtime.status();
+        let cursor = (op == "status").then(|| req.get("logCursor")).flatten();
+        let status = server.runtime.observe(cursor);
         let stopped = matches!(status["state"].as_str(), Some("stopped" | "failed"));
         if stopped {
             server.runtime.remember_run(&dir);

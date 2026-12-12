@@ -4077,7 +4077,6 @@ version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "hex",
- "mimalloc",
  "rayon",
  "reflink-copy",
  "regex",

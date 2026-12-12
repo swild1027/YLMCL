@@ -126,7 +126,8 @@ impl TaskRecord {
 pub(crate) struct Tasks {
     jobs: Mutex<TaskIndex>,
     active: Arc<ActiveTasks>,
-    issues: Vec<CommandError>,
+    history_root: Option<PathBuf>,
+    history_issues: std::sync::OnceLock<Vec<CommandError>>,
 }
 
 /// Registration owns both lookup and chronology. They change under one lock;
@@ -436,30 +437,19 @@ pub(crate) fn restored_install_status(
     }
 }
 
-/// Read the routing information without allocating the JSON result tree. All
-/// persisted fields still go through the same schema before we accept the record.
-#[derive(Deserialize)]
-struct HistoryHeader<'a> {
-    #[serde(borrow)]
-    facts: &'a serde_json::value::RawValue,
-}
-
+// Successful records dominate cold history. Validate their entire schema once
+// without materializing a result tree. Only resumable/failed records need
+// the full payload, including any outstanding publication intent.
 fn history_entry(bytes: &[u8], path: PathBuf) -> Result<TaskEntry, CommandError> {
-    #[derive(Deserialize)]
-    struct StateOnly {
-        state: State,
-    }
-    let header: HistoryHeader = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
-    let state: StateOnly =
-        serde_json::from_str(header.facts.get()).map_err(|e| error(e.to_string()))?;
-    if state.state == State::Succeeded {
-        let record: TaskRecord<DiscardJson> = decode_typed_record(bytes)?;
+    let record: TaskRecord<DiscardJson> = decode_typed_record(bytes)?;
+    if record.facts.state == State::Succeeded {
         return Ok(TaskEntry::Succeeded {
             summary: record.facts.summary(),
             path,
             completed_here: false,
         });
     }
+    drop(record);
     let mut record = decode_record(bytes)?;
     record.path = Some(path);
     restore_record(&mut record)?;
@@ -635,60 +625,102 @@ fn recover_abandoned_attempt(record: &mut TaskRecord) -> Result<(), CommandError
 }
 
 impl Tasks {
-    pub(crate) fn load(data_dir: Option<&Path>) -> Result<Self, CommandError> {
-        let mut tasks = Self::default();
-        let Some(root) = data_dir.map(|root| root.join("acquisition/tasks")) else {
-            return Ok(tasks);
-        };
-        let entries = match std::fs::read_dir(&root) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(tasks),
-            Err(e) => {
-                tasks
-                    .issues
-                    .push(error(format!("cannot read task history: {e}")));
-                return Ok(tasks);
-            }
-        };
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(e) => {
-                    tasks.issues.push(error(e.to_string()));
-                    continue;
-                }
-            };
-            if entry
-                .path()
-                .extension()
-                .is_none_or(|extension| extension != "json")
-            {
-                continue;
-            }
-            let bytes = match std::fs::read(entry.path()) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    tasks.issues.push(error(format!(
-                        "cannot read task record {}: {e}",
-                        entry.path().display()
-                    )));
-                    continue;
-                }
-            };
-            let task = match history_entry(&bytes, entry.path()) {
-                Ok(task) => task,
-                Err(e) => {
-                    tasks.issues.push(error(format!(
-                        "cannot read task record {}: {e}",
-                        entry.path().display()
-                    )));
-                    continue;
-                }
-            };
-            let id = task.summary().task_id;
-            tasks.jobs.lock().unwrap().insert(id, task);
+    pub(crate) fn deferred(data_dir: Option<&Path>) -> Self {
+        Self {
+            history_root: data_dir.map(|p| p.join("acquisition/tasks")),
+            ..Self::default()
         }
+    }
+
+    #[cfg(test)]
+    fn load(data_dir: Option<&Path>) -> Result<Self, CommandError> {
+        let tasks = Self::deferred(data_dir);
+        tasks.history();
         Ok(tasks)
+    }
+
+    // Only historical consumers join the first scan. Startup, the badge,
+    // registration and progress delivery don't wait on old task files.
+    fn history(&self) -> &[CommandError] {
+        self.load_history(None)
+    }
+
+    fn load_history(
+        &self,
+        mut requested: Option<&mut BTreeMap<String, DownloadTaskSnapshot>>,
+    ) -> &[CommandError] {
+        self.history_issues.get_or_init(|| {
+            let mut issues = Vec::new();
+            let Some(root) = &self.history_root else {
+                return issues;
+            };
+            let entries = match std::fs::read_dir(root) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return issues,
+                Err(e) => return vec![error(format!("cannot read task history: {e}"))],
+            };
+            for entry in entries {
+                let path = match entry {
+                    Ok(entry) => entry.path(),
+                    Err(e) => {
+                        issues.push(error(e.to_string()));
+                        continue;
+                    }
+                };
+                if path.extension().is_none_or(|ext| ext != "json") {
+                    continue;
+                }
+                let mut snapshot = None;
+                let task = std::fs::read(&path)
+                    .map_err(|e| error(e.to_string()))
+                    .and_then(|bytes| {
+                        if requested.is_none() {
+                            return history_entry(&bytes, path.clone());
+                        }
+                        // An explicit full list already needs every payload. Move
+                        // cold receipts straight to this call, never the index.
+                        let mut record = decode_record(&bytes)?;
+                        record.path = Some(path.clone());
+                        restore_record(&mut record)?;
+                        if record.facts.state == State::Succeeded {
+                            let summary = record.facts.summary();
+                            snapshot = Some(record.facts.into_snapshot());
+                            Ok(TaskEntry::Succeeded {
+                                summary,
+                                path: path.clone(),
+                                completed_here: false,
+                            })
+                        } else {
+                            Ok(TaskEntry::restored(record))
+                        }
+                    });
+                let task = match task {
+                    Ok(task) => task,
+                    Err(e) => {
+                        issues.push(error(format!(
+                            "cannot read task record {}: {e}",
+                            path.display()
+                        )));
+                        continue;
+                    }
+                };
+                let id = match &task {
+                    TaskEntry::Succeeded { summary, .. } => &summary.task_id,
+                    TaskEntry::Stored(record) => &record.facts.task_id,
+                    TaskEntry::Live(_) => unreachable!("restored entries have no worker"),
+                };
+                // A local registration (including an already compacted
+                // receipt) wins even when its file appeared mid-scan.
+                let mut jobs = self.jobs.lock().unwrap();
+                if jobs.get(id).is_none() {
+                    if let (Some(rows), Some(snapshot)) = (requested.as_deref_mut(), snapshot) {
+                        rows.insert(id.clone(), snapshot);
+                    }
+                    jobs.insert(id.clone(), task);
+                }
+            }
+            issues
+        })
     }
 
     pub(crate) fn live_job(&self, id: &str) -> Option<Arc<Job>> {
@@ -703,6 +735,12 @@ impl Tasks {
     }
 
     fn entry(&self, id: &str) -> Result<TaskEntry, CommandError> {
+        if self.history_issues.get().is_none() {
+            if let Some(entry) = self.jobs.lock().unwrap().get(id).cloned() {
+                return Ok(entry);
+            }
+            self.history();
+        }
         self.jobs
             .lock()
             .unwrap()
@@ -819,6 +857,7 @@ impl Tasks {
     }
 
     fn retry(&self, id: &str) -> Result<(Arc<Job>, DownloadRecipe), CommandError> {
+        self.history();
         let mut jobs = self.jobs.lock().unwrap();
         let entry = jobs
             .get(id)
@@ -907,6 +946,7 @@ impl Tasks {
         config: &crate::AppConfig,
         coordination: &crate::runtime::SharedCoordination,
     ) -> Result<(), CommandError> {
+        self.history();
         let mut jobs = self.jobs.lock().unwrap();
         let entry = jobs
             .get(id)
@@ -1780,12 +1820,13 @@ impl AppService {
     }
 
     fn history_range(&self, offset: usize, count: usize) -> ylmcl_contract::DownloadTaskPage {
+        let issues = self.tasks.history().to_vec();
         let jobs = self.tasks.jobs.lock().unwrap();
         let (tasks, next_offset) = jobs.page(offset, count);
         ylmcl_contract::DownloadTaskPage {
             next_offset,
             tasks,
-            issues: self.tasks.issues.clone(),
+            issues,
         }
     }
 
@@ -1848,6 +1889,8 @@ impl AppService {
         }
     }
     pub fn list_downloads(&self) -> ylmcl_contract::DownloadTaskList {
+        let mut initial = BTreeMap::new();
+        let mut issues = self.tasks.load_history(Some(&mut initial)).to_vec();
         let entries: Vec<_> = self
             .tasks
             .jobs
@@ -1858,8 +1901,20 @@ impl AppService {
             .cloned()
             .collect();
         let mut tasks = Vec::with_capacity(entries.len());
-        let mut issues = self.tasks.issues.clone();
         for entry in entries {
+            if let TaskEntry::Succeeded {
+                summary,
+                completed_here: false,
+                ..
+            } = &entry
+            {
+                if let Some(snapshot) = initial.remove(&summary.task_id) {
+                    if snapshot.execution_id == summary.execution_id {
+                        tasks.push(snapshot);
+                        continue;
+                    }
+                }
+            }
             match entry.snapshot() {
                 Ok(snapshot) => tasks.push(snapshot),
                 Err(error) => issues.push(error),
@@ -2747,6 +2802,64 @@ mod tests {
             .is_err());
         assert!(service.list_downloads().tasks.is_empty());
         assert!(service.inner.lock().unwrap().current.is_none());
+    }
+
+    #[test]
+    fn cold_history_is_shared_without_replacing_active_jobs_or_notifying_the_badge() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = register(dir.path(), &Tasks::default());
+        old.finish(completed(json!("old result")).unwrap());
+        let service = AppService::new(crate::AppConfig {
+            data_dir: Some(dir.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let live = register(dir.path(), &service.tasks);
+        assert_eq!(service.active_downloads().tasks.len(), 1);
+        assert!(service.download_status(&live.id).is_ok());
+        assert!(service.tasks.history_issues.get().is_none());
+        let revision = service.active_downloads().revision;
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let page = service.download_history(0, 10);
+                    assert_eq!(page.tasks.len(), 1);
+                    assert_eq!(page.tasks[0].task_id, old.id);
+                    assert!(page.issues.is_empty());
+                });
+            }
+        });
+        assert!(Arc::ptr_eq(&service.tasks.get(&live.id).unwrap(), &live));
+        assert_eq!(service.active_downloads().revision, revision);
+        assert_eq!(service.download_success_cursor(), 0);
+        live.finish(completed(json!("new result")).unwrap());
+        assert_eq!(service.download_history(0, 10).tasks.len(), 2);
+    }
+
+    #[test]
+    fn first_complete_list_transfers_results_but_later_reads_revalidate_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = register(dir.path(), &Tasks::default());
+        old.finish(completed(json!({"ok": true})).unwrap());
+        let service = AppService::new(crate::AppConfig {
+            data_dir: Some(dir.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let first = service.list_downloads();
+        assert_eq!(first.tasks[0].result, Some(json!({"ok":true})));
+        let path = old
+            .task_record
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .path
+            .clone()
+            .unwrap();
+        std::fs::write(&path, b"changed").unwrap();
+        assert_eq!(service.list_downloads().issues.len(), 1);
+        assert_eq!(std::fs::read(path).unwrap(), b"changed");
     }
 
     #[test]

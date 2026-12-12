@@ -1,4 +1,4 @@
-//! On Windows the public GPUI surface API cannot sample an external GPU texture.
+//! Fallback for unsupported native surfaces and non-Windows platforms.
 //! Render only changed poses off-thread, reuse GPU allocations, and read back
 //! the small BGRA preview. The parent window owns composition and hit testing.
 use super::{
@@ -278,7 +278,7 @@ impl Renderer {
         let body = mesh.len() as u32;
         let (_, atlas, tag, tag_width) = self.source.as_ref().unwrap();
         if matches!(spec.camera, Camera::Wardrobe { .. }) {
-            mesh.extend(spec.camera.label(*tag_width as f32, aspect));
+            spec.camera.append_label(*tag_width as f32, aspect, &mut mesh);
         }
         self.queue
             .write_buffer(&self.vertex, 0, bytemuck::cast_slice(&mesh));

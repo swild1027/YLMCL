@@ -67,6 +67,10 @@ pub fn on_game_window(
             if let Some(op) = &v.operator {
                 op.update(cx, |s, cx| s.leave(cx));
             }
+            if let Some(t) = &v.transfers {
+                t.update(cx, |t, _| t.leave());
+            }
+            v.manage_resources(true, cx);
             if let Some(im) = v.sidebar_poster.take() {
                 super::portrait::retire_image(im, cx)
             }
@@ -157,6 +161,10 @@ fn open_saved_window(cx: &mut App) {
         view.update(cx, |v, cx| {
             v.window = window.window_handle();
             v.bind_window_observers(window, cx);
+            v.manage_resources(false, cx);
+            if v.page == super::Page::Transfers && let Some(t) = &v.transfers {
+                t.update(cx, |t, cx| t.resume(cx));
+            }
             if let Some(s) = &v.settings_page {
                 s.update(cx, |s, cx| s.rebind(cx));
                 v.chrome.update(cx, |s, cx| s.prepare(window, cx));

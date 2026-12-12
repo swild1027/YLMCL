@@ -13,22 +13,13 @@ use windows::{
 
 const VS: &[u8] = include_bytes!("native_mesh.vs.cso");
 const PS: &[u8] = include_bytes!("native_mesh.ps.cso");
-const VERTEX_BYTES: u32 = 40;
+const VERTEX_BYTES: u32 = std::mem::size_of::<super::mesh::Vertex>() as u32;
+const _: () = assert!(VERTEX_BYTES == 40);
 const MAX_VERTICES: usize = 450;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct NativeMeshVertex(pub [f32; 10]);
-
-pub struct RgbaSource {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
 pub struct MeshSources {
-    pub skin: RgbaSource,
-    pub nameplate: RgbaSource,
+    pub skin: Arc<super::skin::Skin>,
+    pub nameplate: image::RgbaImage,
 }
 
 #[derive(Default)]
@@ -52,7 +43,7 @@ impl NativeMeshSession {
 pub struct NativeMeshFrame {
     pub session: Arc<NativeMeshSession>,
     pub sources: Arc<MeshSources>,
-    pub vertices: Vec<NativeMeshVertex>,
+    pub vertices: Vec<super::mesh::Vertex>,
     pub body: u32,
     pub width: u32,
     pub height: u32,
@@ -174,24 +165,17 @@ fn tex_desc(
         ..Default::default()
     }
 }
-fn uploaded(device: &ID3D11Device, source: &RgbaSource) -> Result<ID3D11ShaderResourceView> {
-    ensure!(
-        source.width > 0
-            && source.height > 0
-            && (source.width as usize)
-                .saturating_mul(source.height as usize)
-                .saturating_mul(4)
-                == source.rgba.len()
-    );
+fn uploaded(device: &ID3D11Device, source: &image::RgbaImage) -> Result<ID3D11ShaderResourceView> {
+    ensure!(source.width() > 0 && source.height() > 0);
     let desc = tex_desc(
-        source.width,
-        source.height,
+        source.width(),
+        source.height(),
         DXGI_FORMAT_R8G8B8A8_UNORM,
         D3D11_BIND_SHADER_RESOURCE,
     );
     let input = D3D11_SUBRESOURCE_DATA {
-        pSysMem: source.rgba.as_ptr().cast(),
-        SysMemPitch: source.width * 4,
+        pSysMem: source.as_ptr().cast(),
+        SysMemPitch: source.width() * 4,
         SysMemSlicePitch: 0,
     };
     let mut tex = None;
@@ -366,7 +350,7 @@ impl Gpu {
         {
             self.source = Some(Source {
                 identity: frame.sources.clone(),
-                skin: uploaded(&self.device, &frame.sources.skin)?,
+                skin: uploaded(&self.device, &frame.sources.skin.pixels)?,
                 plate: uploaded(&self.device, &frame.sources.nameplate)?,
             });
         }

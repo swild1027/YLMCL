@@ -584,6 +584,16 @@ impl ImageSource {
     }
 }
 
+impl Image {
+    /// Retire an encoded image's decoder entry and any uploaded frames.
+    /// Call between frames, after the last user has stopped painting it.
+    pub fn evict_decoded(self: &Arc<Self>, cx: &mut App) {
+        if let Some(Ok(frame)) = cx.take_cached_asset::<AssetLogger<ImageDecoder>>(self) {
+            cx.drop_image(frame, None);
+        }
+    }
+}
+
 #[derive(Clone)]
 enum ImageDecoder {}
 

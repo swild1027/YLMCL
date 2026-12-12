@@ -93,9 +93,8 @@ impl Camera {
     }
     /// A billboard, not a screen label. Its projected size and depth change
     /// with the camera just like the original standing player name tag.
-    pub fn label(self, width: f32, aspect: f32) -> Vec<Vertex> {
+    pub fn append_label(self, width: f32, aspect: f32, out: &mut Vec<Vertex>) {
         let anchor = self.view([0., 2.3, 0.]);
-        let mut out = Vec::with_capacity(18);
         for (x, y, w, h, depth, tint, solid) in [
             (
                 -width / 2. - 1.,
@@ -133,7 +132,6 @@ impl Camera {
                 });
             }
         }
-        out
     }
 }
 
@@ -166,7 +164,12 @@ pub fn vertices(slim: bool, layers: bool, camera: Camera, aspect: f32) -> Vec<Ve
         ([-2, 0, -2], [4, 12, 4], [0, 12, 0], [0, 16], [0, 32], 0.),
         ([-2, 0, -2], [4, 12, 4], [0, 12, 0], [16, 48], [0, 48], 0.),
     ];
-    let mut out = Vec::with_capacity(if layers { 432 } else { 216 });
+    let extra = if matches!(camera, Camera::Wardrobe { .. }) {
+        18
+    } else {
+        0
+    };
+    let mut out = Vec::with_capacity((if layers { 432 } else { 216 }) + extra);
     for outer in 0..=usize::from(layers) {
         for (i, &(pos, dim, pivot, base, overlay, roll)) in parts.iter().enumerate() {
             let pad = if outer == 0 {
@@ -267,6 +270,21 @@ pub fn vertices(slim: bool, layers: bool, camera: Camera, aspect: f32) -> Vec<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wardrobe_label_fits_the_same_buffer_for_both_models_and_layers() {
+        for (slim, layers) in [(true, true), (true, false), (false, true), (false, false)] {
+            let camera = Camera::Wardrobe {
+                yaw: 180.,
+                pitch: -12.,
+            };
+            let mut mesh = vertices(slim, layers, camera, 1.5);
+            let start = mesh.as_ptr();
+            camera.append_label(90., 1.5, &mut mesh);
+            assert_eq!(start, mesh.as_ptr());
+            assert_eq!(mesh.len(), if layers { 450 } else { 234 });
+        }
+    }
+
     #[test]
     fn opposed_pointer_positions_rotate_about_the_same_pivot() {
         let left = Pose::follow(168., 151., -300., 75.5);

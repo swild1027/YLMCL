@@ -6,6 +6,7 @@ use gpui_kit::{
     *,
 };
 use serde::{Deserialize, Serialize};
+use crate::resource_policy::Mode;
 use std::{
     collections::VecDeque,
     fs, io,
@@ -88,6 +89,7 @@ impl Naming {
 #[serde(default)]
 pub struct Preferences {
     pub launch_window: LaunchWindow,
+    pub(crate) resources: Mode,
     pub reduce_motion: bool,
     pub color: ColorMode,
     pub biome: Biome,
@@ -112,6 +114,7 @@ pub(crate) enum Change {
     Biome(Biome),
     Window(LaunchWindow),
     Motion(bool),
+    Resources(Mode),
 }
 fn read(dir: &Path) -> Result<Preferences, String> {
     match fs::read(dir.join("native-desktop/workspace.json")) {
@@ -133,6 +136,7 @@ fn persist(dir: &Path, change: Change) -> Result<Preferences, String> {
         Change::Biome(b) => next.biome = b,
         Change::Window(p) => next.launch_window = p,
         Change::Motion(v) => next.reduce_motion = v,
+        Change::Resources(v) => next.resources = v,
     }
     write_preferences(dir, next)?;
     Ok(next)
@@ -289,6 +293,15 @@ impl Render for Panel {
                 "启动游戏不会打断正在进行的下载或安装。即使关闭窗口，任务也会继续，完成后再按所选方式处理启动器。",
                 cx,
             ))
+            .child(div().mt_3().font_weight(FontWeight::SEMIBOLD).child("启动器与服主管理器资源使用"))
+            .child(RadioGroup::new("resource-policy")
+                .children(Mode::ALL.map(Mode::label))
+                .selected_index(Mode::ALL.iter().position(|mode| *mode == prefs.resources))
+                .disabled(self.busy)
+                .on_change(cx.listener(|s,i,_,cx| s.save(Change::Resources(Mode::ALL[*i]), cx))))
+            .child(div().text_sm().child(prefs.resources.description()))
+            .child(crate::view::subdued(
+                "内存紧张时自动释放闲置内容。切换档位不限制下载或安装速度，也不改变磁盘缓存和游戏设置。",cx))
             .children(self.error.as_ref().map(|e| {
                 div()
                     .text_sm()

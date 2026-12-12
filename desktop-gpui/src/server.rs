@@ -169,21 +169,13 @@ struct WorldCheck {
     note: String,
 }
 
-fn observe_status(data: &Path, id: &str, include_trial: bool) -> Result<Status, String> {
-    if !include_trial {
-        return rpc(data, id, "status");
+// The optional cursor is additive in protocol 1. Old suites ignore it.
+// Keep status usable even if the journal alone fails or is malformed.
+fn take_tail(reply: &mut Value) -> Option<Result<Tail, String>> {
+    if let Some(error) = reply.get("logTailError") {
+        return Some(Err(error.as_str().unwrap_or("日志读取失败").to_owned()));
     }
-    let mut status = decode_trial_status(request(
-        data,
-        json!({
-            "op":"status", "id":id, "includeTrialEvidence":true
-        }),
-    )?)?;
-    if status.trial_evidence.is_none() {
-        // Installed older suites still expose the standalone evidence read.
-        status.trial_evidence = Some(rpc(data, id, "runEvidence"));
-    }
-    Ok(status)
+    reply.get_mut("logTail").map(|tail| decode(tail.take(), "status.logTail"))
 }
 
 fn decode_trial_status(mut reply: Value) -> Result<Status, String> {
@@ -517,6 +509,19 @@ mod tests {
         assert_eq!(journal.channel, None);
         assert_eq!(journal.visible_len(), 0);
     }
+    #[test]
+    fn combined_tail_is_optional_and_its_errors_are_isolated() {
+        let mut reply = json!({"state":"running"});
+        assert!(take_tail(&mut reply).is_none());
+        reply["logTail"] = json!({"lines":42});
+        assert!(take_tail(&mut reply).unwrap().is_err());
+        assert_eq!(decode_trial_status(reply).unwrap().state, "running");
+        let mut reply = json!({"state":"stopped","logTail":{"lines":[], "channels":[],
+            "reset":true,"cursor":{"generation":"0","offset":0}}});
+        assert!(take_tail(&mut reply).unwrap().unwrap().reset);
+        assert!(reply["logTail"].is_null());
+    }
+
     #[test]
     fn trial_evidence_decode_keeps_process_state_if_the_note_is_malformed() {
         let status = decode_trial_status(json!({

@@ -163,7 +163,8 @@ fn measure_wardrobe_candidate() {
                     &mut depth,
                     false,
                 );
-                let label = camera.label(tag.width() as f32, aspect);
+                let mut label = Vec::with_capacity(18);
+                camera.append_label(tag.width() as f32, aspect, &mut label);
                 rasterize(&label[..12], &tag, &mut pixels, &mut depth, true);
                 rasterize(&label[12..], &tag, &mut pixels, &mut depth, false);
                 let cpu_ms = start.elapsed().as_secs_f64() * 1000.;

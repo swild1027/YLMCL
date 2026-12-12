@@ -41,8 +41,27 @@ impl Workspace {
                 Some(Err(_)) => false,
                 None => known_trial,
             };
-            let status = observe_status(&data, &id, overview && trial);
-            let tail = (status.is_ok() && read_tail).then(|| log_since(&data, &id, cursor));
+            let mut query = json!({"op":"status","id":id});
+            if overview && trial {
+                query["includeTrialEvidence"] = json!(true);
+            }
+            if read_tail {
+                query["logCursor"] = json!(cursor);
+            }
+            let mut tail = None;
+            let status = request(&data, query).and_then(|mut reply| {
+                if read_tail {
+                    tail = take_tail(&mut reply);
+                }
+                let mut status = decode_trial_status(reply)?;
+                if overview && trial && status.trial_evidence.is_none() {
+                    status.trial_evidence = Some(rpc(&data, &id, "runEvidence"));
+                }
+                if read_tail && tail.is_none() {
+                    tail = Some(log_since(&data, &id, cursor));
+                }
+                Ok(status)
+            });
             Ok(Observation {
                 detail,
                 status,

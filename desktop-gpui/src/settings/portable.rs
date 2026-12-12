@@ -403,6 +403,11 @@ impl Panel {
                 launcher(plan.shell.launch_window).into(),
             ),
             (
+                "启动器资源使用",
+                plan.old_shell.resources.label().into(),
+                plan.shell.resources.label().into(),
+            ),
+            (
                 "默认内存",
                 memory(plan.old_game.memory),
                 memory(plan.game.memory),

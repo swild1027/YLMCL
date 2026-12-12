@@ -254,6 +254,17 @@ impl Workspace {
             _subscriptions: vec![a, b, c, d, link_sub, search_sub],
         }
     }
+    pub(crate) fn can_release_tail(&self) -> bool {
+        !self.active && self.follow && !self.journal.filtered()
+            && !self.journal.lines.is_empty() && self.journal.warning.is_none()
+    }
+
+    pub(crate) fn release_tail(&mut self) {
+        if self.can_release_tail() {
+            self.journal.clear();
+        }
+    }
+
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         if let Some(work) = &self.workshop {
             work.suspend(cx)

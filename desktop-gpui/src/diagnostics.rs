@@ -47,7 +47,7 @@ pub(crate) struct Diagnostics {
     broken: Disclosure,
     trial_section: Disclosure,
     mod_trials: Option<Entity<mod_trials::Panel>>,
-    log: Entity<TextareaState>,
+    log: Option<Entity<TextareaState>>,
     log_text: Option<String>,
     log_error: Option<String>,
     log_busy: bool,
@@ -234,7 +234,6 @@ impl Diagnostics {
         let scope = picker::new(w, cx);
         let history = picker::new(w, cx);
         let reference = picker::new(w, cx);
-        let log = cx.new(|cx| TextareaState::new(w, cx).rows(9));
         let subs = vec![
             cx.subscribe(&scope, |s, _, Confirm(id): &Confirm, cx| {
                 s.choose(Some(id.clone()), cx)
@@ -277,7 +276,7 @@ impl Diagnostics {
             broken: Default::default(),
             trial_section: Default::default(),
             mod_trials: None,
-            log,
+            log: None,
             log_text: None,
             log_error: None,
             log_busy: false,
@@ -287,7 +286,14 @@ impl Diagnostics {
             command_saved: None,
         }
     }
+    pub(crate) fn cached_log(&self) -> bool {
+        self.log.is_some()
+    }
+    pub(crate) fn release_log_view(&mut self) {
+        self.log = None;
+    }
     fn reset_log(&mut self) {
+        self.release_log_view();
         self.log_id += 1;
         self.log_text = None;
         self.log_error = None;
@@ -564,7 +570,7 @@ impl Diagnostics {
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.message));
-            let _ = w.update(cx, |_, w, cx| {
+            let _ = w.update(cx, |_, _, cx| {
                 v.update(cx, |s, cx| {
                     if seq != s.log_id {
                         return;
@@ -572,7 +578,6 @@ impl Diagnostics {
                     s.log_busy = false;
                     match result {
                         Ok(text) => {
-                            s.log.update(cx, |i, cx| i.set_value(text.clone(), w, cx));
                             s.log_text = Some(text)
                         }
                         Err(e) => s.log_error = Some(e),

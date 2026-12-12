@@ -100,11 +100,25 @@ impl Rows {
 }
 
 impl Rows {
+    pub(crate) fn populated(&self) -> bool {
+        self.items.len() > 1
+    }
+
+    pub(crate) fn release(&mut self) {
+        let anchor = self.restore.take().unwrap_or_else(|| self.anchor());
+        self.state = ListState::new(1, ListAlignment::Top, px(72.));
+        self.items = vec![Item::Header];
+        self.restore(anchor);
+    }
+
     pub fn invalidate(&mut self) {
         self.dirty = true;
     }
 
     pub fn anchor(&self) -> Anchor {
+        if !self.populated() && let Some(saved) = &self.restore {
+            return saved.clone();
+        }
         let position = self.state.logical_scroll_top();
         Anchor {
             key: self

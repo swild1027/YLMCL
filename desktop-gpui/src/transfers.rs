@@ -203,6 +203,16 @@ impl Transfers {
             timer: None,
         }
     }
+    pub(crate) fn cached(&self) -> bool {
+        self.page.is_some()
+    }
+
+    pub(crate) fn release_page(&mut self) {
+        if !self.visible {
+            self.page = None;
+        }
+    }
+
     pub fn leave(&mut self) {
         self.log = Default::default();
         self.visible = false;

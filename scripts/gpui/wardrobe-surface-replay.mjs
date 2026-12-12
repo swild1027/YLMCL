@@ -1,4 +1,4 @@
-// Integration fixture for the opt-in D3D11 wardrobe path.
+// Integration fixture for the default Windows D3D11 wardrobe path.
 // Geometry, controls and screenshots come from the actual GPUI window.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -21,7 +21,7 @@ for (const mode of ["legacy", "native", "fallback"]) {
   process.env.APPDATA = appData;
   delete process.env.YLMCL_WARDROBE_BACKEND;
   delete process.env.YLMCL_WARDROBE_FORCE_NATIVE_FAILURE;
-  if (mode !== "legacy") process.env.YLMCL_WARDROBE_BACKEND = "native";
+  if (mode === "legacy") process.env.YLMCL_WARDROBE_BACKEND = "legacy";
   if (mode === "fallback") process.env.YLMCL_WARDROBE_FORCE_NATIVE_FAILURE = "1";
 
   let trace = "";
@@ -60,6 +60,12 @@ for (const mode of ["legacy", "native", "fallback"]) {
     await click("rotate-right");
     await delay(650);
     await shot("rotate");
+    await click("wear-layers");
+    await delay(650);
+    await shot("base-layer");
+    await click("wear-layers");
+    await delay(650);
+    await shot("layers-restored");
     await size(1500, 950);
     await delay(850);
     await shot("grow");

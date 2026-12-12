@@ -520,7 +520,11 @@ impl Render for Diagnostics {
                 d = d.child(small("这次运行没有可读取的日志。", cx))
             } else {
                 d = d.child(
-                    Textarea::new(&self.log)
+                    Textarea::new(self.log.get_or_insert_with(|| {
+                        let log = cx.new(|cx| TextareaState::new(w, cx).rows(9));
+                        log.update(cx, |i, cx| i.set_value(text.clone(), w, cx));
+                        log
+                    }))
                         .readonly(true)
                         .aria_label("本次游戏日志")
                         .h(px(220.)),

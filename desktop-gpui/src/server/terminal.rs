@@ -122,6 +122,21 @@ impl Line {
             .with_highlights(self.spans.iter().map(|(r, i)| (r.clone(), i.style())))
     }
     pub fn parse(raw: &str, channel: String, ink: &mut Ink) -> Self {
+        // The usual plain log line needs neither an intermediate String
+        // nor ANSI span construction. Preserve carried colours and controls.
+        if *ink == Ink::default()
+            && raw.is_ascii()
+            && !raw
+                .as_bytes()
+                .iter()
+                .any(|b| b.is_ascii_control() && *b != b'\t')
+        {
+            return Self {
+                text: Arc::from(raw),
+                channel: channel.into(),
+                spans: Arc::default(),
+            };
+        }
         let mut chars = raw.char_indices();
         let mut text = String::with_capacity(raw.len());
         let mut spans = vec![];

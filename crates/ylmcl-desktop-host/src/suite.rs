@@ -41,10 +41,13 @@ pub fn request_existing(
     .transpose()
 }
 
-fn decode_reply(result: Value) -> Result<Value, String> {
+fn decode_reply(mut result: Value) -> Result<Value, String> {
     match result.get("error") {
         Some(e) => Err(e.as_str().unwrap_or("管理请求失败").to_owned()),
-        None => result.get("value").cloned().ok_or("无效管理回执".into()),
+        None => result
+            .get_mut("value")
+            .map(Value::take)
+            .ok_or("无效管理回执".into()),
     }
 }
 

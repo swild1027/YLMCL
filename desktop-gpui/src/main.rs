@@ -25,6 +25,7 @@ mod player;
 mod player_chrome;
 mod portrait;
 mod preferences;
+mod resource_policy;
 use preferences::LaunchWindow;
 mod server;
 mod session_window;
@@ -83,6 +84,7 @@ struct Desktop {
     _search_events: Subscription,
     _identity_events: Subscription,
     _theme_events: Subscription,
+    retention: resource_policy::Retention,
     appearance_sub: Option<Subscription>,
     focus_fallback: Option<Subscription>,
     page: Page,
@@ -365,6 +367,7 @@ impl Desktop {
             });
         let theme_events = cx.observe_global::<preferences::Preferences>(|s, cx| {
             view::install_theme(s.page, cx);
+            s.manage_resources(false, cx);
             let pref = cx.global::<preferences::Preferences>().catalog;
             if pref != s.source_pref {
                 s.source_pref = pref;
@@ -445,6 +448,7 @@ impl Desktop {
             _module_events: module_events,
             _identity_events,
             _theme_events: theme_events,
+            retention: Default::default(),
             appearance_sub: None,
             focus_fallback: None,
             portrait,
@@ -633,6 +637,7 @@ impl Desktop {
                 _ => {}
             }
             self.page = next;
+            self.manage_resources(false, cx);
             self.pack_drop_hint = None;
             self.home_scene.update(cx, |s, cx| s.set_home_visible(next == Page::Player, cx));
             self.home_layout.update(cx, |s, cx| s.player_mode(next != Page::Operator, cx));

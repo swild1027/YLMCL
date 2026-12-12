@@ -193,7 +193,7 @@ impl Explorer {
                 s.read_extension_files(0, cx);
             }
         });
-        let art = crate::catalog_art::shared(runtime, cx);
+        let art = crate::catalog_art::for_viewport(runtime, cx);
         let mut sources = Selections::default();
         for scope in [
             SourceScope::ServerPlugin,

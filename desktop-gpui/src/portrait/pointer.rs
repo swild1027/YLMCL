@@ -68,11 +68,18 @@ impl Portrait {
         let sampling = executor.spawn(async move {
             let mut previous = None;
             let mut delay = 6;
+            let mut stationary = 0_u8;
             loop {
                 timer.timer(Duration::from_millis(delay)).await;
                 match ylmcl_desktop_host::pointer::pointer_activity(hwnd) {
-                    Ok(Some(sample)) if previous == Some(sample) => delay = 12,
+                    Ok(Some(sample)) if previous == Some(sample) => {
+                        stationary = stationary.saturating_add(1);
+                        // Only the out-of-window foreground portrait sampler.
+                        // Active movement remains display paced.
+                        delay = if stationary >= 80 { 32 } else { 12 };
+                    }
                     Ok(Some(sample)) => {
+                        stationary = 0;
                         previous = Some(sample);
                         if movement.send(()).is_err() {
                             break;

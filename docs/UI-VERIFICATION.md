@@ -39,9 +39,13 @@ WinApp CLI 使用前用 `winapp target snapshot sandbox --json` 核对已装工�
 
 结果写清操作到哪一步、观察到了什么、还有什么未验。细微手感、观感和只有真人能察觉的微卡留给人工，不阻塞其他已能完成的验证。
 
+### 应用资源使用
+
+使用 `node scripts/gpui/resource-lifecycle-replay.mjs <exe> <新目录>` 检查三档切换、离页释放、内置图片恢复、模拟低内存时保留活动视图和均衡档的实际等待。详见[资源管理对照](research/STAGE3-RESOURCES.md)。
+
 ### Windows 衣柜同设备路径
 
-旧衣柜仍是默认路径。显式设置 `YLMCL_WARDROBE_BACKEND=native` 可以在独立测试进程启用同设备渲染；原生绘制失败只对当前衣柜会话回到原有路径。没有改变皮肤、设置或保存协议。
+Windows 默认使用同设备 D3D11。显式设置 `YLMCL_WARDROBE_BACKEND=legacy` 可在独立测试进程使用 WGPU 对照。原生绘制失败只对当前衣柜会话回到原有路径。没有改变皮肤、设置或保存协议。
 
 - 先用支持 `ui-replay` 的 Release 构建运行 `node scripts/gpui/wardrobe-surface-replay.mjs <exe> <新目录>`。在同一台机器与 DPI 下比较原样、原生和强制初始化失败的各张整窗图。失败注入仅编译进回放构建；不要拿冷打开的空白帧当最终图，也不要跨 DPI 对比。
 - 用正常 Release 在用户确认可临时专注窗口时，分别运行 `scripts/gpui/measure-wardrobe-foreground.ps1` 的 `-Backend legacy` 与 `-Backend native`，各用新的 `-Output`。它只走正常启动入口和目标进程的 UI Automation，校验人物旋转后角度、关闭与回落，并记录私有提交、私有工作集和已加载模块。动作回执不等同于屏幕呈现时刻；两个运行的叠层、DPI 或物理尺寸不一致时不称为严格同条件。

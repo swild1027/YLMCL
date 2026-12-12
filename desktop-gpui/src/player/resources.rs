@@ -300,7 +300,7 @@ impl Resources {
         let filters::Origin { scope, .. } = origin;
         let providers = CatalogProvider::for_category(category, false);
         let source_choice = catalog_selection::preference(SourceScope::Player(category), cx);
-        let art = artwork::shared(rt.clone(), cx);
+        let art = artwork::for_viewport(rt.clone(), cx);
         let visit = cx.entity_id();
         let fallback = items()[match category {
             Cat::Mod => 1,
