@@ -52,24 +52,28 @@ fn candidate(root: &Path, dir: &Path) -> Result<Option<(String, String)>> {
     let prefs = crate::preferences::Preferences::load(dir)?;
     modpacks::capture_target(root, Some(&prefs.jar))
 }
+fn ensure_agent(dir: &Path) -> Result<()> {
+    let path = agent_path(dir);
+    if path.to_string_lossy().contains('=') {
+        return Err("Java 的组件路径不能含等号，请使用其他管理目录".into());
+    }
+    if !path.try_exists().map_err(err)? {
+        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+        file.write_all(AGENT)
+            .and_then(|_| file.as_file().sync_all())
+            .map_err(err)?;
+        file.persist_noclobber(path).map_err(err)?;
+    }
+    if !installed(dir) {
+        return Err("管理目录中的组件与内置文件不同，未覆盖".into());
+    }
+    Ok(())
+}
 pub fn configure(dir: &Path, root: &Path, enabled: bool) -> Result<Value> {
     let _admission = admission(dir)?;
     if enabled {
         candidate(root, dir)?.ok_or("请选择可识别的本地模组服或插件服启动入口")?;
-        let path = agent_path(dir);
-        if path.to_string_lossy().contains('=') {
-            return Err("Java 的组件路径不能含等号，请使用其他管理目录".into());
-        }
-        if !path.try_exists().map_err(err)? {
-            let mut file = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
-            file.write_all(AGENT)
-                .and_then(|_| file.as_file().sync_all())
-                .map_err(err)?;
-            file.persist_noclobber(path).map_err(err)?;
-        }
-        if !installed(dir) {
-            return Err("管理目录中的组件与内置文件不同，未覆盖".into());
-        }
+        ensure_agent(dir)?;
     }
     store(
         &setting(dir),
@@ -101,7 +105,14 @@ pub fn for_launch(
     let Some((expected, _)) = modpacks::capture_target(root, Some(target))? else {
         return Ok(None);
     };
-    if target != expected || !installed(dir) {
+    if target != expected {
+        return Ok(None);
+    }
+    // An upgrade changes the content-addressed filename. Reinstall only
+    // the embedded binary for already opted-in servers; never load a
+    // stale or modified copy, and don't stop a normal launch on failure.
+    if let Err(e) = ensure_agent(dir) {
+        ylmcl_storage::diagnostic!("在线取点组件未加载：{e}");
         return Ok(None);
     }
     let session = session_path(dir, &generation.to_string())?;
@@ -359,6 +370,8 @@ mod tests {
         fs::write(mods.join("existing.jar"), b"unchanged").unwrap();
         configure(&dir, &root, true).unwrap();
         assert!(for_launch(&dir, &root, "other.jar", 1).unwrap().is_none());
+        let prior = dir.join("capture-previous.jar");
+        fs::rename(agent_path(&dir), &prior).unwrap();
         assert!(for_launch(&dir, &root, "forge-1.20.1-47.4.0", 1)
             .unwrap()
             .unwrap()
@@ -367,6 +380,13 @@ mod tests {
             mode(&dir, &root, Some(1), &json!("running")).unwrap()["active"],
             false
         );
+        assert!(installed(&dir));
+        assert!(prior.is_file());
+        fs::write(agent_path(&dir), b"changed").unwrap();
+        assert!(for_launch(&dir, &root, "forge-1.20.1-47.4.0", 3)
+            .unwrap()
+            .is_none());
+        assert_eq!(fs::read(agent_path(&dir)).unwrap(), b"changed");
         configure(&dir, &root, false).unwrap();
         assert!(for_launch(&dir, &root, "forge-1.20.1-47.4.0", 2)
             .unwrap()

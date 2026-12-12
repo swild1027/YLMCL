@@ -89,6 +89,7 @@ public final class Agent {
         throw new IOException("Request expired before a safe save boundary");
       long start = System.nanoTime();
       server.save();
+      long saved = System.nanoTime();
       long deadline = start + TimeUnit.SECONDS.toNanos(5);
       AssetCapture assets = AssetCapture.discover(providers, server.server, roots.get(0));
       assets.drain(deadline);
@@ -99,13 +100,21 @@ public final class Agent {
           StandardOpenOption.CREATE_NEW);
       publish(job, "origins", paths(roots));
       publish(job, "asset-scope", assets.receipt());
-      FrozenView.capture(roots, job, deadline, assets);
+      long copying = System.nanoTime();
+      FrozenView view = new FrozenView();
+      view.capture(roots, job, deadline, assets);
+      long ready = System.nanoTime();
       System.out.println(
           "YLMCL capture "
               + id
               + " ready; save + copy "
-              + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
-              + " ms");
+              + TimeUnit.NANOSECONDS.toMillis(ready - start)
+              + " ms; save=" + (saved - start) / 1000000
+              + " prepare=" + (copying - saved) / 1000000
+              + " copy=" + (view.copiedAt - copying) / 1000000
+              + " verify=" + (view.verifiedAt - view.copiedAt) / 1000000
+              + " publish=" + (ready - view.verifiedAt) / 1000000
+              + " ms; copiedBytes=" + view.bytes);
     } catch (Exception ex) {
       publish(job, "failed", String.valueOf(ex.getCause() != null ? ex.getCause() : ex));
       CompletableFuture.runAsync(

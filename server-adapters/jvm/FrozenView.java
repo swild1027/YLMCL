@@ -1,12 +1,21 @@
 package org.ylmcl.capture;
 
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 
 final class FrozenView {
-  static void capture(List<Path> roots, Path job, long deadline, AssetCapture assets)
+  // Per request, not per dimension and pass. ByteBuffer.equals compares
+  // only the valid range and uses the VM's bulk mismatch on modern Java.
+  private final byte[] a = new byte[256 * 1024], b = new byte[a.length];
+  private final ByteBuffer left = ByteBuffer.wrap(a), right = ByteBuffer.wrap(b);
+  long copiedAt;
+  long verifiedAt;
+  long bytes;
+
+  void capture(List<Path> roots, Path job, long deadline, AssetCapture assets)
       throws Exception {
     Path building = Files.createDirectory(job.resolve("building"));
     long copied = 0, verified = 0;
@@ -28,12 +37,14 @@ final class FrozenView {
         hasUsers = true;
       } else Files.createDirectory(ledgerCopy);
     }
+    copiedAt = System.nanoTime();
     for (Path root : roots)
       verified += walk(root, building.resolve(root.getFileName()), true, deadline);
     if (hasUsers) verified += walk(assets.ledger, ledgerCopy, true, deadline);
     else if (assets.ledger != null && !Files.notExists(assets.ledger, LinkOption.NOFOLLOW_LINKS))
       throw new IOException("Ledger changed during capture");
     if (verified != copied) throw new IOException("World entries changed");
+    verifiedAt = System.nanoTime();
     assets.writeCachedStores(building.resolve(assets.world.getFileName()), deadline);
     checkTime(deadline);
     Files.move(building, job.resolve("ready"), StandardCopyOption.ATOMIC_MOVE);
@@ -43,11 +54,10 @@ final class FrozenView {
     if (System.nanoTime() - deadline >= 0) throw new IOException("Capture pause budget exceeded");
   }
 
-  private static long walk(
+  private long walk(
       final Path root, final Path dest, final boolean verify, final long deadline)
       throws IOException {
     final long[] count = {0};
-    final byte[] a = new byte[256 * 1024], b = new byte[a.length];
     Files.walkFileTree(
         root,
         new SimpleFileVisitor<Path>() {
@@ -84,8 +94,9 @@ final class FrozenView {
                   while ((n = in.read(a)) != -1) {
                     checkTime(deadline);
                     copy.readFully(b, 0, n);
-                    for (int i = 0; i < n; i++)
-                      if (a[i] != b[i]) throw new IOException("World changed: " + path);
+                    left.limit(n);
+                    right.limit(n);
+                    if (!left.equals(right)) throw new IOException("World changed: " + path);
                   }
                   if (copy.read() != -1) throw new IOException("World length changed: " + path);
                 }
@@ -96,6 +107,7 @@ final class FrozenView {
                   while ((n = in.read(a)) != -1) {
                     checkTime(deadline);
                     copy.write(a, 0, n);
+                    bytes += n;
                   }
                 }
             }
