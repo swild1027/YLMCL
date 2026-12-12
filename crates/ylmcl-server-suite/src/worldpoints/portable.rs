@@ -64,6 +64,9 @@ pub(crate) fn export_history(dir: &Path, dest: &Path, password: &str) -> Result<
                         serde_json::to_string(scope).map_err(err)?
                     ));
                 }
+                if point.asset_only.is_some() {
+                    snapshot.tags.add("ylmcl-assets-only".to_owned());
+                }
                 snapshot.tags.add(format!("ylmcl-source:{}", member.source));
                 snapshot.tags.add(format!("ylmcl-target:{}", member.target));
                 snapshots.push(snapshot);
@@ -159,9 +162,20 @@ mod tests {
         assert!(export_history(&manager, &destination, password).is_err());
         assert!(!destination.exists());
         fs::rename(held, pack).unwrap();
-        assert_eq!(
-            export_history(&manager, &destination, password).unwrap()["points"],
-            1
-        );
+        // Include a partial checkpoint in the independently keyed export.
+        fs::create_dir_all(server.join("config/cobblemon")).unwrap();
+        fs::write(
+            server.join("config/cobblemon/main.json"),
+            r#"{"storageFormat":"nbt"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(server.join("world/pokemon")).unwrap();
+        fs::write(server.join("world/pokemon/team"), "before").unwrap();
+        super::super::capture(&manager, &server, &json!({"requestId":"2".repeat(32)})).unwrap();
+        fs::write(server.join("world/pokemon/team"), "after").unwrap();
+        super::super::apply(&manager,&server,&json!({"requestId":"3".repeat(32),"point":"2".repeat(32),"restoreParts":{"world":false,"pokemon":true,"balance":false}})).unwrap();
+        let exported = export_history(&manager, &destination, password).unwrap();
+        assert_eq!(exported["points"], 3);
+        assert_eq!(exported["snapshots"], 3);
     }
 }

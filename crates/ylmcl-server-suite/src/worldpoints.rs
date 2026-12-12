@@ -45,11 +45,16 @@ struct Point {
     pokemon_world: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ledger_snapshot: Option<String>,
+    // Partial points never masquerade as worlds, including for older readers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asset_only: Option<assets::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pokemon_snapshot: Option<String>,
 }
 
 struct Member<'a> {
     source: &'a str,
-    target: &'a str,
+    target: std::borrow::Cow<'a, str>,
     snapshot: &'a str,
 }
 
@@ -59,12 +64,19 @@ impl Point {
             .iter()
             .map(|(name, snapshot)| Member {
                 source: name,
-                target: name,
+                target: name.as_str().into(),
                 snapshot,
             })
+            .chain(self.pokemon_snapshot.iter().zip(&self.pokemon_world).map(
+                |(snapshot, world)| Member {
+                    source: "pokemon",
+                    target: format!("{world}/pokemon").into(),
+                    snapshot,
+                },
+            ))
             .chain(self.ledger_snapshot.iter().map(|snapshot| Member {
                 source: assets::STAGED,
-                target: assets::LEDGER,
+                target: assets::LEDGER.into(),
                 snapshot,
             }))
     }
@@ -159,11 +171,35 @@ fn read_point(vault: &Path, id: &str) -> Result<Point> {
     let file = point_file(vault, id)?;
     inspect::plain(&file)?;
     let p: Point = serde_json::from_slice(&fs::read(file).map_err(err)?).map_err(err)?;
+    let valid_scope = match p.asset_only {
+        None => {
+            !p.worlds.is_empty()
+                && p.pokemon_snapshot.is_none()
+                && p.pokemon_world
+                    .as_ref()
+                    .is_none_or(|name| p.worlds.contains_key(name))
+        }
+        Some(parts) => {
+            !parts.world
+                && (parts.pokemon || parts.balance)
+                && p.worlds.is_empty()
+                && parts.pokemon == p.pokemon_snapshot.is_some()
+                && parts.pokemon == p.pokemon_world.is_some()
+                && p.pokemon_world
+                    .as_deref()
+                    .is_none_or(|w| inspect::filename(w) && !w.eq_ignore_ascii_case("config"))
+                && p.pokemon_snapshot
+                    .as_deref()
+                    .is_none_or(|v| valid_id(v, 64))
+                && (!parts.pokemon
+                    || p.asset_scope
+                        .as_ref()
+                        .is_some_and(assets::Scope::local_pokemon))
+                && parts.balance == p.ledger_snapshot.is_some()
+        }
+    };
     if p.id != id
-        || p.pokemon_world
-            .as_ref()
-            .is_some_and(|name| !p.worlds.contains_key(name))
-        || p.worlds.is_empty()
+        || !valid_scope
         || has_ledger(&p) != p.ledger_snapshot.is_some()
         || p.ledger_snapshot
             .as_ref()
@@ -234,12 +270,13 @@ fn capture_locked(dir: &Path, root: &Path, req: &Value, captured_ms: Option<u64>
     } else {
         None
     };
-    capture_scoped(dir, root, req, captured_ms, scope, None)
+    capture_scoped(dir, root, req, captured_ms, scope, None, None)
 }
 fn has_ledger(p: &Point) -> bool {
-    p.asset_scope
-        .as_ref()
-        .is_some_and(|s| s.beconomy == assets::Economy::LocalJson)
+    p.asset_only.is_none_or(|parts| parts.balance)
+        && p.asset_scope
+            .as_ref()
+            .is_some_and(|s| s.beconomy == assets::Economy::LocalJson)
 }
 fn capture_scoped(
     dir: &Path,
@@ -248,6 +285,7 @@ fn capture_scoped(
     captured_ms: Option<u64>,
     scope: Option<assets::Scope>,
     primary: Option<&str>,
+    asset_only: Option<assets::Selection>,
 ) -> Result<Value> {
     let id = field(req, "requestId")?;
     if !valid_id(id, 32) {
@@ -259,7 +297,9 @@ fn capture_scoped(
     }
     let facts = inspect::inspect(root)?;
     let worlds: Vec<String> = serde_json::from_value(facts["worlds"].clone()).map_err(err)?;
-    let pokemon_world = if scope.as_ref().is_some_and(|s| s.local_pokemon()) {
+    let pokemon_world = if asset_only.is_none_or(|p| p.pokemon)
+        && scope.as_ref().is_some_and(|s| s.local_pokemon())
+    {
         let primary = primary.unwrap_or(field(&facts, "levelName")?);
         if !worlds.iter().any(|s| s == primary) {
             return Err("无法确认宝可梦所属世界，未创建回退点。".into());
@@ -268,9 +308,14 @@ fn capture_scoped(
     } else {
         None
     };
-    if worlds.is_empty() {
+    if worlds.is_empty() && asset_only.is_none() {
         return Err("还没有可识别的世界目录；没有创建空回退点。".into());
     }
+    let worlds = if asset_only.is_some() {
+        Vec::new()
+    } else {
+        worlds
+    };
     for world in &worlds {
         if !inspect::filename(world) {
             return Err("世界目录无效".into());
@@ -307,11 +352,37 @@ fn capture_scoped(
         asset_scope: scope,
         pokemon_world,
         ledger_snapshot: None,
+        asset_only,
+        pokemon_snapshot: None,
     };
     let mut sources: Vec<_> = worlds
         .into_iter()
         .map(|w| (root.join(&w), w, false))
         .collect();
+    let empty_pokemon;
+    if let Some(world) = point
+        .pokemon_world
+        .as_ref()
+        .filter(|_| asset_only.is_some())
+    {
+        if world.eq_ignore_ascii_case("config") || !inspect::filename(world) {
+            return Err("资产世界路径无效".into());
+        }
+        let rel = Path::new(world).join("pokemon");
+        let path = match crate::rollback::item(root, &rel)? {
+            Some(m) if m.is_dir() => {
+                let path = root.join(&rel);
+                validate_source(&path)?;
+                path
+            }
+            Some(_) => return Err("宝可梦数据不是普通目录".into()),
+            None => {
+                empty_pokemon = tempfile::tempdir_in(dir).map_err(err)?;
+                empty_pokemon.path().to_owned()
+            }
+        };
+        sources.push((path, "pokemon".into(), false));
+    }
     let empty_ledger;
     if has_ledger(&point) {
         if sources.iter().any(|(_, w, _)| {
@@ -350,9 +421,9 @@ fn capture_scoped(
         let mut opts = BackupOptions::default().as_path(PathBuf::from(&world));
         // A new staged view is not a continuation of the previous directory.
         // Hash the frozen bytes; rustic still reuses matching repository chunks.
-        opts.parent_opts.force = captured_ms.is_some() || ledger;
+        opts.parent_opts.force = captured_ms.is_some() || ledger || asset_only.is_some();
         opts.parent_opts.group_by = Some("paths".parse().map_err(err)?);
-        if captured_ms.is_none() && !ledger {
+        if captured_ms.is_none() && !ledger && asset_only.is_none() {
             opts.excludes.globs.push("!session.lock".into());
         }
         let seed = SnapshotOptions::default()
@@ -372,6 +443,8 @@ fn capture_scoped(
         point.file_count += stat.total_files_processed;
         if ledger {
             point.ledger_snapshot = Some(snap.id.to_hex().to_string());
+        } else if asset_only.is_some() {
+            point.pokemon_snapshot = Some(snap.id.to_hex().to_string());
         } else {
             point.worlds.insert(world, snap.id.to_hex().to_string());
         }
@@ -406,8 +479,9 @@ fn restore_locked(
         if member.target == assets::LEDGER {
             balance
         } else {
-            map || (selection.is_some_and(|s| s.pokemon)
-                && point.pokemon_world.as_deref() == Some(member.source))
+            map || (point.asset_only.is_some() && selection.is_some_and(|s| s.pokemon))
+                || (selection.is_some_and(|s| s.pokemon)
+                    && point.pokemon_world.as_deref() == Some(member.source))
         }
     });
     for Member {
@@ -425,8 +499,11 @@ fn restore_locked(
         let mut node = repo
             .node_from_snapshot_and_path(&snap, world)
             .map_err(err)?;
-        let mut output = tmp.path().join(target);
-        if !map && target != assets::LEDGER {
+        let mut output = tmp.path().join(target.as_ref());
+        if point.asset_only.is_some() {
+            fs::create_dir_all(&output).map_err(err)?;
+        }
+        if !map && point.asset_only.is_none() && target != assets::LEDGER {
             let mut pokemon = None;
             for entry in repo
                 .ls(&node, &LsOptions::default().recursive(false))
@@ -471,7 +548,7 @@ fn restore_locked(
 }
 fn available_parts(point: &Point, live: &assets::Scope, primary: &str) -> assets::Selection {
     assets::Selection {
-        world: true,
+        world: point.asset_only.is_none(),
         pokemon: live.local_pokemon()
             && point
                 .asset_scope
@@ -513,7 +590,8 @@ pub fn apply(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
         Some(parts) => serde_json::from_value(parts.clone()).map_err(|_| "还原范围无效")?,
         None => available,
     };
-    if !(selection.world || selection.pokemon || selection.balance)
+    if (selection.world && !available.world)
+        || !(selection.world || selection.pokemon || selection.balance)
         || (selection.pokemon && !available.pokemon)
         || (selection.balance && !available.balance)
     {
@@ -523,7 +601,7 @@ pub fn apply(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
     if selection.pokemon && !current.iter().any(|s| s == primary) && !selection.world {
         return Err("不能把宝可梦单独写入不存在的世界。".into());
     }
-    for name in point.worlds.keys() {
+    for name in point.worlds.keys().filter(|_| selection.world) {
         if root.join(name).try_exists().map_err(err)? && !current.contains(name) {
             return Err(format!("目标 {name} 不再是已识别的世界，未修改原服"));
         }
@@ -533,11 +611,26 @@ pub fn apply(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
         .tempdir_in(root.parent().ok_or("服务端没有父目录")?)
         .map_err(err)?;
     restore_locked(dir, req, &stage.path().join("next"), Some(selection))?;
-    let safety = capture_locked(
+    // A prior safety point cannot witness the state immediately before a
+    // second write. Never alias a new restore to the old request.
+    let id = field(req, "requestId")?;
+    if point_file(&vault(dir), id)?.try_exists().map_err(err)? {
+        return Err("本次留底编号已经使用，请重新打开恢复确认，当前数据未改动。".into());
+    }
+    let name = match (selection.world, selection.pokemon, selection.balance) {
+        (true, _, _) => "回退前 · 自动留底",
+        (_, true, true) => "回退前 · 宝可梦和余额",
+        (_, true, _) => "回退前 · 宝可梦",
+        _ => "回退前 · 玩家余额",
+    };
+    let safety = capture_scoped(
         dir,
         root,
-        &json!({"requestId":field(req,"requestId")?,"name":"回退前 · 自动留底"}),
+        &json!({"requestId":id,"name":name}),
         None,
+        Some(live.clone()),
+        Some(primary),
+        (!selection.world).then_some(selection),
     )?;
     let mut keep = BTreeSet::new();
     if !selection.pokemon {
@@ -592,7 +685,12 @@ pub fn compact(dir: &Path) -> Result<Value> {
     // An incomplete record aborts collection. Only collect this application's own snapshots.
     let keep: BTreeSet<_> = points(&vault)?
         .into_iter()
-        .flat_map(|p| p.worlds.into_values().chain(p.ledger_snapshot))
+        .flat_map(|p| {
+            p.worlds
+                .into_values()
+                .chain(p.ledger_snapshot)
+                .chain(p.pokemon_snapshot)
+        })
         .collect();
     let repo = repo_at(&vault, false)?;
     let snapshots = repo.get_all_snapshots().map_err(err)?;
@@ -767,6 +865,44 @@ mod tests {
                     "mask {mask}: {p}"
                 );
             }
+        }
+        // Local safety points remain usable after compaction and cannot
+        // authorize a world replacement, even if a caller forges the mask.
+        compact(&dir).unwrap();
+        for mask in [2, 4, 6] {
+            let safety = format!("{:032x}", mask + 1);
+            let options = restore_options(&dir, &root, &json!({"point":safety})).unwrap();
+            assert_eq!(
+                options["available"],
+                json!({"world":false,"pokemon":mask&2!=0,"balance":mask&4!=0})
+            );
+            let dest = tmp.path().join(format!("partial-{mask}"));
+            restore(&dir, &json!({"point":safety}), &dest).unwrap();
+            assert!(!dest.join(paths[0]).exists());
+            for (i, path) in paths.iter().enumerate().skip(1) {
+                assert_eq!(dest.join(path).is_file(), mask & (1 << i) != 0);
+            }
+            let mut request = json!({"requestId":format!("{:032x}",mask+100),"point":safety,
+                "restoreParts":{"world":true,"pokemon":false,"balance":false}});
+            assert!(apply(&dir, &root, &request).is_err());
+            request["restoreParts"] = options["available"].clone();
+            put(paths[0], "new world");
+            put(paths[1], "after");
+            put(paths[2], "after");
+            apply(&dir, &root, &request).unwrap();
+            assert_eq!(
+                fs::read_to_string(root.join(paths[0])).unwrap(),
+                "new world"
+            );
+            assert_eq!(
+                fs::read_to_string(root.join(paths[1])).unwrap(),
+                if mask & 2 != 0 { "B" } else { "after" }
+            );
+            assert_eq!(
+                fs::read_to_string(root.join(paths[2])).unwrap(),
+                if mask & 4 != 0 { "B" } else { "after" }
+            );
+            assert!(apply(&dir, &root, &request).is_err());
         }
         put(
             "config/beconomy/config.json",

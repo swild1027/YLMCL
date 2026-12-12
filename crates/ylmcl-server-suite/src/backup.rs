@@ -22,10 +22,7 @@ pub(crate) fn stage_verified(
             .map_err(|e| e.to_string())?;
         actual.insert(key, hash);
     }
-    let matching = expected
-        .iter()
-        .filter(|(path, _)| Path::new(path).starts_with(relative));
-    if !actual.iter().eq(matching) {
+    if &actual != expected {
         return Err(format!("备份校验失败：{}", relative.display()));
     }
     Ok(())

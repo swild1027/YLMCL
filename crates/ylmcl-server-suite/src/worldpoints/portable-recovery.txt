@@ -11,6 +11,9 @@ YLMCL are not required. New backups in YLMCL are not added to this copy.
     restic -r . check --read-data
     restic -r . snapshots --json
 
+ylmcl-assets-only 标签表示局部安全点，只含所选资产，不是完整世界。
+Snapshots tagged ylmcl-assets-only hold selected assets, not a complete world.
+
 同一个 ylmcl-worldpoint 标签表示同一回退点；恢复时选取该组的所有成员。
 Each matching ylmcl-worldpoint tag belongs to the same checkpoint. Recover
 every member of that group. Tags also carry its name and time, the path inside

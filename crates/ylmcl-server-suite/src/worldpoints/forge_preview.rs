@@ -66,7 +66,8 @@ pub(super) fn ingest_from(dir: &Path, root: &Path, req: &Value, session: &Path) 
     } else {
         "origin"
     };
-    let worlds = verified_worlds(root, &marker(&job, source)?)?;
+    let origins = marker(&job, source)?;
+    let worlds = verified_worlds(root, &origins)?;
     let scope: Option<assets::Scope> = if job.join("asset-scope").try_exists().map_err(err)? {
         Some(serde_json::from_str(&marker(&job, "asset-scope")?).map_err(err)?)
     } else {
@@ -101,13 +102,12 @@ pub(super) fn ingest_from(dir: &Path, root: &Path, req: &Value, session: &Path) 
                 return Err("固定视图缺少完整世界".into());
             }
         }
-        let origins = marker(&job, source)?;
         let primary = origins
             .lines()
             .next()
             .and_then(|p| Path::new(p).file_name())
             .and_then(|n| n.to_str());
-        capture_scoped(dir, &ready, req, Some(at), scope, primary)?
+        capture_scoped(dir, &ready, req, Some(at), scope, primary, None)?
     };
     // Only remove the adapter-owned finished view, after the point was published.
     // Interrupted cleanup is retryable without taking another point.

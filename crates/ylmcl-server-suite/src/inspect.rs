@@ -6,6 +6,9 @@ use std::{
 
 pub fn plain(p: &Path) -> Result<fs::Metadata, String> {
     let m = fs::symlink_metadata(p).map_err(|e| format!("{}：{e}", p.display()))?;
+    ordinary(p, m)
+}
+pub(crate) fn ordinary(p: &Path, m: fs::Metadata) -> Result<fs::Metadata, String> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

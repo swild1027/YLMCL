@@ -65,7 +65,7 @@ pub(crate) fn item(root: &Path, relative: &Path) -> Result<Option<fs::Metadata>,
     for part in components(relative)? {
         path.push(part);
         match fs::symlink_metadata(&path) {
-            Ok(_) => result = Some(plain(&path)?),
+            Ok(m) => result = Some(crate::inspect::ordinary(&path, m)?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.to_string()),
         }
@@ -73,9 +73,9 @@ pub(crate) fn item(root: &Path, relative: &Path) -> Result<Option<fs::Metadata>,
     Ok(result)
 }
 
-fn world_unit(parts: &[&str], worlds: &BTreeSet<&str>) -> Option<usize> {
+fn world_unit(parts: &[&str], worlds: &BTreeSet<String>) -> Option<usize> {
     let (root, tail) = parts.split_first()?;
-    let recognized = worlds.contains(root)
+    let recognized = worlds.contains(*root)
         || ["_nether", "_the_end"].iter().any(|s| {
             root.strip_suffix(s)
                 .is_some_and(|base| worlds.contains(base))
@@ -134,8 +134,7 @@ fn config_file(parts: &[&str]) -> bool {
 
 struct Plan {
     source: PathBuf,
-    files: Manifest,
-    units: Vec<PathBuf>,
+    units: BTreeMap<PathBuf, Manifest>,
     token: String,
 }
 
@@ -149,9 +148,11 @@ fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
     let manifest = directory.join("manifest.json");
     plain(&manifest)?;
     let bytes = fs::read(manifest).map_err(|e| e.to_string())?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let files: Manifest =
-        serde_json::from_value(value["files"].clone()).map_err(|e| e.to_string())?;
+    #[derive(Deserialize)]
+    struct Snapshot {
+        files: Manifest,
+    }
+    let Snapshot { files } = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let source = directory.join("files");
     plain(&source)?;
     let worlds = files
@@ -159,37 +160,37 @@ fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
         .filter_map(|key| {
             let parts = components(Path::new(key)).ok()?;
             match parts.as_slice() {
-                [root, "level.dat"] => Some(*root),
+                [root, "level.dat"] => Some(root.to_string()),
                 _ => None,
             }
         })
         .collect();
-    let mut units = BTreeSet::new();
-    for (key, hash) in &files {
-        let parts = components(Path::new(key))?;
-        if scope.world {
-            if let Some(length) = world_unit(&parts, &worlds) {
-                units.insert(parts[..length].iter().collect::<PathBuf>());
-                continue;
-            }
-        }
-        if scope.config && hash != "directory" && config_file(&parts) {
-            units.insert(PathBuf::from(key));
-        }
+    // Partition once: validating every selected file against a complete
+    // server manifest made config-only restore quadratic in the file count.
+    let mut units = BTreeMap::<PathBuf, Manifest>::new();
+    for (key, hash) in files {
+        let parts = components(Path::new(&key))?;
+        let unit = if let Some(n) = scope.world.then(|| world_unit(&parts, &worlds)).flatten() {
+            parts[..n].iter().collect::<PathBuf>()
+        } else if scope.config && hash != "directory" && config_file(&parts) {
+            PathBuf::from(&key)
+        } else {
+            continue;
+        };
+        units.entry(unit).or_default().insert(key, hash);
     }
     let mut digest = Sha256::new();
     digest.update(&bytes);
     digest.update([u8::from(scope.world), u8::from(scope.config)]);
     // The same manifest and requested scope can select a different set after a
     // classification change. Confirm the selected paths, not just the input.
-    for path in &units {
+    for path in units.keys() {
         digest.update(path.as_os_str().as_encoded_bytes());
         digest.update([0]);
     }
     Ok(Plan {
         source,
-        files,
-        units: units.into_iter().collect(),
+        units,
         token: hex::encode(digest.finalize()),
     })
 }
@@ -197,7 +198,7 @@ fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
 pub(crate) fn preview(vault: &Path, id: &str, scope: Scope) -> Result<Value, String> {
     let plan = plan(vault, id, scope)?;
     Ok(
-        json!({"token":plan.token,"targets":plan.units.iter().take(80).collect::<Vec<_>>(),
+        json!({"token":plan.token,"targets":plan.units.keys().take(80).collect::<Vec<_>>(),
                "count":plan.units.len(),"preservesPlayerLedgers":true}),
     )
 }
@@ -386,12 +387,12 @@ pub(crate) fn apply(
         .map_err(|e| e.to_string())?;
     let next = stage.path().join("next");
     let mut steps = Vec::new();
-    for path in &plan.units {
+    for (path, expected) in &plan.units {
         let existing = item(root, path)?;
         if item(&plan.source, path)?.is_none() {
             return Err("备份文件缺失，未修改服务端".into());
         }
-        backup::stage_verified(&plan.source, &next, path, &plan.files)?;
+        backup::stage_verified(&plan.source, &next, path, expected)?;
         steps.push(Step {
             path: path.clone(),
             existed: existing.is_some(),
