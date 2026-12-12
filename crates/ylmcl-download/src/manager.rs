@@ -639,6 +639,35 @@ impl DownloadManager {
         self.config.concurrency
     }
 
+    /// Snapshot for a small speculative window. Never grants a permit, probes
+    /// the network, or changes the file's authorized source list.
+    pub fn prefetch_headroom(
+        &self,
+        spec: &DownloadSpec,
+        metadata_origins: &std::collections::HashSet<String>,
+        during_loader: bool,
+    ) -> Option<(String, usize)> {
+        let sources = expand_sources(&spec.sources, self.config.source_mode, spec.mirror_allowed);
+        let best = self
+            .runtime
+            .health
+            .rank(&sources, Instant::now())
+            .into_iter()
+            .find(|s| !s.cooling)?;
+        let origin = Url::parse(&best.source)
+            .ok()?
+            .origin()
+            .ascii_serialization();
+        if !metadata_origins.contains(&origin) {
+            return None;
+        }
+        let slots = self
+            .runtime
+            .admission
+            .prefetch_slots(&origin, self.task, during_loader);
+        Some((origin, slots))
+    }
+
     pub fn concurrency_decisions(&self) -> Vec<crate::ConcurrencyDecision> {
         self.runtime.admission.decisions()
     }

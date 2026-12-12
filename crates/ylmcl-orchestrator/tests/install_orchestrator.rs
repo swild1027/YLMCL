@@ -41,6 +41,7 @@ struct MockServer {
 }
 
 struct State {
+    arrivals: Mutex<HashMap<String, Instant>>,
     first: std::sync::OnceLock<Instant>,
     hits: Mutex<HashMap<String, usize>>,
     last_range: Mutex<Option<String>>,
@@ -53,6 +54,7 @@ impl MockServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(State {
+            arrivals: Default::default(),
             first: Default::default(),
             hits: Mutex::new(HashMap::new()),
             last_range: Mutex::new(None),
@@ -154,6 +156,12 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
     }
 
     let _ = state.first.set(Instant::now());
+    state
+        .arrivals
+        .lock()
+        .unwrap()
+        .entry(path.clone())
+        .or_insert_with(Instant::now);
     let count = {
         let mut hits = state.hits.lock().unwrap();
         let count = hits.entry(path.clone()).or_insert(0);
@@ -5553,3 +5561,6 @@ mod window_fairness {
     use super::*;
     include!("support/window_fairness.rs");
 }
+
+#[path = "support/critical_path.rs"]
+mod critical_path;

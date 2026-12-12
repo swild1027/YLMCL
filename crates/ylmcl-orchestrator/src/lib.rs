@@ -1263,7 +1263,7 @@ impl InstallOrchestrator {
             window.handoff();
         }
         if preparation.is_none() {
-            *preparation = self.start_cache_preparation(&input.plan, &cache_reader, options);
+            *preparation = self.start_cache_preparation(&input.plan, &cache_reader, options, false);
         }
         self.emit(
             options,

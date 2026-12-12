@@ -231,7 +231,7 @@ impl InstallOrchestrator {
                 return Ok(Some(early));
             }
         }
-        Ok(self.start_cache_preparation(plan, &cache, &options))
+        Ok(self.start_cache_preparation(plan, &cache, &options, true))
     }
 
     /// Overlap read-only verification with bounded, cache-only acquisitions.
@@ -347,8 +347,12 @@ impl InstallOrchestrator {
         kind: EarlyKind,
         cooldown_wait_limit: Option<Duration>,
     ) -> Result<Fetched, OrchestratorError> {
-        let (blob, source) = self
-            .download
+        let owner = if matches!(kind, EarlyKind::Metadata) {
+            self.download.with_metadata_priority()
+        } else {
+            self.download.clone()
+        };
+        let (blob, source) = owner
             .cache_artifact(
                 cache,
                 spec,
@@ -381,6 +385,7 @@ impl InstallOrchestrator {
         plan: &InstallPlan,
         cache: &CacheUse,
         options: &InstallOptions,
+        during_loader: bool,
     ) -> Option<CachePreparation> {
         let limit = self.preparation_window();
         if limit == 0 {
@@ -388,11 +393,35 @@ impl InstallOrchestrator {
         }
         let mut seen = HashSet::new();
         let mut specs = Vec::new();
-        for file in std::iter::once(&plan.client)
+        let files = std::iter::once(&plan.client)
             .chain(plan.libraries.iter())
             .chain(plan.natives.iter().map(|native| &native.archive))
-            .chain(plan.logging.iter().map(|logging| &logging.file))
-        {
+            .chain(plan.logging.iter().map(|logging| &logging.file));
+        // Only a checksum on the same origin competes for its adaptive
+        // budget. The global preparation window already leaves one lane.
+        let sidecars: HashSet<_> = files
+            .clone()
+            .chain(plan.asset_index.iter().map(|i| &i.file))
+            .filter_map(|file| match &file.checksum {
+                ChecksumRef::MavenSidecarSha1 { sidecar_url } => reqwest::Url::parse(sidecar_url)
+                    .ok()
+                    .map(|url| url.origin().ascii_serialization()),
+                _ => None,
+            })
+            .collect();
+        // A known index can be fetched while independent sidecar hashes are
+        // resolved. The normal index consumer still verifies and parses it.
+        let index = plan
+            .asset_index
+            .as_ref()
+            .filter(|_| !sidecars.is_empty())
+            .map(|i| &i.file);
+        let mut reserved = HashMap::<String, usize>::new();
+        let mut considered = 0;
+        for file in index.into_iter().chain(files) {
+            if considered == limit {
+                break;
+            }
             let ChecksumRef::Sha1 { hex } = &file.checksum else {
                 continue;
             };
@@ -401,14 +430,26 @@ impl InstallOrchestrator {
             if file.path(&plan.layout).is_file() || !seen.insert(hex.to_ascii_lowercase()) {
                 continue;
             }
-            specs.push(ylmcl_download::DownloadSpec::new(
+            // Bound routing work even when all candidates have one busy origin.
+            considered += 1;
+            let spec = ylmcl_download::DownloadSpec::new(
                 file.sources.iter().map(|source| source.url.clone()),
                 hex.clone(),
                 file.size,
-            ));
-            if specs.len() == limit {
-                break;
+            );
+            if !sidecars.is_empty() && file.role != FileRole::AssetIndex {
+                if let Some((origin, spare)) =
+                    self.download
+                        .prefetch_headroom(&spec, &sidecars, during_loader)
+                {
+                    let slots = reserved.entry(origin).or_default();
+                    if *slots >= spare {
+                        continue;
+                    }
+                    *slots += 1;
+                }
             }
+            specs.push(spec);
         }
         if specs.is_empty() {
             return None;

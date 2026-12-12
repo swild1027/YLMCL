@@ -181,6 +181,41 @@ impl Admission {
         active.global_limit.saturating_sub(active.total)
     }
 
+    /// A hint only: queued and redirected requests must still be admitted normally.
+    pub(crate) fn prefetch_slots(
+        &self,
+        origin: &str,
+        task: TaskAdmission,
+        during_loader: bool,
+    ) -> usize {
+        let mut active = self.active.lock().unwrap();
+        // For an unseen origin this constructs the same initial adaptive
+        // controller as a real request, without counting a sample.
+        active.origin(origin);
+        let used = active.by_origin.get(origin).copied().unwrap_or(0);
+        let local = active.by_task.get(&task.id);
+        let task_used = local
+            .and_then(|t| t.by_origin.get(origin))
+            .copied()
+            .unwrap_or(0);
+        let cap = active.origin_limit(origin);
+        let free = cap
+            .saturating_sub(used)
+            .min(task.origin_limit.saturating_sub(task_used))
+            .min(active.global_limit.saturating_sub(active.total))
+            .min(
+                task.total_limit
+                    .saturating_sub(local.map_or(0, |t| t.total)),
+            );
+        // A single-lane origin cannot overlap two requests. Do not idle its
+        // only lane while the loader is still running and nothing is queued.
+        if during_loader && cap == 1 && active.waiting.is_empty() {
+            free
+        } else {
+            free.saturating_sub(1)
+        }
+    }
+
     pub(crate) fn configure(
         self: &Arc<Self>,
         global_limit: usize,
@@ -641,7 +676,19 @@ mod tests {
             assert_eq!(active.origin_limit(&good.origin().ascii_serialization()), 4);
             assert_eq!(active.global_limit, 8);
         }
+        assert_eq!(
+            admission.prefetch_slots(&bad.origin().ascii_serialization(), task(1), true),
+            0
+        );
+        assert_eq!(
+            admission.prefetch_slots(&good.origin().ascii_serialization(), task(2), true),
+            2
+        );
         drop((held, other));
+        assert_eq!(
+            admission.prefetch_slots(&bad.origin().ascii_serialization(), task(1), true),
+            1
+        );
     }
 
     #[tokio::test]
