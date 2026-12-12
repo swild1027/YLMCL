@@ -11,7 +11,7 @@ final class Bindings {
   final Object server;
   final Executor executor;
   final String platform;
-  private final Class<?> core, bukkit;
+  final Class<?> core, bukkit;
   private final Method thread, worldPath, flush, playerList, savePlayers;
   private final Object rootKey;
 
@@ -26,6 +26,8 @@ final class Bindings {
     }
     Class<?> core = available.get("net.minecraft.server.MinecraftServer");
     if (core == null) return null;
+    if (!Executor.class.isAssignableFrom(core))
+      throw new UnsupportedOperationException("旧式服务端没有可核实的全局保存任务队列，请正常停服后取点");
     Class<?> bukkit = available.get("org.bukkit.Bukkit");
     Object wrapper = bukkit == null ? null : bukkit.getMethod("getServer").invoke(null);
     if (wrapper != null) {
@@ -154,13 +156,24 @@ final class Bindings {
     }
   }
 
-  private static Method find(Class<?> owner, String[] names, Class<?>[] args, Class<?> returns)
+  static Method find(Class<?> owner, String[] names, Class<?>[] args, Class<?> returns)
       throws NoSuchMethodException {
     for (String name : names)
       try {
         Method m = owner.getMethod(name, args);
         if (!Modifier.isStatic(m.getModifiers())
             && (returns == null || m.getReturnType() == returns)) return m;
+      } catch (NoSuchMethodException ignored) {
+      }
+    throw new NoSuchMethodException(owner.getName() + "." + Arrays.toString(names));
+  }
+
+  static Method findStatic(Class<?> owner, String[] names, Class<?>[] args)
+      throws NoSuchMethodException {
+    for (String name : names)
+      try {
+        Method m = owner.getMethod(name, args);
+        if (Modifier.isStatic(m.getModifiers()) && m.getReturnType() == void.class) return m;
       } catch (NoSuchMethodException ignored) {
       }
     throw new NoSuchMethodException(owner.getName() + "." + Arrays.toString(names));
@@ -199,6 +212,21 @@ final class Bindings {
       child = frame;
     }
     return false;
+  }
+
+  Set<Object> levels() throws ReflectiveOperationException, java.io.IOException {
+    Method all = find(core, new String[]{"getAllLevels", "method_3738", "m_129785_"}, new Class<?>[0], Iterable.class);
+    Set<Object> levels = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
+    for (Object level : (Iterable<?>) all.invoke(server))
+      if (level == null || !levels.add(level)) throw new java.io.IOException("Invalid loaded dimension");
+    if (levels.isEmpty()) throw new java.io.IOException("No loaded dimensions");
+    if (bukkit != null) {
+      Set<Object> active = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
+      for (Object w : (List<?>) bukkit.getMethod("getWorlds").invoke(null))
+        active.add(w.getClass().getMethod("getHandle").invoke(w));
+      if (!levels.equals(active)) throw new java.io.IOException("Bukkit and engine worlds disagree");
+    }
+    return levels;
   }
 
   List<Path> worlds() throws ReflectiveOperationException, java.io.IOException {

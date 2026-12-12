@@ -40,13 +40,13 @@ pub(crate) fn export_history(dir: &Path, dest: &Path, password: &str) -> Result<
                 let mut snapshot = source
                     .get_snapshot_from_str(member.snapshot, |_| true)
                     .map_err(err)?;
-                if snapshot.label != label
-                    || !source
-                        .node_from_snapshot_and_path(&snapshot, member.source)
-                        .map_err(err)?
-                        .is_dir()
-                    || !expected.insert(snapshot.id)
-                {
+                if matches!(
+                    member.read(&source, &snapshot, &point.id)?,
+                    super::assets::Entry::LegacyEmpty
+                ) {
+                    snapshot.tags.add("ylmcl-presence:legacy-empty".to_owned());
+                }
+                if !expected.insert(snapshot.id) {
                     return Err("回档点的内部快照不匹配，未导出仓库。".into());
                 }
                 // Standard snapshot tags are encrypted with the rest of the
@@ -55,6 +55,9 @@ pub(crate) fn export_history(dir: &Path, dest: &Path, password: &str) -> Result<
                 snapshot.original = Some(snapshot.id);
                 snapshot.tags.add(label.clone());
                 snapshot.tags.add(format!("ylmcl-name:{}", point.name));
+                if let Some(proof) = &point.save_proof {
+                    snapshot.tags.add(format!("ylmcl-save-proof:{proof}"));
+                }
                 snapshot
                     .tags
                     .add(format!("ylmcl-captured-ms:{}", point.created_at_ms));

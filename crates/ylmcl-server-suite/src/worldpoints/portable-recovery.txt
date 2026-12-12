@@ -14,6 +14,14 @@ YLMCL are not required. New backups in YLMCL are not added to this copy.
 ylmcl-assets-only 标签表示局部安全点，只含所选资产，不是完整世界。
 Snapshots tagged ylmcl-assets-only hold selected assets, not a complete world.
 
+资产快照 ylmcl-presence:absent 表示原目录不存在，在新副本中不创建；
+empty 表示创建空目标目录；legacy-empty 是旧版空树，原目录是否存在未知，
+按空目录复原。这三种快照没有可提取的子路径，不要以此直接删除现有数据。
+For ylmcl-presence:absent leave the target absent in a NEW restore. For
+empty or legacy-empty create the empty target instead of extracting a path.
+Legacy empty snapshots cannot distinguish absence. For present or ordinary
+untagged members extract the named source below.
+
 同一个 ylmcl-worldpoint 标签表示同一回退点；恢复时选取该组的所有成员。
 Each matching ylmcl-worldpoint tag belongs to the same checkpoint. Recover
 every member of that group. Tags also carry its name and time, the path inside

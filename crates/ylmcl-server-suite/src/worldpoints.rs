@@ -50,12 +50,16 @@ struct Point {
     asset_only: Option<assets::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pokemon_snapshot: Option<String>,
+    // Historical points remain readable, but cannot impersonate a new live save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    save_proof: Option<String>,
 }
 
 struct Member<'a> {
     source: &'a str,
     target: std::borrow::Cow<'a, str>,
     snapshot: &'a str,
+    asset: bool,
 }
 
 impl Point {
@@ -66,18 +70,21 @@ impl Point {
                 source: name,
                 target: name.as_str().into(),
                 snapshot,
+                asset: false,
             })
             .chain(self.pokemon_snapshot.iter().zip(&self.pokemon_world).map(
                 |(snapshot, world)| Member {
                     source: "pokemon",
                     target: format!("{world}/pokemon").into(),
                     snapshot,
+                    asset: true,
                 },
             ))
             .chain(self.ledger_snapshot.iter().map(|snapshot| Member {
                 source: assets::STAGED,
                 target: assets::LEDGER.into(),
                 snapshot,
+                asset: true,
             }))
     }
 }
@@ -262,15 +269,15 @@ fn validate_source(path: &Path) -> Result<()> {
 }
 pub fn capture(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
     let _lock = lock(dir, false)?;
-    capture_locked(dir, root, req, None)
-}
-fn capture_locked(dir: &Path, root: &Path, req: &Value, captured_ms: Option<u64>) -> Result<Value> {
-    let scope = if captured_ms.is_none() {
-        Some(assets::configured(root))
-    } else {
-        None
-    };
-    capture_scoped(dir, root, req, captured_ms, scope, None, None)
+    capture_scoped(
+        dir,
+        root,
+        req,
+        None,
+        Some(assets::configured(root)),
+        None,
+        None,
+    )
 }
 fn has_ledger(p: &Point) -> bool {
     p.asset_only.is_none_or(|parts| parts.balance)
@@ -282,11 +289,12 @@ fn capture_scoped(
     dir: &Path,
     root: &Path,
     req: &Value,
-    captured_ms: Option<u64>,
+    cut: Option<seal::Cut>,
     scope: Option<assets::Scope>,
     primary: Option<&str>,
     asset_only: Option<assets::Selection>,
 ) -> Result<Value> {
+    let captured_ms = cut.as_ref().map(|view| view.at);
     let id = field(req, "requestId")?;
     if !valid_id(id, 32) {
         return Err("回退点编号无效".into());
@@ -354,11 +362,13 @@ fn capture_scoped(
         ledger_snapshot: None,
         asset_only,
         pokemon_snapshot: None,
+        save_proof: None,
     };
     let mut sources: Vec<_> = worlds
         .into_iter()
         .map(|w| (root.join(&w), w, false))
         .collect();
+    let mut absent = BTreeSet::new();
     let empty_pokemon;
     if let Some(world) = point
         .pokemon_world
@@ -377,6 +387,7 @@ fn capture_scoped(
             }
             Some(_) => return Err("宝可梦数据不是普通目录".into()),
             None => {
+                absent.insert("pokemon");
                 empty_pokemon = tempfile::tempdir_in(dir).map_err(err)?;
                 empty_pokemon.path().to_owned()
             }
@@ -402,8 +413,9 @@ fn capture_scoped(
                 validate_source(&path)?;
                 sources.push((path, assets::STAGED.into(), true));
             }
-            None if captured_ms.is_none() => {
+            None => {
                 // Even an empty ledger gets a snapshot ID; a missing reference is not a zero balance.
+                absent.insert(assets::STAGED);
                 empty_ledger = tempfile::tempdir_in(dir).map_err(err)?;
                 sources.push((
                     empty_ledger.path().to_path_buf(),
@@ -417,6 +429,23 @@ fn capture_scoped(
     for (path, world, ledger) in sources {
         // Reindex between worlds so identical blobs in different dimensions also share storage.
         let repo = repo_at(&vault, false)?.to_indexed_ids().map_err(err)?;
+        let presence = if ledger || asset_only.is_some() {
+            Some(if absent.contains(world.as_str()) {
+                assets::ABSENT
+            } else if fs::read_dir(&path)
+                .map_err(err)?
+                .next()
+                .transpose()
+                .map_err(err)?
+                .is_none()
+            {
+                assets::EMPTY
+            } else {
+                assets::PRESENT
+            })
+        } else {
+            None
+        };
         let source: PathList = std::iter::once(path).collect();
         let mut opts = BackupOptions::default().as_path(PathBuf::from(&world));
         // A new staged view is not a continuation of the previous directory.
@@ -426,11 +455,21 @@ fn capture_scoped(
         if captured_ms.is_none() && !ledger && asset_only.is_none() {
             opts.excludes.globs.push("!session.lock".into());
         }
-        let seed = SnapshotOptions::default()
+        let mut seed = SnapshotOptions::default()
             .label(format!("{TAG}{id}"))
             .to_snapshot()
             .map_err(err)?;
-        let snap = repo.backup(&opts, &source, seed).map_err(err)?;
+        if let Some(tag) = presence {
+            seed.tags.add(tag.to_owned());
+        }
+        let snap = if let Some(cut) = cut.as_ref().filter(|_| !absent.contains(world.as_str())) {
+            let paths = source.paths();
+            let observed = cut.source(&opts, &paths, root)?;
+            repo.archive(&opts, &observed, seed, &paths)
+        } else {
+            repo.backup(&opts, &source, seed)
+        }
+        .map_err(err)?;
         let stat = snap.summary.as_ref().ok_or("备份引擎未返回统计")?;
         if stat.error_count != 0 {
             return Err(format!(
@@ -447,6 +486,20 @@ fn capture_scoped(
             point.pokemon_snapshot = Some(snap.id.to_hex().to_string());
         } else {
             point.worlds.insert(world, snap.id.to_hex().to_string());
+        }
+    }
+    if let Some(cut) = cut {
+        point.save_proof = Some(cut.verify()?);
+    }
+    // Never authorize replacement with an unusable safety point. Check the
+    // actual stored member (including the zero-node case), not just backup stats.
+    if point.pokemon_snapshot.is_some() || point.ledger_snapshot.is_some() {
+        let repo = repo_at(&vault, false)?.to_indexed().map_err(err)?;
+        for member in point.members().filter(|m| m.asset) {
+            let snap = repo
+                .get_snapshot_from_str(member.snapshot, |_| true)
+                .map_err(err)?;
+            member.read(&repo, &snap, &point.id)?;
         }
     }
     let row = serde_json::to_value(&point).map_err(err)?;
@@ -472,9 +525,6 @@ fn restore_locked(
     let tmp = tempfile::tempdir_in(dest.parent().ok_or("请选择新目录")?).map_err(err)?;
     let balance = selection.is_none_or(|parts| parts.balance);
     let map = selection.is_none_or(|parts| parts.world);
-    if has_ledger(&point) && balance {
-        fs::create_dir_all(tmp.path().join(assets::LEDGER)).map_err(err)?;
-    }
     let members = point.members().filter(|member| {
         if member.target == assets::LEDGER {
             balance
@@ -484,26 +534,22 @@ fn restore_locked(
                     && point.pokemon_world.as_deref() == Some(member.source))
         }
     });
-    for Member {
-        source: world,
-        target,
-        snapshot,
-    } in members
-    {
+    for member in members {
         let snap = repo
-            .get_snapshot_from_str(snapshot, |_| true)
+            .get_snapshot_from_str(member.snapshot, |_| true)
             .map_err(err)?;
-        if snap.label != format!("{TAG}{}", point.id) {
-            return Err("内部快照身份不符".into());
+        let entry = member.read(&repo, &snap, &point.id)?;
+        let mut output = tmp.path().join(member.target.as_ref());
+        if matches!(entry, assets::Entry::Absent) {
+            continue;
         }
-        let mut node = repo
-            .node_from_snapshot_and_path(&snap, world)
-            .map_err(err)?;
-        let mut output = tmp.path().join(target.as_ref());
-        if point.asset_only.is_some() {
+        if member.asset {
             fs::create_dir_all(&output).map_err(err)?;
         }
-        if !map && point.asset_only.is_none() && target != assets::LEDGER {
+        let assets::Entry::Tree(mut node) = entry else {
+            continue;
+        };
+        if !map && !member.asset {
             let mut pokemon = None;
             for entry in repo
                 .ls(&node, &LsOptions::default().recursive(false))
@@ -516,7 +562,7 @@ fn restore_locked(
                 }
             }
             let Some(child) = pokemon else { continue }; // empty at capture; remove only the selected store
-            node = child;
+            *node = child;
             fs::create_dir_all(&output).map_err(err)?;
             output.push("pokemon");
         }
@@ -663,6 +709,7 @@ pub mod forge_preview;
 pub mod online;
 mod portable;
 mod recovery;
+mod seal;
 pub fn current_asset_settings(root: &Path) -> Result<Value> {
     serde_json::to_value(assets::configured(root)).map_err(err)
 }
@@ -818,6 +865,83 @@ mod tests {
         let dest = tmp.path().join("must-not-exist");
         assert!(restore(&data, &json!({"point":id}), &dest).is_err());
         assert!(!dest.exists());
+    }
+
+    #[test]
+    fn asset_presence_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("server");
+        let dir = tmp.path().join("repository");
+        fs::create_dir(&dir).unwrap();
+        let stores = ["world/pokemon", assets::LEDGER];
+        let files = ["team.dat", "00000000-0000-0000-0000-000000000001.json"];
+        for path in stores.into_iter().chain(["config/cobblemon"]) {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        fs::write(root.join("world/level.dat"), "world").unwrap();
+        fs::write(
+            root.join("config/cobblemon/main.json"),
+            r#"{"storageFormat":"nbt"}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("config/beconomy/config.json"),
+            r#"{"localSave":true,"databaseSave":false}"#,
+        )
+        .unwrap();
+        for (s, f) in stores.iter().zip(files) {
+            fs::write(root.join(s).join(f), "original").unwrap();
+        }
+        let id = "b".repeat(32);
+        capture(&dir, &root, &json!({"requestId":id})).unwrap();
+        let mut seq = 0;
+        for present in [false, true] {
+            for mask in [1, 2, 3] {
+                seq += 1;
+                for (i, s) in stores.iter().enumerate() {
+                    if mask & (1 << i) != 0 {
+                        let folder = root.join(s);
+                        if folder.exists() {
+                            fs::remove_dir_all(&folder).unwrap();
+                        }
+                        if present {
+                            fs::create_dir(&folder).unwrap();
+                        }
+                    }
+                }
+                let safety = format!("{seq:032x}");
+                let parts = json!({"world":false,"pokemon":mask&1!=0,"balance":mask&2!=0});
+                apply(
+                    &dir,
+                    &root,
+                    &json!({"requestId":safety,"point":id,"restoreParts":parts}),
+                )
+                .unwrap();
+                let dest = tmp.path().join(format!("partial-{seq}"));
+                restore(&dir, &json!({"point":safety}), &dest).unwrap();
+                apply(
+                    &dir,
+                    &root,
+                    &json!({"requestId":format!("{:032x}",seq+100),"point":safety}),
+                )
+                .unwrap();
+                for (i, s) in stores.iter().enumerate() {
+                    let selected = mask & (1 << i) != 0;
+                    assert_eq!(dest.join(s).exists(), selected && present);
+                    if selected {
+                        assert_eq!(root.join(s).exists(), present);
+                        assert!(!root.join(s).join(files[i]).exists());
+                    }
+                }
+            }
+        }
+        compact(&dir).unwrap();
+        export_history(
+            &dir,
+            &tmp.path().join("export"),
+            "disposable test passphrase",
+        )
+        .unwrap();
     }
 
     #[test]
