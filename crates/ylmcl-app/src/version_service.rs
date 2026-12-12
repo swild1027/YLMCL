@@ -364,11 +364,7 @@ impl AppService {
             draft.memory = memory;
         }
         let effective = self.launch_defaults()?.effective(&draft);
-        crate::launch_settings::memory_preview(
-            effective.memory,
-            &instance,
-            effective.smart_tuning == Some(true),
-        )
+        crate::launch_settings::memory_preview(&effective, &instance)
     }
 
     pub fn version_cover(&self, instance_id: &str) -> Result<VersionCover, CommandError> {

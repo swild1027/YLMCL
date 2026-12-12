@@ -68,6 +68,13 @@ pub fn apply(java: &Path, args: &mut Vec<String>) -> Tuning {
     Tuning::Balanced
 }
 
+pub fn confirm_g1(java: &Path, major: i32) -> Result<Tuning, &'static str> {
+    if supports(java, &[G1]) != Some(major) {
+        return Err("所选 Java 未确认支持 G1。请改用 JVM 默认策略或选择支持 G1 的 Java。");
+    }
+    Ok(Tuning::Balanced)
+}
+
 /// JDK 21/22 require the opt-in flag. JDK 23 made generational the
 /// default; later VMs may reject the old flag entirely.
 pub fn confirm_zgc(
@@ -108,6 +115,12 @@ mod tests {
         );
     }
     #[test]
+    fn openj9_cannot_prove_g1_by_accepting_an_option() {
+        let text =
+            "java.vm.name = Eclipse OpenJ9 VM\njava.version = 21\nos.arch = amd64\n-XX:+UseG1GC";
+        assert_eq!(compatible(text, &[G1]), None);
+    }
+    #[test]
     fn explicit_options_win_without_a_probe() {
         for flag in [G1, Z, "-XX:-UseG1GC", "@args", "-Xgc:concurrentScavenge"] {
             let mut args = vec![flag.to_string()];
@@ -115,6 +128,23 @@ mod tests {
             assert_eq!(args, [flag]);
         }
         assert!(confirm_zgc(Path::new("missing"), 17, &mut vec![Z.into()]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires YLMCL_TUNING_JAVA and an isolated environment with injected Java options"]
+    fn discovery_ignores_injected_agents() {
+        let java = std::env::var_os("YLMCL_TUNING_JAVA").unwrap();
+        let java = Path::new(&java);
+        let major = super::super::java_probe::probe(java).unwrap().major;
+        confirm_g1(java, major).unwrap();
+        if major >= 21 {
+            confirm_zgc(java, major, &mut vec![Z.into()]).unwrap();
+        }
+        // Neither discovery nor capability checks may mutate the real
+        // launch environment. The ordinary child deliberately retains it.
+        assert!(["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"]
+            .iter()
+            .any(|k| std::env::var_os(k).is_some()));
     }
 
     #[test]

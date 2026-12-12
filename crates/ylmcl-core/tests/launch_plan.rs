@@ -347,6 +347,30 @@ fn per_version_arguments_keep_token_boundaries_and_use_the_selected_heap_and_gc(
     assert!(plan.jvm_args.iter().any(|arg| arg == "-XX:+UseG1GC"));
     assert!(!plan.jvm_args.iter().any(|arg| arg == "-XX:+UseSerialGC"));
 
+    let manual = vec![
+        "-XX:+UseZGC".into(),
+        "-XX:+ZGenerational".into(),
+        "-XX:ZUncommitDelay=60".into(),
+        "-XX:G1ReservePercent=15".into(),
+        "-Dlanguage=zh".into(),
+    ];
+    options.jvm_arguments = Some(manual.clone());
+    let g1 = resolve_legacy_launch_plan(&paths, "1.20.1", &options).unwrap();
+    assert!(!g1
+        .jvm_args
+        .iter()
+        .any(|a| a.contains("ZGenerational") || a.contains("ZUncommit")));
+    options.garbage_collector = GarbageCollector::GenerationalZgc;
+    let z = resolve_legacy_launch_plan(&paths, "1.20.1", &options).unwrap();
+    assert!(z.jvm_args.contains(&"-XX:+UseZGC".into()));
+    assert!(!z
+        .jvm_args
+        .iter()
+        .any(|a| a.contains("G1Reserve") || a.contains("ZGenerational")));
+    assert_eq!(options.jvm_arguments, Some(manual));
+    options.jvm_arguments = Some(vec!["-XX:MinHeapSize=4G".into()]);
+    assert!(resolve_legacy_launch_plan(&paths, "1.20.1", &options).is_err());
+    options.jvm_arguments = Some(vec!["-XX:+UseSerialGC".into()]);
     options.garbage_collector = GarbageCollector::Unspecified;
     let plan = resolve_legacy_launch_plan(&paths, "1.20.1", &options).unwrap();
     assert!(!plan.jvm_args.iter().any(|arg| arg == "-XX:+UseG1GC"));

@@ -156,6 +156,7 @@ fn inspect_tokens(tokens: &[Token]) -> Result<Heap, String> {
     if conflicting_collectors(tokens.iter().map(|t| t.value.as_str())) {
         return Err("同时启用了多个垃圾收集器，请只保留一种 GC".into());
     }
+    heap.min_bytes = ylmcl_core::jvm::lower_bound(tokens.iter().map(|t| t.value.as_str()))?;
     heap.aikar = AIKAR.iter().all(|v| tokens.iter().any(|t| &t.value == v));
     Ok(heap)
 }
@@ -183,14 +184,13 @@ fn rewrite(
     let mut out = String::with_capacity(source.len());
     let mut end = 0;
     let last_max = tokens.iter().rposition(|t| max_heap(&t.value).is_some());
-    let last_min = tokens
-        .iter()
-        .rposition(|t| initial_heap(&t.value).is_some());
+    let floor = |s: &str| initial_heap(s).is_some() || ylmcl_core::jvm::minimum_heap(s).is_some();
+    let last_min = tokens.iter().rposition(|t| floor(&t.value));
     for (index, t) in tokens.iter().enumerate() {
         out.push_str(&source[end..t.span.start]);
-        if let Some((mib, align)) = heap_set.filter(|(_, align)| {
-            max_heap(&t.value).is_some() || *align && initial_heap(&t.value).is_some()
-        }) {
+        if let Some((mib, align)) =
+            heap_set.filter(|(_, align)| max_heap(&t.value).is_some() || *align && floor(&t.value))
+        {
             if Some(index) == last_max {
                 out.push_str(&format!("-Xmx{mib}M"));
             }
@@ -279,6 +279,11 @@ pub fn set_aikar(source: &str, enabled: bool, max_mib: Option<u64>) -> Result<St
 
 #[test]
 fn heap_aliases_and_collectors_cannot_bypass_the_editor() {
+    assert!(options("-XX:MinHeapSize=4G -Xmx2G").is_err());
+    assert_eq!(
+        options(&set_max_mib("-XX:MinHeapSize=4G -Xmx6G", 2048).unwrap()).unwrap(),
+        ["-Xms2048M", "-Xmx2048M"]
+    );
     let s = "-XX:InitialHeapSize=2G -Xmx4G -XX:MaxHeapSize=3G";
     assert_eq!(inspect(s).unwrap().max_mib(), Some(3072));
     assert_eq!(

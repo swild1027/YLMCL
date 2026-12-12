@@ -990,7 +990,11 @@ impl Service {
                     prefs.java = prefs.java.or(Some(launch.java));
                     prefs.jar = modpacks::MANAGED_TARGET.into();
                 }
-                prefs.jvm_args = Some(prefs.editor_args(&root));
+                // Editor-only projection: generic reads must round-trip the
+                // stored policy, not persist today's inherited pack limit.
+                if req["jvmEditor"] == true {
+                    prefs.jvm_args = Some(prefs.editor_args(&root));
+                }
                 return serde_json::to_value(prefs).map_err(|e| e.to_string());
             }
             "savePreferences" => {
@@ -1044,7 +1048,12 @@ impl Service {
                             serde_json::from_value(req["preferences"]["jvmPolicy"].clone())
                                 .map_err(|_| "启动策略格式无效")?;
                     }
-                    if p.editor_args(&root) != expected {
+                    let baseline = if req.get("expectedJvmPolicy").is_some() {
+                        p.editor_args(&root)
+                    } else {
+                        p.jvm_args.clone().unwrap_or_else(|| "-Xmx1024M".into())
+                    };
+                    if baseline != expected {
                         return Err(
                             "这台服务器的 JVM 参数已在别处保存；请重新读取后再修改。".into()
                         );
@@ -1636,5 +1645,45 @@ mod detached_creation_tests {
             "eula=false\n"
         );
         assert!(service.can_retire().is_ok());
+    }
+
+    #[test]
+    fn general_preferences_never_pin_the_inherited_server_heap() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("server");
+        let data = t.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        let file = "libraries/net/minecraftforge/forge/1.20.1-47.4.0/win_args.txt";
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), "fixture").unwrap();
+        fs::write(root.join("server.properties"), "server-port=25565").unwrap();
+        fs::write(
+            root.join("run.bat"),
+            format!("@echo off\njava @user_jvm_args.txt @{file} %*\npause\n"),
+        )
+        .unwrap();
+        fs::write(root.join("user_jvm_args.txt"), "-Xmx4G").unwrap();
+        let svc = Service::new(data);
+        let id = svc.dispatch(json!({"op":"register","root":root})).unwrap()["id"].clone();
+        let get = |editor: bool| {
+            svc.dispatch(json!({"op":"preferences","id":id,"jvmEditor":editor}))
+                .unwrap()
+        };
+        let save = |p: Value| {
+            svc.dispatch(json!({"op":"savePreferences","id":id,"preferences":p}))
+                .unwrap()
+        };
+        let mut p = get(false);
+        p["jar"] = json!("forge-1.20.1-47.4.0");
+        save(p);
+        assert_eq!(get(true)["jvmArgs"], "-Xmx4G");
+        let mut p = get(false);
+        p["showBackups"] = json!(false);
+        save(p);
+        fs::write(root.join("user_jvm_args.txt"), "-Xmx5G").unwrap();
+        assert_eq!(get(true)["jvmArgs"], "-Xmx5G");
+        let prefs: Preferences = serde_json::from_value(get(false)).unwrap();
+        let plan = crate::jvm::plan(&root, &prefs.jar, &prefs).unwrap();
+        assert_eq!(crate::duty::heap(&plan.options), Some("5G"));
     }
 }

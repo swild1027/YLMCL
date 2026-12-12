@@ -259,20 +259,23 @@ pub(crate) fn build_jvm_args(
     }
     // A user-specified initial heap is a floor, not another upper bound.
     // Do not import a distribution's fixed start size into a managed budget.
+    if launch.memory_mb == 0 && extra.iter().any(|s| crate::jvm::max_heap(s).is_some()) {
+        args.retain(|s| !is_heap(s));
+    }
     if launch.memory_mb > 0 {
         args.retain(|s| !is_heap(s));
         extra.retain(|s| crate::jvm::max_heap(s).is_none());
-        if let Some(initial) = extra.iter().rev().find_map(|a| crate::jvm::initial_heap(a)) {
-            if crate::jvm::heap_bytes(initial).map_err(|reason| PlanError::InvalidVersion {
+        if crate::jvm::lower_bound(extra.iter().map(String::as_str))
+            .map_err(|reason| PlanError::InvalidVersion {
                 id: version.id.into(),
                 reason,
-            })? > (launch.memory_mb as u64) * 1024 * 1024
-            {
-                return Err(PlanError::InvalidVersion {
-                    id: version.id.into(),
-                    reason: "自定义初始堆超过内存上限，请降低 -Xms 或提高上限".into(),
-                });
-            }
+            })?
+            .is_some_and(|n| n > (launch.memory_mb as u64) * 1024 * 1024)
+        {
+            return Err(PlanError::InvalidVersion {
+                id: version.id.into(),
+                reason: "最小堆或初始堆超过内存上限，请核对 JVM 参数".into(),
+            });
         }
         args.push(format!("-Xmx{}M", launch.memory_mb));
         if !extra
@@ -309,12 +312,8 @@ pub(crate) fn build_jvm_args(
         GarbageCollector::StandardG1 | GarbageCollector::GenerationalZgc
     ) {
         let z = launch.garbage_collector == GarbageCollector::GenerationalZgc;
-        args.retain(|arg| {
-            collector(arg).is_none()
-                && (!z || !arg.starts_with("-XX:G1"))
-                && (z || !matches!(arg.as_str(), "-XX:+ZGenerational" | "-XX:-ZGenerational"))
-        });
-        extra.retain(|arg| collector(arg).is_none());
+        args.retain(|arg| !crate::jvm::incompatible_gc_option(arg, z));
+        extra.retain(|arg| !crate::jvm::incompatible_gc_option(arg, z));
         args.push(if z { "-XX:+UseZGC" } else { "-XX:+UseG1GC" }.to_string());
     } else if conflicting_collectors(args.iter().chain(&extra).map(String::as_str)) {
         return Err(PlanError::ConflictingGc(version.id.to_string()));

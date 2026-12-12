@@ -846,12 +846,16 @@ fn resolve_target(
                 }
             }
         }
+        if let Some(megabytes) = request.memory_mb {
+            settings.memory = Some(ylmcl_contract::MemorySetting::Fixed { megabytes });
+        }
         let memory_mb = launch_settings::memory_mb(
             request.memory_mb,
             settings.memory,
             Some(&instance),
             settings.smart_tuning == Some(true),
         )?;
+        let memory_mb = launch_settings::instance_budget(&settings, memory_mb)?;
         let java = request
             .java
             .clone()

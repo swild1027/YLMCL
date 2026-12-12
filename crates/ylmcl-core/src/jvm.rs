@@ -11,6 +11,48 @@ pub fn initial_heap(arg: &str) -> Option<&str> {
         .or_else(|| arg.strip_prefix("-XX:InitialHeapSize="))
 }
 
+pub fn minimum_heap(arg: &str) -> Option<&str> {
+    arg.strip_prefix("-Xms")
+        .or_else(|| arg.strip_prefix("-XX:MinHeapSize="))
+}
+
+pub fn lower_bound<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Option<u64>, String> {
+    let (mut initial, mut minimum) = (None, None);
+    for arg in args {
+        if let Some(v) = initial_heap(arg) {
+            initial = Some(heap_bytes(v)?);
+        }
+        if let Some(v) = minimum_heap(arg) {
+            minimum = Some(heap_bytes(v)?);
+        }
+    }
+    if matches!((minimum,initial),(Some(min),Some(init)) if min>init) {
+        return Err("最小堆不能超过初始堆，请检查 MinHeapSize 和 InitialHeapSize".into());
+    }
+    Ok(initial.or(minimum))
+}
+
+/// Remove only GC-family switches from the ephemeral command, never from
+/// saved user text. Both signed boolean and name=value spellings occur.
+pub fn incompatible_gc_option(arg: &str, zgc: bool) -> bool {
+    if collector(arg).is_some() {
+        return true;
+    }
+    let Some(rest) = arg.strip_prefix("-XX:") else {
+        return false;
+    };
+    let key = rest
+        .trim_start_matches(['+', '-'])
+        .split('=')
+        .next()
+        .unwrap_or_default();
+    key.starts_with("Shenandoah")
+        || key.starts_with("CMS")
+        || (zgc && key.starts_with("G1"))
+        || key == "ZGenerational"
+        || (!zgc && key.starts_with('Z') && !key.starts_with("Zero") && !key.starts_with("Zap"))
+}
+
 pub fn is_heap(arg: &str) -> bool {
     max_heap(arg).is_some() || initial_heap(arg).is_some() || arg.starts_with("-XX:MinHeapSize=")
 }

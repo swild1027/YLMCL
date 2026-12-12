@@ -1,7 +1,7 @@
 pub(crate) use ylmcl_contract::server_jvm::options;
 
 use crate::preferences::Preferences;
-use ylmcl_core::jvm::{conflicting_collectors, heap_bytes, initial_heap};
+use ylmcl_core::jvm::{conflicting_collectors, heap_bytes, initial_heap, lower_bound};
 use ylmcl_orchestrator::java_tuning::{self, Tuning};
 
 pub struct Plan {
@@ -66,12 +66,7 @@ fn compose(mut stock: Vec<String>, prefs: &Preferences) -> Result<Vec<String>, S
         .or(author_max)
         .map(heap_bytes)
         .transpose()?;
-    let author_start = stock
-        .iter()
-        .rev()
-        .find_map(|s| initial_heap(s))
-        .map(heap_bytes)
-        .transpose()?;
+    let author_start = lower_bound(stock.iter().map(String::as_str))?;
     if let Some(max) = max {
         let manual_start = panel
             .iter()
@@ -81,13 +76,13 @@ fn compose(mut stock: Vec<String>, prefs: &Preferences) -> Result<Vec<String>, S
             let floor = max.min(512 << 20);
             panel.push(format!("-Xms{floor}"));
         }
-        if let Some(min) = panel.iter().rev().find_map(|s| initial_heap(s)) {
-            if heap_bytes(min)? > max {
-                return Err("初始堆超过服务端最大堆，请调整启动参数。".into());
-            }
-        }
     }
     stock.extend(panel);
+    if let (Some(min), Some(max)) = (lower_bound(stock.iter().map(String::as_str))?, max) {
+        if min > max {
+            return Err("最小堆或初始堆超过服务端最大堆，请调整启动参数。".into());
+        }
+    }
     if conflicting_collectors(stock.iter().map(String::as_str)) {
         return Err("服务端参数文件和启动设置选择了不同的垃圾收集器，请只保留一种。".into());
     }

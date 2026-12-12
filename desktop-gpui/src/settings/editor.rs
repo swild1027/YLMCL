@@ -837,7 +837,9 @@ impl Editor {
                         pane = pane.child(muted(hint, cx));
                     }
                     if matches!(k, SMART | LOCAL_SMART) {
-                        let note = if self.values[GC] == "unspecified" {
+                        let note = if matches!(self.values[GC].as_str(), "g1" | "zgc") {
+                            "优先采用手动选择的回收器，自动内存仍按负载估算。"
+                        } else if self.values[GC] == "unspecified" {
                             "当前由 Java 或自定义参数接管 GC，智能调优不会追加回收参数。"
                         } else {
                             "优先采用游戏推荐的回收器。自动内存参考可用内存和已启用模组，不改变固定上限。"
@@ -1040,12 +1042,17 @@ impl Editor {
     }
 
     fn advanced_summary(&self, key: &'static str) -> String {
-        if self.values[key] == "on" && self.values[GC] != "unspecified" {
-            "智能调优 · 平衡".into()
-        } else if self.values[key] == "inherit" {
-            "调优跟随全局".into()
-        } else {
-            self.summary(GC)
+        match self.values[GC].as_str() {
+            "g1" => "G1".into(),
+            "zgc" => "分代 ZGC".into(),
+            "unspecified" => self.summary(GC),
+            _ if key == LOCAL_SMART => match self.values[key].as_str() {
+                "on" => "智能调优 · GC 跟随全局".into(),
+                "off" => "智能调优关闭 · GC 跟随全局".into(),
+                _ => "跟随全局".into(),
+            },
+            _ if self.values[key] == "on" => "智能调优 · 平衡".into(),
+            _ => self.summary(GC),
         }
     }
     fn summary(&self, key: &'static str) -> String {

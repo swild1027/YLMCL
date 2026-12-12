@@ -480,9 +480,14 @@ impl LaunchDefaults {
         result.smart_tuning = Some(local.smart_tuning.unwrap_or(self.jvm_policy.smart));
         result.process_priority = Some(local.process_priority.unwrap_or(self.jvm_policy.priority));
         result.memory = match local.memory {
-            None | Some(MemorySetting::FollowGlobal) => self
-                .memory
-                .or((result.smart_tuning == Some(true)).then_some(MemorySetting::Auto)),
+            None | Some(MemorySetting::FollowGlobal) => self.memory.or((result.smart_tuning
+                == Some(true)
+                && !local
+                    .jvm_arguments
+                    .as_ref()
+                    .or(self.jvm_arguments.as_ref())
+                    .is_some_and(|args| args.iter().any(|a| ylmcl_core::jvm::is_heap(a))))
+            .then_some(MemorySetting::Auto)),
             memory => memory,
         };
         if local.java.is_auto() {

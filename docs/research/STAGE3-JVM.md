@@ -15,6 +15,10 @@
 
 [有界能力探测](../../crates/ylmcl-orchestrator/src/java_tuning.rs)只传固定探测选项，不执行玩家自定义 agent。核对 VM 实现及回显的实际标志；明确选择分代 ZGC 时，21–22 需要额外开关，23 起不再添加，旧或不支持的 VM 明确提示，不静默换 GC。[Java 21](https://docs.oracle.com/en/java/javase/21/gctuning/available-collectors.html) · [Java 24](https://docs.oracle.com/en/java/javase/24/gctuning/z-garbage-collector.html)。探测是能力证据，不是每次实际游玩的状态监视。可用 YLMCL_TUNING_JAVA 指向本机 Java 运行两个 ignored 测试 real_selected_vm_reports_the_profile、real_stock_file_and_panel_share_effective_heap；[导入到启动矩阵](../../scripts/check-launch-jvm.mjs)在无 JVM 环境注入时另由 Prism 测试子进程通过 HotSpotDiagnosticMXBean 核对真实堆、GC 和未强制周期回收。
 
+### 复核修订
+
+只有专用编辑器读取作者堆上限的展示值；普通偏好保存不把该值变成服主选择。没有明确预算时沿用手写最大堆，初始/最小堆可以抬高兜底预算；明确设定的上限仍是边界。手动切换回收器仅过滤本次命令中冲突的选项，保留设置原文。显式 G1 与分代 ZGC 都检查实际 VM；OpenJ9 接受参数不等于启用 HotSpot G1。探测子进程隔离 JAVA_TOOL_OPTIONS、_JAVA_OPTIONS、JDK_JAVA_OPTIONS，正式启动保留用户环境，所以能力确认不是对正式进程最终状态的保证。
+
 ## 取舍依据（Windows，2026-12-12）
 
 以下是参数实验，不是发行版整体提速。32 GiB 主机，独立回环服务器、固定种子、上限 6 GiB，约 250 ms 采样进程 Private Bytes / 总工作集，结合 JVM GC 日志；无真人在线。对照 A 为固定 6 GiB，B 为初始 512 MiB，C 在 B 上加 30 秒 G1 周期检查及 MaxHeapFreeRatio=50。C **未交付**。有并行构建等干扰，小差异不作性能承诺。

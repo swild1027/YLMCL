@@ -95,6 +95,38 @@ pub(crate) fn validate_fixed_setting(setting: Option<MemorySetting>) -> Result<(
     Ok(())
 }
 
+pub(crate) fn instance_budget(
+    settings: &ylmcl_contract::VersionSettingsOverrides,
+    fallback: i32,
+) -> Result<i32, CommandError> {
+    use ylmcl_core::jvm::{heap_bytes, lower_bound, max_heap};
+    let Some(args) = settings
+        .jvm_arguments
+        .as_ref()
+        .filter(|_| settings.memory.is_none())
+    else {
+        return Ok(fallback);
+    };
+    let min = lower_bound(args.iter().map(String::as_str))
+        .map_err(CommandError::invalid_argument)?
+        .unwrap_or_default();
+    let max = args
+        .iter()
+        .rev()
+        .find_map(|a| max_heap(a))
+        .map(heap_bytes)
+        .transpose()
+        .map_err(CommandError::invalid_argument)?;
+    if max.is_some_and(|max| min > max) {
+        return Err(CommandError::invalid_argument(
+            "手写的最小堆或初始堆超过最大堆",
+        ));
+    }
+    let bytes = max.unwrap_or_else(|| min.max((fallback as u64) << 20));
+    i32::try_from(bytes.div_ceil(1 << 20))
+        .map_err(|_| CommandError::invalid_argument("手写堆大小超出范围"))
+}
+
 pub(crate) fn memory_mb(
     requested: Option<i32>,
     saved: Option<MemorySetting>,
@@ -112,18 +144,18 @@ pub(crate) fn memory_mb(
 }
 
 pub(crate) fn memory_preview(
-    saved: Option<MemorySetting>,
+    settings: &ylmcl_contract::VersionSettingsOverrides,
     instance: &LoadedInstance,
-    smart: bool,
 ) -> Result<VersionMemoryPreview, CommandError> {
     // Preserve an oversized stored value in the editor so the player can correct it.
     let capacity = host_capacity()?;
     let allocated_mb = allocation(
-        saved,
+        settings.memory,
         Some((capacity.total_mb, capacity.available_mb)),
         Some(instance),
-        smart,
+        settings.smart_tuning == Some(true),
     )?;
+    let allocated_mb = instance_budget(settings, allocated_mb)?;
     Ok(VersionMemoryPreview {
         capacity,
         allocated_mb,
@@ -206,6 +238,23 @@ mod tests {
         .is_err());
     }
 
+    #[test]
+    fn authored_heap_is_not_a_four_gib_fallback() {
+        let mut defaults = ylmcl_contract::LaunchDefaults::default();
+        defaults.jvm_policy.smart = true;
+        for args in [
+            vec!["-Xmx8G"],
+            vec!["-Xms8G"],
+            vec!["-XX:MinHeapSize=8G"],
+            vec!["-XX:MaxHeapSize=8G"],
+        ] {
+            defaults.jvm_arguments = Some(args.into_iter().map(str::to_owned).collect());
+            let mut effective = defaults.effective(&Default::default());
+            assert_eq!(instance_budget(&effective, 4096).unwrap(), 8192);
+            effective.memory = Some(MemorySetting::Fixed { megabytes: 3072 });
+            assert_eq!(instance_budget(&effective, 3072).unwrap(), 3072);
+        }
+    }
     #[test]
     fn auto_budget_tracks_both_load_and_available_memory() {
         assert_eq!(auto_allocation(16384, 12000, 0, true), 4096);

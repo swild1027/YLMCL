@@ -42,6 +42,11 @@ pub fn probe(path: &Path) -> Result<JavaObservation, String> {
 
 pub(super) fn run(path: &Path, options: &[&str]) -> Result<String, String> {
     let mut command = Command::new(path);
+    // Probing can happen on discovery, before the user chooses to launch.
+    // Never execute agents injected via inherited Java launcher options.
+    for key in ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"] {
+        command.env_remove(key);
+    }
     // Older Windows JVMs and newer JVM stderr streams can use the active
     // code page when redirected. The probe parses UTF-8, including java.home;
     // do not damage non-ASCII installation paths or relax the root check.

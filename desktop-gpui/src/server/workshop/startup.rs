@@ -38,7 +38,7 @@ fn save_options(
     // Continue to work with installed signed managers that do not understand
     // expectedJvmArgs. Read/merge/check before requesting the write; updated
     // managers also check and patch just this field in their critical section.
-    let mut prefs: Value = b.call("preferences", json!({}))?;
+    let mut prefs: Value = b.call("preferences", json!({"jvmEditor":true}))?;
     if from_preferences(&prefs)? != expected {
         return Err("JVM 参数已被别处改动。草稿仍在；可重读本机保存的版本。".into());
     }
@@ -183,14 +183,16 @@ impl Editor {
         let svc = self.svc.clone();
         let window = w.window_handle();
         let task = b.rt.clone().spawn_blocking(move || {
-            let prefs = b.call::<Value>("preferences", json!({})).and_then(|p| {
-                let policy = p
-                    .get("jvmPolicy")
-                    .map(|v| serde_json::from_value::<JvmPolicy>(v.clone()))
-                    .transpose()
-                    .map_err(|_| "无法读取服务器进程设置")?;
-                Ok((from_preferences(&p)?, policy))
-            });
+            let prefs = b
+                .call::<Value>("preferences", json!({"jvmEditor":true}))
+                .and_then(|p| {
+                    let policy = p
+                        .get("jvmPolicy")
+                        .map(|v| serde_json::from_value::<JvmPolicy>(v.clone()))
+                        .transpose()
+                        .map_err(|_| "无法读取服务器进程设置")?;
+                    Ok((from_preferences(&p)?, policy))
+                });
             let capacity = svc.host_memory_capacity().map_err(|e| e.message);
             let evidence = b.call::<Option<Evidence>>("runEvidence", json!({}));
             (prefs, capacity, evidence)

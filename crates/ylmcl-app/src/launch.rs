@@ -252,7 +252,18 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
     }
     LaunchOptions {
         player_name: spec.player_name.clone(),
-        memory_mb: spec.memory_mb,
+        // Zero delegates the exact byte spelling to the hand-written maximum.
+        memory_mb: if spec.settings.memory.is_none()
+            && spec
+                .settings
+                .jvm_arguments
+                .as_ref()
+                .is_some_and(|args| args.iter().any(|a| ylmcl_core::jvm::max_heap(a).is_some()))
+        {
+            0
+        } else {
+            spec.memory_mb
+        },
         uuid: spec.uuid.clone(),
         access_token: spec.access_token.clone(),
         account_type: spec.account_type.clone(),
@@ -356,7 +367,12 @@ pub(crate) fn prepare_from_plan(
         resolve_program(config, spec.java.as_deref(), &plan, selected)?;
     let tuning = if config.launch_test_hook.is_none() {
         use ylmcl_orchestrator::java_tuning::{self, Tuning};
-        let tuning = if spec.settings.gc == Some(GcSetting::GenerationalZgc) {
+        let tuning = if spec.settings.gc == Some(GcSetting::StandardG1) {
+            Some(
+                java_tuning::confirm_g1(&java, java_major)
+                    .map_err(CommandError::invalid_argument)?,
+            )
+        } else if spec.settings.gc == Some(GcSetting::GenerationalZgc) {
             Some(
                 java_tuning::confirm_zgc(&java, java_major, &mut args)
                     .map_err(CommandError::invalid_argument)?,
