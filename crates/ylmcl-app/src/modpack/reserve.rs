@@ -446,33 +446,10 @@ pub(crate) fn donor_hints(
     instance: &instances::LoadedInstance,
     wanted: &BTreeSet<ylmcl_storage::FileHash>,
 ) -> Vec<(ylmcl_storage::FileHash, PathBuf)> {
-    use std::io::Read as _;
-    let Some(index) = (|| {
-        let path = checked(&instance.dir, "pack-materials/index.json").ok()?;
-        let file = std::fs::File::open(path).ok()?;
-        let mut bytes = Vec::new();
-        file.take(super::MAX_INDEX_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() > super::MAX_INDEX_BYTES {
-            return None;
-        }
-        let index: Reserve = serde_json::from_slice(&bytes).ok()?;
-        (index.owner == instance.id()).then_some(index)
-    })() else {
+    let Ok(index) = checked(&instance.dir, "pack-materials/index.json") else {
         return Vec::new();
     };
-    index
-        .members
-        .into_iter()
-        .filter(|(path, _)| eligible(path))
-        .flat_map(|(path, member)| {
-            std::iter::once(ylmcl_storage::FileHash::sha1(member.sha1))
-                .chain(member.verified_upstream)
-                .filter(|hash| wanted.contains(hash))
-                .map(move |hash| (hash, PathBuf::from(&path)))
-        })
-        .collect()
+    ylmcl_orchestrator::pack_materials::donor_hints(&index, instance.id(), wanted)
 }
 
 /// Observed logical lengths for the instance's own declared repair material.

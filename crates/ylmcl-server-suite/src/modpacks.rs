@@ -269,12 +269,105 @@ async fn download(
         .await
 }
 
+pub fn client_roots(data: &Path, ids: &serde_json::Value) -> Vec<PathBuf> {
+    if !ids.is_array() {
+        return Vec::new();
+    }
+    let Some(suite) = data
+        .parent()
+        .filter(|p| p.ends_with("server-suite") && data.ends_with("data"))
+    else {
+        return Vec::new();
+    };
+    let Some(profile) = suite.parent() else {
+        return Vec::new();
+    };
+    let root = profile.join("instances");
+    if !inspect::plain(&root).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    ids.as_array()
+        .into_iter()
+        .flatten()
+        .take(8)
+        .filter_map(|value| {
+            let id = value.as_str()?;
+            let suffix = id.strip_prefix("pack-")?;
+            if suffix.len() != 40 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let dir = root.join(id);
+            if !inspect::plain(&dir).ok()?.is_dir()
+                || !inspect::plain(&dir.join("game")).ok()?.is_dir()
+            {
+                return None;
+            }
+            Some(dir)
+        })
+        .collect()
+}
+
+async fn client_materials(
+    roots: Vec<PathBuf>,
+    files: &[(String, DownloadSpec, u64)],
+    cache: Option<PathBuf>,
+) -> ylmcl_download::materials::InstalledArtifacts {
+    use ylmcl_download::materials::InstalledArtifacts;
+    if roots.is_empty() {
+        return Default::default();
+    }
+    let wanted: std::collections::BTreeSet<_> = files
+        .iter()
+        .filter(|(name, _, _)| name.starts_with("mods/") && ylmcl_core::pack_repair::eligible(name))
+        .filter_map(|(_, spec, _)| spec.checksum.normalized().ok())
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        let wanted = wanted
+            .into_iter()
+            .filter(|k| {
+                !cache
+                    .as_ref()
+                    .is_some_and(|dir| dir.join(format!("{}.blob", k.value)).is_file())
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        if wanted.is_empty() {
+            return InstalledArtifacts::default();
+        }
+        InstalledArtifacts::from_receipts(roots.into_iter().filter_map(|dir| {
+            let index = dir.join("pack-materials");
+            if !inspect::plain(&index).ok()?.is_dir() {
+                return None;
+            }
+            let file = index.join("index.json");
+            if !inspect::plain(&file).ok()?.is_file() {
+                return None;
+            }
+            let mut hints = ylmcl_orchestrator::pack_materials::donor_hints(
+                &file,
+                dir.file_name()?.to_str()?,
+                &wanted,
+            );
+            hints.retain(|(_, path)| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("jar"))
+            });
+            (!hints.is_empty()).then(|| (dir.join("game"), hints))
+        }))
+    })
+    .await
+    .unwrap_or_else(|e| {
+        ylmcl_storage::diagnostic!("client receipts unavailable: {e}");
+        Default::default()
+    })
+}
+
 pub async fn install(
     build: &Build,
     destination: &Path,
     pack: ServerPackDownload,
     java: PathBuf,
     eula: bool,
+    clients: Vec<PathBuf>,
 ) -> Result<(), String> {
     creation::segment(&pack.version)?;
     let Some(parent) = destination.parent() else {
@@ -304,7 +397,7 @@ pub async fn install(
     let mut bundled = None;
     let loader = match pack.source {
         ResourceSource::Modrinth => {
-            modrinth(build, &archive, staging.path(), &pack.version).await?
+            modrinth(build, &archive, staging.path(), &pack.version, clients).await?
         }
         ResourceSource::CurseForge => {
             let mut zip = PackArchive::open(&archive)?;
@@ -418,6 +511,7 @@ async fn modrinth(
     archive: &Path,
     root: &Path,
     game: &str,
+    clients: Vec<PathBuf>,
 ) -> Result<Option<PackLoader>, String> {
     let mut pack = PackArchive::open(archive)?;
     let bytes = pack.read(modrinth::MODRINTH_INDEX_ENTRY, 8 * 1024 * 1024)?;
@@ -470,6 +564,7 @@ async fn modrinth(
         })
         .collect::<Result<Vec<_>, String>>()?;
     build.phase(Phase::Mods).await?;
+    let donors = client_materials(clients, &files, build.cache()).await;
     use ylmcl_download::file_batch::{self, Attempt, BatchError};
     file_batch::run(
         files.len(),
@@ -479,8 +574,10 @@ async fn modrinth(
             let (name, spec, limit) = files[index].clone();
             let target = root.join(&name);
             let build = build.clone();
+            let donors = donors.clone();
             async move {
                 let options = ylmcl_download::DownloadOptions {
+                    installed_artifacts: donors,
                     cancel: Some(token),
                     defer_initial_cooldown: true,
                     cooldown_wait_limit: budget,
@@ -910,6 +1007,101 @@ mod tests {
             Some(("neoforge", "21.1.220"))
         );
         assert_eq!(bundled_loader("neoforge---installer.jar", "1.21.1"), None);
+    }
+
+    async fn donor_case(payload: &[u8], actual_pack: bool) {
+        use serde_json::json;
+        use ylmcl_suite_ipc::creation::Journal;
+        let t = tempfile::tempdir().unwrap();
+        let suite = t.path().join("server-suite");
+        let data = suite.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let owner = format!("pack-{}", "c".repeat(40));
+        let instance = t.path().join("instances").join(&owner);
+        let client = instance.join("game/mods/client-name.jar");
+        fs::create_dir_all(client.parent().unwrap()).unwrap();
+        fs::write(&client, payload).unwrap();
+        let index = instance.join("pack-materials/index.json");
+        fs::create_dir_all(index.parent().unwrap()).unwrap();
+        let sha = ylmcl_storage::sha1_hex(payload);
+        fs::write(&index,json!({"owner":owner,"members":{"mods/client-name.jar":{"sha1":sha,"size":payload.len()}}}).to_string()).unwrap();
+        let ids = json!(["../escape", owner]);
+        let roots = client_roots(&data, &ids);
+        assert_eq!(roots.len(), 1);
+        let j = Journal::new(&suite);
+        let (run, _lease, _) = j
+            .start(&"1".repeat(32), Some(json!({"version":"1.21.1"})), None)
+            .unwrap();
+        let build = Build::new(Some(run), Default::default()).unwrap();
+        let dir = t.path().join("server");
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("mods/server-name.jar");
+        let spec = DownloadSpec::new(
+            ["http://127.0.0.1:1/unreachable"],
+            &sha,
+            Some(payload.len() as u64),
+        );
+        let files = vec![(
+            "mods/server-name.jar".into(),
+            spec.clone(),
+            payload.len() as u64,
+        )];
+        let donors = client_materials(roots.clone(), &files, build.cache()).await;
+        assert!(donors.has_candidate(&spec.checksum));
+        let at = std::time::Instant::now();
+        if actual_pack {
+            let index = json!({"game":"minecraft","formatVersion":1,"versionId":"1","name":"QA","dependencies":{"minecraft":"1.21.1"},
+                "files":[{"path":"mods/server-name.jar","fileSize":payload.len(),"env":{"server":"required"},"hashes":{"sha1":sha},"downloads":["https://cdn.modrinth.com/data/fixture/no-source.jar"]}]});
+            let archive = t.path().join("fixture.mrpack");
+            let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            zip.start_file(
+                "modrinth.index.json",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(index.to_string().as_bytes()).unwrap();
+            zip.finish().unwrap();
+            modrinth(&build, &archive, &dir, "1.21.1", roots)
+                .await
+                .unwrap();
+        } else {
+            build
+                .fetch(
+                    &spec,
+                    &target,
+                    payload.len() as u64,
+                    ylmcl_download::DownloadOptions {
+                        installed_artifacts: donors.clone(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        println!("verified {} bytes in {:?}", payload.len(), at.elapsed());
+        assert_eq!(ylmcl_storage::sha1_file_blocking(&target).unwrap(), sha);
+        assert!(!j.cache().join(format!("{sha}.blob")).exists());
+        fs::write(&target, "edited on server").unwrap();
+        assert_eq!(ylmcl_storage::sha1_file_blocking(&client).unwrap(), sha);
+        // A stale index or an external change is not an authorization to publish.
+        fs::write(&client, vec![0u8; payload.len()]).unwrap();
+        let next = dir.join("second.jar");
+        assert!(!ylmcl_download::DownloadManager::new(Default::default())
+            .unwrap()
+            .copy_installed_material(&donors, &spec.checksum, payload.len() as u64, &next)
+            .await
+            .unwrap());
+        assert!(!next.exists());
+    }
+    #[tokio::test]
+    async fn installed_client_jar_is_only_a_verified_independent_hint() {
+        donor_case(b"an installed release", false).await
+    }
+    #[tokio::test]
+    #[ignore = "YLMCL_QA_PAYLOAD points to an isolated release jar"]
+    async fn local_release_jar_enters_modrinth_server_install() {
+        let bytes = fs::read(std::env::var_os("YLMCL_QA_PAYLOAD").unwrap()).unwrap();
+        donor_case(&bytes, true).await
     }
 
     fn write_prebuilt(archive: &Path) -> Vec<u8> {

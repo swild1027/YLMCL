@@ -14,7 +14,8 @@ final class AssetCapture {
   Path ledger;
   private String pokemonMode = "none", economyMode = "none";
   private Object factory, adapter, registries;
-  private Method serialize, getFile, write;
+  private Method serialize, getFile, compressed;
+  private Object gson;
 
   private AssetCapture(Path world) {
     this.world = world;
@@ -29,7 +30,7 @@ final class AssetCapture {
     return result;
   }
 
-  static AssetCapture discover(List<Class<?>> providers, Object server, Path world) {
+  static AssetCapture discover(List<Class<?>> providers, Object server, Path world) throws IOException {
     AssetCapture a = new AssetCapture(world);
     for (Class<?> c : providers) {
       if (c.getName().equals(COB + "Cobblemon")) {
@@ -42,12 +43,15 @@ final class AssetCapture {
       } else if (c.getName().equals("org.krripe.beconomy.config.ConfigManager")) {
         try {
           a.economy(c);
+          if (a.ledger != null) SaveTrace.require(c, "balance");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
           a.ledger = null;
           a.economyMode = "unknown";
         }
       }
     }
+    if (a.pokemonMode.equals("unknown") || a.economyMode.equals("unknown"))
+      throw new IOException("无法核实已加载资产的保存后端，请停服核实");
     return a;
   }
 
@@ -118,7 +122,19 @@ final class AssetCapture {
     }
     if (registries == null) return;
     getFile = parent.getMethod("getFile", Class.class, UUID.class);
-    write = parent.getMethod("save", File.class, Object.class);
+    if (nbt) {
+      Class<?> io;
+      try {
+        io = Class.forName("net.minecraft.class_2507", false, c.getClassLoader());
+      } catch (ClassNotFoundException named) {
+        io = Class.forName("net.minecraft.nbt.NbtIo", false, c.getClassLoader());
+      }
+      for (Method m : io.getMethods())
+        if (Arrays.asList("method_10634","writeCompressed","m_128947_").contains(m.getName())
+            && m.getParameterCount() == 2 && m.getParameterTypes()[1] == OutputStream.class)
+          compressed = m;
+      if (compressed == null) return;
+    } else gson = field(a.getClass(), a, "gson");
     adapter = a;
     factory = f;
     pokemonMode = nbt ? "nbt" : "json";
@@ -131,12 +147,21 @@ final class AssetCapture {
   void drain(long deadline) throws Exception {
     if (factory != null) {
       ExecutorService writer = (ExecutorService) field(factory.getClass(), factory, "saveExecutor");
+      if (!singleWriter(writer))
+        throw new IOException("未确认 Cobblemon 单写队列");
       writer.submit(() -> {}).get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
     }
   }
 
-  void writeCachedStores(Path copy, long deadline) throws Exception {
-    if (factory == null) return;
+  static boolean singleWriter(ExecutorService writer) {
+    String name = writer.getClass().getName();
+    return name.equals("java.util.concurrent.Executors$FinalizableDelegatedExecutorService")
+        || name.equals("java.util.concurrent.Executors$AutoShutdownDelegatedExecutorService");
+  }
+
+  Set<Path> writeCachedStores(Path copy, long deadline) throws Exception {
+    Set<Path> changed = new HashSet<>();
+    if (factory == null) return changed;
     // Cover pending changes without clearing live dirty flags: use the real serializer
     // and write into the unpublished view instead of overwriting live player files.
     Map<?, ?> stores = (Map<?, ?>) field(factory.getClass(), factory, "storeCaches");
@@ -153,10 +178,27 @@ final class AssetCapture {
         if (!src.startsWith(world.resolve("pokemon")))
           throw new IOException("Unexpected Pokemon store path");
         Path target = copy.resolve(world.relativize(src));
+        if (!changed.add(target)) throw new IOException("Repeated Pokemon store");
         Files.createDirectories(target.getParent());
-        write.invoke(
-            adapter, target.toFile(), serialize.invoke(adapter, item.getValue(), registries));
+        Object serialized = serialize.invoke(adapter, item.getValue(), registries);
+        // Use the same serializer/codec, not the adapter's live path writer.
+        // PrintWriter can silently lose errors. Check the exact staged bytes.
+        byte[] encoded;
+        if (compressed != null) {
+          ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+          compressed.invoke(null, serialized, bytes);
+          encoded = bytes.toByteArray();
+        } else {
+          Class<?> element = Class.forName("com.google.gson.JsonElement", false, gson.getClass().getClassLoader());
+          String text = (String) gson.getClass().getMethod("toJson", element).invoke(gson, serialized);
+          encoded = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
+        Files.write(target, encoded, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+            StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+        if (encoded.length == 0 || !Arrays.equals(encoded, Files.readAllBytes(target)))
+          throw new IOException("Cobblemon did not publish the cached store");
       }
     }
+    return changed;
   }
 }

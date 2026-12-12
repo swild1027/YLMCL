@@ -7,8 +7,11 @@ pub(crate) fn describe_for(path: &Path, allow_paper_descriptor: bool) -> Result<
     if !super::inspect::plain(path)?.is_file() {
         return Err("插件需要普通 JAR 文件".into());
     }
-    let mut arc = zip::ZipArchive::new(fs::File::open(path).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let mut arc = zip::ZipArchive::new(std::io::BufReader::with_capacity(
+        64 * 1024,
+        fs::File::open(path).map_err(|e| e.to_string())?,
+    ))
+    .map_err(|e| e.to_string())?;
     for meta in ["paper-plugin.yml", "plugin.yml"] {
         if !allow_paper_descriptor && meta == "paper-plugin.yml" {
             continue;

@@ -392,6 +392,60 @@ async fn asset_drift_is_visible_before_restore_and_fresh_confirmation_rechecks_i
             .len(),
         1
     );
+    // Confirm only the Pokémon store. The newly selected safety point
+    // must be restorable but must never offer a world rollback.
+    cx.update_window(window.into(), |_, w, cx| w.click("rollback-point", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("point-confirm").is_some()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click(("point-part", 0_usize), cx);
+        w.click("point-confirm", cx);
+    })
+    .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find(("choose-point", 1_usize)).is_some()
+    })
+    .await;
+    assert_eq!(
+        fs::read_to_string(server.join(POKEMON)).unwrap(),
+        "at first capture"
+    );
+    for path in [WORLD, BALANCE] {
+        assert_eq!(
+            fs::read_to_string(server.join(path)).unwrap(),
+            "must remain current"
+        );
+    }
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click(("choose-point", 0_usize), cx)
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, w, cx| w.click("rollback-point", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("point-confirm").is_some()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| {
+        assert_eq!(w.find(("point-part", 0_usize)).disabled(), Some(true));
+        assert_ne!(w.find(("point-part", 1_usize)).disabled(), Some(true));
+        assert_eq!(w.find(("point-part", 2_usize)).disabled(), Some(true));
+        w.click("point-confirm", cx);
+    })
+    .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find(("choose-point", 2_usize)).is_some()
+    })
+    .await;
+    for path in [WORLD, POKEMON, BALANCE] {
+        assert_eq!(
+            fs::read_to_string(server.join(path)).unwrap(),
+            "must remain current"
+        );
+    }
     suite_install::deactivate(&profile).unwrap();
     std::mem::forget(guard);
 }

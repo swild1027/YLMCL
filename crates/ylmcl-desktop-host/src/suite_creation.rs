@@ -143,7 +143,11 @@ async fn prepare(
             biased; _=monitor.token.wait()=>return Err("已停止读取整合包来源".into()),
             result=service.server_pack_download(choice)=>result.map_err(|e|e.to_string())?
         };
-        json!({"op":"createPack","pack":pack,"version":pack.version})
+        let mut request = json!({"op":"createPack","pack":pack,"version":pack.version});
+        if pack.source == ylmcl_contract::ResourceSource::Modrinth {
+            request["clientPackIds"] = json!(service.server_pack_donor_ids().await);
+        }
+        request
     } else {
         json!({"op":"createManaged","kind":input["kind"],"version":input["version"]})
     };

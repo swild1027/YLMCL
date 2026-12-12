@@ -3367,6 +3367,10 @@ mod tests {
             "there is no transfer for a shadowed target"
         );
         assert_eq!(imported.overrides, 2);
+        assert!(service
+            .server_pack_donor_ids()
+            .await
+            .contains(&imported.instance.id));
         let game = &imported.instance.game_dir;
         let id = &imported.instance.id;
         let loaded = instances::load(data.path(), id).unwrap();

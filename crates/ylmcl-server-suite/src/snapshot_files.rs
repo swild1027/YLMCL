@@ -4,20 +4,34 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs, io,
+    io::Read,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
 
 type Files = BTreeMap<String, String>;
 
-fn digest(path: &Path) -> Result<String, String> {
+/// For unchanged data, one SHA-256 plus an exact comparison proves both
+/// files match the manifest. Never trust a time or length match alone.
+fn same_payload(source: &Path, previous: &Path, expected: &str, len: u64) -> io::Result<bool> {
+    let mut live = fs::File::open(source)?;
+    let mut old = fs::File::open(previous)?;
+    let size = len.clamp(1, 64 * 1024) as usize;
+    let mut left = vec![0; size];
+    let mut right = vec![0; size];
     let mut hash = Sha256::new();
-    io::copy(
-        &mut fs::File::open(path).map_err(|e| e.to_string())?,
-        &mut hash,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(hex::encode(hash.finalize()))
+    loop {
+        let n = live.read(&mut left)?;
+        if n == 0 {
+            break;
+        }
+        old.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+        hash.update(&left[..n]);
+    }
+    Ok(old.read(&mut [0])? == 0 && hex::encode(hash.finalize()) == expected)
 }
 
 fn previous(store: &Path) -> Option<(PathBuf, Files)> {
@@ -142,8 +156,7 @@ fn capture_work(
         });
         if let Some((prev, len, expected)) = previous_file {
             if len == plain(&source)?.len()
-                && &digest(&source)? == expected
-                && digest(&prev).as_ref() == Ok(expected)
+                && same_payload(&source, &prev, expected, len).unwrap_or(false)
                 && fs::hard_link(&prev, &target).is_ok()
             {
                 return Ok((key, expected.clone(), true, false));

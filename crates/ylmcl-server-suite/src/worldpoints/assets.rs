@@ -3,6 +3,75 @@ use super::*;
 pub(super) const LEDGER: &str = "config/beconomy/user";
 pub(super) const STAGED: &str = ".ylmcl-beconomy-users";
 
+// The tag lives in the encrypted snapshot, not a synthetic file in user data.
+pub(super) const ABSENT: &str = "ylmcl-presence:absent";
+pub(super) const EMPTY: &str = "ylmcl-presence:empty";
+pub(super) const PRESENT: &str = "ylmcl-presence:present";
+
+pub(super) enum Entry {
+    Tree(Box<rustic_core::repofile::Node>),
+    Empty,
+    LegacyEmpty,
+    Absent,
+}
+
+impl Member<'_> {
+    pub(super) fn read(
+        &self,
+        repo: &Repository<rustic_core::IndexedFullStatus>,
+        snap: &rustic_core::repofile::SnapshotFile,
+        point: &str,
+    ) -> Result<Entry> {
+        if snap.label != format!("{TAG}{point}")
+            || !snap.paths.iter().map(String::as_str).eq([self.source])
+        {
+            return Err("内部快照身份或路径不符".into());
+        }
+        if self.asset {
+            let mut tags = snap
+                .tags
+                .iter()
+                .filter(|s| s.starts_with("ylmcl-presence:"));
+            let state = tags.next().map(String::as_str);
+            let stats = snap
+                .summary
+                .as_ref()
+                .filter(|s| s.error_count == 0)
+                .ok_or("缺少完整的资产快照统计")?;
+            if tags.next().is_some() {
+                return Err("资产存在性标记冲突".into());
+            }
+            // rustic omits the virtual as_path node for a genuinely empty
+            // source. Require the authenticated empty root AND matching stats;
+            // never downgrade a missing node, pack or damaged tree to empty.
+            if repo.get_tree(&snap.tree).map_err(err)?.nodes.is_empty() {
+                if stats.total_files_processed != 0
+                    || stats.total_bytes_processed != 0
+                    || stats.total_dirs_processed != 1
+                {
+                    return Err("空资产快照统计不符".into());
+                }
+                return match state {
+                    Some(ABSENT) => Ok(Entry::Absent),
+                    Some(EMPTY) => Ok(Entry::Empty),
+                    None => Ok(Entry::LegacyEmpty),
+                    _ => Err("资产快照缺少目录".into()),
+                };
+            }
+            if !matches!(state, None | Some(PRESENT)) {
+                return Err("资产快照内容与标记不符".into());
+            }
+        }
+        let node = repo
+            .node_from_snapshot_and_path(snap, self.source)
+            .map_err(err)?;
+        if !node.is_dir() {
+            return Err("快照成员不是目录".into());
+        }
+        Ok(Entry::Tree(Box::new(node)))
+    }
+}
+
 /// A balance ledger is player data, even though BEconomy stores it under config.
 /// Classify by its known root regardless of the current database setting: an old
 /// or temporarily inactive ledger still belongs to players.
@@ -112,7 +181,7 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
     pub world: bool,

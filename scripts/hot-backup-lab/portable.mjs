@@ -33,11 +33,16 @@ async function one(name) {
     const root = path.join(base, label);
     await fs.mkdir(root, { recursive: true });
     await fs.copyFile(eula, path.join(root, "eula.txt"));
-    await fs.symlink(
-      path.join(c.src, "libraries"),
-      path.join(root, "libraries"),
-      "junction",
-    );
+    // Paperclip and the Fabric launcher can extract or repair dependencies.
+    // Never let a failed test modify the reference installation.
+    await fs.cp(path.join(c.src, "libraries"), path.join(root, "libraries"), {
+      recursive: true,
+    });
+    for (const folder of c.packFolders ?? []) {
+      assert.ok(["mods", "config", "defaultconfigs", "kubejs", "datapacks",
+        "configureddefaults", "moonlight-global-datapacks"].includes(folder));
+      await fs.cp(path.join(c.src, folder), path.join(root, folder), {recursive: true});
+    }
     if (c.type === "paper") {
       for (const f of ["versions", "cache", c.jar])
         await fs.cp(path.join(c.src, f), path.join(root, f), {
@@ -88,7 +93,8 @@ async function one(name) {
       java: c.java,
       jar: facts.launchJar,
       jvmArgs:
-        "-Xmx1400M -XX:ActiveProcessorCount=3 -XX:+UseSerialGC -XX:TieredStopAtLevel=1",
+        (c.packFolders ? "-Xmx6G" : "-Xmx1400M") +
+        " -XX:ActiveProcessorCount=3 -XX:+UseSerialGC -XX:TieredStopAtLevel=1",
     };
     await op("savePreferences", {
       preferences: { ...(await op("preferences")), ...options },
@@ -107,7 +113,7 @@ async function one(name) {
         return s.state === "running";
       },
       name + " did not start",
-      240000,
+      c.packFolders ? 420000 : 240000,
     );
     return root;
   }
@@ -141,7 +147,7 @@ async function one(name) {
     return out.includes("MAIN_MATCH") && out.includes("DIM_MATCH");
   };
   try {
-    await boot("server");
+    const live = await boot("server");
     const mode = await until(async () => {
       const m = await op("onlinePointMode");
       assert.ok(!m.problem, m.problem);
@@ -155,6 +161,9 @@ async function one(name) {
       );
       return verify(true);
     }, name + " test markers");
+    const objective = "qa" + nonce().slice(0,10);
+    await command("scoreboard objectives add " + objective + " dummy",
+      "scoreboard players set witness " + objective + " 41");
     const point = await op("createOnlinePoint", {
       requestId: nonce(),
       name: "试验点",
@@ -165,6 +174,29 @@ async function one(name) {
       nether + "setblock " + pos + " gold_block",
     );
     assert.ok(await verify(false));
+    await command("scoreboard players set witness " + objective + " 42");
+    if (process.env.YLMCL_QA_FAIL_SAVE === "1") {
+      assert.equal(process.platform, "win32");
+      const files = ["data/scoreboard.dat","data/minecraft/scoreboard.dat"]
+        .map(f => path.join(live, "world", f));
+      const board = await until(async () => {
+        for (const f of files) if ((await fs.lstat(f).catch(() => null))?.isFile()) return f;
+      }, "no saved scoreboard", 5000);
+      const original = await fs.readFile(board);
+      const previous = await fs.stat(board);
+      try {
+        await fs.chmod(board, 0o444);
+        for (let i = 0; i < 2; i++) {
+          await assert.rejects(op("createOnlinePoint", {
+            requestId: nonce(), name: "must-not-publish",
+          }), /游戏未能固定|未确认在线保存能力|停服/);
+          assert.deepEqual(await fs.readFile(board), original);
+          assert.deepEqual((await op("worldPoints")).points.map(p => p.id), [point.id]);
+        }
+      } finally {
+        await fs.chmod(board, previous.mode);
+      }
+    }
     const dest = path.join(base, "restored");
     await op("restoreWorldPoint", {
       requestId: nonce(),
@@ -184,12 +216,15 @@ async function one(name) {
     await stop();
     await boot("reopened", dest);
     await until(() => verify(true), name + " restored dimensions", 20000);
+    const score = await command("execute if score witness " + objective + " matches 41 run say SCORE_MATCH");
+    assert.ok(score.includes("SCORE_MATCH"), "restored scoreboard did not match the save");
     const result = {
       platform: mode.platform,
       point: point.id,
       worlds: Object.keys(point.worlds),
       fileCount: point.fileCount,
       reopened: true,
+      saveFailureVeto: process.env.YLMCL_QA_FAIL_SAVE === "1",
     };
     await fs.writeFile(
       path.join(base, "result.json"),

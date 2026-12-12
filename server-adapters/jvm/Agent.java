@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.concurrent.*;
 
 /**
- * Startup-only, local capability probe. No class transformation, sockets, or dynamic attachment.
+ * Startup-only, local save observation. No sockets or dynamic attachment.
  */
 public final class Agent {
   public static void premain(String arg, Instrumentation instrumentation) {
@@ -16,6 +16,7 @@ public final class Agent {
       if (arg.startsWith("\\\\?\\") && arg.substring(4).matches("[A-Za-z]:\\\\.*"))
         arg = arg.substring(4);
       final Path session = Paths.get(arg).toRealPath();
+      instrumentation.addTransformer(new SaveObserver());
       Thread worker = new Thread(() -> run(session, instrumentation), "YLMCL capture coordinator");
       worker.setDaemon(true);
       worker.start();
@@ -56,7 +57,9 @@ public final class Agent {
                       if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return false;
                     }
                   if (probe) {
+                    new SaveProof(server, roots);
                     publish(session, "world-roots", paths(roots));
+                    publish(session, "protocol", "save-v2");
                     publish(session, "capable", server.platform);
                   } else capture(session, server, roots, providers);
                   return true;
@@ -88,26 +91,52 @@ public final class Agent {
       if (age < -1000 || age > 15000)
         throw new IOException("Request expired before a safe save boundary");
       long start = System.nanoTime();
-      server.save();
       long deadline = start + TimeUnit.SECONDS.toNanos(5);
+      SaveProof proof = new SaveProof(server, roots);
       AssetCapture assets = AssetCapture.discover(providers, server.server, roots.get(0));
       assets.drain(deadline);
+      proof.save(deadline);
+      long saved = System.nanoTime();
+      assets.drain(deadline);
       if (!roots.equals(server.worlds())) throw new IOException("Loaded world set changed");
+      String stamp = Long.toString(System.currentTimeMillis());
       Files.write(
           job.resolve("captured-ms"),
-          Long.toString(System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8),
+          stamp.getBytes(StandardCharsets.UTF_8),
           StandardOpenOption.CREATE_NEW);
       publish(job, "origins", paths(roots));
       publish(job, "asset-scope", assets.receipt());
-      FrozenView.capture(roots, job, deadline, assets);
+      long copying = System.nanoTime();
+      FrozenView view = new FrozenView();
+      view.capture(roots, job, deadline, assets);
+      proof.verify(job.resolve("building"), deadline);
+      String header = proof.receipt(id);
+      publish(job, "save-proof", header + ":" +
+          view.seal(header + "\n" + stamp + "\n" + paths(roots) + assets.receipt() + "\n"));
+      proof.stable();
+      if (System.nanoTime() - deadline >= 0) throw new IOException("Capture pause budget exceeded");
+      Files.move(job.resolve("building"), job.resolve("ready"), StandardCopyOption.ATOMIC_MOVE);
+      long ready = System.nanoTime();
       System.out.println(
           "YLMCL capture "
               + id
               + " ready; save + copy "
-              + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
-              + " ms");
-    } catch (Exception ex) {
+              + TimeUnit.NANOSECONDS.toMillis(ready - start)
+              + " ms; save=" + (saved - start) / 1000000
+              + " prepare=" + (copying - saved) / 1000000
+              + " copy=" + (view.copiedAt - copying) / 1000000
+              + " verify=" + (view.verifiedAt - view.copiedAt) / 1000000
+              + " publish=" + (ready - view.verifiedAt) / 1000000
+              + " ms; copiedBytes=" + view.bytes + " regionOps=" + proof.regionCount());
+    } catch (Exception | LinkageError ex) {
       publish(job, "failed", String.valueOf(ex.getCause() != null ? ex.getCause() : ex));
+      // A failed writer may have cleared its dirty flag. Do not re-enable
+      // this session just because a later request sees no outstanding writes.
+      try {
+        SaveTrace.boundary();
+      } catch (IOException persistent) {
+        publish(session, "unavailable", persistent.getMessage());
+      }
       CompletableFuture.runAsync(
           () -> {
             try {
@@ -116,6 +145,8 @@ public final class Agent {
               System.err.println(cleanup);
             }
           });
+    } finally {
+      SaveTrace.release();
     }
   }
 

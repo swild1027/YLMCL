@@ -2,6 +2,8 @@ mod backup;
 mod build_task;
 mod creation;
 mod duty;
+#[cfg(test)]
+mod efficiency_tests;
 mod environment;
 mod extension_inventory;
 mod inspect;

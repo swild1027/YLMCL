@@ -333,14 +333,63 @@ fn preflight(root: &Path, store: &Path, rows: &Value) -> Result<(), String> {
     if arr.is_empty() {
         return Err("维护草稿为空".into());
     }
+    use std::collections::BTreeSet;
     let dir = root.join("plugins");
-    if dir.exists() {
-        plain(&dir)?;
+    let mut retired_mods = BTreeSet::new();
+    let mut retired_plugins = BTreeSet::new();
+    let mut targets = BTreeSet::new();
+    let mut plugins_changed = false;
+    let mut facts = None;
+    let mut mod_loader = None;
+    let mut installs = false;
+    for row in arr {
+        let target = crate::service::field(row, "target")?.to_ascii_lowercase();
+        if !targets.insert(target.clone()) {
+            return Err(format!("{target} 有多项待执行操作"));
+        }
+        match row["kind"].as_str() {
+            Some("modEnable" | "modDisable" | "modInstall") => {
+                let loader = crate::service::field(row, "loader")?;
+                let file = target.strip_prefix("mods/").ok_or("模组维护目标无效")?;
+                if facts.is_none() {
+                    facts = Some(crate::inspect::inspect(root)?);
+                }
+                crate::mod_draft::check_target(
+                    facts.as_ref().unwrap(),
+                    loader,
+                    crate::service::field(row, "gameVersion")?,
+                )?;
+                if row["kind"] == "modDisable" {
+                    retired_mods.insert(file.to_owned());
+                } else {
+                    mod_loader = Some(loader);
+                    installs |= row["kind"] == "modInstall";
+                }
+            }
+            Some("disable" | "enable" | "install") => {
+                plugins_changed = true;
+                if row["kind"] == "disable" {
+                    retired_plugins.insert(target);
+                }
+            }
+            _ => {}
+        }
     }
-    let installed = plugins::list(root)?;
+    let mods = mod_loader
+        .map(|loader| crate::mod_draft::Inventory::scan(root, loader, installs))
+        .transpose()?
+        .unwrap_or_default();
+    // Project removal by *path*, before folding additions by logical name.
+    let installed = if plugins_changed {
+        plugins::list(root)?
+    } else {
+        json!([])
+    };
     let mut desired = std::collections::BTreeMap::new();
     for p in installed.as_array().unwrap() {
-        if p.get("error").is_none() {
+        if p.get("error").is_none()
+            && !retired_plugins.contains(&crate::service::field(p, "file")?.to_ascii_lowercase())
+        {
             desired.insert(p["name"].as_str().unwrap_or("").to_lowercase(), p);
         }
     }
@@ -349,6 +398,12 @@ fn preflight(root: &Path, store: &Path, rows: &Value) -> Result<(), String> {
         if matches!(row["kind"].as_str(), Some("modEnable" | "modInstall")) {
             for id in row["modIds"].as_array().ok_or("缺少模组标识")? {
                 let id = id.as_str().ok_or("模组标识无效")?;
+                if row["kind"] == "modEnable" {
+                    let file = crate::service::field(row, "target")?
+                        .strip_prefix("mods/")
+                        .ok_or("无效模组目标")?;
+                    mods.check_enable(file, id, &retired_mods)?;
+                }
                 if !pending_mod_ids.insert(id) {
                     return Err(format!("待执行清单中有多个文件提供同一模组 {id}"));
                 }
@@ -360,7 +415,7 @@ fn preflight(root: &Path, store: &Path, rows: &Value) -> Result<(), String> {
             continue;
         }
         if row["kind"] == "modInstall" {
-            crate::mod_draft::preflight(root, store, row)?;
+            crate::mod_draft::preflight(root, store, row, &mods)?;
             continue;
         }
         if row["kind"] == "config" {
@@ -377,29 +432,26 @@ fn preflight(root: &Path, store: &Path, rows: &Value) -> Result<(), String> {
             let choice: ylmcl_contract::ServerShelfChoice =
                 serde_json::from_value(choice.clone()).map_err(|e| e.to_string())?;
             let game = choice.game_version().ok_or("未核对扩展的 Minecraft 版本")?;
-            crate::mod_draft::target_matches(root, choice.loader(), game)?;
-        }
-        let p = dir.join(target);
-        let current = optional_hash(&p)?;
-        let name = row["name"].as_str().ok_or("缺少插件名")?.to_lowercase();
-        if row["kind"] == "disable" {
-            desired.remove(&name);
-            let disabled = optional_hash(&dir.join(format!("{target}.disabled")))?;
-            if !(disabled.is_none() && json!(current) == row["baseline"]
-                || current.is_none() && json!(disabled) == row["baseline"])
-            {
-                return Err(format!("{target} 停用前的文件状态已改变"));
+            if facts.is_none() {
+                facts = Some(crate::inspect::inspect(root)?);
             }
-        } else if row["kind"] == "enable" {
-            crate::extension_inventory::verify_toggle(root, row)?;
-            if desired
+            crate::mod_draft::check_target(facts.as_ref().unwrap(), choice.loader(), game)?;
+        }
+        let name = row["name"].as_str().ok_or("缺少插件名")?.to_lowercase();
+        if row["kind"] != "disable"
+            && desired
                 .get(&name)
                 .is_some_and(|p| p["file"] != target && p["target"] != target)
-            {
-                return Err(format!("已有另一个同名插件 {name}，不能同时启用"));
+        {
+            return Err(format!("已有另一个同名插件 {name}，不能同时启用"));
+        }
+        if matches!(row["kind"].as_str(), Some("enable" | "disable")) {
+            crate::extension_inventory::verify_toggle(root, row)?;
+            if row["kind"] == "enable" {
+                desired.insert(name, row);
             }
-            desired.insert(name, row);
         } else if row["kind"] == "install" {
+            let current = optional_hash(&dir.join(target))?;
             let digest = row["sha256"]
                 .as_str()
                 .filter(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()))
@@ -447,7 +499,13 @@ pub fn apply(
     use std::io::Write;
     let rows = validate(root, store, revision)?;
     let dir = root.join("plugins");
-    for row in rows.as_array().unwrap() {
+    let changes = rows.as_array().unwrap();
+    let retiring = |row: &&Value| matches!(row["kind"].as_str(), Some("disable" | "modDisable"));
+    for row in changes
+        .iter()
+        .filter(retiring)
+        .chain(changes.iter().filter(|row| !retiring(row)))
+    {
         let target = row["target"].as_str().unwrap();
         if matches!(
             row["kind"].as_str(),

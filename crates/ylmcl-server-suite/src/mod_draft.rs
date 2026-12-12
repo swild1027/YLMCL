@@ -17,7 +17,10 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 pub(crate) fn target_matches(root: &Path, loader: &str, game: &str) -> Result<(), String> {
-    let facts = inspect::inspect(root)?;
+    check_target(&inspect::inspect(root)?, loader, game)
+}
+
+pub(crate) fn check_target(facts: &Value, loader: &str, game: &str) -> Result<(), String> {
     let ok = match facts["kind"].as_str() {
         Some("Paper") => matches!(loader, "paper" | "spigot" | "bukkit"),
         Some("Bukkit") => loader == "bukkit",
@@ -45,7 +48,11 @@ struct Descriptor {
 
 fn descriptor(jar: &Path, loader: &str) -> Result<Option<Descriptor>, String> {
     plain(jar)?;
-    let mut archive = zip::ZipArchive::new(fs::File::open(jar).map_err(err)?).map_err(err)?;
+    let mut archive = zip::ZipArchive::new(std::io::BufReader::with_capacity(
+        64 * 1024,
+        fs::File::open(jar).map_err(err)?,
+    ))
+    .map_err(err)?;
     let names: &[&str] = match loader {
         "inventory" => &[
             "fabric.mod.json",
@@ -160,38 +167,91 @@ fn descriptor(jar: &Path, loader: &str) -> Result<Option<Descriptor>, String> {
     Ok(None)
 }
 
-fn destination(
-    root: &Path,
-    incoming: &str,
-    loader: &str,
-    ids: &BTreeSet<String>,
-) -> Result<String, String> {
-    let dir = root.join("mods");
-    let mut existing = None;
-    if dir.try_exists().map_err(err)? {
+/// One observation per maintenance validation. Only staging an install
+/// needs disabled names and the strict replacement identity check.
+#[derive(Default)]
+pub(crate) struct Inventory {
+    files: std::collections::BTreeMap<String, (String, BTreeSet<String>)>,
+    owners: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl Inventory {
+    pub(crate) fn scan(root: &Path, loader: &str, install: bool) -> Result<Self, String> {
+        let dir = root.join("mods");
+        let mut result = Self::default();
+        if !dir.try_exists().map_err(err)? {
+            return Ok(result);
+        }
         plain(&dir)?;
-        for item in fs::read_dir(&dir).map_err(err)? {
-            let item = item.map_err(err)?;
-            let name = item.file_name().to_string_lossy().into_owned();
-            let lower = name.to_ascii_lowercase();
-            if !(lower.ends_with(".jar") || lower.ends_with(".jar.disabled")) {
+        for entry in fs::read_dir(&dir).map_err(err)? {
+            let entry = entry.map_err(err)?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "无法识别模组文件名")?;
+            let key = name.to_ascii_lowercase();
+            if !(key.ends_with(".jar") || install && key.ends_with(".jar.disabled")) {
                 continue;
             }
-            let descriptor = descriptor(&item.path(), loader)?;
-            if let Some(found) = descriptor.filter(|old| !old.ids.is_disjoint(ids)) {
-                if existing.is_some() || lower.ends_with(".disabled") {
-                    return Err("同一模组存在多个副本或已被停用，请先整理 mods 目录。".into());
-                }
-                if &found.ids != ids {
-                    return Err("新旧 JAR 所含模组不同，不能自动覆盖".into());
-                }
-                existing = Some(name);
-            } else if name.eq_ignore_ascii_case(incoming) {
-                return Err("同名 JAR 属于其他模组，未覆盖".into());
+            let ids = match descriptor(&entry.path(), loader) {
+                Ok(Some(d)) => d.ids,
+                Err(e) if install => return Err(e),
+                _ => BTreeSet::new(),
+            };
+            for id in &ids {
+                result
+                    .owners
+                    .entry(id.clone())
+                    .or_default()
+                    .push(key.clone());
+            }
+            if result.files.insert(key, (name, ids)).is_some() {
+                return Err("存在仅大小写不同的模组文件，请先整理".into());
             }
         }
+        Ok(result)
     }
-    Ok(existing.unwrap_or_else(|| incoming.to_owned()))
+
+    pub(crate) fn check_enable(
+        &self,
+        target: &str,
+        id: &str,
+        retiring: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        for key in self.owners.get(id).into_iter().flatten() {
+            if !key.ends_with(".disabled")
+                && !target.eq_ignore_ascii_case(key)
+                && !retiring.contains(key)
+            {
+                return Err(format!(
+                    "模组 {id} 已由 {} 提供，请在同一次维护中停用旧文件",
+                    self.files[key].0
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn destination(&self, incoming: &str, ids: &BTreeSet<String>) -> Result<String, String> {
+        let mut existing = None;
+        for key in ids
+            .iter()
+            .flat_map(|id| self.owners.get(id).into_iter().flatten())
+        {
+            if key.ends_with(".disabled") || existing.is_some_and(|old| old != key) {
+                return Err("同一模组存在多个副本或已被停用，请先整理 mods 目录。".into());
+            }
+            if &self.files[key].1 != ids {
+                return Err("新旧 JAR 所含模组不同，不能自动覆盖".into());
+            }
+            existing = Some(key);
+        }
+        let incoming_key = incoming.to_ascii_lowercase();
+        if self.files.contains_key(&incoming_key) && existing != Some(&incoming_key) {
+            return Err("同名 JAR 属于其他模组，未覆盖".into());
+        }
+        Ok(existing.map_or_else(|| incoming.to_owned(), |key| self.files[key].0.clone()))
+    }
 }
 pub(crate) fn path(root: &Path, row: &Value) -> Result<PathBuf, String> {
     let name = row["target"]
@@ -205,11 +265,14 @@ pub(crate) fn path(root: &Path, row: &Value) -> Result<PathBuf, String> {
     }
     Ok(dir.join(name))
 }
-pub(crate) fn preflight(root: &Path, store: &Path, row: &Value) -> Result<(), String> {
+pub(crate) fn preflight(
+    root: &Path,
+    store: &Path,
+    row: &Value,
+    inventory: &Inventory,
+) -> Result<(), String> {
     let loader = crate::service::field(row, "loader")?;
-    let game = crate::service::field(row, "gameVersion")?;
     let incoming = crate::service::field(row, "sourceFile")?;
-    target_matches(root, loader, game)?;
     let dest = path(root, row)?;
     let digest = row["sha256"]
         .as_str()
@@ -221,8 +284,9 @@ pub(crate) fn preflight(root: &Path, store: &Path, row: &Value) -> Result<(), St
     }
     let Descriptor { ids, client, .. } = descriptor(&payload, loader)?.ok_or("模组描述不存在")?;
     if client
+        || row["modIds"] != json!(ids)
         || dest.file_name().and_then(|s| s.to_str())
-            != Some(destination(root, incoming, loader, &ids)?.as_str())
+            != Some(inventory.destination(incoming, &ids)?.as_str())
     {
         return Err("模组安装位置已改变，请重新准备草稿".into());
     }
@@ -303,7 +367,7 @@ fn stage_mod(
     if client {
         return Err("模组自述仅适用于客户端，未加入维护".into());
     }
-    let file = destination(root, file_name, loader, &ids)?;
+    let file = Inventory::scan(root, loader, true)?.destination(file_name, &ids)?;
     let target = format!("mods/{file}");
     let baseline = maintenance::optional_hash(&root.join("mods").join(&file))?;
     let digest = maintenance::optional_hash(&copy)?.ok_or("下载文件不存在")?;
@@ -534,14 +598,48 @@ mod tests {
         );
         let duplicate = root.join("mods/duplicate.jar");
         fs::copy(&file, &duplicate).unwrap();
-        assert!(toggle(true).is_err());
+        toggle(true).unwrap(); // An incomplete draft may still get a matching disable.
+        assert!(apply().is_err());
+        assert!(!root.join("mods/local.jar").exists());
         fs::remove_file(duplicate).unwrap();
-        toggle(true).unwrap();
         apply().unwrap();
         assert_eq!(
             fs::read(root.join("mods/local.jar")).unwrap(),
             fs::read(file).unwrap()
         );
+    }
+    #[test]
+    fn mod_switch_is_decided_by_final_providers_in_both_orders() {
+        for reverse in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("root");
+            let store = t.path().join("draft");
+            core(&root, "1.20.1");
+            for name in ["first.jar", "second.jar.disabled"] {
+                jar(
+                    &root.join("mods").join(name),
+                    &[("fabric.mod.json", r#"{"id":"same"}"#)],
+                );
+            }
+            let mut rows = [("mods/first.jar", false), ("mods/second.jar", true)];
+            if reverse {
+                rows.reverse();
+            }
+            for (target, enable) in rows {
+                crate::extension_inventory::stage_toggle(&root,&store,&json!({"target":target,"enable":enable,"revision":maintenance::pending_plan(&store).unwrap()["revision"]})).unwrap();
+            }
+            maintenance::apply(
+                &root,
+                &store,
+                maintenance::pending_plan(&store).unwrap()["revision"]
+                    .as_str()
+                    .unwrap(),
+                |_| Ok(()),
+            )
+            .unwrap();
+            assert!(root.join("mods/first.jar.disabled").is_file());
+            assert!(root.join("mods/second.jar").is_file());
+        }
     }
     #[test]
     fn forge_metadata_reads_all_ids_and_keeps_loaders_separate() {

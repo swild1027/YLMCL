@@ -19,6 +19,7 @@ struct PointInfo {
     logical_bytes: u64,
     added_packed_bytes: u64,
     asset_scope: Option<Stores>,
+    asset_only: Option<Parts>,
     asset_scope_source: Option<String>,
 }
 #[derive(Clone, Deserialize, serde::Serialize, PartialEq)]
@@ -127,7 +128,15 @@ fn compare_asset_scope(
                 Some("runtime") => "当次运行",
                 _ => "取点记录",
             };
-            format!("取点范围（{source}）：{}", scope_text(scope))
+            if let Some(parts) = point.asset_only {
+                match (parts.pokemon, parts.balance) {
+                    (true, true) => "留底内容：宝可梦与玩家余额".into(),
+                    (true, false) => "留底内容：宝可梦队伍和电脑盒".into(),
+                    _ => "留底内容：玩家余额".into(),
+                }
+            } else {
+                format!("取点范围（{source}）：{}", scope_text(scope))
+            }
         },
     );
     Some(
@@ -397,6 +406,9 @@ impl Points {
             }
         };
         let title = match &d {
+            Decision::Apply(p, _) if p.asset_only.is_some() => {
+                format!("恢复「{}」的局部资产？", self.b.caption)
+            }
             Decision::Apply(..) => format!("回退「{}」？", self.b.caption),
             Decision::Forget(p) => format!("移除「{}」？", p.name),
             Decision::Compact => "整理仓库空间？".into(),
@@ -460,11 +472,16 @@ impl Points {
         if self.saving() {
             return;
         }
+        let kind = if p.worlds.is_empty() {
+            "资产副本"
+        } else {
+            "世界副本"
+        };
         let dialog = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择保存世界副本的目录".into()),
+            prompt: Some(format!("选择保存{kind}的目录").into()),
         });
         let win = w.window_handle();
         let b = self.b.clone();
@@ -483,7 +500,7 @@ impl Points {
                         .unwrap_or(false) =>
                 {
                     let short = p.id.chars().take(12).collect::<String>();
-                    let dest = ps[0].join(format!("世界副本-{short}"));
+                    let dest = ps[0].join(format!("{kind}-{short}"));
                     b.get::<Value>(
                         "restoreWorldPoint",
                         json!({"point":p.id,"destination":dest,"requestId":intent()}),
@@ -491,7 +508,7 @@ impl Points {
                     .await
                     .map(|v| {
                         Some(format!(
-                            "世界副本已恢复到 {}",
+                            "{kind}已恢复到 {}",
                             v["destination"].as_str().unwrap_or("所选目录")
                         ))
                     })
@@ -627,8 +644,13 @@ impl Render for ConfirmPoint {
                     ))
                     .child(quiet(
                         format!(
-                            "当前存储：{}。操作前将自动保存当前状态。",
-                            scope_text(&o.current)
+                            "当前存储：{}。恢复前将为{}留底。",
+                            scope_text(&o.current),
+                            if self.parts.world {
+                                "完整世界"
+                            } else {
+                                "所选资产"
+                            }
                         ),
                         cx,
                     ));
@@ -933,7 +955,11 @@ impl Render for Points {
                 .child(quiet(
                     format!(
                         "{} · {} 个文件",
-                        p.worlds.keys().cloned().collect::<Vec<_>>().join("、"),
+                        if p.worlds.is_empty() {
+                            "局部留底 · 不含世界或背包".into()
+                        } else {
+                            p.worlds.keys().cloned().collect::<Vec<_>>().join("、")
+                        },
                         p.file_count
                     ),
                     cx,
@@ -952,7 +978,11 @@ impl Render for Points {
                         .child(
                             Button::new("copy-world")
                                 .outline()
-                                .label("恢复世界副本…")
+                                .label(if p.worlds.is_empty() {
+                                    "导出资产副本…"
+                                } else {
+                                    "恢复世界副本…"
+                                })
                                 .disabled(busy)
                                 .on_click(
                                     cx.listener(move |s, _, w, cx| s.copy(copy.clone(), w, cx)),
@@ -961,7 +991,11 @@ impl Render for Points {
                         .child(
                             Button::new("rollback-point")
                                 .primary()
-                                .label("回到这个时间点…")
+                                .label(if p.worlds.is_empty() {
+                                    "恢复这些资产…"
+                                } else {
+                                    "回到这个时间点…"
+                                })
                                 .disabled(busy || !stopped(m))
                                 .on_click(
                                     cx.listener(move |s, _, w, cx| s.options(apply.clone(), w, cx)),
