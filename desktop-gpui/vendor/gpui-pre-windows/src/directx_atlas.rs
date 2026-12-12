@@ -126,6 +126,16 @@ impl AtlasBackend for DirectXAtlasTextures {
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
                 textures.free_list.push(texture.id.index as usize);
+                // Hidden replay has no swap-chain Present to drain deferred
+                // destructions. Submit only on retirement of a dedicated
+                // texture, never on every glyph, animation frame or draw.
+                #[cfg(feature = "test-support")]
+                if !fits_shared_page(texture.allocator.size()) {
+                    drop(texture);
+                    // SAFETY: the owning atlas lock serializes access to the
+                    // same live immediate context that performed the upload.
+                    unsafe { self.device_context.Flush() };
+                }
             } else {
                 *texture_slot = Some(texture);
             }

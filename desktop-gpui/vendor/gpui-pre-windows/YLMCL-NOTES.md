@@ -26,6 +26,11 @@ page gets its own exact-size texture without increasing the shared pool's
 capacity. Existing atlas keys, pixel formats, sampling and texture release
 remain owned by the existing paths.
 
+With test-support, retiring the last tile on a dedicated texture also
+submits pending D3D11 work. Hidden replay windows do not present swap chains.
+See [the repeated-navigation measurements](../../../docs/research/STAGE3-RESOURCES.md).
+Ordinary builds still rely on the normal present path.
+
 When updating the vendor, check the Windows diffs for placement
 (`src/window.rs`), surface lifecycle and resize (`src/directx_renderer.rs`,
 `src/events.rs`), and atlas allocation (`src/directx_atlas.rs`) against
