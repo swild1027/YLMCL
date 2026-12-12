@@ -59,6 +59,37 @@ impl Build {
         }
         Ok(status)
     }
+    pub fn control(&self) -> &CancelToken {
+        &self.control
+    }
+
+    pub async fn fetch(
+        &self,
+        spec: &DownloadSpec,
+        path: &Path,
+        maximum: u64,
+        mut options: DownloadOptions,
+    ) -> Result<(), ylmcl_download::DownloadError> {
+        options.max_bytes = Some(maximum);
+        if let Some(run) = &self.run {
+            self.manager
+                .copy_cached(
+                    &run.cache(),
+                    spec,
+                    path,
+                    options,
+                    Duration::from_secs(90),
+                    true,
+                )
+                .await
+        } else {
+            self.manager
+                .download_bounded(spec, path, options, maximum)
+                .await
+                .map(drop)
+        }
+    }
+
     pub async fn file(
         &self,
         spec: &DownloadSpec,
@@ -66,31 +97,25 @@ impl Build {
         maximum: u64,
         report: bool,
     ) -> Result<(), String> {
-        let Some(run) = &self.run else {
-            return self
-                .manager
-                .download_bounded(spec, path, Default::default(), maximum)
-                .await
-                .map(drop)
-                .map_err(|e| e.to_string());
-        };
-        let (tx, mut rx) = ylmcl_download::download_progress_channel();
-        let options = DownloadOptions {
+        let mut options = DownloadOptions {
             cancel: Some(self.control.clone()),
-            progress_observer: report.then_some(tx),
-            max_bytes: Some(maximum),
             ..Default::default()
         };
-        let cache = run.cache();
-        let work =
-            self.manager
-                .copy_cached(&cache, spec, path, options, Duration::from_secs(90), true);
+        let Some(run) = self.run.as_ref().filter(|_| report) else {
+            return self
+                .fetch(spec, path, maximum, options)
+                .await
+                .map_err(|error| error.to_string());
+        };
+        let (tx, mut rx) = ylmcl_download::download_progress_channel();
+        options.progress_observer = Some(tx);
+        let work = self.fetch(spec, path, maximum, options);
         tokio::pin!(work);
         let mut published = None::<Instant>;
         loop {
             tokio::select! {
                 r=&mut work=>return r.map_err(|e|e.to_string()),
-                Some(p)=rx.recv(), if report=>{
+                Some(p)=rx.recv()=>{
                     if published.is_none_or(|at|at.elapsed()>=Duration::from_secs(1)) || p.total==Some(p.downloaded) {
                         run.progress(p.downloaded,p.total)?;published=Some(Instant::now());
                     }

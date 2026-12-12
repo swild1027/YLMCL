@@ -4,6 +4,13 @@
 use super::*;
 use tokio::{runtime::Handle, sync::oneshot};
 
+#[derive(Clone, Copy)]
+enum EarlyKind {
+    Metadata,
+    Artifact,
+    Asset,
+}
+
 type Pending = HashMap<String, oneshot::Receiver<Result<Fetched, OrchestratorError>>>;
 type Discovery = Arc<std::sync::Mutex<Option<Pending>>>;
 
@@ -170,7 +177,9 @@ impl InstallOrchestrator {
                 let this = self.clone();
                 let mut plan = plan.clone();
                 early.work.tasks.spawn(async move {
-                    let result = this.early_fetch(&cache, &spec, &stop, false, None).await;
+                    let result = this
+                        .early_fetch(&cache, &spec, &stop, EarlyKind::Metadata, None)
+                        .await;
                     let blob = result.as_ref().ok().and_then(|r| match &r.input {
                         StagingInput::Cache(blob) => Some(blob.clone()),
                         StagingInput::Local(_) => None,
@@ -317,7 +326,7 @@ impl InstallOrchestrator {
             let (owner, cache, stop) = (self.clone(), cache.clone(), stop.clone());
             workers.spawn(async move {
                 let result = owner
-                    .early_fetch(&cache, &spec, &stop, true, wait_limit)
+                    .early_fetch(&cache, &spec, &stop, EarlyKind::Asset, wait_limit)
                     .await;
                 let ok = result.is_ok();
                 let _ = tx.send(result);
@@ -335,7 +344,7 @@ impl InstallOrchestrator {
         cache: &CacheUse,
         spec: &DownloadSpec,
         cancel: &CancelToken,
-        asset_object: bool,
+        kind: EarlyKind,
         cooldown_wait_limit: Option<Duration>,
     ) -> Result<Fetched, OrchestratorError> {
         let (blob, source) = self
@@ -346,7 +355,10 @@ impl InstallOrchestrator {
                 ylmcl_download::DownloadOptions {
                     cancel: Some(cancel.clone()),
                     cooldown_wait_limit,
-                    asset_objects: asset_object.then(|| self.config.asset_object_sources.clone()),
+                    defer_initial_cooldown: !matches!(kind, EarlyKind::Metadata)
+                        && self.config.between_files_delay.is_none(),
+                    asset_objects: matches!(kind, EarlyKind::Asset)
+                        .then(|| self.config.asset_object_sources.clone()),
                     ..Default::default()
                 },
                 self.config.cache_lock_timeout,
@@ -402,8 +414,9 @@ impl InstallOrchestrator {
             return None;
         }
         let total = specs.len();
-        let available = Arc::new(AtomicU64::new(0));
-        let failed = Arc::new(AtomicU64::new(0));
+        // A deferred artifact is neither ready nor failed, but its
+        // speculative worker is finished. Report these facts independently.
+        let progress = Arc::new(std::sync::Mutex::new((0usize, 0usize, 0usize)));
         let stop = options.cancel.child();
         let mut preparation = CachePreparation::new(stop);
         self.emit(
@@ -415,7 +428,22 @@ impl InstallOrchestrator {
                 settled: false,
             },
         );
+        let index_hash = plan
+            .asset_index
+            .as_ref()
+            .and_then(|index| match &index.file.checksum {
+                ChecksumRef::Sha1 { hex } => Some(hex),
+                _ => None,
+            });
         for spec in specs {
+            // Even an equal-hash artifact can be taken to hydrate the index.
+            // That direct consumer cannot delegate a cold wait to the file batch.
+            let kind =
+                if index_hash.is_some_and(|hex| hex.eq_ignore_ascii_case(&spec.checksum.value)) {
+                    EarlyKind::Metadata
+                } else {
+                    EarlyKind::Artifact
+                };
             let (sender, receiver) = oneshot::channel();
             preparation
                 .pending
@@ -424,28 +452,36 @@ impl InstallOrchestrator {
             let cache = cache.clone();
             let mut options = options.clone();
             options.cancel = preparation.work.stop.clone();
-            let available = Arc::clone(&available);
-            let failed = Arc::clone(&failed);
+            let progress = Arc::clone(&progress);
             preparation.work.tasks.spawn(async move {
                 let result = this
-                    .early_fetch(&cache, &spec, &options.cancel, false, None)
+                    .early_fetch(
+                        &cache,
+                        &spec,
+                        &options.cancel,
+                        kind,
+                        options.cooldown_wait_limit,
+                    )
                     .await;
-                if result.is_ok() {
-                    available.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    failed.fetch_add(1, Ordering::Relaxed);
-                }
-                let ready = available.load(Ordering::Relaxed) as usize;
-                let failures = failed.load(Ordering::Relaxed) as usize;
-                this.emit(
-                    &options,
+                let event = {
+                    let mut counts = progress.lock().unwrap();
+                    let (ready, failed, finished) = &mut *counts;
+                    match &result {
+                        Ok(_) => *ready += 1,
+                        Err(OrchestratorError::Download(DownloadError::InitialCooldown {
+                            ..
+                        })) => {}
+                        Err(_) => *failed += 1,
+                    }
+                    *finished += 1;
                     InstallEvent::CachePreparation {
-                        available: ready,
+                        available: *ready,
                         total,
-                        failed: failures,
-                        settled: ready + failures == total,
-                    },
-                );
+                        failed: *failed,
+                        settled: *finished == total,
+                    }
+                };
+                this.emit(&options, event);
                 let _ = sender.send(result);
             });
         }

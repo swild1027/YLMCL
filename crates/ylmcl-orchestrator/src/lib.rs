@@ -1308,7 +1308,7 @@ impl InstallOrchestrator {
                         &cache_reader,
                         BlobRequest {
                             asset_object: false,
-                            critical_metadata: true,
+                            purpose: FetchPurpose::Metadata,
                             sha: &entry.sha,
                             size: entry.size,
                             sources: &entry.sources,
@@ -1525,13 +1525,7 @@ impl InstallOrchestrator {
         let mut circuit = FailureCircuit::with_abort(self.download.abort_handle());
         let (physical_installed, physical_bytes, concurrency, physical_failures) = self
             .stage_entries_concurrently(
-                physical_entries.into_iter().map(|index| {
-                    view.items[index].entry.for_download(
-                        view.paths,
-                        view.assets,
-                        self.config.asset_base_url.as_deref(),
-                    )
-                }),
+                physical_entries.into_iter(),
                 transaction_slot,
                 &cache_reader,
                 options,
@@ -2128,7 +2122,7 @@ impl InstallOrchestrator {
                         cache,
                         BlobRequest {
                             asset_object: false,
-                            critical_metadata: false,
+                            purpose: FetchPurpose::Immediate,
                             sha,
                             size: native.archive.size,
                             sources: &sources,
@@ -2190,6 +2184,7 @@ impl InstallOrchestrator {
         options: &InstallOptions,
         flights: &FlightTracker,
         timing: &Option<Arc<InstallTiming>>,
+        cooldown_left: Option<Duration>,
     ) -> Result<Fetched, OrchestratorError> {
         // Coalesce duplicate content: the second caller waits for the first to
         // finish, then observes the completed blob in the cache.
@@ -2205,7 +2200,7 @@ impl InstallOrchestrator {
                         entry.role,
                         FileRole::AssetObject | FileRole::AssetMapping
                     ),
-                    critical_metadata: false,
+                    purpose: FetchPurpose::Stage { cooldown_left },
                     sha: &entry.sha,
                     size: entry.size,
                     sources: &entry.sources,
@@ -2253,7 +2248,7 @@ impl InstallOrchestrator {
 
     async fn stage_entries_concurrently(
         &self,
-        entries: impl Iterator<Item = Entry> + Send,
+        entries: impl Iterator<Item = usize> + Send,
         transaction_slot: &mut Option<ylmcl_storage::InstallTransaction>,
         cache: &CacheUse,
         options: &InstallOptions,
@@ -2268,80 +2263,130 @@ impl InstallOrchestrator {
         } else {
             self.config.max_concurrency.max(1)
         };
-        use futures_util::{stream, StreamExt};
+        use futures_util::{stream::FuturesUnordered, StreamExt};
         use std::sync::atomic::{AtomicBool, Ordering};
         let admission_closed = AtomicBool::new(false);
+        let closed = &admission_closed;
         let timing = control.timing;
-        let entries = entries.take_while(|_| !admission_closed.load(Ordering::Relaxed));
+        let inventory = control.inventory;
+        let local_files = &mut control.copies.local;
+        let preparation = control.preparation;
         let batch = Instant::now();
-        let requests = stream::iter(entries.map(|entry| {
-            let prepared = control
-                .preparation
-                .as_mut()
-                .and_then(|p| p.take_for(&entry));
-            let picked = prepared.is_none().then(Instant::now);
-            let local = control.copies.local.remove(&entry.id);
-            async move {
-                if options.cancel.is_cancelled() {
-                    return (entry, picked, Err(OrchestratorError::Cancelled));
-                }
-                let logical_name = control.inventory.logical_name(entry.id).map(str::to_owned);
-                self.emit(
-                    options,
-                    InstallEvent::FileStarted {
-                        id: entry.id,
-                        role: entry.role,
-                        target: entry.target.clone(),
-                        total: entry.size,
-                        logical_name,
-                    },
-                );
-                let fetched = if let Some(blob) = local {
-                    Ok(Fetched {
-                        input: StagingInput::Local(blob),
-                        downloaded_bytes: 0,
-                        source: None,
-                    })
-                } else if let Some(prepared) = prepared {
-                    match prepared.await {
-                        Ok(result) => {
-                            if let Ok(fetched) = &result {
-                                if let Some(report) = &fetched.source {
-                                    if report.source_index > 0 {
-                                        self.emit(
-                                            options,
-                                            InstallEvent::FileSource {
-                                                target: entry.target.clone(),
-                                                source_index: report.source_index,
-                                                url: report.source_url.clone(),
-                                                attempts: report.attempts,
-                                            },
-                                        );
-                                    }
-                                }
-                            }
-                            result
-                        }
-                        Err(error) => Err(OrchestratorError::TaskPanicked(error.to_string())),
-                    }
-                } else {
-                    self.fetch_into_cache(cache, &entry, options, flights, timing)
-                        .await
-                };
-
-                (entry, picked, fetched)
-            }
-        }))
-        .buffer_unordered(level);
-        tokio::pin!(requests);
         let mut installed = 0usize;
         let mut bytes_downloaded = 0u64;
         let mut failures = Vec::new();
-        // Drive pending network futures independently of filesystem staging.
-        // One acknowledged item preserves serial admission for the ordered hook.
+        // One staging consumer, one queued handoff, at most 'level' actual
+        // fetches. A file parked on an initial cooldown retains only its index,
+        // deadline and budget; no cache lock, expanded paths or worker.
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let produce = async move {
-            while let Some(item) = requests.next().await {
+            let mut queue = ylmcl_download::FileWorkQueue::new(entries);
+            let mut active = FuturesUnordered::new();
+            let abort = self.download.abort_handle();
+            let stopped = options.cancel.wait();
+            tokio::pin!(stopped);
+            let mut fetch = |index: usize, cooldown_left: Option<Duration>| {
+                let entry = inventory.items[index].entry.for_download(
+                    inventory.paths,
+                    inventory.assets,
+                    self.config.asset_base_url.as_deref(),
+                );
+                let prepared = preparation.as_mut().and_then(|p| p.take_for(&entry));
+                let picked = prepared.is_none().then(Instant::now);
+                let local = local_files.remove(&entry.id);
+                async move {
+                    if options.cancel.is_cancelled() {
+                        return (index, entry, picked, Err(OrchestratorError::Cancelled));
+                    }
+                    if cooldown_left.is_none() {
+                        let logical_name = inventory.logical_name(entry.id).map(str::to_owned);
+                        self.emit(
+                            options,
+                            InstallEvent::FileStarted {
+                                id: entry.id,
+                                role: entry.role,
+                                target: entry.target.clone(),
+                                total: entry.size,
+                                logical_name,
+                            },
+                        );
+                    }
+                    let fetched = if let Some(blob) = local {
+                        Ok(Fetched {
+                            input: StagingInput::Local(blob),
+                            downloaded_bytes: 0,
+                            source: None,
+                        })
+                    } else if let Some(prepared) = prepared {
+                        match prepared.await {
+                            Ok(result) => {
+                                if let Ok(fetched) = &result {
+                                    if let Some(report) = &fetched.source {
+                                        if report.source_index > 0 {
+                                            self.emit(
+                                                options,
+                                                InstallEvent::FileSource {
+                                                    target: entry.target.clone(),
+                                                    source_index: report.source_index,
+                                                    url: report.source_url.clone(),
+                                                    attempts: report.attempts,
+                                                },
+                                            );
+                                        }
+                                    }
+                                }
+                                result
+                            }
+                            Err(error) => Err(OrchestratorError::TaskPanicked(error.to_string())),
+                        }
+                    } else {
+                        self.fetch_into_cache(
+                            cache,
+                            &entry,
+                            options,
+                            flights,
+                            timing,
+                            cooldown_left,
+                        )
+                        .await
+                    };
+
+                    (index, entry, picked, fetched)
+                }
+            };
+            loop {
+                let accepting = !closed.load(Ordering::Relaxed);
+                while accepting && active.len() < level {
+                    let Some((index, cooldown_left)) = queue.next_ready() else {
+                        break;
+                    };
+                    active.push(fetch(index, cooldown_left));
+                }
+                let wake = queue
+                    .next_wakeup()
+                    .filter(|_| accepting && active.len() < level);
+                if active.is_empty() && wake.is_none() {
+                    break;
+                }
+                let (index, entry, picked, fetched) = tokio::select! {
+                    biased;
+                    _ = &mut stopped => return Err(OrchestratorError::Cancelled),
+                    _ = abort.wait(), if wake.is_some() => {
+                        if closed.load(Ordering::Relaxed) { continue }
+                        return Err(DownloadError::CircuitOpen { url: "install".into() }.into())
+                    }
+                    item = active.next(), if !active.is_empty() => item.expect("active fetch"),
+                    _ = async { tokio::time::sleep_until(wake.expect("parked file").into()).await }, if wake.is_some() => continue,
+                };
+                if let Err(OrchestratorError::Download(DownloadError::InitialCooldown {
+                    until,
+                    remaining_budget,
+                })) = fetched
+                {
+                    queue.defer(index, until, remaining_budget);
+                    continue;
+                }
+                let item = (entry, picked, fetched);
                 let (ack, wait) = if serial_hook {
                     let (s, r) = tokio::sync::oneshot::channel();
                     (Some(s), Some(r))
@@ -2491,7 +2536,7 @@ impl InstallOrchestrator {
     ) -> Result<(CachedArtifact, Option<ylmcl_download::DownloadReport>), OrchestratorError> {
         let BlobRequest {
             asset_object,
-            critical_metadata,
+            purpose,
             sha,
             size,
             sources,
@@ -2504,7 +2549,7 @@ impl InstallOrchestrator {
             size,
             mirror_allowed,
         };
-        let download = if critical_metadata {
+        let download = if matches!(purpose, FetchPurpose::Metadata) {
             self.download.with_metadata_priority()
         } else {
             self.download.clone()
@@ -2517,7 +2562,14 @@ impl InstallOrchestrator {
                     cancel: Some(options.cancel.clone()),
                     progress: None,
                     asset_objects: asset_object.then(|| self.config.asset_object_sources.clone()),
-                    cooldown_wait_limit: options.cooldown_wait_limit,
+                    defer_initial_cooldown: matches!(purpose, FetchPurpose::Stage { .. })
+                        && self.config.between_files_delay.is_none(),
+                    cooldown_wait_limit: match purpose {
+                        FetchPurpose::Stage {
+                            cooldown_left: Some(left),
+                        } => Some(left),
+                        _ => options.cooldown_wait_limit,
+                    },
                     ..Default::default()
                 },
                 self.config.cache_lock_timeout,
@@ -2763,9 +2815,15 @@ struct InventoryItem {
     disposition: Disposition,
 }
 
+enum FetchPurpose {
+    Metadata,
+    Immediate,
+    Stage { cooldown_left: Option<Duration> },
+}
+
 struct BlobRequest<'a> {
     asset_object: bool,
-    critical_metadata: bool,
+    purpose: FetchPurpose,
     sha: &'a Sha1Hex,
     size: Option<u64>,
     sources: &'a [String],

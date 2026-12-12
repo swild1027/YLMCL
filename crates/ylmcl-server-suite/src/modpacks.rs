@@ -455,26 +455,43 @@ async fn modrinth(
             if file.size.is_some_and(|n| n == 0 || n > MAX_ARTIFACT) {
                 return Err(format!("下载文件大小超出限制：{}", file.path));
             }
-            Ok((file.path, urls, file.hash, file.size))
+            let hash = FileHash::new("sha1", &file.hash).map_err(|e| e.to_string())?;
+            Ok((
+                file.path,
+                DownloadSpec::with_checksum(urls, hash, file.size),
+                file.size.unwrap_or(MAX_ARTIFACT),
+            ))
         })
         .collect::<Result<Vec<_>, String>>()?;
     build.phase(Phase::Mods).await?;
-    let mut fetch = tokio::task::JoinSet::new();
-    for (name, urls, sha1, size) in files {
-        let build = build.clone();
-        let target = root.join(&name);
-        if fetch.len() == 6 {
-            next_transfer(&mut fetch).await?;
-        }
-        fetch.spawn(async move {
-            download(&build, &target, urls, &sha1, size, false)
-                .await
-                .map_err(|e| format!("{name}：{e}"))
-        });
-    }
-    while !fetch.is_empty() {
-        next_transfer(&mut fetch).await?;
-    }
+    use ylmcl_download::file_batch::{self, Attempt, BatchError};
+    file_batch::run(
+        files.len(),
+        6,
+        build.control(),
+        |index, budget, token| {
+            let (name, spec, limit) = files[index].clone();
+            let target = root.join(&name);
+            let build = build.clone();
+            async move {
+                let options = ylmcl_download::DownloadOptions {
+                    cancel: Some(token),
+                    defer_initial_cooldown: true,
+                    cooldown_wait_limit: budget,
+                    ..Default::default()
+                };
+                Attempt::from_download(build.fetch(&spec, &target, limit, options).await)
+                    .map_err(|error| format!("{name}：{error}"))
+            }
+        },
+        |()| {},
+    )
+    .await
+    .map_err(|error| match error {
+        BatchError::File(message) => message,
+        BatchError::Cancelled => "已取消整合包下载".to_string(),
+        BatchError::Worker(error) => error.to_string(),
+    })?;
     build.phase(Phase::Extract).await?;
     let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
     pack.extract_selected(
@@ -485,18 +502,6 @@ async fn modrinth(
         &|| Ok(()),
     )?;
     Ok(plan.loader)
-}
-
-async fn next_transfer(fetch: &mut tokio::task::JoinSet<Result<(), String>>) -> Result<(), String> {
-    let result = match fetch.join_next().await {
-        Some(Ok(result)) => result,
-        Some(Err(err)) => Err(err.to_string()),
-        None => Ok(()),
-    };
-    if result.is_err() {
-        fetch.shutdown().await;
-    }
-    result
 }
 
 fn curseforge_recipe(
@@ -1007,3 +1012,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "modpacks_wait_tests.rs"]
+mod wait_tests;

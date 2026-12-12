@@ -985,17 +985,17 @@ async fn populate(
             total,
         });
     }
-    let mut set = JoinSet::new();
-    let mut files = transfers.into_iter();
+    use ylmcl_download::file_batch::{self, Attempt, BatchError};
     let mut completed = 0;
     let mut verified_files = std::collections::BTreeMap::new();
     let mut last_report = std::time::Instant::now();
-    loop {
-        while set.len() < download.work_window() {
-            let Some((file, checksum)) = files.next() else {
-                break;
-            };
-            let token = token.clone();
+    file_batch::run(
+        transfers.len(),
+        download.work_window(),
+        &token,
+        |index, budget, token| {
+            let (file, checksum) = &transfers[index];
+            let checksum = checksum.clone();
             let download = download.clone();
             let cache = cache.clone();
             let game_dir = game_dir.to_path_buf();
@@ -1004,7 +1004,7 @@ async fn populate(
             let proof_path = record_files.then(|| file.path.clone());
             let sources = file.downloads.clone();
             let installed = installed.clone();
-            set.spawn(async move {
+            async move {
                 if !token.ready().await {
                     return Err(cancellation_error("before downloading pack file"));
                 }
@@ -1014,11 +1014,11 @@ async fn populate(
                     if let Ok(actual) = ylmcl_storage::hash_file(&target, checksum.algorithm).await
                     {
                         if actual.value == checksum.value {
-                            return Ok::<_, CommandError>(
+                            return Ok::<_, CommandError>(Attempt::Complete(
                                 proof_path
                                     .zip(size)
                                     .map(|(path, size)| (path, (size, actual.sha1))),
-                            );
+                            ));
                         }
                     }
                 }
@@ -1041,6 +1041,8 @@ async fn populate(
                 let spec = DownloadSpec::with_checksum(sources, checksum, size);
                 let options = DownloadOptions {
                     cancel: Some(token),
+                    defer_initial_cooldown: true,
+                    cooldown_wait_limit: budget,
                     installed_artifacts: installed,
                     ..Default::default()
                 };
@@ -1058,53 +1060,43 @@ async fn populate(
                 } else {
                     download.download(&spec, &target, options).await.map(|_| ())
                 };
-                result
-                    .map(|()| {
-                        proof_path
-                            .zip(size)
-                            .zip(known_sha)
-                            .map(|((path, size), sha)| (path, (size, sha)))
-                    })
-                    .map_err(|error| match error {
-                        DownloadError::Cancelled { .. } => {
-                            cancellation_error("while downloading a pack file")
-                        }
-                        other => CommandError::new(
-                            ErrorCode::InstallFailed,
-                            format!("cannot download pack file {}: {other}", target.display()),
-                        ),
-                    })
-            });
-        }
-        let Some(joined) = set.join_next().await else {
-            break;
-        };
-        match joined {
-            Ok(Ok(proof)) => {
-                if let Some((path, verified)) = proof {
-                    verified_files.insert(path, verified);
-                }
-                completed += 1;
-                if completed == total || last_report.elapsed().as_millis() >= 200 {
-                    job.import_update(&PackImportUpdate::ProcessingFiles { completed, total });
-                    last_report = std::time::Instant::now();
-                }
+                Attempt::from_download(result.map(|()| {
+                    proof_path
+                        .zip(size)
+                        .zip(known_sha)
+                        .map(|((path, size), sha)| (path, (size, sha)))
+                }))
+                .map_err(|error| match error {
+                    DownloadError::Cancelled { .. } => {
+                        cancellation_error("while downloading a pack file")
+                    }
+                    other => CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("cannot download pack file {}: {other}", target.display()),
+                    ),
+                })
             }
-            Ok(Err(error)) => {
-                token.cancel();
-                while set.join_next().await.is_some() {}
-                return Err(error);
+        },
+        |proof| {
+            if let Some((path, verified)) = proof {
+                verified_files.insert(path, verified);
             }
-            Err(error) => {
-                token.cancel();
-                while set.join_next().await.is_some() {}
-                return Err(CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("pack download task failed: {error}"),
-                ));
+            completed += 1;
+            if completed == 1 || completed == total || last_report.elapsed().as_millis() >= 200 {
+                job.import_update(&PackImportUpdate::ProcessingFiles { completed, total });
+                last_report = std::time::Instant::now();
             }
-        }
-    }
+        },
+    )
+    .await
+    .map_err(|error| match error {
+        BatchError::File(error) => error,
+        BatchError::Cancelled => cancellation_error("while downloading pack files"),
+        BatchError::Worker(error) => CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("pack download task failed: {error}"),
+        ),
+    })?;
     let archive_count = populate_components(
         service,
         job,

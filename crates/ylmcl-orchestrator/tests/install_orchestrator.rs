@@ -41,6 +41,7 @@ struct MockServer {
 }
 
 struct State {
+    first: std::sync::OnceLock<Instant>,
     hits: Mutex<HashMap<String, usize>>,
     last_range: Mutex<Option<String>>,
     bodies: Mutex<HashMap<String, Vec<u8>>>,
@@ -52,6 +53,7 @@ impl MockServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(State {
+            first: Default::default(),
             hits: Mutex::new(HashMap::new()),
             last_range: Mutex::new(None),
             bodies: Mutex::new(HashMap::new()),
@@ -151,6 +153,7 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
         }
     }
 
+    let _ = state.first.set(Instant::now());
     let count = {
         let mut hits = state.hits.lock().unwrap();
         let count = hits.entry(path.clone()).or_insert(0);
@@ -178,6 +181,9 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
     let mut delay = None;
 
     match path.as_str() {
+        _ if path.starts_with("/execution-slow/") => {
+            delay = Some(Duration::from_millis(400));
+        }
         _ if path.starts_with("/benchmark/") => {
             delay = Some(Duration::from_millis(150));
         }
@@ -5538,4 +5544,12 @@ async fn a_failed_attempt_checkpoint_cannot_publish_the_managed_revision() {
         .unwrap()
         .is_none());
     assert_no_transaction_leftovers(&root);
+}
+
+#[path = "support/execution_probe.rs"]
+mod execution_probe;
+
+mod window_fairness {
+    use super::*;
+    include!("support/window_fairness.rs");
 }
