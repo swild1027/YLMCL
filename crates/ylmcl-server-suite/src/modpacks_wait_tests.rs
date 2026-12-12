@@ -41,7 +41,7 @@ async fn a_server_pack_uses_its_verified_cache_but_not_an_unapproved_source() {
                 .unwrap();
             file.finish().unwrap();
         }
-        let result = modrinth(&build, &archive, &root, "1.20.1").await;
+        let result = modrinth(&build, &archive, &root, "1.20.1", Vec::new()).await;
         if !approved {
             assert!(result.err().unwrap().contains("缺少可用的下载来源"));
             assert!(!root.join("mods/server.jar").exists());

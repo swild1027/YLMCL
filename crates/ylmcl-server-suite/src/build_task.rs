@@ -28,6 +28,9 @@ impl Build {
             control,
         })
     }
+    pub fn cache(&self) -> Option<std::path::PathBuf> {
+        self.run.as_ref().map(Run::cache)
+    }
     pub fn id(&self) -> Option<&str> {
         self.run.as_ref().map(Run::id)
     }

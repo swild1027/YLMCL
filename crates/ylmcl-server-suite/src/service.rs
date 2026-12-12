@@ -253,7 +253,12 @@ impl Service {
             if req["op"] == "createPack" {
                 let pack =
                     serde_json::from_value(req["pack"].clone()).map_err(|e| e.to_string())?;
-                modpacks::install(build, &dest, pack, java, accept).await?;
+                let clients = if build.id().is_some() {
+                    modpacks::client_roots(&self.data, &req["clientPackIds"])
+                } else {
+                    Vec::new()
+                };
+                modpacks::install(build, &dest, pack, java, accept, clients).await?;
             } else {
                 let kind = field(req, "kind")?;
                 let version = field(req, "version")?;

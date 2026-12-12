@@ -16,6 +16,7 @@ pub mod java_tuning;
 mod lock;
 pub mod mod_dependencies;
 mod natives;
+pub mod pack_materials;
 mod prefetch;
 mod staging;
 pub use staging::TailTransfer;

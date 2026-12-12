@@ -11,6 +11,39 @@ use ylmcl_storage::{FileHash, HashAlgorithm};
 const MAX_ROOTS: usize = 8;
 
 impl AppService {
+    /// Only published, launcher-owned games. The optional manager receives
+    /// IDs, never a list of user paths or authority to change an installation.
+    pub async fn server_pack_donor_ids(&self) -> Vec<String> {
+        let Ok(data) = self.require_data_dir().map(Path::to_owned) else {
+            return Vec::new();
+        };
+        tokio::task::spawn_blocking(move || {
+            let Ok(mut registry) = instances::load_registry(&data) else {
+                return Vec::new();
+            };
+            registry
+                .instances
+                .sort_by_key(|i| std::cmp::Reverse(i.document.updated_unix_ms));
+            registry
+                .instances
+                .into_iter()
+                .filter(|i| {
+                    i.id().starts_with("pack-")
+                        && !i.is_local()
+                        && i.game_dir() == instances::managed_game_dir(&data, i.id())
+                        && i.dir.join("pack-materials/index.json").is_file()
+                })
+                .take(MAX_ROOTS)
+                .map(|i| i.id().to_owned())
+                .collect()
+        })
+        .await
+        .unwrap_or_else(|e| {
+            ylmcl_storage::diagnostic!("server donor lookup unavailable: {e}");
+            Vec::new()
+        })
+    }
+
     pub(crate) async fn installed_artifact_sources(
         &self,
         hashes: impl IntoIterator<Item = FileHash>,
