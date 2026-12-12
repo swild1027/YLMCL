@@ -189,6 +189,27 @@ impl AbortHandle {
     }
 }
 
+/// Per-file retry state survives re-ranking. A redirect can have its own
+/// deadline even though its original URL has no global cooldown.
+#[derive(Clone, Default)]
+struct SourceRound {
+    used: u32,
+    checksum_retried: bool,
+    deferred: Option<(Instant, Duration)>,
+}
+
+impl SourceRound {
+    fn defer(&mut self, delay: Duration) {
+        self.deferred = Some((Instant::now(), delay));
+    }
+
+    fn remaining(&self, now: Instant) -> Duration {
+        self.deferred.map_or(Duration::ZERO, |(since, delay)| {
+            delay.saturating_sub(now.saturating_duration_since(since))
+        })
+    }
+}
+
 /// One artifact and its ordered mirrors. The first source is the primary; the
 /// remaining entries are tried only when the primary fails permanently or
 /// exhausts its retry budget.
@@ -306,6 +327,10 @@ pub struct DownloadOptions {
     /// before the file is reported as cooling. The retry round raises this to
     /// its own last-ditch budget without changing the first round.
     pub cooldown_wait_limit: Option<Duration>,
+    /// A bounded staging worker may return its slot instead of waiting when
+    /// local sources missed and no HTTP attempt has begun. The caller owns
+    /// the wait and its budget; normal download callers keep waiting here.
+    pub defer_initial_cooldown: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -982,7 +1007,7 @@ impl DownloadManager {
         {
             options.asset_objects = None;
         }
-        let mut donor_traffic = 0;
+        let mut donor_traffic = crate::materials::MaterialTraffic::default();
         if spec.allow_donors && !spec.link {
             if let Some(hash) = spec
                 .checksum
@@ -1044,7 +1069,7 @@ impl DownloadManager {
             link: spec.link,
             options,
             max_bytes,
-            network_bytes: donor_traffic,
+            network_bytes: donor_traffic.bytes,
         };
 
         if state.is_cancelled() {
@@ -1089,252 +1114,261 @@ impl DownloadManager {
             }
         }
 
-        // A cooldown is a recoverable pause, not a failed file. Wait for the
-        // earliest returning host when that is within the configured window;
-        // only report AllSourcesCooling when the wait would be longer. The
-        // announcement is per host and per trip, so a hundred files do not
-        // print the same cooldown line a hundred times.
+        // Eligibility changes over the lifetime of a transfer. The attempt and
+        // checksum budgets, in contrast, belong to the original route index.
+        let mut rounds = vec![SourceRound::default(); sources.len()];
         let mut cooldown_left = cooldown_wait_limit;
-        let mut available = loop {
-            let now = Instant::now();
-            for host in self.runtime.health.take_announcements(now) {
-                ylmcl_storage::diagnostic!(
-                    "download source cooling down: {} for {}s (level {})",
-                    host.host,
-                    host.remaining.as_secs(),
-                    host.level
-                );
+        let mut attempts = 0;
+        let mut prefer = None;
+        let mut last_error = None;
+        let mut switched_slow_tail = false;
+        let mut may_switch =
+            state.options.asset_objects.is_some() && state.size.is_some_and(|s| s > 64 * 1024);
+        let mut may_defer = state.options.defer_initial_cooldown && donor_traffic.requests == 0;
+
+        for host in self.runtime.health.take_announcements(Instant::now()) {
+            ylmcl_storage::diagnostic!(
+                "download source cooling down: {} for {}s (level {})",
+                host.host,
+                host.remaining.as_secs(),
+                host.level
+            );
+        }
+        loop {
+            if state.is_cancelled() {
+                return Err(DownloadError::Cancelled {
+                    url: diagnostics[0].clone(),
+                });
             }
-            let (available, cooling) = if let Some(size) = state
+            if self.abort.is_aborted() {
+                return Err(DownloadError::CircuitOpen {
+                    url: diagnostics[0].clone(),
+                });
+            }
+            let now = Instant::now();
+            let ranked = if let Some(size) = state
                 .size
                 .filter(|_| state.options.asset_objects.is_some() && sources.len() > 1)
             {
-                self.runtime.health.available_for_asset(
+                self.runtime.health.rank_for_asset(
                     &sources,
                     now,
                     size.saturating_sub(part_len),
                     &self.runtime.admission.queued_waves(&sources),
                 )
             } else {
-                self.runtime.health.available(&sources, now)
+                self.runtime.health.rank(&sources, now)
             };
-            if !available.is_empty() {
-                break available;
+            let mut choice = None;
+            let mut earliest = None::<Duration>;
+            for route in &ranked {
+                let round = &rounds[route.index];
+                if round.used >= self.config.max_attempts {
+                    continue;
+                }
+                let wait = route
+                    .cooldown_remaining
+                    .unwrap_or_default()
+                    .max(round.remaining(now));
+                if wait.is_zero() {
+                    if choice.is_none() || prefer == Some(route.index) {
+                        choice = Some(route.index);
+                    }
+                } else {
+                    earliest = Some(earliest.map_or(wait, |old| old.min(wait)));
+                }
             }
-            let earliest = cooling.iter().map(|host| host.remaining).min();
-            let Some(earliest) = earliest else {
-                return Err(DownloadError::AllSourcesCooling {
-                    sources: diagnostics.clone(),
-                    retry_after: None,
+            let Some(index) = choice else {
+                let Some(delay) = earliest else { break };
+                if may_defer && delay <= cooldown_left {
+                    return Err(DownloadError::InitialCooldown {
+                        until: now + delay,
+                        remaining_budget: cooldown_left.saturating_sub(delay),
+                    });
+                }
+                if self
+                    .wait_for_cooling(
+                        &mut cooldown_left,
+                        delay,
+                        &state.options.cancel,
+                        &diagnostics[0],
+                    )
+                    .await?
+                {
+                    continue;
+                }
+                last_error = Some(DownloadError::AllSourcesCooling {
+                    sources: diagnostics
+                        .iter()
+                        .zip(&rounds)
+                        .filter(|(_, r)| r.used < self.config.max_attempts)
+                        .map(|(url, _)| url.clone())
+                        .collect(),
+                    retry_after: Some(delay),
                 });
+                break;
             };
-            if !self
-                .wait_for_cooling(
-                    &mut cooldown_left,
-                    earliest,
-                    &state.options.cancel,
-                    &diagnostics[0],
-                )
-                .await?
+            may_defer = false;
+            prefer = None;
+            let diagnostic = &diagnostics[index];
+            if self.config.verbose {
+                ylmcl_storage::diagnostic!("download source attempt: {diagnostic}");
+            }
+            let alternatives = if may_switch && rounds[index].used == 0 {
+                // tail_route consults current health at the slow-tail decision,
+                // not just the start of this (possibly long) body.
+                ranked
+                    .into_iter()
+                    .filter(|r| {
+                        r.index != index
+                            && rounds[r.index].used < self.config.max_attempts
+                            && rounds[r.index].remaining(now).is_zero()
+                    })
+                    .map(|r| (r.index, r.source))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let result = loop {
+                match self
+                    .try_source(
+                        &mut state,
+                        &sources[index],
+                        index,
+                        attempts + 1,
+                        &alternatives,
+                    )
+                    .await
+                {
+                    Ok(SourceAttempt::Paused) => continue,
+                    result => break result,
+                }
+            };
+            let round = &mut rounds[index];
+            if let Err(DownloadError::AllSourcesCooling {
+                retry_after: Some(delay),
+                ..
+            }) = &result
             {
-                return Err(DownloadError::AllSourcesCooling {
-                    sources: diagnostics.clone(),
-                    retry_after: Some(earliest),
-                });
+                // Admission (including a redirect destination) was deferred.
+                // This didn't use up a retry; its wait competes with all other
+                // unspent routes at the next decision.
+                round.defer(*delay);
+                continue;
             }
-        };
-
-        let mut last_error = None;
-        let mut attempts = 0;
-        let mut switched_slow_tail = false;
-        let mut position = 0;
-        let mut may_switch =
-            state.options.asset_objects.is_some() && state.size.is_some_and(|s| s > 64 * 1024);
-        'sources: while let Some((source_index, source)) = available.get(position).cloned() {
-            let diagnostic = &diagnostics[source_index];
-            let mut checksum_retried = false;
-            for attempt in 1..=self.config.max_attempts {
-                if state.is_cancelled() {
-                    return Err(DownloadError::Cancelled {
-                        url: diagnostic.clone(),
-                    });
+            attempts += 1;
+            round.used += 1;
+            match result {
+                Ok(SourceAttempt::Paused) => unreachable!(),
+                Ok(SourceAttempt::SwitchTo(other)) => {
+                    prefer = Some(other);
+                    may_switch = false;
+                    switched_slow_tail = true;
                 }
-                if self.abort.is_aborted() {
-                    return Err(DownloadError::CircuitOpen {
-                        url: diagnostic.clone(),
-                    });
+                Ok(SourceAttempt::Complete(mut report)) => {
+                    report.switched_slow_tail = switched_slow_tail;
+                    self.runtime.health.record_success_sample(
+                        &report.source_url,
+                        Instant::now(),
+                        report.elapsed,
+                        report.bytes.saturating_sub(report.resumed_from),
+                    );
+                    return Ok(report);
                 }
-
-                if self.config.verbose {
-                    ylmcl_storage::diagnostic!("download source attempt: {diagnostic}");
-                }
-                attempts += 1;
-                let result = loop {
-                    match self
-                        .try_source(
-                            &mut state,
-                            source.as_str(),
-                            source_index,
-                            attempts,
-                            if may_switch && attempt == 1 {
-                                &available[position + 1..]
-                            } else {
-                                &[]
-                            },
-                        )
-                        .await
+                Err(error) => {
+                    if matches!(
+                        &error,
+                        DownloadError::CircuitOpen { .. } | DownloadError::Cancelled { .. }
+                    ) {
+                        return Err(error);
+                    }
+                    let checksum_mismatch = matches!(
+                        &error,
+                        DownloadError::Storage(StorageError::ChecksumMismatch { .. })
+                    );
+                    let retryable = error.is_retryable();
+                    let retry_after = error.retry_after();
+                    let affects_host = matches!(
+                        &error,
+                        DownloadError::Http { .. } | DownloadError::NetworkTimeout { .. }
+                    ) || matches!(&error, DownloadError::Status { status, .. } if *status >= 500 || *status == 429);
+                    let responding_source = match &error {
+                        DownloadError::Http { url, .. }
+                        | DownloadError::NetworkTimeout { url, .. }
+                        | DownloadError::Status { url, .. } => url,
+                        _ => diagnostic,
+                    };
+                    if affects_host && !matches!(&error, DownloadError::Status { .. }) {
+                        self.runtime.admission.pressure(responding_source);
+                    }
+                    let tripped = affects_host
+                        .then(|| {
+                            self.runtime
+                                .health
+                                .record_failure(responding_source, Instant::now())
+                        })
+                        .flatten();
+                    if let Some(cooldown) = tripped {
+                        self.runtime.admission.cooling(responding_source);
+                        ylmcl_storage::diagnostic!(
+                            "download source cooled down: {} for {}s after repeated failures",
+                            responding_source,
+                            cooldown.as_secs()
+                        );
+                    }
+                    if error.is_fatal() {
+                        return Err(error);
+                    }
+                    let retry_checksum = checksum_mismatch && !round.checksum_retried;
+                    if tripped.is_some() {
+                        // Preserve the existing per-file give-up on a health trip.
+                        round.used = self.config.max_attempts;
+                    } else if let Some(delay) = retry_after.filter(|d| !d.is_zero() && retryable) {
+                        let delay = Url::parse(responding_source)
+                            .ok()
+                            .and_then(|url| self.runtime.health.remaining(&url, Instant::now()))
+                            .unwrap_or_default()
+                            .max(delay);
+                        round.defer(delay);
+                        last_error = Some(DownloadError::AllSourcesCooling {
+                            sources: vec![responding_source.clone()],
+                            retry_after: Some(delay),
+                        });
+                        continue;
+                    } else if (retry_checksum || retryable) && round.used < self.config.max_attempts
                     {
-                        Ok(SourceAttempt::SwitchTo(index)) => {
-                            let to = available
-                                .iter()
-                                .position(|(i, _)| *i == index)
-                                .expect("selected allowed alternative");
-                            available.swap(position, to);
-                            may_switch = false;
-                            switched_slow_tail = true;
-                            continue 'sources;
-                        }
-                        Ok(SourceAttempt::Paused) => continue,
-                        Ok(SourceAttempt::Complete(report)) => break Ok(report),
-                        Err(
-                            error @ DownloadError::AllSourcesCooling {
-                                retry_after: Some(delay),
-                                ..
-                            },
-                        ) => {
-                            // A request can encounter a new deadline while
-                            // queued for admission or following a redirect.
-                            if !self.a_route_is_ready(&available[position + 1..])
-                                && self
-                                    .wait_for_cooling(
-                                        &mut cooldown_left,
-                                        delay,
-                                        &state.options.cancel,
-                                        diagnostic,
-                                    )
-                                    .await?
-                            {
-                                continue;
-                            }
-                            break Err(error);
-                        }
-                        Err(error) => break Err(error),
-                    }
-                };
-                match result {
-                    Ok(mut report) => {
-                        report.switched_slow_tail = switched_slow_tail;
-                        self.runtime.health.record_success_sample(
-                            &report.source_url,
-                            Instant::now(),
-                            report.elapsed,
-                            report.bytes.saturating_sub(report.resumed_from),
-                        );
-                        return Ok(report);
-                    }
-                    Err(error) => {
-                        if error.is_cooling() {
-                            last_error = Some(error);
-                            break;
-                        }
-                        if matches!(
-                            &error,
-                            DownloadError::CircuitOpen { .. } | DownloadError::Cancelled { .. }
-                        ) {
-                            return Err(error);
-                        }
-                        let checksum_mismatch = matches!(
-                            &error,
-                            DownloadError::Storage(StorageError::ChecksumMismatch { .. })
-                        );
-                        let retryable = error.is_retryable();
-                        let fatal = error.is_fatal();
-                        let retry_after = error.retry_after();
-                        let affects_host = matches!(
-                            &error,
-                            DownloadError::Http { .. } | DownloadError::NetworkTimeout { .. }
-                        ) || matches!(&error, DownloadError::Status { status, .. } if *status >= 500 || *status == 429);
-                        last_error = Some(error);
-                        let responding_source = match last_error.as_ref() {
-                            Some(
-                                DownloadError::Http { url, .. }
-                                | DownloadError::NetworkTimeout { url, .. }
-                                | DownloadError::Status { url, .. },
-                            ) => url,
-                            _ => diagnostic,
-                        };
-                        if affects_host
-                            && !matches!(last_error.as_ref(), Some(DownloadError::Status { .. }))
-                        {
-                            self.runtime.admission.pressure(responding_source);
-                        }
-                        if let Some(cooldown) = affects_host
-                            .then(|| {
-                                self.runtime
-                                    .health
-                                    .record_failure(responding_source, Instant::now())
-                            })
-                            .flatten()
-                        {
-                            self.runtime.admission.cooling(responding_source);
-                            ylmcl_storage::diagnostic!(
-                                "download source cooled down: {} for {}s after repeated failures",
-                                responding_source,
-                                cooldown.as_secs()
-                            );
-                            if fatal {
-                                return Err(last_error.take().expect("last error is set"));
-                            }
-                            break;
-                        }
-                        if fatal {
-                            return Err(last_error.take().expect("last error is set"));
-                        }
-                        if let Some(delay) = retry_after.filter(|d| !d.is_zero() && retryable) {
-                            let cooling_origin = responding_source.to_owned();
-                            // Another request may have extended the server's
-                            // deadline. Keep that fact distinct from this
-                            // transfer's remaining willingness to wait.
-                            let delay = Url::parse(&cooling_origin)
+                        round.checksum_retried |= retry_checksum;
+                        // Transient errors retain the established same-source
+                        // retry unless another request has cooled this route
+                        // (or its redirect destination) in the meantime.
+                        let now = Instant::now();
+                        let remaining = |url: &str| {
+                            Url::parse(url)
                                 .ok()
-                                .and_then(|url| self.runtime.health.remaining(&url, Instant::now()))
-                                .unwrap_or(delay);
-                            if !self.a_route_is_ready(&available[position + 1..])
-                                && attempt < self.config.max_attempts
-                                && self
-                                    .wait_for_cooling(
-                                        &mut cooldown_left,
-                                        delay,
-                                        &state.options.cancel,
-                                        &cooling_origin,
-                                    )
-                                    .await?
-                            {
-                                continue;
-                            }
-                            last_error = Some(DownloadError::AllSourcesCooling {
-                                sources: vec![cooling_origin],
-                                retry_after: Some(delay),
-                            });
-                            break;
-                        }
-                        // A bad checksum may be retried once on the same route.
-                        let retry_checksum = checksum_mismatch && !checksum_retried;
-                        if (retry_checksum || retryable) && attempt < self.config.max_attempts {
-                            checksum_retried |= retry_checksum;
+                                .and_then(|url| self.runtime.health.remaining(&url, now))
+                        };
+                        let blocked = remaining(responding_source).or_else(|| {
+                            (diagnostic != responding_source)
+                                .then(|| remaining(diagnostic))
+                                .flatten()
+                        });
+                        if let Some(delay) = blocked {
+                            round.defer(delay);
+                        } else {
                             self.wait_before_retry(
-                                retry_after.unwrap_or_else(|| self.backoff(attempt)),
+                                retry_after.unwrap_or_else(|| self.backoff(round.used)),
                                 &state.options.cancel,
                                 diagnostic,
                             )
                             .await?;
-                            continue;
+                            prefer = Some(index);
                         }
-                        break;
+                    } else {
+                        round.used = self.config.max_attempts;
                     }
+                    last_error = Some(error);
                 }
             }
-            position += 1;
         }
 
         if state.part_len().await.unwrap_or(0) == 0 {
@@ -1778,14 +1812,6 @@ impl DownloadManager {
         }
         report.suggested_file_name = suggested_file_name;
         Ok(SourceAttempt::Complete(report))
-    }
-
-    fn a_route_is_ready(&self, routes: &[(usize, String)]) -> bool {
-        let now = Instant::now();
-        routes.iter().any(|(_, source)| {
-            let source = Url::parse(source).expect("validated source");
-            self.runtime.health.remaining(&source, now).is_none()
-        })
     }
 
     // This budget covers deliberate cooldown waits, not transfer, ordinary

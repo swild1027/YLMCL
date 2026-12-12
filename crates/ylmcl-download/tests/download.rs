@@ -2032,3 +2032,6 @@ async fn a_local_fingerprint_is_published_once_and_cannot_alias_different_bytes(
         .is_err());
     assert!(!cache.join(format!("{wrong}.blob")).exists());
 }
+
+#[path = "support/source_reselection.rs"]
+mod source_reselection;

@@ -460,7 +460,8 @@ impl DownloadManager {
         match self.download(spec, &blob, options).await {
             Ok(report) => Ok((blob, Some(report))),
             Err(error) => {
-                if !keep_resumable_parts {
+                if !keep_resumable_parts && !matches!(error, DownloadError::InitialCooldown { .. })
+                {
                     discard_parts(&blob).await;
                 }
                 Err(error)
@@ -525,7 +526,8 @@ impl DownloadManager {
         let report = match self.download(spec, &incoming, options).await {
             Ok(report) => report,
             Err(error) => {
-                if !keep_resumable_parts {
+                if !keep_resumable_parts && !matches!(error, DownloadError::InitialCooldown { .. })
+                {
                     discard_parts(&incoming).await;
                 }
                 return Err(error);

@@ -53,6 +53,14 @@ pub enum DownloadError {
     #[error("download stopped for {url}: the failure circuit is open")]
     CircuitOpen { url: String },
 
+    /// Cooperative handoff to the caller before the first network attempt.
+    /// No transfer or retry budget is restarted when the item is readmitted.
+    #[error("download deferred until a source is ready")]
+    InitialCooldown {
+        until: std::time::Instant,
+        remaining_budget: Duration,
+    },
+
     #[error("{}", cooldown_message(.sources, .retry_after))]
     AllSourcesCooling {
         sources: Vec<String>,

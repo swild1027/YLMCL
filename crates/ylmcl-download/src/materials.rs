@@ -203,6 +203,12 @@ impl AssetObjectSources {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct MaterialTraffic {
+    pub bytes: u64,
+    pub requests: u32,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Assembly<'a> {
     pub sha: &'a str,
@@ -277,9 +283,9 @@ impl crate::DownloadManager {
                 }
                 continue;
             }
-            let mut network_bytes = 0;
+            let mut network = MaterialTraffic::default();
             if let Some(report) = self
-                .assemble_from(q, token, &mut network_bytes, MaterialSource::Whole(&donor))
+                .assemble_from(q, token, &mut network, MaterialSource::Whole(&donor))
                 .await?
             {
                 return Ok(Some(report));
@@ -347,7 +353,7 @@ impl crate::DownloadManager {
         q: Assembly<'_>,
         stores: Option<&AssetObjectSources>,
         token: crate::CancelToken,
-        network: &mut u64,
+        network: &mut MaterialTraffic,
     ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
         self.material_ready(&token).await?;
         let catalog = if let Some(task) = &self.materials {
@@ -389,7 +395,7 @@ impl crate::DownloadManager {
         sources: &AssetObjectSources,
         q: Assembly<'_>,
         token: &crate::CancelToken,
-        network: &mut u64,
+        network: &mut MaterialTraffic,
     ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
         let Some(stores) = &sources.0 else {
             return Ok(None);
@@ -430,7 +436,7 @@ impl crate::DownloadManager {
         &self,
         q: Assembly<'_>,
         token: &crate::CancelToken,
-        network: &mut u64,
+        network: &mut MaterialTraffic,
         source: MaterialSource<'_>,
     ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -462,7 +468,6 @@ impl crate::DownloadManager {
         )
         .await?;
         let mut buf = vec![0; MAX_BLOCK_BYTES.min(size as usize)];
-        let mut requests = 0;
         let mut index = 0;
         let mut offset = 0;
         while offset < size {
@@ -503,14 +508,14 @@ impl crate::DownloadManager {
                         end += 1;
                     }
                     let expected = (finish - offset) as usize;
-                    requests += 1;
+                    network.requests += 1;
                     let range = self
                         .fetch_bytes_inner(
                             q.source,
                             expected,
                             token,
                             Some((offset, finish - 1, size)),
-                            network,
+                            &mut network.bytes,
                         )
                         .await;
                     let data = match range {
@@ -534,13 +539,13 @@ impl crate::DownloadManager {
         match out.commit().await {
             Ok(()) => Ok(Some(crate::DownloadReport {
                 source_index: 0,
-                attempts: requests,
+                attempts: network.requests,
                 resumed_from: 0,
                 bytes: size,
-                network_bytes: *network,
+                network_bytes: network.bytes,
                 sha1: q.sha.to_owned(),
                 elapsed: started.elapsed(),
-                source_url: if requests == 0 {
+                source_url: if network.requests == 0 {
                     "local-material".into()
                 } else {
                     "material-map+origin".into()

@@ -220,13 +220,13 @@ impl SourceHealth {
         }
     }
 
-    pub(crate) fn available_for_asset(
+    pub(crate) fn rank_for_asset(
         &self,
         sources: &[String],
         now: Instant,
         remaining: u64,
         load: &HashMap<String, f64>,
-    ) -> (Vec<(usize, String)>, Vec<CoolingHost>) {
+    ) -> Vec<RankedSource> {
         let ranked = self.rank(sources, now);
         let hosts = self.hosts.lock().unwrap();
         let mut rows: Vec<_> = ranked
@@ -261,7 +261,7 @@ impl SourceHealth {
                 .then_with(|| a.0.index.cmp(&b.0.index))
             });
         }
-        Self::split_ranked(rows.into_iter().map(|r| r.0).collect())
+        rows.into_iter().map(|r| r.0).collect()
     }
 
     pub(crate) fn tail_route(
@@ -530,9 +530,8 @@ mod tests {
         let empty = HashMap::new();
         let mut load = HashMap::new();
         load.insert(origin_of(&urls[0]).unwrap(), 1.);
-        let choose = |at, load: &HashMap<String, f64>| {
-            health.available_for_asset(&urls, at, 1024, load).0[0].0
-        };
+        let choose =
+            |at, load: &HashMap<String, f64>| health.rank_for_asset(&urls, at, 1024, load)[0].index;
         assert_eq!(choose(now, &empty), 0);
         assert_eq!(choose(now, &load), 1);
         for _ in 0..3 {
