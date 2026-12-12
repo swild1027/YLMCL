@@ -213,3 +213,34 @@ async fn prefetch_preserves_actual_adaptive_headroom_for_metadata() {
     assert_eq!(server.hits("/execution-slow/lib"), 1);
     assert_eq!(server.hits("/benchmark/checked"), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn vanilla_index_can_start_before_two_same_origin_bodies_finish() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let index = br#"{"objects":{}}"#;
+    server.set_body("/index", index);
+    let client = server.gate("/client");
+    let library = server.gate("/lib");
+    let plan = indexed_plan(&root, &home, &server, index);
+    let engine = adaptive_engine(2);
+    let task = tokio::spawn(async move {
+        engine
+            .install(
+                InstallInput {
+                    plan,
+                    instance: instance(),
+                },
+                Default::default(),
+            )
+            .await
+    });
+    wait_until(|| server.hits("/index") == 1 && server.hits("/client") == 1).await;
+    assert!(!root.join("versions/test/test.json").exists());
+    client.notify_one();
+    library.notify_one();
+    let outcome = task.await.unwrap().unwrap();
+    assert_eq!(server.hits("/index"), 1);
+    assert_eq!(server.hits("/lib"), 1);
+    assert!(outcome.marker.is_file());
+}

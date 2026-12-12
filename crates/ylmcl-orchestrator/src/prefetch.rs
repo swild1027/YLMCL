@@ -397,9 +397,9 @@ impl InstallOrchestrator {
             .chain(plan.libraries.iter())
             .chain(plan.natives.iter().map(|native| &native.archive))
             .chain(plan.logging.iter().map(|logging| &logging.file));
-        // Only a checksum on the same origin competes for its adaptive
+        // Only critical metadata on the same origin competes for its adaptive
         // budget. The global preparation window already leaves one lane.
-        let sidecars: HashSet<_> = files
+        let mut metadata_origins: HashSet<_> = files
             .clone()
             .chain(plan.asset_index.iter().map(|i| &i.file))
             .filter_map(|file| match &file.checksum {
@@ -414,8 +414,31 @@ impl InstallOrchestrator {
         let index = plan
             .asset_index
             .as_ref()
-            .filter(|_| !sidecars.is_empty())
+            .filter(|_| !metadata_origins.is_empty())
             .map(|i| &i.file);
+        // Even with no Maven sidecars, the index still unlocks every object.
+        // Do not fill its live origin budget before the transaction opens.
+        if let Some(index) = &plan.asset_index {
+            let sources = index
+                .file
+                .sources
+                .iter()
+                .map(|s| s.url.clone())
+                .collect::<Vec<_>>();
+            metadata_origins.extend(
+                ylmcl_download::expand_sources(
+                    &sources,
+                    self.config.download.source_mode,
+                    matches!(index.file.checksum, ChecksumRef::Sha1 { .. }),
+                )
+                .iter()
+                .filter_map(|s| {
+                    reqwest::Url::parse(s)
+                        .ok()
+                        .map(|url| url.origin().ascii_serialization())
+                }),
+            );
+        }
         let mut reserved = HashMap::<String, usize>::new();
         let mut considered = 0;
         for file in index.into_iter().chain(files) {
@@ -437,10 +460,10 @@ impl InstallOrchestrator {
                 hex.clone(),
                 file.size,
             );
-            if !sidecars.is_empty() && file.role != FileRole::AssetIndex {
+            if !metadata_origins.is_empty() && file.role != FileRole::AssetIndex {
                 if let Some((origin, spare)) =
                     self.download
-                        .prefetch_headroom(&spec, &sidecars, during_loader)
+                        .prefetch_headroom(&spec, &metadata_origins, during_loader)
                 {
                     let slots = reserved.entry(origin).or_default();
                     if *slots >= spare {
