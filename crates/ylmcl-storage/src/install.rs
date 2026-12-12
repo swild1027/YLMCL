@@ -422,11 +422,8 @@ impl InstallTransaction {
                     target: self.target_root.join(relative),
                 })?;
         let target = self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|e| io_error("create_staging", parent, e))?;
-        }
+        // Parent creation belongs to the writer: AtomicFile for a stream,
+        // or the clone worker after it has established ReFS eligibility.
         let diagnostic = target.clone();
         let input = source.to_owned();
         let staged = target.clone();
@@ -527,12 +524,6 @@ impl InstallTransaction {
         };
 
         let staged = self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative);
-        if let Some(parent) = staged.parent() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|source| io_error("create_staging", parent, source))?;
-        }
-
         let mut file = AtomicFile::create(&staged, Integrity::Sha1(expected.clone())).await?;
         let copied = if let Some(sha256) = sha256 {
             file.copy_with_sha256(reader, sha256).await?

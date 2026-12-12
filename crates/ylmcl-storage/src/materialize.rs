@@ -69,6 +69,7 @@ mod windows {
         let Some(parent) = target.parent() else {
             return Ok(None);
         };
+        std::fs::create_dir_all(parent).map_err(|e| io_error("create_staging", parent, e))?;
         let mut temp = tempfile::Builder::new()
             .prefix(".ylmcl-clone-")
             .tempfile_in(parent)
