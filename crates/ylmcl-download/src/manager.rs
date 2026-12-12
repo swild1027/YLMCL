@@ -195,18 +195,20 @@ impl AbortHandle {
 struct SourceRound {
     used: u32,
     checksum_retried: bool,
-    deferred: Option<(Instant, Duration)>,
+    deferred: Option<(Instant, Duration, String)>,
 }
 
 impl SourceRound {
-    fn defer(&mut self, delay: Duration) {
-        self.deferred = Some((Instant::now(), delay));
+    fn defer(&mut self, delay: Duration, destination: &str) {
+        self.deferred = Some((Instant::now(), delay, destination.to_owned()));
     }
 
     fn remaining(&self, now: Instant) -> Duration {
-        self.deferred.map_or(Duration::ZERO, |(since, delay)| {
-            delay.saturating_sub(now.saturating_duration_since(since))
-        })
+        self.deferred
+            .as_ref()
+            .map_or(Duration::ZERO, |(since, delay, _)| {
+                delay.saturating_sub(now.saturating_duration_since(*since))
+            })
     }
 }
 
@@ -1202,7 +1204,12 @@ impl DownloadManager {
                         .iter()
                         .zip(&rounds)
                         .filter(|(_, r)| r.used < self.config.max_attempts)
-                        .map(|(url, _)| url.clone())
+                        .map(|(url, round)| match &round.deferred {
+                            Some((_, _, target)) if !round.remaining(now).is_zero() => {
+                                target.clone()
+                            }
+                            _ => url.clone(),
+                        })
                         .collect(),
                     retry_after: Some(delay),
                 });
@@ -1247,13 +1254,13 @@ impl DownloadManager {
             let round = &mut rounds[index];
             if let Err(DownloadError::AllSourcesCooling {
                 retry_after: Some(delay),
-                ..
+                sources: blocked,
             }) = &result
             {
                 // Admission (including a redirect destination) was deferred.
                 // This didn't use up a retry; its wait competes with all other
                 // unspent routes at the next decision.
-                round.defer(*delay);
+                round.defer(*delay, blocked.first().unwrap_or(diagnostic));
                 continue;
             }
             attempts += 1;
@@ -1329,7 +1336,7 @@ impl DownloadManager {
                             .and_then(|url| self.runtime.health.remaining(&url, Instant::now()))
                             .unwrap_or_default()
                             .max(delay);
-                        round.defer(delay);
+                        round.defer(delay, responding_source);
                         last_error = Some(DownloadError::AllSourcesCooling {
                             sources: vec![responding_source.clone()],
                             retry_after: Some(delay),
@@ -1353,7 +1360,7 @@ impl DownloadManager {
                                 .flatten()
                         });
                         if let Some(delay) = blocked {
-                            round.defer(delay);
+                            round.defer(delay, responding_source);
                         } else {
                             self.wait_before_retry(
                                 retry_after.unwrap_or_else(|| self.backoff(round.used)),

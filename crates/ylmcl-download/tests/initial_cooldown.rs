@@ -39,7 +39,7 @@ async fn yielding_before_the_first_request_keeps_resume_bytes_and_charges_only_t
     let total = delay + Duration::from_secs(5);
     let error = tokio::time::timeout(
         Duration::from_secs(4),
-        manager.cache_artifact(&cache, &spec, options(total), Duration::from_secs(1), false),
+        manager.cache_artifact(&cache, &spec, options(total), Duration::from_secs(1), true),
     )
     .await
     .unwrap()
@@ -71,4 +71,88 @@ async fn yielding_before_the_first_request_keeps_resume_bytes_and_charges_only_t
         .unwrap();
     assert_eq!(std::fs::read(found.path()).unwrap(), bytes);
     assert_eq!(report.unwrap().network_bytes, 0);
+}
+
+#[tokio::test]
+async fn cancellation_cleans_non_retained_parts_only_under_the_original_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = CancelToken::default();
+    let cache = hold_cache_use(dir.path(), &cancel).await.unwrap();
+    let manager = DownloadManager::with_health(
+        DownloadConfig::default(),
+        SourceHealthConfig {
+            failure_threshold: 1,
+            cooldown_base: Duration::from_secs(30),
+            cooldown_spread: Duration::ZERO,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let url = "http://127.0.0.1:1/pack";
+    manager
+        .health()
+        .record_failure(url, Instant::now())
+        .unwrap();
+    let hash = ylmcl_storage::sha1_hex(b"complete");
+    let spec = DownloadSpec::new([url], hash.clone(), Some(8));
+    let file = part_path(&dir.path().join(format!("{hash}.blob")));
+    let options = |token: &CancelToken| DownloadOptions {
+        cancel: Some(token.clone()),
+        defer_initial_cooldown: true,
+        ..Default::default()
+    };
+    std::fs::write(&file, b"old").unwrap();
+    let work = manager.cache_artifact(
+        &cache,
+        &spec,
+        options(&cancel),
+        Duration::from_secs(5),
+        false,
+    );
+    let stop = async {
+        // Cancel only once the real producer holds the claim. Before that
+        // point another job could still own the prefix.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                if ylmcl_download::lock::BlobLock::try_acquire(dir.path(), &hash)
+                    .unwrap()
+                    .is_none()
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("download did not claim its part");
+        cancel.cancel();
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(work, stop) })
+            .await
+            .expect("cancelled waiter did not settle");
+    assert!(matches!(result, Err(DownloadError::Cancelled { .. })));
+    assert!(!file.exists());
+
+    let second = CancelToken::default();
+    let yielded = manager
+        .cache_artifact(
+            &cache,
+            &spec,
+            options(&second),
+            Duration::from_secs(5),
+            false,
+        )
+        .await;
+    assert!(matches!(
+        yielded,
+        Err(DownloadError::InitialCooldown { .. })
+    ));
+    let _owner = ylmcl_download::lock::BlobLock::try_acquire(dir.path(), &hash)
+        .unwrap()
+        .unwrap();
+    std::fs::write(&file, b"new").unwrap();
+    second.cancel();
+    drop(yielded);
+    assert_eq!(std::fs::read(file).unwrap(), b"new");
 }

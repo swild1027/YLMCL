@@ -361,6 +361,54 @@ impl DownloadManager {
         ))
     }
 
+    /// Caller holds the per-key claim until this future has completed or
+    /// been dropped. An existing non-retainable prefix must stay with its
+    /// owner: parking would lose the only safe opportunity to clean it up.
+    async fn download_claimed(
+        &self,
+        spec: &DownloadSpec,
+        target: &Path,
+        mut options: DownloadOptions,
+        keep: bool,
+    ) -> Result<DownloadReport, DownloadError> {
+        if keep {
+            return self.download(spec, target, options).await;
+        }
+        struct Unfinished<'a>(Option<&'a Path>);
+        impl Drop for Unfinished<'_> {
+            fn drop(&mut self) {
+                let Some(target) = self.0 else {
+                    return;
+                };
+                for path in [part_path(target), part_meta_path(target)] {
+                    if let Err(e) = std::fs::remove_file(&path) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            ylmcl_storage::diagnostic!("cannot discard unfinished cache file: {e}");
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut unfinished = Unfinished(None);
+        if options.defer_initial_cooldown
+            && (part_path(target).try_exists().unwrap_or(true)
+                || part_meta_path(target).try_exists().unwrap_or(true))
+        {
+            options.defer_initial_cooldown = false;
+            unfinished.0 = Some(target);
+        }
+        let result = self.download(spec, target, options).await;
+        if result.is_ok() {
+            unfinished.0 = None;
+        } else if unfinished.0.is_none()
+            && !matches!(result, Err(DownloadError::InitialCooldown { .. }))
+        {
+            discard_parts(target).await;
+        }
+        result
+    }
+
     async fn fill_cache(
         &self,
         cache: &Path,
@@ -457,16 +505,10 @@ impl DownloadManager {
                 .into())
             }
         }
-        match self.download(spec, &blob, options).await {
-            Ok(report) => Ok((blob, Some(report))),
-            Err(error) => {
-                if !keep_resumable_parts && !matches!(error, DownloadError::InitialCooldown { .. })
-                {
-                    discard_parts(&blob).await;
-                }
-                Err(error)
-            }
-        }
+        let report = self
+            .download_claimed(spec, &blob, options, keep_resumable_parts)
+            .await?;
+        Ok((blob, Some(report)))
     }
 
     async fn cache_external(
@@ -523,16 +565,9 @@ impl DownloadManager {
             }
         }
         let incoming = cache.join(format!("{key}.fetch"));
-        let report = match self.download(spec, &incoming, options).await {
-            Ok(report) => report,
-            Err(error) => {
-                if !keep_resumable_parts && !matches!(error, DownloadError::InitialCooldown { .. })
-                {
-                    discard_parts(&incoming).await;
-                }
-                return Err(error);
-            }
-        };
+        let report = self
+            .download_claimed(spec, &incoming, options, keep_resumable_parts)
+            .await?;
         let sha = &report.sha1;
         let canonical_claim = BlobLock::acquire_async(cache, sha, lock_timeout);
         let _canonical = tokio::select! {
