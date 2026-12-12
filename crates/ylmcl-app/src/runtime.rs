@@ -846,8 +846,12 @@ fn resolve_target(
                 }
             }
         }
-        let memory_mb =
-            launch_settings::memory_mb(request.memory_mb, settings.memory, Some(&instance))?;
+        let memory_mb = launch_settings::memory_mb(
+            request.memory_mb,
+            settings.memory,
+            Some(&instance),
+            settings.smart_tuning == Some(true),
+        )?;
         let java = request
             .java
             .clone()
@@ -913,7 +917,7 @@ fn resolve_target(
                     .map(|who| who.player_name.clone())
                     .or_else(|| request.player_name.clone().filter(|name| !name.is_empty()))
                     .unwrap_or_else(|| "Player".to_string()),
-                memory_mb: launch_settings::memory_mb(request.memory_mb, None, None)?,
+                memory_mb: launch_settings::memory_mb(request.memory_mb, None, None, false)?,
                 uuid: identity.map(|who| who.player_uuid.clone()),
                 access_token: identity.and_then(|who| who.access_token.clone()),
                 account_type: account_type.to_owned(),
@@ -1194,6 +1198,17 @@ async fn launch_owned(
     if let Some(a) = attempt.as_deref_mut() {
         a.environment("Java 主版本", prepared.java_major.to_string());
         a.environment("Java 来源", prepared.java_source.clone());
+        #[cfg(windows)]
+        a.environment(
+            "请求的游戏进程优先级",
+            format!(
+                "{:?}",
+                target.spec.settings.process_priority.unwrap_or_default()
+            ),
+        );
+        if let Some(tuning) = prepared.tuning {
+            a.environment("智能调优方案", tuning.description().to_string());
+        }
     }
     let log_path = prepare_log(&target.scope, &session_id, &prepared)?;
     let log_file = OpenOptions::new()
@@ -1244,6 +1259,13 @@ async fn launch_owned(
     }
     observe(LaunchStage::StartingProcess);
     let mut command = launch::game_command(&prepared.program);
+    #[cfg(windows)]
+    let priority = target.spec.settings.process_priority.unwrap_or_default();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000 | priority.creation_flag());
+    }
     command.args(&prepared.args);
     command.current_dir(&prepared.game_dir);
     command.stdin(Stdio::null());
@@ -1493,6 +1515,10 @@ fn prepare_log(
         prepared.java.display(),
         now_unix_ms()
     );
+    let mut header = header;
+    if let Some(tuning) = prepared.tuning {
+        header.push_str(&format!("JVM 调优方案: {}\n", tuning.description()));
+    }
     file.write_all(header.as_bytes())
         .and_then(|_| file.flush())
         .map_err(|error| io_error("write the session log header", &path, error.to_string()))?;

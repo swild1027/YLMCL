@@ -392,6 +392,33 @@ impl JavaSelection {
     }
 }
 
+/// Applies only to the Java process; never inherited from launcher resource limits.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessPriority {
+    BelowNormal,
+    #[default]
+    Normal,
+    AboveNormal,
+}
+impl ProcessPriority {
+    #[cfg(windows)]
+    pub fn creation_flag(self) -> u32 {
+        match self {
+            Self::BelowNormal => 0x4000,
+            Self::Normal => 0x20,
+            Self::AboveNormal => 0x8000,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JvmPolicy {
+    pub smart: bool,
+    pub priority: ProcessPriority,
+}
+
 /// Garbage collector choice for this round: inherit, the standard G1GC
 /// invocation, or leave the collector to the player's own JVM arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -399,6 +426,7 @@ impl JavaSelection {
 pub enum GcSetting {
     FollowGlobal,
     StandardG1,
+    GenerationalZgc,
     Unspecified,
 }
 
@@ -434,6 +462,7 @@ pub enum GameWindow {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LaunchDefaults {
+    pub jvm_policy: JvmPolicy,
     pub memory: Option<MemorySetting>,
     pub java: JavaSelection,
     pub window: GameWindow,
@@ -448,8 +477,12 @@ pub struct LaunchDefaults {
 impl LaunchDefaults {
     pub fn effective(&self, local: &VersionSettingsOverrides) -> VersionSettingsOverrides {
         let mut result = local.clone();
+        result.smart_tuning = Some(local.smart_tuning.unwrap_or(self.jvm_policy.smart));
+        result.process_priority = Some(local.process_priority.unwrap_or(self.jvm_policy.priority));
         result.memory = match local.memory {
-            None | Some(MemorySetting::FollowGlobal) => self.memory,
+            None | Some(MemorySetting::FollowGlobal) => self
+                .memory
+                .or((result.smart_tuning == Some(true)).then_some(MemorySetting::Auto)),
             memory => memory,
         };
         if local.java.is_auto() {
@@ -495,6 +528,10 @@ impl LaunchDefaults {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VersionSettingsOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_tuning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_priority: Option<ProcessPriority>,
     /// Overview personalization. These override only the list/detail display;
     /// the real version identity and files never change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -740,6 +777,24 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn smart_defaults_respect_explicit_settings_and_independent_priority() {
+        let mut defaults = LaunchDefaults::default();
+        let mut local = VersionSettingsOverrides::default();
+        assert_eq!(defaults.effective(&local).memory, None);
+        defaults.jvm_policy.smart = true;
+        defaults.jvm_policy.priority = ProcessPriority::AboveNormal;
+        assert_eq!(defaults.effective(&local).memory, Some(MemorySetting::Auto));
+        local.process_priority = Some(ProcessPriority::Normal);
+        local.memory = Some(MemorySetting::Fixed { megabytes: 6144 });
+        let effective = defaults.effective(&local);
+        assert_eq!(effective.memory, local.memory);
+        assert_eq!(effective.process_priority, Some(ProcessPriority::Normal));
+        assert_eq!(effective.smart_tuning, Some(true));
+        local.smart_tuning = Some(false);
+        assert_eq!(defaults.effective(&local).smart_tuning, Some(false));
+    }
+
+    #[test]
     fn empty_overrides_stay_absent_on_the_wire() {
         let value = serde_json::to_value(VersionSettingsOverrides::default()).unwrap();
         assert_eq!(value, json!({}));
@@ -748,6 +803,8 @@ mod tests {
     #[test]
     fn explicit_values_round_trip_through_serde() {
         let settings = VersionSettingsOverrides {
+            smart_tuning: Some(true),
+            process_priority: Some(ProcessPriority::Normal),
             display_name: Some("Shown name".to_string()),
             description: Some("note".to_string()),
             play_note: Some("继续造车站".into()),

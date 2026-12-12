@@ -11,6 +11,8 @@ pub mod installer;
 pub mod installer_java;
 pub mod installer_package;
 pub mod installer_run;
+pub mod java_probe;
+pub mod java_tuning;
 mod lock;
 pub mod mod_dependencies;
 mod natives;

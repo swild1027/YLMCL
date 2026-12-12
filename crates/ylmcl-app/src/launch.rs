@@ -209,6 +209,7 @@ pub(crate) struct PreparedLaunch {
     pub(crate) java: PathBuf,
     pub(crate) java_major: i32,
     pub(crate) java_source: String,
+    pub(crate) tuning: Option<ylmcl_orchestrator::java_tuning::Tuning>,
     pub(crate) main_class: String,
     pub(crate) classpath_entries: usize,
     pub(crate) candidates: Vec<JavaCandidate>,
@@ -271,8 +272,12 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
         game_arguments: spec.settings.game_arguments.clone().unwrap_or_default(),
         custom_version_info: spec.settings.custom_info.clone(),
         garbage_collector: match spec.settings.gc {
+            Some(GcSetting::GenerationalZgc) => GarbageCollector::GenerationalZgc,
             Some(GcSetting::StandardG1) => GarbageCollector::StandardG1,
             Some(GcSetting::Unspecified) => GarbageCollector::Unspecified,
+            Some(GcSetting::FollowGlobal) | None if spec.settings.smart_tuning == Some(true) => {
+                GarbageCollector::Smart
+            }
             Some(GcSetting::FollowGlobal) | None => GarbageCollector::Default,
         },
         ..options
@@ -347,8 +352,32 @@ pub(crate) fn prepare_from_plan(
     plan: ylmcl_core::LaunchPlan,
     selected: Option<crate::java::Selection>,
 ) -> Result<PreparedLaunch, CommandError> {
-    let (program, args, java, java_major, java_source, candidates) =
+    let (program, mut args, java, java_major, java_source, candidates) =
         resolve_program(config, spec.java.as_deref(), &plan, selected)?;
+    let tuning = if config.launch_test_hook.is_none() {
+        use ylmcl_orchestrator::java_tuning::{self, Tuning};
+        let tuning = if spec.settings.gc == Some(GcSetting::GenerationalZgc) {
+            Some(
+                java_tuning::confirm_zgc(&java, java_major, &mut args)
+                    .map_err(CommandError::invalid_argument)?,
+            )
+        } else {
+            (spec.settings.smart_tuning == Some(true)).then(|| {
+                if spec.settings.gc == Some(GcSetting::Unspecified) {
+                    Tuning::Explicit
+                } else if java_major < 8 {
+                    Tuning::Unsupported
+                } else {
+                    java_tuning::apply(&java, &mut args)
+                }
+            })
+        };
+        args.push(plan.main_class.clone());
+        args.extend(plan.game_args.iter().cloned());
+        tuning
+    } else {
+        None
+    };
     #[cfg(windows)]
     if spec.local_writable_dir.is_some() && config.launch_test_hook.is_none() {
         ylmcl_orchestrator::materialize_launch_natives(&plan.natives_dir, &plan.native_archives)
@@ -386,6 +415,7 @@ pub(crate) fn prepare_from_plan(
         java,
         java_major,
         java_source,
+        tuning,
         main_class: plan.main_class.clone(),
         classpath_entries: plan.classpath.len(),
         candidates,
@@ -453,9 +483,7 @@ fn resolve_program(
     plan: &ylmcl_core::LaunchPlan,
     selected: Option<crate::java::Selection>,
 ) -> Result<ResolvedProgram, CommandError> {
-    let mut args = plan.jvm_args.clone();
-    args.push(plan.main_class.clone());
-    args.extend(plan.game_args.iter().cloned());
+    let args = plan.jvm_args.clone();
     if let Some(hook) = config.launch_test_hook.as_ref() {
         return Ok((
             hook.program.clone(),
@@ -651,6 +679,7 @@ mod architecture_tests {
             java: PathBuf::from("java.exe"),
             java_major: 17,
             java_source: "managed".to_string(),
+            tuning: None,
             main_class: "net.minecraft.client.main.Main".to_string(),
             classpath_entries: 1,
             candidates: Vec::new(),

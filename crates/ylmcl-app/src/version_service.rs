@@ -364,7 +364,11 @@ impl AppService {
             draft.memory = memory;
         }
         let effective = self.launch_defaults()?.effective(&draft);
-        crate::launch_settings::memory_preview(effective.memory, &instance)
+        crate::launch_settings::memory_preview(
+            effective.memory,
+            &instance,
+            effective.smart_tuning == Some(true),
+        )
     }
 
     pub fn version_cover(&self, instance_id: &str) -> Result<VersionCover, CommandError> {
@@ -566,6 +570,8 @@ impl AppService {
                 memory => "内存分配",
                 window => "游戏窗口模式",
                 window_title => "游戏窗口标题",
+                smart_tuning => "YLMCL 智能调优参数",
+                process_priority => "游戏进程优先级",
                 gc => "垃圾收集策略",
                 jvm_arguments => "Java 虚拟机参数",
                 game_arguments => "游戏参数",

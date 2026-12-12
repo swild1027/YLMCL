@@ -7,6 +7,7 @@ pub mod environment;
 mod error;
 pub mod install_plan;
 pub mod isolation;
+pub mod jvm;
 pub mod launch;
 pub mod libraries;
 pub mod material_map;

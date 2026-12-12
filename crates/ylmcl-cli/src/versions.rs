@@ -62,7 +62,7 @@ pub struct VersionsArgs {
 }
 
 pub fn versions_usage() -> &'static str {
-    "ylmcl-cli versions list --data-dir <DIR> [--json]\n       ylmcl-cli versions bootstrap --data-dir <DIR> [--json]\n       ylmcl-cli versions scan --data-dir <DIR> [--fixed-volumes] [--wait] [--timeout <MS>] [--json]\n       ylmcl-cli versions status --data-dir <DIR> --scan-id <ID> [--json]\n       ylmcl-cli versions cancel --data-dir <DIR> --scan-id <ID> [--json]\n       ylmcl-cli versions add --data-dir <DIR> --path <GAME_ROOT> [--json]\n       ylmcl-cli versions repair --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions delete-preview --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions delete --data-dir <DIR> --instance <ID> --confirm-path <VERSION_DIR> --confirm-token <TOKEN> [--json]\n       ylmcl-cli versions export --data-dir <DIR> --instance <ID> --target <FILE.zip> [--overwrite] [--json]\n       ylmcl-cli versions settings get --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions settings set --data-dir <DIR> --instance <ID> [--json] [--isolation <true|false>] [--display-name <TEXT>] [--description <TEXT>] [--favorite <true|false>] [--window-title <TEXT>] [--custom-info <TEXT>] [--java <EXE>] [--memory <follow_global|auto|MB>] [--gc <follow_global|standard_g1|unspecified>] [--jvm-arg <ARG>] [--game-arg <ARG>] [--pre-launch <COMMAND>] [--auto-join <SERVER>] [--login <inherit|offline|online>] [--login-account <ID>] [--disable-mod-updates <true|false>] [--java-warning <true|false>] [--file-check <true|false>] [--reset]"
+    "ylmcl-cli versions list --data-dir <DIR> [--json]\n       ylmcl-cli versions bootstrap --data-dir <DIR> [--json]\n       ylmcl-cli versions scan --data-dir <DIR> [--fixed-volumes] [--wait] [--timeout <MS>] [--json]\n       ylmcl-cli versions status --data-dir <DIR> --scan-id <ID> [--json]\n       ylmcl-cli versions cancel --data-dir <DIR> --scan-id <ID> [--json]\n       ylmcl-cli versions add --data-dir <DIR> --path <GAME_ROOT> [--json]\n       ylmcl-cli versions repair --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions delete-preview --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions delete --data-dir <DIR> --instance <ID> --confirm-path <VERSION_DIR> --confirm-token <TOKEN> [--json]\n       ylmcl-cli versions export --data-dir <DIR> --instance <ID> --target <FILE.zip> [--overwrite] [--json]\n       ylmcl-cli versions settings get --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli versions settings set --data-dir <DIR> --instance <ID> [--json] [--isolation <true|false>] [--display-name <TEXT>] [--description <TEXT>] [--favorite <true|false>] [--window-title <TEXT>] [--custom-info <TEXT>] [--java <EXE>] [--memory <follow_global|auto|MB>] [--gc <follow_global|standard_g1|generational_zgc|unspecified>] [--jvm-arg <ARG>] [--game-arg <ARG>] [--pre-launch <COMMAND>] [--auto-join <SERVER>] [--login <inherit|offline|online>] [--login-account <ID>] [--disable-mod-updates <true|false>] [--java-warning <true|false>] [--file-check <true|false>] [--reset]"
 }
 
 fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
@@ -108,10 +108,11 @@ fn parse_memory(raw: &str) -> Result<MemorySetting, CliError> {
 fn parse_gc(raw: &str) -> Result<GcSetting, CliError> {
     match raw {
         "follow_global" => Ok(GcSetting::FollowGlobal),
+        "generational_zgc" => Ok(GcSetting::GenerationalZgc),
         "standard_g1" => Ok(GcSetting::StandardG1),
         "unspecified" => Ok(GcSetting::Unspecified),
         other => Err(CliError::Args(format!(
-            "--gc expects follow_global, standard_g1 or unspecified, got {other}"
+            "--gc expects follow_global, standard_g1, generational_zgc or unspecified, got {other}"
         ))),
     }
 }
@@ -453,6 +454,8 @@ pub fn merge_version_settings(
             patch.java
         },
         memory: patch.memory.or(base.memory),
+        smart_tuning: patch.smart_tuning.or(base.smart_tuning),
+        process_priority: patch.process_priority.or(base.process_priority),
         gc: patch.gc.or(base.gc),
         jvm_arguments: patch.jvm_arguments.or(base.jvm_arguments),
         game_arguments: patch.game_arguments.or(base.game_arguments),

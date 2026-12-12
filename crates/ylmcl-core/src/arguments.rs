@@ -8,8 +8,8 @@ use std::path::Path;
 /// caller kept a MergedVersion or a launch Resolved.
 pub(crate) struct VersionView<'a> {
     pub id: &'a str,
-    pub version_type: &'a str,
     pub java_major: i32,
+    pub version_type: &'a str,
     pub jvm_arguments: &'a [Value],
     pub default_user_jvm_arguments: &'a [Value],
     pub game_arguments: &'a [Value],
@@ -202,24 +202,6 @@ fn append_jvm_arguments(
     }
 }
 
-fn selects_collector(argument: &str) -> bool {
-    matches!(
-        argument
-            .strip_prefix("-XX:+Use")
-            .or_else(|| argument.strip_prefix("-XX:-Use")),
-        Some(
-            "SerialGC"
-                | "ParallelGC"
-                | "ParallelOldGC"
-                | "ConcMarkSweepGC"
-                | "G1GC"
-                | "ZGC"
-                | "ShenandoahGC"
-                | "EpsilonGC"
-        )
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_jvm_args(
     version: &VersionView<'_>,
@@ -231,12 +213,26 @@ pub(crate) fn build_jvm_args(
     instance_extra: &[String],
 ) -> Result<Vec<String>, PlanError> {
     let mut args = Vec::new();
-    // default-user-jvm is the official default set and only applies when the
-    // player has not supplied JVM arguments of their own. Install planning and
-    // launch planning must agree on this: the same version has to produce the
-    // same JVM command line no matter which side asked.
-    if launch.extra_jvm.is_none() && launch.jvm_arguments.is_none() {
-        append_jvm_arguments(&mut args, version.default_user_jvm_arguments, replacements);
+
+    use crate::jvm::{collector, conflicting_collectors, is_heap};
+    // Collect all overrides before choosing any policy. Never let an appended
+    // legacy or instance fragment bypass the same rule as the structured UI.
+    let mut extra = Vec::new();
+    if let Some(tokens) = &launch.jvm_arguments {
+        extra.extend(tokens.iter().map(|arg| apply(arg, replacements)));
+    }
+    for line in launch.extra_jvm.iter().chain(instance_extra) {
+        extra.extend(
+            split_args(line)
+                .iter()
+                .map(|part| apply(part, replacements)),
+        );
+    }
+    append_jvm_arguments(&mut args, version.default_user_jvm_arguments, replacements);
+    // A custom selector replaces the default collector, not unrelated official
+    // tuning. Required version arguments are not silent defaults.
+    if extra.iter().any(|s| collector(s).is_some_and(|(_, on)| on)) {
+        args.retain(|s| collector(s).is_none());
     }
     append_jvm_arguments(&mut args, version.jvm_arguments, replacements);
 
@@ -259,24 +255,35 @@ pub(crate) fn build_jvm_args(
     args.retain(|a| !a.is_empty());
 
     if launch.garbage_collector == GarbageCollector::Unspecified {
-        args.retain(|arg| !selects_collector(arg));
+        args.retain(|s| collector(s).is_none());
     }
-    if let Some(extra) = &launch.jvm_arguments {
-        args.extend(extra.iter().map(|arg| apply(arg, replacements)));
-    }
+    // A user-specified initial heap is a floor, not another upper bound.
+    // Do not import a distribution's fixed start size into a managed budget.
     if launch.memory_mb > 0 {
-        // The configured value is the ceiling. A default-user or version
-        // fragment may carry its own -Xms (26.3 ships -Xms2G); leaving it in
-        // place next to a smaller -Xmx makes the JVM refuse to start.
-        args.retain(|a| {
-            let lower = a.to_lowercase();
-            !lower.starts_with("-xmx") && !lower.starts_with("-xms")
-        });
+        args.retain(|s| !is_heap(s));
+        extra.retain(|s| crate::jvm::max_heap(s).is_none());
+        if let Some(initial) = extra.iter().rev().find_map(|a| crate::jvm::initial_heap(a)) {
+            if crate::jvm::heap_bytes(initial).map_err(|reason| PlanError::InvalidVersion {
+                id: version.id.into(),
+                reason,
+            })? > (launch.memory_mb as u64) * 1024 * 1024
+            {
+                return Err(PlanError::InvalidVersion {
+                    id: version.id.into(),
+                    reason: "自定义初始堆超过内存上限，请降低 -Xms 或提高上限".into(),
+                });
+            }
+        }
         args.push(format!("-Xmx{}M", launch.memory_mb));
-        args.push(format!(
-            "-Xms{}M",
-            launch.memory_mb.min(DEFAULT_INITIAL_HEAP_MB)
-        ));
+        if !extra
+            .iter()
+            .any(|s| crate::jvm::initial_heap(s).is_some() || s.starts_with("-XX:MinHeapSize="))
+        {
+            args.push(format!(
+                "-Xms{}M",
+                launch.memory_mb.min(DEFAULT_INITIAL_HEAP_MB)
+            ));
+        }
     }
     if !args
         .iter()
@@ -296,25 +303,29 @@ pub(crate) fn build_jvm_args(
     {
         args.push("-Dminecraft.launcher.version=1.0.5-preview".to_string());
     }
-    match launch.garbage_collector {
-        GarbageCollector::StandardG1 => {
-            args.retain(|arg| !selects_collector(arg));
-            args.push("-XX:+UseG1GC".to_string());
-        }
-        GarbageCollector::Default => {
-            let uses_zgc = args.iter().any(|a| a == "-XX:+UseZGC");
-            let uses_g1gc = args.iter().any(|a| a == "-XX:+UseG1GC");
-            if uses_zgc && uses_g1gc {
-                return Err(PlanError::ConflictingGc(version.id.to_string()));
-            }
-            let uses_collector = args
-                .iter()
-                .any(|arg| arg.starts_with("-XX:+") && selects_collector(arg));
-            if version.java_major >= 8 && !uses_collector {
-                args.push("-XX:+UseG1GC".to_string());
-            }
-        }
-        GarbageCollector::Unspecified => {}
+
+    if matches!(
+        launch.garbage_collector,
+        GarbageCollector::StandardG1 | GarbageCollector::GenerationalZgc
+    ) {
+        let z = launch.garbage_collector == GarbageCollector::GenerationalZgc;
+        args.retain(|arg| {
+            collector(arg).is_none()
+                && (!z || !arg.starts_with("-XX:G1"))
+                && (z || !matches!(arg.as_str(), "-XX:+ZGenerational" | "-XX:-ZGenerational"))
+        });
+        extra.retain(|arg| collector(arg).is_none());
+        args.push(if z { "-XX:+UseZGC" } else { "-XX:+UseG1GC" }.to_string());
+    } else if conflicting_collectors(args.iter().chain(&extra).map(String::as_str)) {
+        return Err(PlanError::ConflictingGc(version.id.to_string()));
+    }
+    // Preserve the existing launcher default, but never override an explicit
+    // negative flag. Smart mode resolves its fallback on the selected VM.
+    if launch.garbage_collector == GarbageCollector::Default
+        && version.java_major >= 8
+        && !args.iter().chain(&extra).any(|s| collector(s).is_some())
+    {
+        args.push("-XX:+UseG1GC".into());
     }
     args.retain(|a| {
         !a.to_lowercase().starts_with("-djna.tmpdir=")
@@ -335,16 +346,7 @@ pub(crate) fn build_jvm_args(
             args.push(format!("-javaagent:{authlib}={root}"));
         }
     }
-    if let Some(extra) = launch.extra_jvm.as_deref() {
-        for item in split_args(extra) {
-            args.push(apply(&item, replacements));
-        }
-    }
-    for item in instance_extra {
-        for part in split_args(item) {
-            args.push(apply(&part, replacements));
-        }
-    }
+    args.extend(extra);
     Ok(args)
 }
 
@@ -538,8 +540,8 @@ mod tests {
     ) -> Result<Vec<String>, PlanError> {
         let version = VersionView {
             id: "26.3",
-            version_type: "release",
             java_major: 21,
+            version_type: "release",
             jvm_arguments: &jvm,
             default_user_jvm_arguments: &default_user,
             game_arguments: &[],
@@ -560,6 +562,51 @@ mod tests {
             Path::new("C:/game/temp"),
             &[],
         )
+    }
+
+    #[test]
+    fn late_overrides_use_the_same_heap_and_gc_rules() {
+        let defaults = [json!("-XX:+UseG1GC"), json!("-XX:+UseStringDeduplication")];
+        let view = VersionView {
+            id: "custom",
+            java_major: 17,
+            version_type: "release",
+            jvm_arguments: &[],
+            default_user_jvm_arguments: &defaults,
+            game_arguments: &[],
+            minecraft_arguments: "",
+            asset_index: None,
+            assets: "",
+        };
+        let p = LaunchProfile {
+            memory_mb: 2048,
+            extra_jvm: Some("-Dkeep=1 -Xmx5G".into()),
+            jvm_arguments: Some(vec!["-Xms256M".into()]),
+            ..Default::default()
+        };
+        let assemble = |line: &str| {
+            build_jvm_args(
+                &view,
+                &p,
+                &[],
+                "cp",
+                Path::new("n"),
+                Path::new("tmp"),
+                &[line.into()],
+            )
+        };
+        let args = assemble("-XX:MaxHeapSize=3G").unwrap();
+        assert!(args.contains(&"-XX:+UseG1GC".to_string()));
+        assert!(args.contains(&"-XX:+UseStringDeduplication".to_string()));
+        assert_eq!(
+            args.iter()
+                .filter(|a| crate::jvm::is_heap(a))
+                .collect::<Vec<_>>(),
+            ["-Xmx2048M", "-Xms256M"]
+        );
+        let args = assemble("-XX:+UseSerialGC").unwrap();
+        assert!(!args.contains(&"-XX:+UseG1GC".to_string()));
+        assert!(assemble("-XX:+UseSerialGC -XX:+UseParallelGC").is_err());
     }
 
     #[test]

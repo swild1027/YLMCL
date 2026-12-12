@@ -1,5 +1,5 @@
 use crate::{
-    maintenance, modpacks,
+    maintenance,
     preferences::Preferences,
     service::{field, now, read_optional, store},
 };
@@ -29,9 +29,10 @@ pub(crate) fn preview(root: &Path, dir: &Path, req: &Value) -> Result<Value, Str
         return Err("请选择有效的 Java 可执行文件".into());
     }
     let jar = field(req, "jar")?;
-    let launch = modpacks::arguments(root, jar)?;
     let preferences = Preferences::load(dir)?;
-    let options = preferences.jvm_options()?;
+    let plan = crate::jvm::plan(root, jar, &preferences)?;
+    let launch = plan.target;
+    let options = plan.options;
     let material = if launch.first().is_some_and(|a| a == "-jar") {
         launch.get(1).map(String::as_str)
     } else {
@@ -44,6 +45,7 @@ pub(crate) fn preview(root: &Path, dir: &Path, req: &Value) -> Result<Value, Str
         launch,
         options,
         revision,
+        preferences.jvm_policy,
         preferences.java,
         preferences.jar,
         maintenance::optional_hash(executable)?,
@@ -66,7 +68,10 @@ pub(crate) fn preview(root: &Path, dir: &Path, req: &Value) -> Result<Value, Str
     )
 }
 pub(crate) fn heap(options: &[String]) -> Option<&str> {
-    options.iter().rev().find_map(|s| s.strip_prefix("-Xmx"))
+    options
+        .iter()
+        .rev()
+        .find_map(|s| ylmcl_core::jvm::max_heap(s))
 }
 
 pub(crate) struct Steps {

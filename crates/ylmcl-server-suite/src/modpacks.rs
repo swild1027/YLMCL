@@ -70,16 +70,19 @@ fn args_path(loader: &str, coordinate: &str) -> Result<String, String> {
     Ok(format!("libraries/{group}/{coordinate}/win_args.txt"))
 }
 
-pub fn arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {
+pub fn arguments(root: &Path, jar: &str) -> Result<(Vec<String>, Option<Vec<String>>), String> {
     if jar != MANAGED_TARGET && !jar.to_ascii_lowercase().ends_with(".jar") {
         let loader = stock_loader(root)
             .filter(|l| l.entry == jar)
             .ok_or("加载器的标准启动入口已改变，请重新核对。")?;
-        return Ok(vec![format!("@{}", loader.args), "nogui".into()]);
+        return Ok((
+            vec![format!("@{}", loader.args), "nogui".into()],
+            Some(loader.options),
+        ));
     }
     if jar == MANAGED_TARGET {
         let launch = launch(root)?.ok_or("找不到服务端启动记录")?;
-        return match launch.target {
+        let target = match launch.target {
             Target::Jar(jar) => jar_arguments(root, &jar),
             Target::Arguments { loader, coordinate } => {
                 let path = args_path(&loader, &coordinate)?;
@@ -88,9 +91,10 @@ pub fn arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {
                 }
                 Ok(vec![format!("@{path}"), "nogui".into()])
             }
-        };
+        }?;
+        return Ok((target, None));
     }
-    jar_arguments(root, jar)
+    Ok((jar_arguments(root, jar)?, None))
 }
 
 pub struct StockLoader {
@@ -98,6 +102,7 @@ pub struct StockLoader {
     pub entry: String,
     pub game: Option<String>,
     args: String,
+    pub options: Vec<String>,
 }
 
 // Interpret only a stock installer invocation; never execute batch commands.
@@ -112,7 +117,7 @@ pub fn stock_loader(root: &Path) -> Option<StockLoader> {
         return None;
     }
     let opts = fs::read_to_string(options).ok()?;
-    crate::jvm::options(
+    let options = crate::jvm::options(
         &opts
             .lines()
             .map(str::trim)
@@ -172,6 +177,7 @@ pub fn stock_loader(root: &Path) -> Option<StockLoader> {
         family,
         entry: format!("{}-{coord}", family.to_ascii_lowercase()),
         game,
+        options,
         args,
     })
 }

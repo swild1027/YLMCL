@@ -192,6 +192,23 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                     "{format}: unrelated artwork must not be served"
                 );
             }
+            // Exercise one real child, not just the preview or a -version probe.
+            let tuned = format == "prism"
+                && with_icon
+                && ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"]
+                    .iter()
+                    .all(|n| std::env::var_os(n).is_none());
+            let prior = app.launch_defaults().unwrap();
+            if tuned {
+                let mut profile = prior.clone();
+                profile.memory = Some(ylmcl_contract::MemorySetting::Fixed { megabytes: 2048 });
+                profile.jvm_policy.smart = true;
+                profile.jvm_arguments = Some(vec![
+                    "-Dylmcl.test.tuning=true".into(),
+                    "-XX:MaxHeapSize=4G".into(),
+                ]);
+                app.save_launch_defaults(profile, prior.clone()).unwrap();
+            }
             let mut launch = LaunchRequest::new("", "");
             launch.instance_id = Some(id.clone());
             launch.wait = true;
@@ -201,6 +218,15 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 .await
                 .unwrap_or_else(|e| panic!("{format} launch: {e}"));
             assert_eq!(report.exit_code, Some(0), "{format} JVM exit");
+            if tuned {
+                assert_eq!(
+                    fs::read_to_string(report.game_dir.join("tuning-witness.txt")).unwrap(),
+                    "verified"
+                );
+                app.save_launch_defaults(prior, app.launch_defaults().unwrap())
+                    .unwrap();
+                println!("Prism: child verified heap, G1 and no forced periodic collection");
+            }
             assert_eq!(
                 fs::read_to_string(report.game_dir.join("compat-witness.txt")).unwrap(),
                 "ok"

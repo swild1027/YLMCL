@@ -2,6 +2,7 @@
 //! not a shell command parser: a core, main class or argument file is not an
 //! acceptable replacement for the server's configured launch target.
 use std::ops::Range;
+use ylmcl_core::jvm::{conflicting_collectors, heap_bytes, initial_heap, max_heap};
 
 pub const MAX_OPTION_BYTES: usize = 8192;
 const MIB: u64 = 1024 * 1024;
@@ -143,35 +144,20 @@ fn inspect_tokens(tokens: &[Token]) -> Result<Heap, String> {
                 | "--class-path"
                 | "--enable-native-access"
         );
-        if let Some(size) = token.strip_prefix("-Xms") {
+        if let Some(size) = initial_heap(token) {
             heap.min_bytes = Some(heap_bytes(size)?);
-        } else if let Some(size) = token.strip_prefix("-Xmx") {
+        } else if let Some(size) = max_heap(token) {
             heap.max_bytes = Some(heap_bytes(size)?);
         }
     }
     if follow_value {
         return Err("JVM 参数缺少选项值".into());
     }
+    if conflicting_collectors(tokens.iter().map(|t| t.value.as_str())) {
+        return Err("同时启用了多个垃圾收集器，请只保留一种 GC".into());
+    }
     heap.aikar = AIKAR.iter().all(|v| tokens.iter().any(|t| &t.value == v));
     Ok(heap)
-}
-
-fn heap_bytes(size: &str) -> Result<u64, String> {
-    let digits = size.bytes().take_while(u8::is_ascii_digit).count();
-    let multiplier = match size[digits..].to_ascii_lowercase().as_str() {
-        "" => 1,
-        "k" => 1024,
-        "m" => MIB,
-        "g" => 1024 * MIB,
-        "t" => 1024_u64.pow(4),
-        _ => 0,
-    };
-    size[..digits]
-        .parse::<u64>()
-        .ok()
-        .and_then(|n| n.checked_mul(multiplier))
-        .filter(|n| *n != 0)
-        .ok_or_else(|| "无效的 -Xms 或 -Xmx 内存值".into())
 }
 
 pub fn inspect(source: &str) -> Result<Heap, String> {
@@ -196,12 +182,14 @@ fn rewrite(
 ) -> Result<String, String> {
     let mut out = String::with_capacity(source.len());
     let mut end = 0;
-    let last_max = tokens.iter().rposition(|t| t.value.starts_with("-Xmx"));
-    let last_min = tokens.iter().rposition(|t| t.value.starts_with("-Xms"));
+    let last_max = tokens.iter().rposition(|t| max_heap(&t.value).is_some());
+    let last_min = tokens
+        .iter()
+        .rposition(|t| initial_heap(&t.value).is_some());
     for (index, t) in tokens.iter().enumerate() {
         out.push_str(&source[end..t.span.start]);
         if let Some((mib, align)) = heap_set.filter(|(_, align)| {
-            t.value.starts_with("-Xmx") || *align && t.value.starts_with("-Xms")
+            max_heap(&t.value).is_some() || *align && initial_heap(&t.value).is_some()
         }) {
             if Some(index) == last_max {
                 out.push_str(&format!("-Xmx{mib}M"));
@@ -287,6 +275,17 @@ pub fn set_aikar(source: &str, enabled: bool, max_mib: Option<u64>) -> Result<St
         .filter(|n| *n > 0)
         .ok_or("请先选择本机可用的最大堆内存")?;
     rewrite(source, &tokens, Some((max, true)), false, true)
+}
+
+#[test]
+fn heap_aliases_and_collectors_cannot_bypass_the_editor() {
+    let s = "-XX:InitialHeapSize=2G -Xmx4G -XX:MaxHeapSize=3G";
+    assert_eq!(inspect(s).unwrap().max_mib(), Some(3072));
+    assert_eq!(
+        options(&set_max_mib(s, 1024).unwrap()).unwrap(),
+        ["-Xms1024M", "-Xmx1024M"]
+    );
+    assert!(options("-XX:+UseG1GC -XX:+UseParallelGC").is_err());
 }
 
 #[cfg(test)]

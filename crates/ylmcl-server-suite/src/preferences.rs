@@ -14,6 +14,9 @@ pub struct Preferences {
     #[serde(rename = "memoryMib", skip_serializing)]
     legacy_memory_mib: Option<u32>,
     pub jvm_args: Option<String>,
+    // Older managers persisted the placeholder -Xmx1024M even on imported servers.
+    pub explicit_heap: bool,
+    pub jvm_policy: ylmcl_contract::JvmPolicy,
     pub commands: Vec<String>,
     pub clients: Vec<String>,
     pub order: Vec<String>,
@@ -28,6 +31,8 @@ impl Default for Preferences {
             jar: String::new(),
             legacy_memory_mib: None,
             jvm_args: None,
+            explicit_heap: false,
+            jvm_policy: Default::default(),
             clients: Vec::new(),
             commands: vec!["list".into(), "save-all".into()],
             order: OVERVIEW_ORDER.map(String::from).to_vec(),
@@ -85,6 +90,25 @@ impl Preferences {
         let legacy = self.legacy_memory_mib.take();
         self.jvm_args
             .get_or_insert_with(|| format!("-Xmx{}M", legacy.unwrap_or(1024)));
+    }
+    /// Legacy profiles eagerly stored the launcher's 1 GiB placeholder. For
+    /// a stock Forge script show the file's ceiling until a user edits it.
+    pub fn editor_args(&self, root: &Path) -> String {
+        let saved = self.jvm_args.as_deref().unwrap_or("-Xmx1024M");
+        if !self.explicit_heap
+            && saved == "-Xmx1024M"
+            && self.jar != crate::modpacks::MANAGED_TARGET
+            && !self.jar.to_ascii_lowercase().ends_with(".jar")
+        {
+            if let Some(loader) =
+                crate::modpacks::stock_loader(root).filter(|l| self.jar == l.entry)
+            {
+                if let Some(max) = crate::duty::heap(&loader.options) {
+                    return format!("-Xmx{max}");
+                }
+            }
+        }
+        saved.to_owned()
     }
     pub fn jvm_options(&self) -> Result<Vec<String>, String> {
         super::jvm::options(self.jvm_args.as_deref().unwrap_or("-Xmx1024M"))

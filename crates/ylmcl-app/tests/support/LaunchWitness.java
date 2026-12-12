@@ -10,6 +10,17 @@ public class LaunchWitness {
             !Files.isRegularFile(assets.resolve("indexes").resolve(value(argv, "--index") + ".json"))) {
             throw new IllegalStateException("Wrong working directory or asset index");
         }
+        if (Boolean.getBoolean("ylmcl.test.tuning")) {
+            var bean = java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class);
+            for (String pair : List.of("UseG1GC=true", "InitialHeapSize=536870912",
+                    "MaxHeapSize=2147483648", "G1PeriodicGCInterval=0")) {
+                String[] kv = pair.split("=");
+                if (!bean.getVMOption(kv[0]).getValue().equals(kv[1])) {
+                    throw new IllegalStateException("Effective JVM setting differs: " + kv[0]);
+                }
+            }
+            Files.writeString(game.resolve("tuning-witness.txt"), "verified");
+        }
         Files.writeString(game.resolve("identity-witness.txt"), String.join("\n",
             value(argv, "--username"), value(argv, "--uuid"), value(argv, "--userType")));
         String endpoint = argv.contains("--quickPlayMultiplayer") ? value(argv, "--quickPlayMultiplayer") :

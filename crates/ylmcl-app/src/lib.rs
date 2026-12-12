@@ -45,7 +45,7 @@ mod instances;
 mod java;
 mod java_catalog;
 mod java_install;
-mod java_probe;
+use ylmcl_orchestrator::java_probe;
 #[cfg(windows)]
 mod java_process;
 mod java_remove;

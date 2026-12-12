@@ -990,6 +990,7 @@ impl Service {
                     prefs.java = prefs.java.or(Some(launch.java));
                     prefs.jar = modpacks::MANAGED_TARGET.into();
                 }
+                prefs.jvm_args = Some(prefs.editor_args(&root));
                 return serde_json::to_value(prefs).map_err(|e| e.to_string());
             }
             "savePreferences" => {
@@ -1035,12 +1036,23 @@ impl Service {
                     // This branch runs under the registered server's dispatch
                     // mutex. Check and change only the edited field.
                     let mut p = Preferences::load(&dir)?;
-                    if p.jvm_args.as_deref() != Some(expected) {
+                    if let Some(policy) = req.get("expectedJvmPolicy") {
+                        if policy != &json!(p.jvm_policy) {
+                            return Err("启动策略已在别处更改，请重新读取。".into());
+                        }
+                        p.jvm_policy =
+                            serde_json::from_value(req["preferences"]["jvmPolicy"].clone())
+                                .map_err(|_| "启动策略格式无效")?;
+                    }
+                    if p.editor_args(&root) != expected {
                         return Err(
                             "这台服务器的 JVM 参数已在别处保存；请重新读取后再修改。".into()
                         );
                     }
-                    p.jvm_args = Some(next.into());
+                    if next != expected {
+                        p.explicit_heap = true;
+                        p.jvm_args = Some(next.into());
+                    }
                     p.save(&dir)?;
                     return Ok(Value::Null);
                 }
@@ -1179,7 +1191,7 @@ impl Service {
                         &root,
                         &path(&req, "java")?,
                         field(&req, "jar")?,
-                        &Preferences::load(&dir)?.jvm_options()?,
+                        &Preferences::load(&dir)?,
                         &dir,
                     )
                 }
@@ -1291,7 +1303,7 @@ impl Service {
                     let jar = field(&req, "jar")?;
                     let revision = field(&req, "revision")?;
                     let preview = crate::duty::preview(&root, &dir, &req)?;
-                    let settings = Preferences::load(&dir)?.jvm_options()?;
+                    let settings = Preferences::load(&dir)?;
                     if req.get("settingsToken").is_some()
                         && req["settingsToken"] != preview["settingsToken"]
                     {
@@ -1506,11 +1518,16 @@ mod jvm_preference_tests {
         svc.dispatch(json!({"op":"savePreferences","id":id,"preferences":latest}))
             .unwrap();
         draft["jvmArgs"] = "-Xmx4097M -Dscope=isolated-fixture".into();
-        let save =
-            json!({"op":"savePreferences","id":id,"expectedJvmArgs":base,"preferences":draft});
+        let old_policy = draft["jvmPolicy"].clone();
+        draft["jvmPolicy"] = json!({"smart":true,"priority":"below_normal"});
+        let save = json!({"op":"savePreferences","id":id,"expectedJvmArgs":base,"expectedJvmPolicy":old_policy,"preferences":draft});
         svc.dispatch(save.clone()).unwrap();
         let actual = svc.dispatch(json!({"op":"preferences","id":id})).unwrap();
         assert_eq!(actual["jvmArgs"], draft["jvmArgs"]);
+        assert_eq!(actual["jvmPolicy"], draft["jvmPolicy"]);
+        let mut stale = save.clone();
+        stale["expectedJvmArgs"] = actual["jvmArgs"].clone();
+        assert!(svc.dispatch(stale).is_err());
         assert_eq!(actual["showBackups"], false);
         assert!(svc.dispatch(save).is_err());
         assert_eq!(

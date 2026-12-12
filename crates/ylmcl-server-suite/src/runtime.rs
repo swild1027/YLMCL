@@ -286,7 +286,7 @@ impl Runtime {
         root: &Path,
         java: &Path,
         jar: &str,
-        jvm_options: &[String],
+        preferences: &crate::preferences::Preferences,
         data: &Path,
     ) -> Result<Value, String> {
         if self.child.is_some() {
@@ -297,7 +297,7 @@ impl Runtime {
             .unwrap_or_default()
             .as_nanos();
         let mut attempt = json!({"generation":generation.to_string(),"stage":"validating_instance","startedAt":crate::service::now(),
-            "environment":{"核心入口":jar,"Java 选择":ylmcl_storage::sha1_hex(java.as_os_str().as_encoded_bytes()),"JVM 参数":ylmcl_storage::sha1_hex(&serde_json::to_vec(jvm_options).map_err(|e|e.to_string())?) }});
+            "environment":{"核心入口":jar,"Java 选择":ylmcl_storage::sha1_hex(java.as_os_str().as_encoded_bytes()) }});
         // Keep the most recent established launch across a new attempt that
         // fails before spawning, including one previously stored only here.
         match latest_launch(data) {
@@ -308,7 +308,7 @@ impl Runtime {
         let record = data.join(START_ATTEMPT_FILE);
         crate::service::store(&record, &attempt)?;
         let result =
-            self.start_observed(root, java, jar, jvm_options, data, generation, &mut attempt);
+            self.start_observed(root, java, jar, preferences, data, generation, &mut attempt);
         match &result {
             Ok(run) => {
                 attempt["stage"] = json!("process_started");
@@ -317,7 +317,7 @@ impl Runtime {
                 attempt["lastLaunch"] = json!({
                     "generation": generation.to_string(), "startedAt": run.started_at,
                     "pid": run.pid, "jar": jar, "java": java.to_string_lossy(),
-                    "heap": crate::duty::heap(jvm_options),
+                    "heap": attempt["plannedHeap"], "jvmPolicy": preferences.jvm_policy, "tuning":attempt["tuning"],
                     "propertiesSha256": run.properties_sha256, "localPort": run.local_port
                 });
                 // Keep the older on-disk reader working, but this projection
@@ -346,7 +346,7 @@ impl Runtime {
         root: &Path,
         java: &Path,
         jar: &str,
-        jvm_options: &[String],
+        preferences: &crate::preferences::Preferences,
         data: &Path,
         generation: u128,
         attempt: &mut Value,
@@ -376,7 +376,8 @@ impl Runtime {
             }
         }
         attempt["stage"] = json!("resolving_target");
-        let args = crate::modpacks::arguments(root, jar)?;
+        let mut plan = crate::jvm::plan(root, jar, preferences)?;
+        attempt["plannedHeap"] = json!(crate::duty::heap(&plan.options));
         let config = crate::maintenance::optional_hash(&root.join("server.properties"))?;
         // Observational metadata must not add a new startup failure path.
         let port = crate::inspect::configured_port(root).ok();
@@ -408,19 +409,23 @@ impl Runtime {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
+            cmd.creation_flags(0x08000000 | preferences.jvm_policy.priority.creation_flag());
         }
-        cmd.args(jvm_options);
-        if jar != crate::modpacks::MANAGED_TARGET && !jar.to_ascii_lowercase().ends_with(".jar") {
-            cmd.arg("@user_jvm_args.txt");
+        if preferences.jvm_policy.smart {
+            let outcome = plan.tune(java);
+            attempt["tuning"] = json!(outcome.description());
         }
+        attempt["environment"]["JVM 参数"] = json!(ylmcl_storage::sha1_hex(
+            &serde_json::to_vec(&plan.options).map_err(|e| e.to_string())?
+        ));
+        plan.append_options(&mut cmd);
         if let Some(session) = &capture {
             cmd.arg(session);
         }
         attempt["stage"] = json!("starting_process");
         let mut p = cmd
             .current_dir(root)
-            .args(args)
+            .args(plan.target)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

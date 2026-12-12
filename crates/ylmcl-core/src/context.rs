@@ -7,6 +7,8 @@ pub enum GarbageCollector {
     #[default]
     Default,
     StandardG1,
+    GenerationalZgc,
+    Smart,
     Unspecified,
 }
 

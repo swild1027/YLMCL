@@ -9,6 +9,8 @@ const PREFS: &[&str] = &[
     "java",
     "memory",
     "gc",
+    "smart_tuning",
+    "process_priority",
     "jvm_arguments",
     "game_arguments",
     "java_compat_warning",

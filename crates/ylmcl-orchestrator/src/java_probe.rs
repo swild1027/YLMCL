@@ -8,7 +8,7 @@ use std::{
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct JavaObservation {
+pub struct JavaObservation {
     pub version: String,
     pub major: i32,
     pub architecture: String,
@@ -36,7 +36,11 @@ impl Stream {
     }
 }
 
-pub(crate) fn probe(path: &Path) -> Result<JavaObservation, String> {
+pub fn probe(path: &Path) -> Result<JavaObservation, String> {
+    parse(&run(path, &[])?)
+}
+
+pub(super) fn run(path: &Path, options: &[&str]) -> Result<String, String> {
     let mut command = Command::new(path);
     // Older Windows JVMs and newer JVM stderr streams can use the active
     // code page when redirected. The probe parses UTF-8, including java.home;
@@ -49,6 +53,7 @@ pub(crate) fn probe(path: &Path) -> Result<JavaObservation, String> {
         "-Dstderr.encoding=UTF-8",
     ]);
     command
+        .args(options)
         .arg("-XshowSettings:properties")
         .arg("-version")
         .stdin(Stdio::null())
@@ -65,7 +70,7 @@ pub(crate) fn probe(path: &Path) -> Result<JavaObservation, String> {
     probe_command(command)
 }
 
-fn probe_command(mut command: Command) -> Result<JavaObservation, String> {
+fn probe_command(mut command: Command) -> Result<String, String> {
     let started = Instant::now();
     let mut child = command
         .spawn()
@@ -165,7 +170,7 @@ fn probe_command(mut command: Command) -> Result<JavaObservation, String> {
     text.push('\n');
     text.push_str(&stderr);
 
-    parse(&text)
+    Ok(text)
 }
 
 fn read_capped<R: std::io::Read + Send + 'static>(

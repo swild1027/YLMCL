@@ -4,9 +4,11 @@ use ylmcl_contract::{
 
 use crate::instances::LoadedInstance;
 
-fn auto_allocation(total: u64, available: u64, mod_count: u64) -> i32 {
+fn auto_allocation(total: u64, available: u64, mod_count: u64, smart: bool) -> i32 {
     // Keep breathing room for the OS; additional mods raise the target, not the budget.
-    let target = 2048 + mod_count.min(384) * 16;
+    // A ceiling is not a reservation. Smart mode keeps headroom for world
+    // growth even when the mod count is small, within the same host budget.
+    let target = (2048 + mod_count.min(384) * 16).max(if smart { 4096 } else { 2048 });
     let budget = (total / 2).min(available.saturating_sub(1024));
     ((target.min(budget).clamp(512, 8192) / 256) * 256) as i32
 }
@@ -15,6 +17,7 @@ fn allocation(
     saved: Option<MemorySetting>,
     machine: Option<(u64, u64)>,
     instance: Option<&LoadedInstance>,
+    smart: bool,
 ) -> Result<i32, CommandError> {
     match saved {
         Some(MemorySetting::Fixed { megabytes }) => {
@@ -46,7 +49,7 @@ fn allocation(
                         .count() as u64;
                 }
             }
-            Ok(auto_allocation(total, available, mods))
+            Ok(auto_allocation(total, available, mods, smart))
         }
         Some(MemorySetting::FollowGlobal) | None => {
             Ok(machine.map_or(4096, |(total, _)| total.min(4096) as i32))
@@ -96,6 +99,7 @@ pub(crate) fn memory_mb(
     requested: Option<i32>,
     saved: Option<MemorySetting>,
     instance: Option<&LoadedInstance>,
+    smart: bool,
 ) -> Result<i32, CommandError> {
     let setting = requested
         .map(|megabytes| MemorySetting::Fixed { megabytes })
@@ -104,12 +108,13 @@ pub(crate) fn memory_mb(
         validate_fixed_setting(setting)?;
         return Ok(megabytes);
     }
-    allocation(setting, system_memory(), instance)
+    allocation(setting, system_memory(), instance, smart)
 }
 
 pub(crate) fn memory_preview(
     saved: Option<MemorySetting>,
     instance: &LoadedInstance,
+    smart: bool,
 ) -> Result<VersionMemoryPreview, CommandError> {
     // Preserve an oversized stored value in the editor so the player can correct it.
     let capacity = host_capacity()?;
@@ -117,6 +122,7 @@ pub(crate) fn memory_preview(
         saved,
         Some((capacity.total_mb, capacity.available_mb)),
         Some(instance),
+        smart,
     )?;
     Ok(VersionMemoryPreview {
         capacity,
@@ -190,15 +196,23 @@ mod tests {
     #[test]
     fn launch_rejects_oversize_saved_or_one_time_heap() {
         let over = host_capacity().unwrap().max_fixed_mb + 1;
-        assert!(memory_mb(Some(over), None, None).is_err());
-        assert!(memory_mb(None, Some(MemorySetting::Fixed { megabytes: over }), None).is_err());
+        assert!(memory_mb(Some(over), None, None, false).is_err());
+        assert!(memory_mb(
+            None,
+            Some(MemorySetting::Fixed { megabytes: over }),
+            None,
+            false
+        )
+        .is_err());
     }
 
     #[test]
     fn auto_budget_tracks_both_load_and_available_memory() {
-        assert_eq!(auto_allocation(16384, 12000, 0), 2048);
-        assert_eq!(auto_allocation(16384, 12000, 128), 4096);
-        assert_eq!(auto_allocation(16384, 3072, 128), 2048);
-        assert_eq!(auto_allocation(1024, 1024, 256), 512);
+        assert_eq!(auto_allocation(16384, 12000, 0, true), 4096);
+        assert_eq!(auto_allocation(16384, 3072, 0, true), 2048);
+        assert_eq!(auto_allocation(16384, 12000, 0, false), 2048);
+        assert_eq!(auto_allocation(16384, 12000, 128, false), 4096);
+        assert_eq!(auto_allocation(16384, 3072, 128, false), 2048);
+        assert_eq!(auto_allocation(1024, 1024, 256, false), 512);
     }
 }

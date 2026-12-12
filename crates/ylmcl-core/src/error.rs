@@ -72,10 +72,9 @@ impl fmt::Display for PlanError {
                 write!(f, "版本 JSON 无效：{id}（{reason}）")
             }
             PlanError::LoaderConflict(message) => write!(f, "加载器识别冲突：{message}"),
-            PlanError::ConflictingGc(id) => write!(
-                f,
-                "版本 {id} 同时启用了 UseZGC 与 UseG1GC，无法确定垃圾收集器"
-            ),
+            PlanError::ConflictingGc(id) => {
+                write!(f, "版本 {id} 同时启用了多个垃圾收集器，请只保留一种 GC")
+            }
             PlanError::InvalidIdentity {
                 account_type,
                 reason,
