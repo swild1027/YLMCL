@@ -104,88 +104,37 @@ pub fn stage_toggle(root: &Path, store: &Path, req: &Value) -> Result<Value, Str
     };
     row["target"] = json!(target);
     row["baseline"] = json!(maintenance::optional_hash(source)?.ok_or("文件已移除")?);
-    verify_toggle(root, &row)?;
+    // A draft may still receive the other half of a replacement. Only the
+    // complete plan can decide whether there is a duplicate provider.
     let mut rows = plan["changes"].clone();
     rows.as_array_mut().ok_or("无效维护清单")?.push(row);
     maintenance::write_pending(store, &rows)?;
     Ok(rows)
 }
 
-pub fn verify_toggle(root: &Path, row: &Value) -> Result<(), String> {
+/// A retry can find an already completed rename. A missing source alone
+/// is not success: the destination must contain the exact reviewed bytes.
+pub fn verify_toggle(root: &Path, row: &Value) -> Result<Option<(PathBuf, PathBuf)>, String> {
     let target = field(row, "target")?;
-    let is_mod = target.starts_with("mods/");
-    let enable = matches!(row["kind"].as_str(), Some("enable" | "modEnable"));
-    if is_mod {
-        mod_draft::target_matches(root, field(row, "loader")?, field(row, "gameVersion")?)?;
-    }
     let (on, off) = files(root, target)?;
-    let (source, dest) = if enable { (&off, &on) } else { (&on, &off) };
-    let before = maintenance::optional_hash(source)?;
-    let after = maintenance::optional_hash(dest)?;
-    let expected = field(row, "baseline")?;
-    if !((before.as_deref() == Some(expected) && after.is_none())
-        || (before.is_none() && after.as_deref() == Some(expected)))
-    {
-        return Err(format!("{target} 自准备清单后已改变，没有覆盖或移除文件。"));
-    }
-    if enable && is_mod {
-        for entry in fs::read_dir(root.join("mods")).map_err(err)? {
-            let path = entry.map_err(err)?.path();
-            if path == on
-                || !path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("jar"))
-            {
-                continue;
-            }
-            if let Ok(other) = mod_draft::mod_info(&path, field(row, "loader")?) {
-                if other["modIds"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|id| row["modIds"].as_array().is_some_and(|ids| ids.contains(id)))
-                {
-                    return Err(format!(
-                        "{} 已有另一个待加载的同标识模组",
-                        field(row, "name")?
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-pub fn apply_toggle(root: &Path, row: &Value) -> Result<(), String> {
-    verify_toggle(root, row)?;
-    let (on, off) = files(root, field(row, "target")?)?;
-    let (source, dest) = if matches!(row["kind"].as_str(), Some("enable" | "modEnable")) {
+    let (from, to) = if matches!(row["kind"].as_str(), Some("enable" | "modEnable")) {
         (off, on)
     } else {
         (on, off)
     };
-    if source.try_exists().map_err(err)? {
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStrExt;
-            let wide = |p: &Path| {
-                p.as_os_str()
-                    .encode_wide()
-                    .chain(Some(0))
-                    .collect::<Vec<_>>()
-            };
-            let from = wide(&source);
-            let to = wide(&dest);
-            // MoveFileW fails if a third party created the destination after preflight.
-            if unsafe {
-                windows_sys::Win32::Storage::FileSystem::MoveFileW(from.as_ptr(), to.as_ptr())
-            } == 0
-            {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-        }
-        #[cfg(not(windows))]
-        fs::rename(source, dest).map_err(err)?;
+    let expected = field(row, "baseline")?;
+    let source = maintenance::optional_hash(&from)?;
+    let dest = maintenance::optional_hash(&to)?;
+    match (source.as_deref(), dest.as_deref()) {
+        (Some(digest), None) if digest == expected => Ok(Some((from, to))),
+        (None, Some(digest)) if digest == expected => Ok(None),
+        _ => Err(format!("{target} 自准备清单后已改变，没有覆盖或移除文件。")),
+    }
+}
+
+pub fn apply_toggle(root: &Path, row: &Value) -> Result<(), String> {
+    if let Some((from, to)) = verify_toggle(root, row)? {
+        ylmcl_storage::atomic::rename_noclobber_blocking(&from, &to).map_err(err)?;
     }
     Ok(())
 }
@@ -201,6 +150,35 @@ mod tests {
             .unwrap();
         write!(z,"name: {name}\nversion: '1.0'\ndescription: Example description\nauthor: Test\ndepend: [{depend}]\ncommands: {{home: {{}}}}\n").unwrap();
         z.finish().unwrap();
+    }
+    #[test]
+    fn swap_same_name_in_both_orders_and_resume_after_disable() {
+        for reverse in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("root");
+            let draft = t.path().join("draft");
+            jar(&root.join("plugins/old.jar"), "Core", "");
+            jar(&root.join("plugins/new.jar.disabled"), "Core", "");
+            jar(&root.join("plugins/use.jar"), "Use", "Core");
+            let mut choices = [("new.jar", true), ("old.jar", false)];
+            if reverse {
+                choices.reverse();
+            }
+            for (file, on) in choices {
+                stage_toggle(&root,&draft,&json!({"target":file,"enable":on,"revision":maintenance::pending_plan(&draft).unwrap()["revision"]})).unwrap();
+            }
+            let p = maintenance::pending_plan(&draft).unwrap();
+            let rev = p["revision"].as_str().unwrap();
+            assert!(maintenance::apply(&root, &draft, rev, |row| {
+                assert_eq!(row["kind"], "disable");
+                Err("interrupted".into())
+            })
+            .is_err());
+            assert!(root.join("plugins/old.jar.disabled").is_file());
+            assert!(!root.join("plugins/new.jar").exists());
+            maintenance::apply(&root, &draft, rev, |_| Ok(())).unwrap();
+            assert!(root.join("plugins/new.jar").is_file());
+        }
     }
     #[test]
     fn disable_reenable_and_withdraw_preserve_bytes_and_dependency_checks() {
