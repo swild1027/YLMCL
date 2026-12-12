@@ -21,6 +21,16 @@ fn error(e: impl std::fmt::Display) -> CommandError {
 }
 
 pub(super) fn checked(root: &Path, name: &str) -> Result<PathBuf, CommandError> {
+    checked_observation(root, name).map(|(path, _)| path)
+}
+
+// Consume the leaf metadata already observed while rejecting reparse points.
+// This is a current observation, not a reusable permission or content proof.
+fn checked_observation(
+    root: &Path,
+    name: &str,
+) -> Result<(PathBuf, Option<std::fs::Metadata>), CommandError> {
+    let mut leaf = None;
     let safe = SafeRelativePath::parse(name).map_err(error)?;
     let mut path = root.to_path_buf();
     for part in safe.as_str().split('/') {
@@ -34,12 +44,13 @@ pub(super) fn checked(root: &Path, name: &str) -> Result<PathBuf, CommandError> 
                 if linked {
                     return Err(error("材料路径指向链接，请检查实例目录。"));
                 }
+                leaf = Some(m);
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => leaf = None,
             Err(e) => return Err(error(e)),
         }
     }
-    Ok(path)
+    Ok((path, leaf))
 }
 fn valid_hash(s: &str) -> bool {
     s.len() == 40
@@ -207,8 +218,12 @@ pub(super) async fn retain(
     let mut recorded_external = 0;
     for (relative, entry) in origins {
         job.checkpoint().await?;
-        let path = checked(&game, &relative)?;
-        let size = tokio::fs::metadata(&path).await.map_err(error)?.len();
+        tokio::task::consume_budget().await;
+        let (path, observed) = checked_observation(&game, &relative)?;
+        let size = observed
+            .filter(|m| m.is_file())
+            .ok_or_else(|| error(format!("导入的文件不存在或不再是普通文件：{relative}")))?
+            .len();
         let sha = if let Some(f) = declared.get(relative.as_str()) {
             if let Some((proven_size, sha)) = proofs.verified_files.get(&relative) {
                 if size != *proven_size {
@@ -476,12 +491,10 @@ pub struct PackMaterialUsage {
 }
 
 fn observed_length(root: &Path, relative: &str) -> Result<Option<u64>, CommandError> {
-    let path = checked(root, relative)?;
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
-        Ok(_) => Err(error(format!("修复材料不是普通文件：{relative}"))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(error(e)),
+    match checked_observation(root, relative)?.1 {
+        Some(meta) if meta.is_file() => Ok(Some(meta.len())),
+        Some(_) => Err(error(format!("修复材料不是普通文件：{relative}"))),
+        None => Ok(None),
     }
 }
 
@@ -662,8 +675,12 @@ impl AppService {
                     if let Some(base) = index {
                         if base.effective().is_some() {
                             let merged = (|| {
-                                let mut next =
-                                    super::upgrade::candidate(zip, &overrides, &target.files)?;
+                                let mut next = super::upgrade::candidate(
+                                    zip,
+                                    &overrides,
+                                    &target.files,
+                                    None,
+                                )?;
                                 next.components
                                     .push(("game".into(), target.minecraft.clone()));
                                 if let Some(loader) = &target.loader {
@@ -722,10 +739,13 @@ impl AppService {
                         .filter(|index| index.base_components.is_some())
                     {
                         let reviewed = (|| {
+                            let members = archive_members(Some(zip), &candidate.overrides);
+                            let mut evidence = super::lineage::prism(zip, &members, || false);
                             let mut next = super::upgrade::candidate(
                                 zip,
                                 &candidate.overrides,
                                 &candidate.plan.files,
+                                Some(&mut evidence),
                             )?;
                             next.components
                                 .push(("game".into(), candidate.plan.minecraft.clone()));
@@ -733,8 +753,7 @@ impl AppService {
                                 next.components
                                     .push((loader.id.clone(), loader.version.clone()));
                             }
-                            let members = archive_members(Some(zip), &candidate.overrides);
-                            let identities = super::lineage::prism(zip, &members, || false);
+                            let identities = evidence.identities;
                             result.transitions =
                                 super::lineage::moves(&base.identities(), &identities);
                             let review = super::upgrade::preview(

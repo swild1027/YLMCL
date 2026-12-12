@@ -591,21 +591,23 @@ async fn import_plan(
             .then_some(false)
         });
         let mut materials = None;
+        let mut prism_evidence = None;
         if let Some(keep) = keep_materials {
             let members = reserve::archive_members(archive.as_ref(), &overrides);
             let (archive_members, identities) = if matches!(source, PackFormat::Prism) {
                 let mut container = archive.take().expect("Prism uses a ZIP");
                 let cancel = job.cancel.clone();
-                let (opened, members, identities) = tokio::task::spawn_blocking(move || {
-                    let identities =
+                let (opened, members, evidence) = tokio::task::spawn_blocking(move || {
+                    let evidence =
                         lineage::prism(&mut container, &members, || cancel.is_cancelled());
-                    (container, members, identities)
+                    (container, members, evidence)
                 })
                 .await
                 .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
                 archive = Some(opened);
                 job.checkpoint().await?;
-                (members, identities)
+                prism_evidence = Some(evidence);
+                (members, Default::default())
             } else {
                 (members, upgrade::identities(&plan.files))
             };
@@ -624,7 +626,7 @@ async fn import_plan(
             .as_ref()
             .map(|m| reserve::recordable_entries(&m.archive_members, &plan))
             .unwrap_or_default();
-        let stats = populate(
+        let mut stats = populate(
             service,
             job,
             &game_dir,
@@ -638,13 +640,19 @@ async fn import_plan(
                     .as_ref()
                     .map(|binding| binding.instance_id.as_str()),
                 archive_entries: wanted,
+                prism_evidence,
                 record_members: materials.is_some(),
             },
         )
         .await?;
         job.set_phase("finalizing_import");
         let mut index = match materials {
-            Some(materials) => Some(reserve::retain(&instance, materials, &stats, job).await?),
+            Some(mut materials) => {
+                if let Some(identities) = stats.prism_identities.take() {
+                    materials.identities = identities;
+                }
+                Some(reserve::retain(&instance, materials, &stats, job).await?)
+            }
             None => None,
         };
         if let Some((binding, token)) = request
@@ -805,6 +813,7 @@ pub(crate) fn pack_response(
 }
 
 struct PopulateStats {
+    prism_identities: Option<pack_intent::Identities>,
     files: usize,
     overrides: usize,
     extracted: std::collections::BTreeMap<String, ylmcl_orchestrator::zip::ExtractedMember>,
@@ -812,6 +821,7 @@ struct PopulateStats {
 }
 
 struct MaterializationHints<'a> {
+    prism_evidence: Option<lineage::PrismEvidence>,
     predecessor: Option<&'a str>,
     archive_entries: std::collections::BTreeSet<String>,
     record_members: bool,
@@ -919,7 +929,8 @@ async fn populate(
     } else {
         Default::default()
     };
-    let (overrides_count, extracted) = if let Some(mut archive) = archive {
+    let (overrides_count, extracted, prism_identities) = if let Some(mut archive) = archive {
+        let mut evidence = hints.prism_evidence;
         job.import_update(&PackImportUpdate::ExtractingOverrides);
         let token = token.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -934,13 +945,16 @@ async fn populate(
                     &wanted,
                     &checkpoint,
                 ),
-                None => archive.extract_recorded(
+                None => archive.extract_inspected(
                     Path::new(&overrides.dir),
                     &staging,
                     &overrides.exclude,
                     &overrides.mapped,
                     &mut remaining,
                     &wanted,
+                    evidence
+                        .as_mut()
+                        .map(|e| e as &mut dyn ylmcl_orchestrator::zip::MemberInspector),
                     &checkpoint,
                 ),
             }
@@ -965,7 +979,7 @@ async fn populate(
                 receipts.clear();
             }
             let _ = std::fs::remove_dir_all(&staging);
-            Ok::<_, CommandError>((count, receipts))
+            Ok::<_, CommandError>((count, receipts, evidence.map(|e| e.identities)))
         })
         .await
         .map_err(|error| {
@@ -977,7 +991,7 @@ async fn populate(
         job.finish_stage("extracting_overrides");
         result
     } else {
-        (0, Default::default())
+        (0, Default::default(), None)
     };
 
     let total = plan.files.len();
@@ -1109,6 +1123,7 @@ async fn populate(
     )
     .await?;
     Ok(PopulateStats {
+        prism_identities,
         files: plan.files.len() + archive_count,
         overrides: overrides_count,
         extracted,
@@ -1327,6 +1342,34 @@ fn blocking_checkpoint(token: &CancelToken) -> Result<(), CommandError> {
     }
 }
 
+// Only adopt a whole subtree from private extraction into a vacant slot.
+// Count actual directory entries (ZIP aliases can collapse on Windows).
+#[cfg(windows)]
+fn staged_file_count(root: &Path, token: &CancelToken) -> Result<usize, CommandError> {
+    use std::os::windows::fs::MetadataExt;
+    let io = |e: std::io::Error| CommandError::new(ErrorCode::InstallFailed, e.to_string());
+    let mut dirs = vec![root.to_owned()];
+    let mut count = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).map_err(io)? {
+            blocking_checkpoint(token)?;
+            let entry = entry.map_err(io)?;
+            let meta = entry.metadata().map_err(io)?;
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err(CommandError::invalid_argument(
+                    "整合包暂存目录不能包含链接。",
+                ));
+            }
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            } else if meta.is_file() {
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
+}
+
 fn merge_directory(
     source: &Path,
     destination: &Path,
@@ -1356,7 +1399,23 @@ fn merge_directory(
                 format!("cannot stat {}: {error}", from.display()),
             )
         })?;
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&metadata) & 0x400 != 0 {
+            return Err(CommandError::invalid_argument(
+                "整合包暂存目录不能包含链接。",
+            ));
+        }
         if metadata.is_dir() {
+            #[cfg(windows)]
+            if matches!(std::fs::symlink_metadata(&to), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                let count = staged_file_count(&from, token)?;
+                blocking_checkpoint(token)?;
+                if ylmcl_storage::atomic::rename_noclobber_blocking(&from, &to).is_ok() {
+                    files += count;
+                    continue;
+                }
+            }
             if !to.is_dir() {
                 std::fs::create_dir_all(&to).map_err(|error| {
                     CommandError::new(
@@ -1456,6 +1515,54 @@ mod tests {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/modpack");
         std::fs::create_dir_all(&base).unwrap();
         tempfile::tempdir_in(base).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn staging_adopts_vacant_subtrees_but_merges_existing_directories() {
+        use std::fs;
+        let temp = data_dir();
+        let from = temp.path().join("staging");
+        let to = temp.path().join("candidate");
+        for path in [
+            from.join("config/nested"),
+            from.join("mods"),
+            to.join("mods"),
+        ] {
+            fs::create_dir_all(path).unwrap();
+        }
+        fs::write(from.join("config/nested/one.cfg"), b"release").unwrap();
+        fs::write(from.join("mods/replaced.jar"), b"after").unwrap();
+        fs::write(to.join("mods/replaced.jar"), b"before").unwrap();
+        fs::write(to.join("mods/unrelated.jar"), b"keep").unwrap();
+        let identity = ylmcl_storage::directory_identity(&from.join("config"))
+            .unwrap()
+            .unwrap();
+        let old = ylmcl_storage::directory_identity(&to.join("mods"))
+            .unwrap()
+            .unwrap();
+        let cancelled = CancelToken::default();
+        cancelled.cancel();
+        assert!(merge_directory(&from, &to, &cancelled).is_err());
+        assert!(!to.join("config").exists());
+        assert_eq!(
+            merge_directory(&from, &to, &CancelToken::default()).unwrap(),
+            (2, false)
+        );
+        assert_eq!(
+            ylmcl_storage::directory_identity(&to.join("config")).unwrap(),
+            Some(identity)
+        );
+        assert_eq!(
+            ylmcl_storage::directory_identity(&to.join("mods")).unwrap(),
+            Some(old)
+        );
+        assert_eq!(
+            fs::read(to.join("config/nested/one.cfg")).unwrap(),
+            b"release"
+        );
+        assert_eq!(fs::read(to.join("mods/replaced.jar")).unwrap(), b"after");
+        assert_eq!(fs::read(to.join("mods/unrelated.jar")).unwrap(), b"keep");
     }
 
     #[test]

@@ -5,7 +5,10 @@ use std::path::{Component, Path, PathBuf};
 use zip::ZipArchive;
 
 mod pack;
-pub use pack::{ExtractedMember, PackArchive, VerifiedPackSource, MAX_UNPACKED_BYTES};
+pub use pack::{
+    ExtractedMember, MemberInspector, MemberReader, PackArchive, VerifiedPackSource,
+    MAX_UNPACKED_BYTES,
+};
 
 const STREAM_BUFFER: usize = 256 * 1024;
 const MAX_ENTRY_UNCOMPRESSED: usize = 512 * 1024 * 1024;

@@ -78,6 +78,7 @@ pub(super) fn candidate(
     zip: &mut ylmcl_orchestrator::zip::PackArchive,
     overrides: &OverridesDir,
     selected: &[ylmcl_core::PackFile],
+    inspector: Option<&mut dyn ylmcl_orchestrator::zip::MemberInspector>,
 ) -> Result<EnvironmentSnapshot, CommandError> {
     let mut out = EnvironmentSnapshot::default();
     let archive_members: BTreeMap<_, _> = reserve::archive_members(Some(zip), overrides)
@@ -85,7 +86,9 @@ pub(super) fn candidate(
         .filter(|(path, _)| tracked(path))
         .collect();
     let wanted: BTreeSet<_> = archive_members.values().cloned().collect();
-    let mut hashes = zip.sha1_entries(&wanted).map_err(error)?;
+    let mut hashes = zip
+        .sha1_entries_inspected(&wanted, inspector)
+        .map_err(error)?;
     for (relative, entry) in archive_members {
         let hash = hashes
             .remove(&entry)

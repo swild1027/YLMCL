@@ -3,10 +3,11 @@ use super::pack_intent;
 use sha2::{Digest, Sha256, Sha512};
 use std::{
     collections::BTreeMap,
-    io::{Cursor, Read},
+    io::{Read, Seek},
 };
 use ylmcl_contract::PackMemberTransition;
 use ylmcl_core::SafeRelativePath;
+use ylmcl_orchestrator::zip::MemberReader;
 use ylmcl_orchestrator::zip::PackArchive;
 
 const MAX_DESCRIPTOR: usize = 64 * 1024;
@@ -59,15 +60,21 @@ fn provider(data: &[u8]) -> Option<(String, Descriptor)> {
 }
 
 impl Descriptor {
-    fn verifies(&self, bytes: &[u8]) -> bool {
-        let actual = match self.format.as_str() {
-            "sha1" => ylmcl_storage::sha1_hex(bytes),
-            "sha256" => format!("{:x}", Sha256::digest(bytes)),
-            "sha512" => format!("{:x}", Sha512::digest(bytes)),
-            // A fuzzy download fingerprint does not bind this descriptor to these bytes.
-            _ => return false,
-        };
-        self.hash == actual
+    fn verifies(&self, input: &mut dyn MemberReader, sha1: Option<&str>) -> bool {
+        fn digest<H: Digest + std::io::Write>(input: &mut dyn MemberReader) -> Option<String> {
+            let mut hash = H::new();
+            std::io::copy(input, &mut hash).ok()?;
+            Some(hex::encode(hash.finalize()))
+        }
+        match self.format.as_str() {
+            "sha1" => sha1.map_or_else(
+                || digest::<sha1::Sha1>(input).as_deref() == Some(&self.hash),
+                |hash| hash == self.hash,
+            ),
+            "sha256" => digest::<Sha256>(input).as_deref() == Some(&self.hash),
+            "sha512" => digest::<Sha512>(input).as_deref() == Some(&self.hash),
+            _ => false,
+        }
     }
 }
 
@@ -104,8 +111,8 @@ fn repository(raw: &str) -> Option<String> {
     Some(format!("{owner}/{repo}").to_ascii_lowercase())
 }
 
-fn legacy(bytes: &[u8]) -> Option<String> {
-    let mut jar = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+fn read_legacy(input: impl Read + Seek) -> Option<String> {
+    let mut jar = zip::ZipArchive::new(input).ok()?;
     let mut meta = jar.by_name("mcmod.info").ok()?;
     if meta.size() > MAX_DESCRIPTOR as u64 {
         return None;
@@ -149,11 +156,19 @@ fn legacy(bytes: &[u8]) -> Option<String> {
     Some(format!("legacy:{}", ylmcl_storage::sha1_hex(&evidence)))
 }
 
+/// Decide the evidence budget in logical-path order, not ZIP order. Only
+/// descriptors are read up front. Jar bytes come from the hash/extract pass.
+#[derive(Default)]
+pub(super) struct PrismEvidence {
+    jars: BTreeMap<String, (String, u64, Option<Descriptor>)>,
+    pub identities: pack_intent::Identities,
+}
+
 pub(super) fn prism(
     archive: &mut PackArchive,
     members: &BTreeMap<String, String>,
     cancelled: impl Fn() -> bool,
-) -> pack_intent::Identities {
+) -> PrismEvidence {
     let mut descriptors = BTreeMap::new();
     for (path, entry) in members {
         if cancelled() {
@@ -182,27 +197,48 @@ pub(super) fn prism(
             .is_some_and(|name| !name.contains('/') && name.to_ascii_lowercase().ends_with(".jar"))
     });
     let mut budget = MAX_EVIDENCE_BYTES;
-    let mut results = pack_intent::Identities::new();
+    let mut evidence = PrismEvidence::default();
     for (path, entry) in jars.take(MAX_JARS) {
         if budget == 0 || cancelled() {
             break;
         }
-        let Ok(bytes) = archive.read(entry, MAX_JAR.min(budget)) else {
+        let Some(size) = archive.member_size(entry) else {
             continue;
         };
-        budget -= bytes.len();
-        let id = match descriptors.get(path) {
-            Some(Some(descriptor)) if descriptor.verifies(&bytes) => {
-                Some(descriptor.project.clone())
-            }
-            Some(_) => None,
-            None => legacy(&bytes),
+        if size > MAX_JAR.min(budget) as u64 {
+            continue;
+        }
+        budget -= size as usize;
+        let descriptor = match descriptors.remove(path) {
+            Some(None) => continue,
+            other => other.flatten(),
+        };
+        evidence
+            .jars
+            .insert(entry.clone(), (path.clone(), size, descriptor));
+    }
+    evidence
+}
+
+impl ylmcl_orchestrator::zip::MemberInspector for PrismEvidence {
+    fn wants(&self, name: &str, size: u64) -> bool {
+        self.jars
+            .get(name)
+            .is_some_and(|(_, expected, _)| *expected == size)
+    }
+
+    fn inspect(&mut self, name: &str, input: &mut dyn MemberReader, sha1: Option<&str>) {
+        let Some((path, _, descriptor)) = self.jars.remove(name) else {
+            return;
+        };
+        let id = match descriptor {
+            Some(d) => d.verifies(input, sha1).then_some(d.project),
+            None => read_legacy(input),
         };
         if let Some(id) = id {
-            results.insert(path.clone(), id);
+            self.identities.insert(path, id);
         }
     }
-    results
 }
 
 pub(super) fn moves(
@@ -244,7 +280,11 @@ pub(super) fn moves(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Cursor, Write};
+
+    fn legacy(bytes: &[u8]) -> Option<String> {
+        read_legacy(Cursor::new(bytes))
+    }
 
     fn forge_jar(metadata: &str) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -277,13 +317,63 @@ mod tests {
     }
 
     #[test]
+    fn preview_and_extraction_share_the_same_member_identity_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("prism.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let old = forge_jar(r#"[{"modid":"legacy","url":"https://github.com/Test/Old"}]"#);
+        let modern = forge_jar(r#"[{"modid":"other","url":"https://github.com/Test/Modern"}]"#);
+        let mut members = BTreeMap::new();
+        // Put descriptors last and use a nontrivial archive prefix.
+        for (name, data) in [
+            ("mods/old.jar", old.clone()),
+            ("mods/modern.jar", modern.clone()),
+            ("mods/bad.jar", old.clone()),
+            ("mods/.index/bad.pw.toml", b"filename='bad.jar'\n[download]\nhash-format='sha1'\nhash='wrong'\n[update.curseforge]\nproject-id=12\nfile-id=2".to_vec()),
+            ("mods/.index/new.pw.toml", format!("filename='modern.jar'\n[download]\nhash-format='sha512'\nhash='{:x}'\n[update.modrinth]\nmod-id='ValidAb1'\nversion='current'",Sha512::digest(&modern)).into_bytes()),
+        ] {
+            let key=format!("root/.minecraft/{name}");
+            zip.start_file(&key,zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(&data).unwrap();
+            members.insert(name.to_owned(),key);
+        }
+        zip.finish().unwrap();
+        let mut pack = PackArchive::open(&path).unwrap();
+        let mut preview = prism(&mut pack, &members, || false);
+        let wanted = members.values().cloned().collect();
+        let hashes = pack
+            .sha1_entries_inspected(&wanted, Some(&mut preview))
+            .unwrap();
+        let mut actual = prism(&mut pack, &members, || false);
+        let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
+        let proof = pack
+            .extract_inspected(
+                std::path::Path::new("root/.minecraft"),
+                tmp.path(),
+                &[],
+                &[],
+                &mut remaining,
+                &wanted,
+                Some(&mut actual),
+                &|| Ok(()),
+            )
+            .unwrap();
+        assert_eq!(actual.identities, preview.identities);
+        assert_eq!(actual.identities.len(), 2);
+        assert_eq!(actual.identities["mods/old.jar"], legacy(&old).unwrap());
+        assert_eq!(actual.identities["mods/modern.jar"], "modrinth:ValidAb1");
+        assert!(actual.jars.is_empty() && preview.jars.is_empty());
+        assert!(hashes.iter().all(|(name, hash)| proof[name].sha1 == *hash));
+    }
+
+    #[test]
     fn provider_claims_must_match_bytes_and_moves_require_a_unique_pair() {
         let bytes = b"expected release";
         let desc = format!("filename='file.jar'\n[download]\nhash-format='sha512'\nhash='{:x}'\n[update.modrinth]\nmod-id='ValidAb1'\nversion='current'\n", Sha512::digest(bytes));
         let (path, source) = provider(desc.as_bytes()).unwrap();
         assert_eq!(path, "mods/file.jar");
-        assert!(source.verifies(bytes));
-        assert!(!source.verifies(b"stale file"));
+        assert!(source.verifies(&mut Cursor::new(bytes), None));
+        assert!(!source.verifies(&mut Cursor::new(b"stale file"), None));
         let old = pack_intent::Identities::from([("mods/old.jar".into(), source.project.clone())]);
         let mut next = pack_intent::Identities::from([(path, source.project.clone())]);
         assert_eq!(moves(&old, &next).len(), 1);

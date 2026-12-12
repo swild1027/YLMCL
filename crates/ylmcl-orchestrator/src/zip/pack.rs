@@ -19,6 +19,16 @@ pub struct ExtractedMember {
     pub size: u64,
 }
 
+/// Read-only access to exactly the member consumed in this pass.
+pub trait MemberReader: Read + std::io::Seek {}
+impl<T: Read + std::io::Seek> MemberReader for T {}
+
+/// A bounded consumer, independent of ZIP order and of the final game tree.
+pub trait MemberInspector {
+    fn wants(&self, name: &str, size: u64) -> bool;
+    fn inspect(&mut self, name: &str, input: &mut dyn MemberReader, sha1: Option<&str>);
+}
+
 /// A seekable archive keeps only its central directory in memory.
 pub struct PackArchive {
     zip: OpenZip,
@@ -153,12 +163,24 @@ impl PackArchive {
             .map(String::as_str)
     }
 
+    pub fn member_size(&self, name: &str) -> Option<u64> {
+        let index = *sorted_names(&self.names, &self.zip).get(name)?;
+        Some(self.zip.metadata().entry(index).ok()?.size())
+    }
+
     /// Hash only the selected override entries, without buffering their contents.
     pub fn sha1_entries(
         &mut self,
         wanted: &std::collections::BTreeSet<String>,
     ) -> Result<BTreeMap<String, String>, String> {
-        use sha1::{Digest, Sha1};
+        self.sha1_entries_inspected(wanted, None)
+    }
+
+    pub fn sha1_entries_inspected(
+        &mut self,
+        wanted: &BTreeSet<String>,
+        mut inspector: Option<&mut dyn MemberInspector>,
+    ) -> Result<BTreeMap<String, String>, String> {
         let mut results = BTreeMap::new();
         let mut remaining = MAX_UNPACKED_BYTES;
         let metadata = self.zip.metadata();
@@ -177,13 +199,24 @@ impl PackArchive {
                 .checked_sub(size)
                 .ok_or("pack hash input exceeds budget")?;
             let mut hash = Sha1::new();
-            let n =
-                std::io::copy(&mut file.take(size + 1), &mut hash).map_err(|e| e.to_string())?;
-            if n != size
-                || results
-                    .insert(name, format!("{:x}", hash.finalize()))
-                    .is_some()
-            {
+            let mut input = file.take(size + 1);
+            let observer = inspector.as_deref_mut().filter(|i| i.wants(&name, size));
+            let mut bytes = Vec::new();
+            if observer.is_some() {
+                bytes.reserve_exact(size as usize + 1);
+                input.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                if bytes.len() as u64 != size {
+                    return Err("invalid pack entry size".into());
+                }
+                hash.update(&bytes);
+            } else if std::io::copy(&mut input, &mut hash).map_err(|e| e.to_string())? != size {
+                return Err("invalid pack entry size".into());
+            }
+            let digest = format!("{:x}", hash.finalize());
+            if let Some(observer) = observer {
+                observer.inspect(&name, &mut std::io::Cursor::new(bytes), Some(&digest));
+            }
+            if results.insert(name, digest).is_some() {
                 return Err("invalid or duplicate pack entry".into());
             }
         }
@@ -244,6 +277,7 @@ impl PackArchive {
             target,
             &mut remaining,
             false,
+            &mut None,
             &|| Ok(()),
         )
         .map(|_| ())
@@ -296,6 +330,7 @@ impl PackArchive {
                 &target,
                 remaining,
                 wanted.contains(source),
+                &mut None,
                 checkpoint,
             )? {
                 receipts.insert(source.clone(), proof);
@@ -339,6 +374,26 @@ impl PackArchive {
         wanted: &BTreeSet<String>,
         checkpoint: &impl Fn() -> Result<(), String>,
     ) -> Result<BTreeMap<String, ExtractedMember>, String> {
+        self.extract_inspected(
+            prefix, staging, excludes, mapped, remaining, wanted, None, checkpoint,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "same extraction contract plus a scoped member observer"
+    )]
+    pub fn extract_inspected(
+        &mut self,
+        prefix: &Path,
+        staging: &Path,
+        excludes: &[String],
+        mapped: &[(String, String)],
+        remaining: &mut u64,
+        wanted: &BTreeSet<String>,
+        mut inspector: Option<&mut dyn MemberInspector>,
+        checkpoint: &impl Fn() -> Result<(), String>,
+    ) -> Result<BTreeMap<String, ExtractedMember>, String> {
         let mut receipts = BTreeMap::new();
         let mut placed = BTreeMap::<String, String>::new();
         let mut overwritten = BTreeSet::new();
@@ -372,6 +427,7 @@ impl PackArchive {
                 &target,
                 remaining,
                 wanted.contains(name),
+                &mut inspector,
                 checkpoint,
             )? {
                 receipts.insert(name.clone(), result);
@@ -390,6 +446,7 @@ impl PackArchive {
                 &target,
                 remaining,
                 wanted.contains(source),
+                &mut inspector,
                 checkpoint,
             )? {
                 receipts.insert(source.clone(), result);
@@ -400,6 +457,10 @@ impl PackArchive {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "entry IO and optional evidence captured in the same pass"
+)]
 fn copy_entry(
     zip: &mut ZipArchive<BufReader<File>>,
     index: usize,
@@ -407,6 +468,7 @@ fn copy_entry(
     target: &Path,
     remaining: &mut u64,
     record: bool,
+    inspector: &mut Option<&mut dyn MemberInspector>,
     checkpoint: &impl Fn() -> Result<(), String>,
 ) -> Result<Option<ExtractedMember>, String> {
     let entry = zip.by_index(index).map_err(|error| error.to_string())?;
@@ -417,14 +479,33 @@ fn copy_entry(
     *remaining = remaining
         .checked_sub(size)
         .ok_or_else(|| format!("archive exceeds the {MAX_UNPACKED_BYTES}-byte extraction limit"))?;
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let observer = inspector.as_deref_mut().filter(|i| i.wants(name, size));
+    let mut options = File::options();
+    options.create(true).write(true).truncate(true);
+    #[cfg(windows)]
+    if observer.is_some() {
+        // Keep the same exclusive staging handle from write to inspection.
+        // Never reopen a mutable path as evidence of the issued bytes.
+        use std::os::windows::fs::OpenOptionsExt;
+        options.read(true).share_mode(0);
     }
-    let mut output = File::create(target).map_err(|error| error.to_string())?;
+    // Private archive staging normally has many siblings per directory.
+    // The first successful open is sufficient; only a missing parent needs work.
+    let mut output = match options.open(target) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent = target.parent().ok_or_else(|| e.to_string())?;
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            options.open(target)
+        }
+        result => result,
+    }
+    .map_err(|error| format!("{}: {error}", target.display()))?;
     let mut input = entry.take(size + 1);
     let mut buffer = [0; 64 * 1024];
     let mut written = 0;
     let mut hash = record.then(Sha1::new);
+    #[cfg(not(windows))]
+    let mut captured = observer.as_ref().map(|_| Vec::with_capacity(size as usize));
     loop {
         checkpoint()?;
         let count = input
@@ -439,15 +520,35 @@ fn copy_entry(
         if let Some(hash) = &mut hash {
             hash.update(&buffer[..count]);
         }
+        #[cfg(not(windows))]
+        if let Some(data) = &mut captured {
+            data.extend_from_slice(&buffer[..count]);
+        }
         written += count as u64;
     }
     if written != size {
         return Err(format!("uncompressed size mismatch for {name}"));
     }
-    Ok(hash.map(|hash| ExtractedMember {
+    let receipt = hash.map(|hash| ExtractedMember {
         sha1: format!("{:x}", hash.finalize()),
         size: written,
-    }))
+    });
+    if let Some(observer) = observer {
+        #[cfg(windows)]
+        let mut reader = {
+            use std::io::Seek;
+            output.rewind().map_err(|error| error.to_string())?;
+            BufReader::new(output)
+        };
+        #[cfg(not(windows))]
+        let mut reader = std::io::Cursor::new(captured.expect("observer captured original bytes"));
+        observer.inspect(
+            name,
+            &mut reader,
+            receipt.as_ref().map(|proof| proof.sha1.as_str()),
+        );
+    }
+    Ok(receipt)
 }
 
 #[cfg(test)]
