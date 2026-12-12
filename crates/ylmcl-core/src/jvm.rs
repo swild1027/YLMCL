@@ -1,6 +1,29 @@
 //! JVM option families shared by the client planner and the server launcher.
 //! Do not split argv again: a class path or a quoted property is one value.
 
+pub(crate) const FALLBACK_BUDGET: i32 = -1;
+
+/// Resolve only after legacy and instance fragments have joined the argv.
+/// A handwritten maximum keeps its original byte spelling (zero = delegate).
+pub(crate) fn budget(mb: i32, extra: &[String]) -> Result<i32, String> {
+    let floor = lower_bound(extra.iter().map(String::as_str))?.unwrap_or(0);
+    if mb <= 0 {
+        if let Some(max) = extra.iter().rev().find_map(|s| max_heap(s)) {
+            if floor > heap_bytes(max)? {
+                return Err("最小堆或初始堆超过手写上限，请核对 JVM 参数".into());
+            }
+            return Ok(0);
+        }
+        if mb == FALLBACK_BUDGET {
+            return i32::try_from(floor.div_ceil(1 << 20).max(4096))
+                .map_err(|_| "手写堆大小超出范围".into());
+        }
+    } else if floor > (mb as u64) << 20 {
+        return Err("最小堆或初始堆超过内存上限，请核对 JVM 参数".into());
+    }
+    Ok(mb)
+}
+
 pub fn max_heap(arg: &str) -> Option<&str> {
     arg.strip_prefix("-Xmx")
         .or_else(|| arg.strip_prefix("-XX:MaxHeapSize="))

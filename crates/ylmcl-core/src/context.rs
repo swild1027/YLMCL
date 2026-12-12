@@ -16,6 +16,7 @@ pub enum GarbageCollector {
 #[derive(Clone)]
 pub struct LaunchProfile {
     pub player_name: String,
+    /// Positive: explicit ceiling; zero: unmanaged; -1: fallback after all user argv.
     pub memory_mb: i32,
     pub width: i32,
     pub height: i32,
@@ -69,7 +70,7 @@ impl Default for LaunchProfile {
     fn default() -> Self {
         Self {
             player_name: "Steve".to_string(),
-            memory_mb: 4096,
+            memory_mb: crate::jvm::FALLBACK_BUDGET,
             width: 854,
             height: 480,
             fullscreen: false,

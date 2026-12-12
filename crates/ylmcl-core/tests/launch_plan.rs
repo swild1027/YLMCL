@@ -318,6 +318,26 @@ fn launch_debug_projections_never_contain_credentials_or_raw_arguments() {
 }
 
 #[test]
+fn legacy_heap_is_not_a_distribution_default() {
+    let paths = LaunchPaths::new(fixtures().join("game"), fixtures().join("home"));
+    let mut options = LaunchOptions {
+        extra_jvm: Some("-Xmx6G -XX:MinHeapSize=640M".into()),
+        ..Default::default()
+    };
+    let heaps = |opts: &LaunchOptions| {
+        resolve_legacy_launch_plan(&paths, "1.20.1", opts)
+            .unwrap()
+            .jvm_args
+            .into_iter()
+            .filter(|s| ylmcl_core::jvm::is_heap(s))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(heaps(&options), ["-Xmx6G", "-XX:MinHeapSize=640M"]);
+    options.memory_mb = 4096;
+    assert_eq!(heaps(&options), ["-Xmx4096M", "-XX:MinHeapSize=640M"]);
+}
+
+#[test]
 fn per_version_arguments_keep_token_boundaries_and_use_the_selected_heap_and_gc() {
     let mut options = LaunchOptions {
         memory_mb: 2304,

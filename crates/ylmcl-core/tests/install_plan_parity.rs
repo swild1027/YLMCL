@@ -276,6 +276,36 @@ fn assert_scenario(name: &str) {
 }
 
 #[test]
+fn late_instance_heap_precedes_only_the_fallback_budget() {
+    let mut request = InstallRequest {
+        root_id: "26.3".into(),
+        environment: RuleEnvironment::default(),
+        paths: PlanPaths::new(fixtures().join("game"), fixtures().join("home")),
+        instance: InstanceOverrides::default(),
+        checksum_policy: ChecksumPolicy::RequireDeclared,
+        loader: LoaderSelection::Auto,
+        launch: LaunchProfile::default(),
+    };
+    let graph = load_graph();
+    let heaps = |req: &InstallRequest| {
+        resolve_install_plan(&graph, req)
+            .unwrap()
+            .jvm_args
+            .into_iter()
+            .filter(|s| ylmcl_core::jvm::is_heap(s))
+            .collect::<Vec<_>>()
+    };
+    request.instance.extra_jvm = vec!["-XX:MaxHeapSize=6400M".into()];
+    assert_eq!(heaps(&request), ["-XX:MaxHeapSize=6400M"]);
+    request.instance.extra_jvm = vec!["-Xms5G".into()];
+    assert_eq!(heaps(&request), ["-Xmx5120M", "-Xms5G"]);
+    request.instance.memory_mb = Some(4096);
+    assert!(resolve_install_plan(&graph, &request).is_err());
+    request.instance.extra_jvm = vec!["-Xmx6G".into()];
+    assert_eq!(heaps(&request), ["-Xmx4096M", "-Xms512M"]);
+}
+
+#[test]
 fn applies_default_user_jvm_with_a_single_collector() {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();

@@ -44,6 +44,8 @@ impl Plan {
                 .and_then(|s| heap_bytes(s).ok());
             if stock_start.is_some_and(|v| v > 512 << 20)
                 && !self.options[n..].iter().any(|a| initial_heap(a).is_some())
+                // -Xms sets both InitialHeapSize and MinHeapSize.
+                && !self.options.iter().any(|a| a.starts_with("-XX:MinHeapSize="))
             {
                 self.options.push("-Xms512M".into());
             }
@@ -68,13 +70,23 @@ fn compose(mut stock: Vec<String>, prefs: &Preferences) -> Result<Vec<String>, S
         .transpose()?;
     let author_start = lower_bound(stock.iter().map(String::as_str))?;
     if let Some(max) = max {
-        let manual_start = panel
-            .iter()
-            .any(|s| initial_heap(s).is_some() || s.starts_with("-XX:MinHeapSize="));
+        let manual_start = panel.iter().any(|s| initial_heap(s).is_some());
         // A player ceiling beats a larger inherited floor even with tuning off.
         if !manual_start && author_start.is_some_and(|n| n > max) {
             let floor = max.min(512 << 20);
-            panel.push(format!("-Xms{floor}"));
+            if let Some(min) = stock
+                .iter()
+                .chain(&panel)
+                .rev()
+                .find_map(|a| a.strip_prefix("-XX:MinHeapSize="))
+            {
+                panel.push(format!(
+                    "-XX:InitialHeapSize={}",
+                    floor.max(heap_bytes(min)?)
+                ));
+            } else {
+                panel.push(format!("-Xms{floor}"));
+            }
         }
     }
     stock.extend(panel);
@@ -147,6 +159,16 @@ mod tests {
             std::fs::read_to_string(root.join("user_jvm_args.txt")).unwrap(),
             raw
         );
+        prefs.jvm_args = Some("-XX:MinHeapSize=640M -Xmx4G".into());
+        let mut manual = self::plan(root, &prefs.jar, &prefs).unwrap();
+        assert_eq!(manual.tune(&java), Tuning::Balanced);
+        let mut cmd = std::process::Command::new(&java);
+        manual.append_options(&mut cmd);
+        let output = cmd.current_dir(root).args(manual.target).output().unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout)
+            .split_ascii_whitespace()
+            .any(|s| s == "-XX:MinHeapSize=671088640"));
     }
 
     #[test]

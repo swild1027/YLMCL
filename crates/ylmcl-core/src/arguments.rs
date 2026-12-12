@@ -259,33 +259,24 @@ pub(crate) fn build_jvm_args(
     }
     // A user-specified initial heap is a floor, not another upper bound.
     // Do not import a distribution's fixed start size into a managed budget.
-    if launch.memory_mb == 0 && extra.iter().any(|s| crate::jvm::max_heap(s).is_some()) {
+    let memory_mb = crate::jvm::budget(launch.memory_mb, &extra).map_err(|reason| {
+        PlanError::InvalidVersion {
+            id: version.id.into(),
+            reason,
+        }
+    })?;
+    if memory_mb == 0 && extra.iter().any(|s| crate::jvm::max_heap(s).is_some()) {
         args.retain(|s| !is_heap(s));
     }
-    if launch.memory_mb > 0 {
+    if memory_mb > 0 {
         args.retain(|s| !is_heap(s));
         extra.retain(|s| crate::jvm::max_heap(s).is_none());
-        if crate::jvm::lower_bound(extra.iter().map(String::as_str))
-            .map_err(|reason| PlanError::InvalidVersion {
-                id: version.id.into(),
-                reason,
-            })?
-            .is_some_and(|n| n > (launch.memory_mb as u64) * 1024 * 1024)
-        {
-            return Err(PlanError::InvalidVersion {
-                id: version.id.into(),
-                reason: "最小堆或初始堆超过内存上限，请核对 JVM 参数".into(),
-            });
-        }
-        args.push(format!("-Xmx{}M", launch.memory_mb));
+        args.push(format!("-Xmx{memory_mb}M"));
         if !extra
             .iter()
             .any(|s| crate::jvm::initial_heap(s).is_some() || s.starts_with("-XX:MinHeapSize="))
         {
-            args.push(format!(
-                "-Xms{}M",
-                launch.memory_mb.min(DEFAULT_INITIAL_HEAP_MB)
-            ));
+            args.push(format!("-Xms{}M", memory_mb.min(DEFAULT_INITIAL_HEAP_MB)));
         }
     }
     if !args
