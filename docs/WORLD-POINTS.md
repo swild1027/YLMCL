@@ -51,6 +51,10 @@
 
 请求不跟随重定向，已尝试过的一次写请求不会因重连自动重发。真实第三方面板版本、权限和反代可不同；没有对应能力时返回实际错误，不切到网页模拟点击。参考：[翼龙备份控制器](https://github.com/pterodactyl/panel/blob/1.0-develop/app/Http/Controllers/Api/Client/Servers/BackupController.php)、[MCSManager 文件 API](https://docs.mcsmanager.com/apis/api_fileManager.html)。
 
+## 完整世界的在线边界
+
+在线能力探测通过后，实际取点仍需所有文件可读取、保存有回执、内容核对通过。AE2 的同目录临时文件以实际改名成功和最终内容为依据。若数据库由模组独占或取点超出暂停预算，请保存并停服后再创建回退点。不要移除锁文件、跳过数据库或把一次失败当作新备份。见[第三阶段联合验收](research/STAGE3-ACCEPTANCE.md)。
+
 ## 复核
 
 工作台只发布协作组件明确列出的完整世界集合；Paper 等拆分目录一起进入同一回退点。旧 Forge 命令行实验可单独通过 feature 构建，日常工作台不依赖它。

@@ -43,7 +43,7 @@ function Record-Wardrobe([string]$Phase) {
         throw [ComponentModel.Win32Exception]::new()
     }
     [ordered]@{
-        phase=$Phase; backend=$Backend; utc=[DateTime]::UtcNow.ToString('o')
+        phase=$Phase; backend=$env:YLMCL_WARDROBE_BACKEND; utc=[DateTime]::UtcNow.ToString('o')
         privateCommit=$m.Commit; peakCommit=$m.PeakCommit; privateWorkingSet=$m.PrivateWS
         modules=@($app.Modules | Where-Object ModuleName -Match 'RTSS|GPP64|Sogou|^d3d12|nvwgf|^d3d11' | Select-Object -ExpandProperty ModuleName)
     } | ConvertTo-Json -Compress | Add-Content -LiteralPath (Join-Path $Output 'counters.jsonl') -Encoding utf8NoBOM
@@ -51,7 +51,13 @@ function Record-Wardrobe([string]$Phase) {
 try {
     $env:APPDATA = Join-Path $Output 'appdata'
     $env:YLMCL_CURSEFORGE_API_KEY = $null
-    $env:YLMCL_WARDROBE_BACKEND = $Backend
+    # PowerShell can export an omitted [string] as an empty variable. The
+    # production default is selected by absence, not by an unknown override.
+    if ($PSBoundParameters.ContainsKey('Backend')) {
+        $env:YLMCL_WARDROBE_BACKEND = $Backend
+    } else {
+        $env:YLMCL_WARDROBE_BACKEND = $null
+    }
     $app = Start-Pilot
     [void](Wait-Value {
         $app.Refresh()

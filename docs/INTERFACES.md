@@ -8,6 +8,8 @@
 | 下载生命周期 | [任务配方](../crates/ylmcl-contract/src/tasks.rs) · [任务和恢复](../crates/ylmcl-app/src/tasks.rs) · [传输](../crates/ylmcl-download/src/lib.rs) |
 | 实例设置、启动与进程 | [实例契约](../crates/ylmcl-contract/src/instances.rs) · [版本服务](../crates/ylmcl-app/src/version_service.rs) · [进程所有者](../crates/ylmcl-app/src/runtime.rs) |
 
+导入任务持有实例 ID 时仍可能处在私有准备期。[下载详情](../desktop-gpui/src/transfers.rs)对中断记录沿实例库可见性判断提供查看入口。未发布时从原任务继续，放弃前告知将失去继续入口并清理私有候选。清理范围由后端按所有权和事务状态复核，已发布实例不受影响。参见[3G 边界验收](research/STAGE3-ACCEPTANCE.md)。
+
 ## 启动器工作台偏好
 
 参见[工作台说明](PLAYER-WORKBENCH.md)、[Tauri 接线](../frontend/src-tauri/src/workbench.rs)、[GPUI 更新与公告](GPUI-NOTICES.md)和[GPUI 主页内容](GPUI-HOME-LAYOUT.md)。
