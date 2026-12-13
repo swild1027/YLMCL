@@ -210,6 +210,16 @@ final class SaveProof {
           .toAbsolutePath().normalize();
       Path root = rootOf(path);
       String name = path.getFileName().toString();
+      if (event[0] instanceof File) {
+        // Only an observed successful rename following the matching NBT write
+        // can transfer a receipt. Still hash the final file in the frozen copy.
+        Path source = ((File) event[0]).toPath().toAbsolutePath().normalize();
+        if (!name.endsWith(".dat") || !source.equals(path.resolveSibling(name + ".temp"))
+            || !written.containsKey(source) || !Files.notExists(source, LinkOption.NOFOLLOW_LINKS))
+          throw new IOException("无法核实维度数据临时文件的提交");
+        written.put(path, written.remove(source));
+        continue;
+      }
       // The game writes a temporary file, then safeReplaceFile can still fail.
       if (root.equals(path.getParent()) && name.matches("level[0-9]+\\.dat"))
         path = root.resolve("level.dat");

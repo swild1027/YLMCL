@@ -60,6 +60,12 @@ public final class SaveTrace {
     if (active != null) active.files.add(new Object[]{nbt, path});
   }
 
+  public static synchronized boolean renamed(java.io.File source, java.io.File target, boolean ok) {
+    if (!ok) fault = "AE2 saved data rename";
+    else if (active != null) active.files.add(new Object[]{source, target});
+    return ok;
+  }
+
   public static void region(Object file, Object pos, java.nio.ByteBuffer bytes) {
     SaveTrace trace;
     synchronized (SaveTrace.class) { trace = active; }

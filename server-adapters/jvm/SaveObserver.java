@@ -12,6 +12,7 @@ final class SaveObserver implements ClassFileTransformer {
   private static final String SIGNATURE = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;"
       + "Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;";
   private static final Set<String> STORAGE = new HashSet<>(Arrays.asList(
+      "appeng/core/worlddata/AESavedData", "appeng/core/worlddata/GridStorageSaveData",
       "net/minecraft/world/level/chunk/storage/IOWorker", "net/minecraft/class_4698",
       "net/minecraft/world/level/chunk/storage/RegionFileStorage", "net/minecraft/class_2867",
       "net/minecraft/server/level/ChunkMap", "net/minecraft/class_3898",
@@ -36,7 +37,7 @@ final class SaveObserver implements ClassFileTransformer {
                           ProtectionDomain domain, byte[] code) {
     if (name == null || loader == null || !(name.startsWith("net/minecraft/")
         || name.startsWith("net/neoforged/") || name.startsWith("ca/spottedleaf/moonrise/")
-        || name.startsWith("org/krripe/beconomy/"))) return null;
+        || name.startsWith("org/krripe/beconomy/") || name.startsWith("appeng/core/worlddata/"))) return null;
     boolean ledger = name.equals("org/krripe/beconomy/config/ConfigManager");
     boolean neo = name.equals("net/neoforged/neoforge/common/IOUtilities");
     boolean nbt = is(name, "net/minecraft/nbt/NbtIo", "net/minecraft/class_2507");
@@ -55,6 +56,8 @@ final class SaveObserver implements ClassFileTransformer {
         public MethodVisitor visitMethod(int access, String method, String desc, String sig, String[] ex) {
           MethodVisitor target = super.visitMethod(access, method, desc, sig, ex);
           if (method.equals(LINK)) throw new IllegalStateException("Duplicate observation link");
+          boolean aeSave = name.equals("appeng/core/worlddata/AESavedData")
+              && is(method, "save", "m_77757_", "method_125") && desc.equals("(Ljava/io/File;)V");
           boolean balance = ledger && method.equals("setBalance")
               && desc.equals("(Ljava/util/UUID;Ljava/math/BigDecimal;Ljava/lang/String;)V");
           if (balance) found.add("balance");
@@ -122,7 +125,13 @@ final class SaveObserver implements ClassFileTransformer {
                 mv.visitLdcInsn(name);
                 emit("failure", "(Ljava/lang/String;)V");
               }
+              // AE2 saves NBT to a sibling and then renames it. Preserve both
+              // operands for the callback and pass the original result through.
+              boolean rename = aeSave && op == INVOKEVIRTUAL && owner.equals("java/io/File")
+                  && m.equals("renameTo") && d.equals("(Ljava/io/File;)Z");
+              if (rename) mv.visitInsn(DUP2);
               super.visitMethodInsn(op, owner, m, d, itf);
+              if (rename) emit("renamed", "(Ljava/io/File;Ljava/io/File;Z)Z");
             }
           };
         }
