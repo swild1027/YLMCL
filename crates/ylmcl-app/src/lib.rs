@@ -72,6 +72,7 @@ mod mods;
 pub use mods::{ModBatchReport, ModToggleOutcome};
 mod player;
 pub use player::world_management as saves;
+pub use ylmcl_history as history;
 mod raster;
 mod recipe;
 mod resource_install;

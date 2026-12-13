@@ -2,6 +2,7 @@
 members = [
     "crates/ylmcl-core",
     "crates/ylmcl-storage",
+    "crates/ylmcl-history",
     "crates/ylmcl-download",
     "crates/ylmcl-orchestrator",
     "crates/ylmcl-contract",

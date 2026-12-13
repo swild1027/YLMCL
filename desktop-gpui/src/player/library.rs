@@ -174,6 +174,21 @@ impl Desktop {
                             .flex()
                             .gap_2()
                             .child(
+                                Button::new("library-history")
+                                    .outline()
+                                    .label("世界历史")
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        super::history::open(
+                                            s.service.clone(),
+                                            s.files.clone(),
+                                            cx.weak_entity(),
+                                            None,
+                                            w,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                            .child(
                                 Button::new("library-import")
                                     .outline()
                                     .label("导入整合包")

@@ -412,7 +412,27 @@ impl Render for Panel {
         let busy = self.busy.is_some();
         let frozen = busy || self.review.is_some();
         let mut d = div().flex().flex_col().gap_3().max_w(rems(62.));
-        let mut bar = row().child(title("单人世界"));
+        let mut bar = row().child(title("单人世界")).child(
+            Button::new("open-world-history")
+                .primary()
+                .label("世界历史")
+                .disabled(frozen)
+                .on_click(cx.listener(|s, _, w, cx| {
+                    let target = s
+                        .list
+                        .as_ref()
+                        .and_then(|l| l.targets.iter().find(|i| i.id == s.target))
+                        .cloned();
+                    crate::player::history::open(
+                        s.service.clone(),
+                        s.files.clone(),
+                        s.owner.clone(),
+                        Some((s.id.clone(), s.folder.clone(), target)),
+                        w,
+                        cx,
+                    );
+                })),
+        );
         for (id, label, folder) in [
             ("import-world-folder", "导入目录…", true),
             ("import-world-zip", "导入 ZIP…", false),

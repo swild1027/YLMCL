@@ -1,0 +1,22 @@
+YLMCL 玩家世界历史 / Player world history v1
+
+整个目录是标准加密 restic 仓库。请单独保管恢复口令，丢失后无法解密。
+关闭历史窗口后再复制整个仓库。请勿在 YLMCL 操作期间同时运行外部维护命令。
+在本目录运行以下命令，输入恢复口令。将 SNAPSHOT_ID 换成已发布快照的编号，
+将 NEW_EMPTY_DIRECTORY 换成新目录。只选标签以 ylmcl-player-v1: 开头的快照。
+不要使用 ylmcl-player-draft: 临时记录。
+
+This directory is a standard encrypted restic repository. Keep your password
+separately. Close the history window before copying or using external tools.
+Run these commands here. Use a snapshot with label prefix ylmcl-player-v1:
+and a fresh destination. Do not use unfinished ylmcl-player-draft: snapshots.
+
+restic -r . check --read-data
+restic -r . snapshots --json
+restic -r . restore SNAPSHOT_ID --target NEW_EMPTY_DIRECTORY
+
+world 子目录即普通存档，不含运行锁。仅对恢复出的副本按需解除只读属性。
+放入兼容游戏环境后使用。仓库不包含完整整合包、实例外部资料或外部数据库。
+The world/ directory is the ordinary save without the runtime lock.
+Only clear read-only attributes on the restored copy. Use a compatible game
+profile. This does not include the full modpack or external databases.

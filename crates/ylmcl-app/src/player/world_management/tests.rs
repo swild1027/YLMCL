@@ -277,3 +277,151 @@ fn world_zip_refuses_unreviewed_files_and_ambiguous_archives() {
         assert!(app.review_world_import(&b.id, &target).is_err());
     }
 }
+
+#[test]
+fn history_roundtrip_after_source_removal() {
+    use ylmcl_history::{create, Store};
+    let (tmp, app, a, b) = fixture();
+    let path = app.history_path(&tmp.path().join("history"), true).unwrap();
+    let pw = "test-only long passphrase";
+    assert!(app.history_path(&a.game_dir.join("history"), true).is_err());
+    create(&path, pw).unwrap();
+    assert!(Store::open(&path, "wrong").is_err());
+    let store = Store::open(&path, pw).unwrap();
+    let root = a.game_dir.join("saves/花园");
+    assert!(Store::open(&path, pw).is_err());
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(root.join("session.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert!(app
+        .capture_history(&store, &a.id, "花园", "busy", None)
+        .is_err());
+    assert!(store.catalog().unwrap().points.is_empty());
+    drop(lock);
+    fs::create_dir(root.join("empty")).unwrap();
+    let first = app
+        .capture_history(&store, &a.id, "花园", "before", None)
+        .unwrap()
+        .points
+        .remove(0);
+    fs::write(root.join("region/r.0.0.mca"), "new").unwrap();
+    let list = app
+        .capture_history(&store, &a.id, "花园", "after", Some(&first))
+        .unwrap();
+    assert_eq!(list.points.len(), 2);
+    assert_eq!(
+        list.points[0].record.origin.copy_id,
+        first.record.origin.copy_id
+    );
+    let branch = app
+        .capture_history(&store, &b.id, "花园", "branch", Some(&first))
+        .unwrap()
+        .points
+        .remove(0);
+    assert_eq!(branch.record.origin.world_id, first.record.origin.world_id);
+    assert_ne!(branch.record.origin.copy_id, first.record.origin.copy_id);
+    let mut rejected = branch.record.clone();
+    rejected.event = ylmcl_history::uid().unwrap();
+    assert!(store
+        .capture(&b.game_dir.join("saves/花园"), rejected, || Err(
+            "late conflict".into()
+        ))
+        .is_err());
+    assert_eq!(store.catalog().unwrap().points.len(), 3);
+    let copy = tmp.path().join("portable");
+    let second = "separate test passphrase";
+    store.export(&copy, second).unwrap();
+    drop(store);
+    fs::rename(&path, tmp.path().join("offline")).unwrap();
+    fs::rename(a.game_dir.parent().unwrap(), tmp.path().join("removed")).unwrap();
+    assert!(Store::open(&copy, pw).is_err());
+    let other = Store::open(&copy, second).unwrap();
+    let point = other
+        .catalog()
+        .unwrap()
+        .points
+        .into_iter()
+        .find(|p| p.record.event == first.record.event)
+        .unwrap();
+    let dest = tmp.path().join("restored");
+    app.extract_history(&other, &point, &dest).unwrap();
+    assert_eq!(fs::read(dest.join("region/r.0.0.mca")).unwrap(), b"old");
+    assert!(app.extract_history(&other, &point, &dest).is_err());
+    let restored = app
+        .recover_history(&other, &point, &b.id, "fresh", false)
+        .unwrap();
+    assert_eq!(
+        ylmcl_history::inventory(&restored.path).unwrap().0,
+        point.record.digest
+    );
+    assert!(app
+        .recover_history(&other, &point, &b.id, "fresh", false)
+        .is_err());
+    let game = app
+        .recover_history(&other, &point, &b.id, "history", true)
+        .unwrap();
+    assert!(app.instance(&game.instance_id).unwrap().installed);
+    assert_eq!(
+        ylmcl_history::inventory(&game.path.join("saves/花园"))
+            .unwrap()
+            .0,
+        point.record.digest
+    );
+    assert!(dest.join("empty").is_dir());
+    drop(other);
+    fs::rename(copy.join("data"), tmp.path().join("missing-packs")).unwrap();
+    let broken = Store::open(&copy, second).unwrap();
+    let absent = tmp.path().join("unpublished");
+    assert!(app.extract_history(&broken, &point, &absent).is_err());
+    assert!(!absent.exists());
+    assert!(broken.export(&absent, pw).is_err());
+    assert!(!absent.exists());
+    assert_eq!(fs::read(dest.join("region/r.0.0.mca")).unwrap(), b"old");
+}
+
+#[test]
+#[ignore = "Requires explicit isolated input directories and a new output directory"]
+fn history_storage_witness() {
+    use ylmcl_history::{create, Store};
+    let out = PathBuf::from(std::env::var_os("YLMCL_HISTORY_OUTPUT").unwrap());
+    fs::create_dir(&out).unwrap();
+    let password = std::env::var("RESTIC_PASSWORD").unwrap();
+    let vault = out.join("repository");
+    create(&vault, &password).unwrap();
+    let repo = Store::open(&vault, &password).unwrap();
+    let (_temp, app, row, _) = fixture();
+    let mut prior = None;
+    for (i, var) in ["YLMCL_FIRST_WORLD", "YLMCL_NEXT_WORLD"].iter().enumerate() {
+        let input = PathBuf::from(std::env::var_os(var).unwrap());
+        let path = row.game_dir.join("saves/sample");
+        let mut facts = BTreeMap::new();
+        tree(&input, Some(&path), Path::new("world"), &mut facts).unwrap();
+        let start = std::time::Instant::now();
+        let c = app
+            .capture_history(&repo, &row.id, "sample", var, prior.as_ref())
+            .unwrap();
+        let p = &c.points[0];
+        println!(
+            "generation={i} logical={} packed={} total={} elapsed_ms={}",
+            p.record.logical,
+            p.packed,
+            c.bytes,
+            start.elapsed().as_millis()
+        );
+        assert_eq!(p.record.digest, ylmcl_history::inventory(&input).unwrap().0);
+        prior = Some(p.clone());
+        tree(
+            &path,
+            Some(&out.join(format!("source{i}"))),
+            Path::new("world"),
+            &mut BTreeMap::new(),
+        )
+        .unwrap();
+        fs::rename(&path, row.game_dir.join(format!("done{i}"))).unwrap();
+    }
+    repo.check().unwrap();
+    repo.export(&out.join("portable"), &password).unwrap();
+}

@@ -1,0 +1,224 @@
+//! Player policy. A point protects one save, not the whole instance.
+use super::*;
+use std::time::{SystemTime, UNIX_EPOCH};
+use ylmcl_history::{uid, Catalog, Evidence, Origin, Point, Record, Store};
+type Outcome<T> = std::result::Result<T, String>;
+use ylmcl_history::inventory as describe;
+fn verify(path: &Path, record: &Record) -> Outcome<()> {
+    if describe(path)? != (record.digest.clone(), record.files, record.logical) {
+        return Err("世界文件清单或 SHA-256 与取点不符".into());
+    }
+    if path
+        .join("session.lock")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        return Err("历史包含不应恢复的世界锁".into());
+    }
+    probe::level(path)?;
+    // Only touch unpublished independent files, never source or repository attributes.
+    #[cfg(windows)]
+    {
+        let mut pending = vec![path.to_owned()];
+        while let Some(dir) = pending.pop() {
+            for child in fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let child = child.map_err(|e| e.to_string())?;
+                let meta = fs::symlink_metadata(child.path()).map_err(|e| e.to_string())?;
+                if is_link(&meta) {
+                    return Err("恢复目录不能含链接".into());
+                }
+                if meta.is_dir() {
+                    pending.push(child.path())
+                } else if meta.permissions().readonly() {
+                    let mut permissions = meta.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    permissions.set_readonly(false);
+                    fs::set_permissions(child.path(), permissions).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn separate(repo: &Path, dir: &Path) -> Outcome<()> {
+    let root = dir.canonicalize().map_err(|e| e.to_string())?;
+    if root.starts_with(repo) || repo.starts_with(root) {
+        return Err("历史仓库必须位于启动器资料和游戏目录以外".into());
+    }
+    Ok(())
+}
+impl AppService {
+    pub fn history_path(&self, path: &Path, new: bool) -> Outcome<PathBuf> {
+        if !path.is_absolute() {
+            return Err("请选择绝对路径".into());
+        }
+        let mut repo = path
+            .parent()
+            .ok_or("缺少父目录")?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        repo.push(path.file_name().ok_or("缺少仓库名")?);
+        if !new {
+            normal(&repo).map_err(|e| e.message)?;
+        }
+        let data = self.require_data_dir().map_err(|e| e.message)?;
+        if data.exists() {
+            separate(&repo, data)?;
+        }
+        for i in self.list_instances().map_err(|e| e.message)?.instances {
+            if i.game_dir.exists() {
+                separate(&repo, &i.game_dir)?;
+            }
+        }
+        Ok(repo)
+    }
+    pub fn capture_history(
+        &self,
+        store: &Store,
+        id: &str,
+        name: &str,
+        note: &str,
+        prior: Option<&Point>,
+    ) -> Outcome<Catalog> {
+        if note.chars().count() > 120 || note.chars().any(char::is_control) {
+            return Err("备注请使用不超过 120 个字符的单行文字".into());
+        }
+        let instance = ordinary(self, id).map_err(|e| e.message)?;
+        let _guard = self.stopped(&instance).map_err(|e| e.message)?;
+        let dir = folder(self, id, name).map_err(|e| e.message)?;
+        separate(store.path(), &instance.game_dir())?;
+        let _world = world_lock(&dir).map_err(|e| e.message)?;
+        let level = probe::level(&dir)?;
+        let (world_id, copy_id, parent) = if let Some(p) = prior {
+            let old = store
+                .catalog()?
+                .points
+                .into_iter()
+                .find(|r| r.location == p.location && r.record == p.record)
+                .ok_or("所选历史已变化")?
+                .record;
+            let same = old.origin.instance == id && old.origin.folder == name;
+            (
+                old.origin.world_id,
+                if same { old.origin.copy_id } else { uid()? },
+                Some(old.event),
+            )
+        } else {
+            (uid()?, uid()?, None)
+        };
+        let origin = Origin {
+            instance: id.into(),
+            instance_name: instance.display_name().to_owned(),
+            folder: name.into(),
+            title: level.name,
+            components: crate::environment::profile(&instance).components,
+            last_played: level.last_played,
+            world_id,
+            copy_id,
+            parent,
+        };
+        let captured_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_millis() as u64;
+        let (digest, files, logical) = describe(&dir)?;
+        let record = Record {
+            event: uid()?,
+            origin,
+            note: note.trim().into(),
+            captured_ms,
+            digest,
+            files,
+            logical,
+            evidence: Evidence::OfflineWorldV1,
+        };
+        store.capture(&dir, record.clone(), || {
+            if describe(&dir)?.0 != record.digest {
+                return Err("备份期间世界发生变化，未发布历史点".into());
+            }
+            Ok(())
+        })?;
+        store.catalog()
+    }
+    pub fn extract_history(&self, store: &Store, point: &Point, target: &Path) -> Outcome<PathBuf> {
+        if !target.is_absolute() || target.try_exists().map_err(|e| e.to_string())? {
+            return Err("请选择尚不存在的新目录".into());
+        }
+        let parent = target
+            .parent()
+            .ok_or("缺少父目录")?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if parent.starts_with(store.path()) {
+            return Err("请在仓库外恢复".into());
+        }
+        let stage = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+        let world = stage.path().join("world");
+        store.restore(point, &world)?;
+        verify(&world, &point.record)?;
+        rename_noclobber_blocking(&world, target).map_err(|e| e.to_string())?;
+        Ok(target.into())
+    }
+    pub fn recover_history(
+        &self,
+        store: &Store,
+        point: &Point,
+        target: &str,
+        name: &str,
+        playable: bool,
+    ) -> Outcome<Published> {
+        let base = ordinary(self, target).map_err(|e| e.message)?;
+        let data = self.require_data_dir().map_err(|e| e.message)?;
+        let _guard = self.stopped(&base).map_err(|e| e.message)?;
+        let root = export_selection::source_root(self, target)
+            .map_err(|e| e.message)?
+            .writable;
+        separate(store.path(), &root)?;
+        let stage =
+            tempfile::tempdir_in(if playable { data } else { &root }).map_err(|e| e.to_string())?;
+        let (world, dest, id) = if playable {
+            if !base.is_installed() {
+                return Err("请先安装所选候选环境".into());
+            }
+            no_overlap(&base.game_dir(), data).map_err(|e| e.message)?;
+            let (dst, version) =
+                stage_environment(&base, &root, stage.path()).map_err(|e| e.message)?;
+            let parent = instances::instances_root(data);
+            let id = instances::new_instance_id(&parent);
+            instances::independent_document(
+                &base,
+                stage.path(),
+                &id,
+                &version,
+                Some((name, &base.document.identity)),
+            )
+            .map_err(|e| e.message)?;
+            let saves = dst.join("saves");
+            fs::create_dir(&saves).map_err(|e| e.to_string())?;
+            (
+                saves.join(leaf(&point.record.origin.folder).map_err(|e| e.message)?),
+                parent.join(&id),
+                id,
+            )
+        } else {
+            let saves = location(self, target).map_err(|e| e.message)?;
+            let dest = new_world(&saves, name).map_err(|e| e.message)?;
+            (stage.path().join("world"), dest, target.into())
+        };
+        store.restore(point, &world)?;
+        verify(&world, &point.record)?;
+        if playable {
+            publish(stage, &dest).map_err(|e| e.message)?;
+        } else {
+            let saves = location(self, target).map_err(|e| e.message)?;
+            fs::create_dir_all(&saves).map_err(|e| e.to_string())?;
+            normal(&saves).map_err(|e| e.message)?;
+            rename_noclobber_blocking(&world, &dest).map_err(|e| e.to_string())?;
+        }
+        Ok(Published {
+            instance_id: id,
+            path: if playable { dest.join("game") } else { dest },
+            created: playable,
+        })
+    }
+}

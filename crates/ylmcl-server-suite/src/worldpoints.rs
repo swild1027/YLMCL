@@ -1,11 +1,9 @@
 //! One private rustic repository per registered server. A point becomes visible only
 //! after all of its worlds have been captured. Full maintenance snapshots stay separate.
 use crate::{inspect, service::field};
-use rustic_backend::BackendOptions;
 use rustic_core::{
     repofile::MasterKey, BackupOptions, ConfigOptions, Credentials, KeyOptions, LocalDestination,
-    LsOptions, OpenStatus, PathList, PruneOptions, Repository, RepositoryOptions, RestoreOptions,
-    SnapshotOptions,
+    LsOptions, OpenStatus, PathList, PruneOptions, Repository, RestoreOptions, SnapshotOptions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -15,6 +13,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+use ylmcl_history::local_repository;
 use ylmcl_storage::FileLease;
 
 pub(crate) use assets::is_beconomy_ledger;
@@ -112,14 +111,6 @@ fn seal(_: &[u8]) -> Result<Vec<u8>> {
 #[cfg(not(windows))]
 fn unseal(_: &[u8]) -> Result<Vec<u8>> {
     Err("当前平台没有受保护的回退点密钥存储".into())
-}
-
-fn local_repository(path: &Path) -> Result<Repository<()>> {
-    let backend = BackendOptions::default()
-        .repository(path.to_str().ok_or("仓库路径编码无效")?)
-        .to_backends()
-        .map_err(err)?;
-    Repository::new(&RepositoryOptions::default().no_cache(true), &backend).map_err(err)
 }
 
 fn repo_at(dir: &Path, init: bool) -> Result<Repository<OpenStatus>> {

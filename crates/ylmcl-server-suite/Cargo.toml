@@ -8,8 +8,8 @@ publish = false
 forge-capture-preview = []
 
 [dependencies]
+ylmcl-history = { path = "../ylmcl-history" }
 rustic_core = "=0.14.0"
-rustic_backend = { version = "=0.8.0", default-features = false }
 ylmcl-suite-ipc = { path = "../ylmcl-suite-ipc" }
 ylmcl-contract = { path = "../ylmcl-contract" }
 ylmcl-core = { path = "../ylmcl-core", features = ["world-read"] }

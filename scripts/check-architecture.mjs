@@ -9,14 +9,15 @@ import { fileURLToPath } from 'node:url';
 const allowed = {
   core: {},
   storage: {},
+  history: { normal: ['storage'] },
   // Session recovery is a leaf: the supervisor must not pull in launcher or UI crates.
   session: {},
   contract: { normal: ['core'] },
   download: { normal: ['core', 'storage'] },
   orchestrator: { normal: ['core', 'download', 'storage'] },
-  app: { normal: ['contract', 'core', 'download', 'orchestrator', 'session', 'storage'] },
+  app: { normal: ['history', 'contract', 'core', 'download', 'orchestrator', 'session', 'storage'] },
   'suite-ipc': { normal: ['download', 'storage'] },
-  'server-suite': { normal: ['contract', 'core', 'download', 'orchestrator', 'storage', 'suite-ipc'] },
+  'server-suite': { normal: ['history', 'contract', 'core', 'download', 'orchestrator', 'storage', 'suite-ipc'] },
   'desktop-host': { normal: ['app', 'contract', 'storage', 'suite-ipc'] },
   cli: { normal: ['app', 'contract', 'core'], dev: ['orchestrator', 'storage'] },
   desktop: { normal: ['app', 'contract', 'desktop-host', 'storage', 'suite-ipc'] },

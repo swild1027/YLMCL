@@ -8,6 +8,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 use ylmcl_core::world::probe::{self, Level};
 use ylmcl_storage::atomic::rename_noclobber_blocking;
+mod history;
 mod incoming;
 mod transfer;
 pub use incoming::Incoming;
@@ -434,13 +435,7 @@ impl AppService {
                 no_overlap(&base.game_dir(), data)?;
                 no_overlap(&origin, data)?;
                 let stage = tempfile::tempdir_in(data).map_err(error)?;
-                let dst = stage.path().join("game");
-                fs::create_dir(&dst).map_err(error)?;
-                let mut facts = BTreeMap::new();
-                let version = copy_runtime(&base, &dst, &mut facts)?;
-                for dir in CONTENT {
-                    copy_if(&root, &dst, Path::new(dir), &mut facts)?;
-                }
+                let (dst, version) = stage_environment(&base, &root, stage.path())?;
                 if inspect_files(&origin, world, extras, Some(&dst))?.0 != plan.digest
                     || inspect_files(&origin, world, extras, None)?.0 != plan.digest
                 {
@@ -469,3 +464,17 @@ impl AppService {
 
 #[cfg(test)]
 mod tests;
+fn stage_environment(
+    base: &instances::LoadedInstance,
+    root: &Path,
+    stage: &Path,
+) -> Result<(PathBuf, String)> {
+    let dst = stage.join("game");
+    fs::create_dir(&dst).map_err(error)?;
+    let mut facts = BTreeMap::new();
+    let version = copy_runtime(base, &dst, &mut facts)?;
+    for dir in CONTENT {
+        copy_if(root, &dst, Path::new(dir), &mut facts)?;
+    }
+    Ok((dst, version))
+}

@@ -1,0 +1,559 @@
+//! Foreground, explicit operations only. No repository scan at launcher startup.
+use crate::{
+    Desktop, Event,
+    file_work::FileWork,
+    picker::{self, Choice, Confirm, Field, Picker},
+    settings::muted,
+    transfers::bytes,
+};
+use gpui_kit::{
+    component::{
+        ActiveTheme, Disableable, WindowExt,
+        button::{Button, ButtonVariants},
+        input::{Input, InputState},
+    },
+    *,
+};
+use std::{path::PathBuf, sync::Arc};
+use ylmcl_app::{
+    AppService,
+    history::{self, Catalog, Point, Store},
+};
+use ylmcl_contract::InstanceSummary;
+type ContextWorld = (String, Option<String>, Option<InstanceSummary>);
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Create,
+    Open,
+    Save,
+    Continue,
+    Check,
+    Extract,
+    Export,
+    Restore,
+    Play,
+}
+impl Action {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Create => "新建仓库…",
+            Self::Open => "打开已有仓库…",
+            Self::Save => "新建独立历史",
+            Self::Continue => "沿用所选历史",
+            Self::Check => "校验全部数据",
+            Self::Extract => "取回普通目录…",
+            Self::Export => "迁出全部历史…",
+            Self::Restore => "恢复为新世界",
+            Self::Play => "创建长期副本",
+        }
+    }
+}
+struct Panel {
+    svc: Arc<AppService>,
+    files: FileWork,
+    owner: WeakEntity<Desktop>,
+    world: Option<ContextWorld>,
+    store: Option<Arc<Store>>,
+    catalog: Option<Catalog>,
+    selected: Option<String>,
+    picker: Picker,
+    _sub: Subscription,
+    password: Entity<InputState>,
+    repeat: Entity<InputState>,
+    note: Entity<InputState>,
+    name: Entity<InputState>,
+    busy: bool,
+    confirm: Option<Action>,
+    message: Option<Result<String, String>>,
+    output: Option<PathBuf>,
+}
+enum Outcome {
+    Opened(Arc<Store>, Catalog),
+    Saved(Catalog),
+    Result(String, Option<PathBuf>),
+    Cancel,
+}
+fn secret(w: &mut Window, cx: &mut App) -> Entity<InputState> {
+    cx.new(|cx| InputState::new(w, cx).placeholder("恢复口令").masked(true))
+}
+pub(super) fn open(
+    svc: Arc<AppService>,
+    files: FileWork,
+    owner: WeakEntity<Desktop>,
+    world: Option<ContextWorld>,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let panel = cx.new(|cx| {
+        let picker = picker::new(w, cx);
+        let sub = cx.subscribe(&picker, |s: &mut Panel, _, e: &Confirm, cx| {
+            if !s.busy {
+                s.selected = Some(e.0.clone());
+                s.confirm = None;
+                s.message = None;
+                s.output = None;
+                cx.notify()
+            }
+        });
+        Panel {
+            svc,
+            files,
+            owner,
+            world,
+            store: None,
+            catalog: None,
+            selected: None,
+            picker,
+            _sub: sub,
+            password: secret(w, cx),
+            repeat: secret(w, cx),
+            note: cx.new(|cx| InputState::new(w, cx).placeholder("恢复点备注（可选）")),
+            name: cx.new(|cx| InputState::new(w, cx).placeholder("新世界文件夹或长期副本名称")),
+            busy: false,
+            confirm: None,
+            message: None,
+            output: None,
+        }
+    });
+    w.open_dialog(cx, move |dlg, _, cx| {
+        let idle = !panel.read(cx).busy;
+        dlg.title("世界历史")
+            .centered()
+            .w(px(720.))
+            .keyboard(idle)
+            .overlay_closable(false)
+            .close_button(idle)
+            .child(panel.clone())
+    });
+}
+fn row() -> Div {
+    div().flex().items_center().flex_wrap().gap_2()
+}
+fn date(p: &Point) -> String {
+    chrono::DateTime::from_timestamp_millis(p.record.captured_ms as i64)
+        .map(|v| {
+            v.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+impl Panel {
+    fn current(&self) -> Option<&Point> {
+        self.catalog
+            .as_ref()?
+            .points
+            .iter()
+            .find(|p| Some(&p.record.event) == self.selected.as_ref())
+    }
+    fn act(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.message = None;
+        self.output = None;
+        if !matches!(a, Action::Open | Action::Check | Action::Extract) && self.confirm != Some(a) {
+            self.confirm = Some(a);
+            cx.notify();
+            return;
+        }
+        let password = self.password.read(cx).value().to_string();
+        if matches!(a, Action::Create | Action::Export) {
+            let problem = history::validate_password(&password).err().or_else(|| {
+                (self.repeat.read(cx).value().as_ref() != password.as_str())
+                    .then(|| "两次口令不一致".into())
+            });
+            if let Some(e) = problem {
+                self.message = Some(Err(e));
+                cx.notify();
+                return;
+            }
+        }
+        let title = self.name.read(cx).value().trim().to_owned();
+        if matches!(a, Action::Play | Action::Restore) && title.is_empty() {
+            self.message = Some(Err("请填写新名称".into()));
+            cx.notify();
+            return;
+        }
+        let prompt = match a {
+            Action::Open => Some("选择历史仓库目录"),
+            Action::Create => Some("选择父目录，将新建 YLMCL-History"),
+            Action::Export => Some("选择父目录，将新建 YLMCL-Portable"),
+            Action::Extract => Some("选择父目录，将新建 Recovered-World"),
+            _ => None,
+        };
+        let choose = prompt.map(|p| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(p.into()),
+            })
+        });
+        let store = self.store.clone();
+        let svc = self.svc.clone();
+        let world = self.world.clone();
+        let files = self.files.clone();
+        let point = self.current().cloned();
+        let note = self.note.read(cx).value().to_string();
+        self.password = secret(w, cx);
+        self.repeat = secret(w, cx);
+        self.busy = true;
+        self.confirm = None;
+        let owner = self.owner.clone();
+        cx.spawn(async move |view, cx| {
+            let work = async move {
+                let mut path = PathBuf::new();
+                if let Some(rx) = choose {
+                    let Some(p) = rx
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?
+                        .and_then(|v| v.into_iter().next())
+                    else {
+                        return Ok(Outcome::Cancel);
+                    };
+                    path = p;
+                }
+                files
+                    .run(move || -> Result<Outcome, String> {
+                        if matches!(a, Action::Open | Action::Create) {
+                            if a == Action::Create {
+                                path.push("YLMCL-History")
+                            }
+                            let path = svc.history_path(&path, a == Action::Create)?;
+                            if a == Action::Create {
+                                history::create(&path, &password)?;
+                            }
+                            let repo = Arc::new(Store::open(&path, &password)?);
+                            let items = repo.catalog()?;
+                            return Ok(Outcome::Opened(repo, items));
+                        }
+                        let repo = store.ok_or("请先打开仓库")?;
+                        match a {
+                            Action::Save | Action::Continue => {
+                                let (id, Some(folder), _) = world.ok_or("请从世界页选择存档")?
+                                else {
+                                    return Err("请选择世界".into());
+                                };
+                                let parent = if a == Action::Continue {
+                                    Some(point.as_ref().ok_or("请选择来源点")?)
+                                } else {
+                                    None
+                                };
+                                Ok(Outcome::Saved(
+                                    svc.capture_history(&repo, &id, &folder, &note, parent)?,
+                                ))
+                            }
+                            Action::Check => {
+                                repo.check()?;
+                                Ok(Outcome::Result(
+                                    "已校验全部仓库数据。游戏兼容性需另行确认。".into(),
+                                    None,
+                                ))
+                            }
+                            Action::Export => {
+                                let target =
+                                    svc.history_path(&path.join("YLMCL-Portable"), true)?;
+                                if target.starts_with(repo.path()) {
+                                    return Err("迁出位置必须在原仓库之外".into());
+                                }
+                                repo.export(&target, &password)?;
+                                Ok(Outcome::Result(
+                                    "已使用新口令重新打开并完成全量校验。".into(),
+                                    Some(target),
+                                ))
+                            }
+                            Action::Extract => {
+                                let p = svc.extract_history(
+                                    &repo,
+                                    &point.ok_or("未选择历史")?,
+                                    &path.join("Recovered-World"),
+                                )?;
+                                Ok(Outcome::Result(
+                                    "已取回普通存档并核对文件摘要。".into(),
+                                    Some(p),
+                                ))
+                            }
+                            Action::Restore | Action::Play => {
+                                let (_, _, Some(target)) = world.ok_or("请从世界页选择目标")?
+                                else {
+                                    return Err("请选择目标实例".into());
+                                };
+                                let r = svc.recover_history(
+                                    &repo,
+                                    &point.ok_or("请选择恢复点")?,
+                                    &target.id,
+                                    &title,
+                                    a == Action::Play,
+                                )?;
+                                Ok(Outcome::Result(
+                                    if r.created {
+                                        "长期副本已加入实例库。"
+                                    } else {
+                                        "已恢复到新目录，请刷新世界列表。"
+                                    }
+                                    .into(),
+                                    Some(r.path),
+                                ))
+                            }
+                            _ => unreachable!(),
+                        }
+                    })
+                    .await?
+            };
+            let result = work.await;
+            if matches!(a, Action::Play | Action::Restore) && result.is_ok() {
+                let _ = owner.update(cx, |d, _| {
+                    let _ = d.send.send(Event::RefreshShelf);
+                });
+            }
+            let _ = view.update(cx, |s, cx| {
+                s.busy = false;
+                match result {
+                    Ok(Outcome::Cancel) => {}
+                    Err(e) => s.message = Some(Err(e)),
+                    Ok(Outcome::Result(msg, path)) => {
+                        s.message = Some(Ok(msg));
+                        s.output = path;
+                    }
+                    Ok(Outcome::Opened(repo, c)) => {
+                        s.store = Some(repo);
+                        s.select(c);
+                    }
+                    Ok(Outcome::Saved(c)) => {
+                        s.select(c);
+                        s.message = Some(Ok("离线点已保存，世界文件已解包核对。".into()));
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn select(&mut self, c: Catalog) {
+        self.selected = c.points.first().map(|v| v.record.event.clone());
+        self.catalog = Some(c);
+    }
+    fn button(&self, a: Action, cx: &Context<Self>) -> Button {
+        Button::new(a.title())
+            .outline()
+            .label(a.title())
+            .disabled(self.busy)
+            .on_click(cx.listener(move |s, _, w, cx| s.act(a, w, cx)))
+    }
+    fn credentials(&self, d: Stateful<Div>, repeat: bool, cx: &App) -> Stateful<Div> {
+        let mut d = d.child(
+            Input::new(&self.password)
+                .id("history-secret")
+                .aria_label("恢复口令")
+                .disabled(self.busy),
+        );
+        if repeat {
+            d = d
+                .child("再次输入恢复口令")
+                .child(
+                    Input::new(&self.repeat)
+                        .id("history-repeat")
+                        .aria_label("再次输入恢复口令")
+                        .disabled(self.busy),
+                )
+                .child(muted(
+                    "两次输入相同的新口令，至少 16 个字符。请另行保管，丢失后无法找回。",
+                    cx,
+                ))
+        }
+        d
+    }
+}
+impl Render for Panel {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut d = div()
+            .id("history-body")
+            .max_h(w.viewport_size().height * 0.68)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3();
+        if self.busy {
+            d = d.child("正在处理，完成前请勿关闭启动器或修改世界…");
+        }
+        if let Some(msg) = &self.message {
+            d = d.child(match msg {
+                Ok(m) => div().child(m.clone()),
+                Err(e) => div().text_color(cx.theme().danger).child(e.clone()),
+            })
+        }
+        if let Some(path) = self.output.clone() {
+            d = d.child(muted(path.display().to_string(), cx)).child(
+                Button::new("history-locate")
+                    .ghost()
+                    .label("定位结果")
+                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
+            )
+        }
+        if let Some(a) = self.confirm {
+            if matches!(a, Action::Create | Action::Export) {
+                d = d.child(if a == Action::Create {
+                    "新建独立历史仓库"
+                } else {
+                    "迁出全部已发布历史 · 新仓库独立加密"
+                });
+                d = self.credentials(d, true, cx);
+            } else if matches!(a, Action::Restore | Action::Play) {
+                if let (Some(p), Some((_, _, Some(i)))) = (self.current(), &self.world) {
+                    d=d.child(format!("恢复「{}」· {} → {}",p.record.origin.title,date(p),i.name)).child(muted("只恢复世界。请核对游戏、加载器及 Mod，版本不匹配可能导致丢失物品。不会覆盖现有世界。",cx));
+                    if a == Action::Play {
+                        d = d.child(muted(
+                            "新建普通实例，使用目标当前运行材料和离线身份，不保证还原原始整合包。",
+                            cx,
+                        ));
+                    }
+                    d = d.child(
+                        Input::new(&self.name)
+                            .id("history-name")
+                            .aria_label("新名称"),
+                    );
+                }
+            } else {
+                if let Some((_, Some(folder), _)) = &self.world {
+                    d = d.child(format!(
+                        "离线保存「{folder}」· 仅世界目录，不含运行锁、外部数据库和实例配置"
+                    ));
+                }
+                if a == Action::Continue {
+                    if let (Some(p), Some((id, Some(folder), _))) = (self.current(), &self.world) {
+                        let o = &p.record.origin;
+                        let same = o.instance == *id && o.folder == *folder;
+                        d = d.child(muted(
+                            format!(
+                                "来源点 {} · {} / {}。{}",
+                                date(p),
+                                o.instance_name,
+                                o.folder,
+                                if same {
+                                    "请确认仍是同一世界，若已替换请另建历史。"
+                                } else {
+                                    "将建立独立副本分支，请确认来源关系。"
+                                }
+                            ),
+                            cx,
+                        ));
+                    }
+                } else {
+                    d = d.child(muted("分配新的世界与副本编号，已有历史保留。", cx))
+                }
+                d = d.child(
+                    Input::new(&self.note)
+                        .id("history-note")
+                        .aria_label("恢复点备注"),
+                );
+            }
+            return d.child(
+                row()
+                    .child(
+                        Button::new("history-confirm")
+                            .primary()
+                            .label(a.title())
+                            .on_click(cx.listener(move |s, _, w, cx| s.act(a, w, cx))),
+                    )
+                    .child(Button::new("history-back").ghost().label("取消").on_click(
+                        cx.listener(|s, _, w, cx| {
+                            s.confirm = None;
+                            s.password = secret(w, cx);
+                            s.repeat = secret(w, cx);
+                            cx.notify()
+                        }),
+                    )),
+            );
+        }
+        let (Some(c), Some(repo)) = (&self.catalog, &self.store) else {
+            d = d.child("输入恢复口令，再选择已有仓库目录").child(muted(
+                "仓库独立于实例。换机时可打开整个仓库，也可用 restic。请在另一块磁盘保留副本。",
+                cx,
+            ));
+            return self.credentials(d, false, cx).child(
+                row()
+                    .child(self.button(Action::Open, cx))
+                    .child(self.button(Action::Create, cx)),
+            );
+        };
+        d = d.child(muted(
+            format!(
+                "{} · {} 个点 · 仓库文件合计 {}",
+                repo.path().display(),
+                c.points.len(),
+                bytes(c.bytes)
+            ),
+            cx,
+        ));
+        let choices = c
+            .points
+            .iter()
+            .map(|p| {
+                Choice::new(
+                    &p.record.event,
+                    format!(
+                        "{} · {} · {}",
+                        date(p),
+                        p.record.origin.title,
+                        p.record.note
+                    ),
+                    format!(
+                        "{} / {} · 副本 {}",
+                        p.record.origin.instance_name,
+                        p.record.origin.folder,
+                        p.record.origin.copy_id
+                    ),
+                )
+            })
+            .collect();
+        picker::sync(&self.picker, choices, self.selected.as_ref(), w, cx);
+        if let Some(p) = self.current() {
+            let o = &p.record.origin;
+            d=d.child(Field::new(&self.picker).accessibility_label("选择恢复点").disabled(self.busy))
+ .child(muted(format!("{} / {} · {} · 副本 {}",o.instance_name,o.folder,o.components.iter().map(|(a,b)|format!("{a} {b}")).collect::<Vec<_>>().join(" · "),o.copy_id),cx))
+ .child(muted(format!("离线世界 · {} 个文件 · 原始 {} · 写入时新增块 {} · 取点时已核对内容，未验证游戏内一致性",p.record.files,bytes(p.record.logical),bytes(p.packed)),cx));
+            let count = c
+                .points
+                .iter()
+                .filter(|item| item.record.origin.copy_id == o.copy_id)
+                .count();
+            let lineage = o
+                .parent
+                .as_ref()
+                .and_then(|id| c.points.iter().find(|old| &old.record.event == id))
+                .map(|old| format!(" · 来源 {} / {}", old.record.origin.title, date(old)))
+                .unwrap_or_default();
+            d = d.child(muted(format!("此副本共 {count} 个点{lineage}"), cx));
+            let mut actions = row().child(self.button(Action::Extract, cx));
+            if let Some((_, _, Some(i))) = &self.world {
+                actions = actions.child(self.button(Action::Restore, cx));
+                if i.installed {
+                    actions = actions.child(self.button(Action::Play, cx));
+                }
+            }
+            d = d.child(actions);
+        } else {
+            d = d.child("尚无恢复点。")
+        }
+        if let Some((_, Some(folder), _)) = &self.world {
+            let mut controls = row().child(self.button(Action::Save, cx));
+            if self.current().is_some() {
+                controls = controls.child(self.button(Action::Continue, cx))
+            }
+            d = d.child(format!("当前世界 · {folder}")).child(controls);
+        } else {
+            d = d.child(muted(
+                "在实例的世界页选择世界即可取点，选择目标环境后可恢复为可玩副本。",
+                cx,
+            ))
+        }
+        d.child(
+            row()
+                .child(self.button(Action::Check, cx))
+                .child(self.button(Action::Export, cx)),
+        )
+    }
+}

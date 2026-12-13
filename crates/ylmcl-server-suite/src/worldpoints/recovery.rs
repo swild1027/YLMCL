@@ -18,19 +18,7 @@ use std::{
 const WRAPPER_OWNER: &str = "YLMCL recovery";
 const MAX_KEY_BYTES: u64 = 64 * 1024;
 
-pub(super) fn validate_password(password: &str) -> Result<()> {
-    // Match restic's interactive password input (which trims the ends).
-    if password.len() > 1024
-        || password.chars().count() < 16
-        || password.chars().any(char::is_control)
-        || password.trim() != password
-    {
-        return Err(
-            "恢复口令至少需 16 个字符，不能包含控制字符或首尾空白。请使用唯一的长口令。".into(),
-        );
-    }
-    Ok(())
-}
+pub(super) use ylmcl_history::validate_password;
 
 #[derive(Serialize)]
 struct Wrapper {

@@ -445,3 +445,86 @@ async fn virtual_library_delete_confirms_the_exact_directory_and_preserves_its_n
     assert!(app.instance(&target).is_err());
     assert!(app.instance(&sibling).is_ok());
 }
+
+#[gpui_kit::test]
+async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("profile");
+    let service = Arc::new(
+        AppService::new(AppConfig {
+            data_dir: Some(dir.clone()),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let sample = record(&service, "历史测试".into());
+    let instance = sample.instance.clone();
+    let world = instance.game_dir.join("saves/Demo");
+    std::fs::create_dir_all(&world).unwrap();
+    std::fs::write(
+        world.join("level.dat"),
+        [
+            31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 227, 98, 96, 224, 98, 96, 113, 73, 44, 73, 228, 96,
+            224, 244, 73, 45, 75, 205, 241, 75, 204, 77, 5, 138, 164, 230, 230, 51, 51, 112, 131,
+            36, 194, 82, 139, 138, 51, 243, 243, 24, 24, 120, 59, 25, 24, 0, 27, 218, 114, 145, 48,
+            0, 0, 0,
+        ],
+    )
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let shelf = Shelf {
+        rows: Arc::new(vec![sample]),
+        selected: Some(instance.id.clone()),
+        accounts: service.accounts().map_err(|e| e.message),
+        login: Ok(None),
+        issues: Arc::default(),
+    };
+    let (window, desktop) = root(cx, service.clone(), dir, runtime.handle().clone(), shelf);
+    cx.update_window(window.into(), |_, w, cx| {
+        crate::player::history::open(
+            service,
+            FileWork::Headless(cx.background_executor().clone()),
+            desktop.downgrade(),
+            Some((instance.id.clone(), Some("Demo".into()), Some(instance))),
+            w,
+            cx,
+        );
+    })
+    .unwrap();
+    let timeout = Duration::from_secs(180);
+    for key in [
+        "新建仓库…",
+        "history-secret",
+        "history-repeat",
+        "history-confirm",
+    ] {
+        cx.wait_for(window.into(), timeout, |w, _| w.try_find(key).is_some())
+            .await;
+        cx.update_window(window.into(), |_, w, cx| {
+            w.click(key, cx);
+            if matches!(key, "history-secret" | "history-repeat") {
+                w.input("isolated fixture password", cx);
+            }
+        })
+        .unwrap();
+    }
+    cx.simulate_path_prompt_response(|_| Some(vec![tmp.path().to_owned()]));
+    for key in ["新建独立历史", "history-confirm", "取回普通目录…"] {
+        cx.wait_for(window.into(), timeout, |w, _| {
+            w.try_find(key).is_some_and(|b| b.disabled() != Some(true))
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| w.click(key, cx))
+            .unwrap();
+    }
+    cx.simulate_path_prompt_response(|_| Some(vec![tmp.path().to_owned()]));
+    let target = tmp.path().join("Recovered-World/level.dat");
+    cx.wait_for(window.into(), timeout, |_, _| target.exists())
+        .await;
+    assert_eq!(
+        std::fs::read(target).unwrap(),
+        std::fs::read(world.join("level.dat")).unwrap()
+    );
+}
