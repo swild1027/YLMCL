@@ -1,0 +1,731 @@
+use super::*;
+use crate::{
+    file_work::FileWork,
+    picker::{self, Choice, Confirm, Field, Picker},
+    settings::{muted, section, title},
+    transfers::bytes,
+};
+use gpui_kit::component::{
+    checkbox::Checkbox,
+    input::{Input, InputState},
+};
+use std::{collections::BTreeSet, path::PathBuf};
+use ylmcl_app::{
+    export_selection::Review,
+    saves::{CopyReview, Destination, Incoming, Published, World},
+};
+use ylmcl_contract::InstanceSummary;
+
+struct List {
+    worlds: Vec<World>,
+    targets: Vec<InstanceSummary>,
+    extras: Vec<String>,
+}
+enum Pending {
+    Copy(CopyReview),
+    Import(Incoming),
+    Export(Review),
+}
+enum Done {
+    List(List),
+    Ready(Arc<Pending>),
+    Written(Published),
+    Exported(PathBuf),
+    Cancelled,
+}
+pub(super) struct Panel {
+    id: String,
+    owner: WeakEntity<Desktop>,
+    service: Arc<AppService>,
+    files: FileWork,
+    dir: PathBuf,
+    worlds: Picker,
+    targets: Picker,
+    _subs: Vec<Subscription>,
+    input: Entity<InputState>,
+    folder: Option<String>,
+    target: String,
+    extras: BTreeSet<String>,
+    list: Option<List>,
+    review: Option<Arc<Pending>>,
+    busy: Option<&'static str>,
+    accepted: bool,
+    error: Option<String>,
+    result: Option<Published>,
+}
+fn row() -> Div {
+    div().flex().gap_2().items_center().flex_wrap()
+}
+fn describe(i: &InstanceSummary) -> String {
+    i.components
+        .iter()
+        .map(|c| {
+            format!(
+                "{} {}",
+                if c.id == "game" { "Minecraft" } else { &c.id },
+                c.version
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+fn info(w: &World) -> String {
+    match &w.level {
+        Ok(l) => {
+            let time = l
+                .last_played
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|d| {
+                    d.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_else(|| "未知".into());
+            let mode = if l.hardcore == Some(true) {
+                "极限"
+            } else {
+                match l.mode {
+                    Some(0) => "生存",
+                    Some(1) => "创造",
+                    Some(2) => "冒险",
+                    Some(3) => "旁观",
+                    _ => "未知模式",
+                }
+            };
+            let version = l
+                .version
+                .as_ref()
+                .and_then(|v| v.name.clone())
+                .or_else(|| l.data_version.map(|n| format!("数据版本 {n}")))
+                .unwrap_or_else(|| "未记录版本".into());
+            format!("{mode} · {version} · 最后游玩 {time}")
+        }
+        Err(e) => format!("无法识别 level.dat，可打开目录或导出原始文件。{e}"),
+    }
+}
+impl Panel {
+    pub(super) fn new(parent: &Manage, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let worlds = picker::new(w, cx);
+        let targets = picker::new(w, cx);
+        let id = parent.row.instance.id.clone();
+        let subs = vec![
+            cx.subscribe(&worlds, |s: &mut Self, _, e: &Confirm, cx| {
+                if s.busy.is_none() {
+                    s.folder = (!e.0.is_empty()).then(|| e.0.clone());
+                    s.clear(cx)
+                }
+            }),
+            cx.subscribe(&targets, |s: &mut Self, _, e: &Confirm, cx| {
+                if s.busy.is_none() {
+                    s.target = e.0.clone();
+                    s.clear(cx)
+                }
+            }),
+        ];
+        let mut s = Self {
+            id: id.clone(),
+            target: id,
+            service: parent.service.clone(),
+            owner: parent.owner.clone(),
+            files: parent.files.clone(),
+            dir: parent.data.clone(),
+            worlds,
+            targets,
+            _subs: subs,
+            input: cx.new(|cx| InputState::new(w, cx).placeholder("留空自动命名")),
+            folder: None,
+            extras: BTreeSet::new(),
+            list: None,
+            busy: None,
+            review: None,
+            error: None,
+            result: None,
+            accepted: false,
+        };
+        s.load(cx);
+        s
+    }
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        self.review = None;
+        self.result = None;
+        self.accepted = false;
+        self.error = None;
+        cx.notify()
+    }
+    fn run(
+        &mut self,
+        what: &'static str,
+        work: impl Future<Output = Result<Done, String>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(what);
+        self.error = None;
+        let owner = self.owner.clone();
+        cx.spawn(async move |v, cx| {
+            let result = work.await;
+            if matches!(result, Ok(Done::Written(_))) {
+                let _ = owner.update(cx, |d, _| {
+                    let _ = d.send.send(Event::RefreshShelf);
+                });
+            }
+            let _ = v.update(cx, |s, cx| {
+                s.busy = None;
+                match result {
+                    Err(e) => s.error = Some(e),
+                    Ok(Done::List(l)) => {
+                        if s.list.is_none() {
+                            s.folder = l.worlds.first().map(|w| w.folder.clone());
+                        } else if !l
+                            .worlds
+                            .iter()
+                            .any(|i| Some(&i.folder) == s.folder.as_ref())
+                        {
+                            s.folder = None;
+                        }
+                        if !l.targets.iter().any(|i| i.id == s.target) {
+                            s.target = s.id.clone()
+                        }
+                        s.extras.retain(|n| l.extras.contains(n));
+                        s.list = Some(l);
+                    }
+                    Ok(Done::Ready(plan)) => {
+                        s.accepted = false;
+                        s.review = Some(plan);
+                        s.result = None
+                    }
+                    Ok(Done::Written(r)) => {
+                        s.review = None;
+                        if r.instance_id == s.id && !r.created {
+                            s.folder = r
+                                .path
+                                .file_name()
+                                .and_then(|p| p.to_str())
+                                .map(str::to_owned);
+                        }
+                        s.result = Some(r);
+                        s.load(cx);
+                    }
+                    Ok(Done::Exported(path)) => {
+                        s.review = None;
+                        s.result = Some(Published {
+                            instance_id: String::new(),
+                            path,
+                            created: false,
+                        });
+                    }
+                    Ok(Done::Cancelled) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let id = self.id.clone();
+        let svc = self.service.clone();
+        let task = self.files.run(move || {
+            let worlds = svc.worlds(&id)?;
+            let extras = svc.world_extras(&id).unwrap_or_default();
+            let targets = svc
+                .list_instances()?
+                .instances
+                .into_iter()
+                .filter(|i| !i.id.starts_with("trial-"))
+                .collect();
+            Ok::<_, ylmcl_contract::CommandError>(Done::List(List {
+                worlds,
+                targets,
+                extras,
+            }))
+        });
+        self.run(
+            "正在读取世界…",
+            async move { task.await?.map_err(|e| e.message) },
+            cx,
+        )
+    }
+    fn name(&self, default: String, cx: &App) -> String {
+        let s = self.input.read(cx).value();
+        if s.trim().is_empty() {
+            default
+        } else {
+            s.trim().to_owned()
+        }
+    }
+    fn import(&mut self, folder: bool, cx: &mut Context<Self>) {
+        let dialog = cx.prompt_for_paths(PathPromptOptions {
+            files: !folder,
+            directories: folder,
+            multiple: false,
+            prompt: Some(
+                if folder {
+                    "选择含 level.dat 的世界文件夹"
+                } else {
+                    "选择单世界 ZIP"
+                }
+                .into(),
+            ),
+        });
+        let files = self.files.clone();
+        let svc = self.service.clone();
+        let id = self.id.clone();
+        self.run(
+            "正在检查导入来源…",
+            async move {
+                let Some(path) = dialog
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?
+                    .and_then(|p| p.into_iter().next())
+                else {
+                    return Ok(Done::Cancelled);
+                };
+                files
+                    .run(move || svc.review_world_import(&id, &path))
+                    .await?
+                    .map(|r| Done::Ready(Arc::new(Pending::Import(r))))
+                    .map_err(|e| e.message)
+            },
+            cx,
+        )
+    }
+    fn preview(&mut self, mode: &'static str, cx: &mut Context<Self>) {
+        let folder = self.folder.clone();
+        let target = self.target.clone();
+        let id = self.id.clone();
+        let extras = self.extras.clone();
+        let svc = self.service.clone();
+        let label = folder.as_deref().unwrap_or("游戏");
+        let name = self.name(
+            if mode == "playable" {
+                format!("{} · 独立副本", label)
+            } else {
+                format!("{} - 副本", label)
+            },
+            cx,
+        );
+        let task = self.files.run(move || {
+            if mode == "export" {
+                return svc
+                    .review_world_export(&id, folder.as_deref().unwrap_or_default())
+                    .map(Pending::Export);
+            }
+            let dest = if mode == "playable" {
+                Destination::Playable { name, extras }
+            } else {
+                Destination::World {
+                    folder: name,
+                    extras: if id == target {
+                        BTreeSet::new()
+                    } else {
+                        extras
+                    },
+                }
+            };
+            svc.review_world_copy(&id, folder.as_deref(), &target, dest)
+                .map(Pending::Copy)
+        });
+        self.run(
+            "正在核对资料和世界锁…",
+            async move {
+                task.await?
+                    .map(|p| Done::Ready(Arc::new(p)))
+                    .map_err(|e| e.message)
+            },
+            cx,
+        )
+    }
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        let Some(plan) = self.review.clone() else {
+            return;
+        };
+        let svc = self.service.clone();
+        let files = self.files.clone();
+        let accept = self.accepted;
+        let picker = matches!(&*plan, Pending::Export(_)).then(|| {
+            cx.prompt_for_new_path(
+                self.dir.parent().unwrap_or(&self.dir),
+                Some("Minecraft-world.zip"),
+            )
+        });
+        let name = self.name("导入的世界".into(), cx);
+        self.run(
+            "正在独立写入并校验，请等待完成…",
+            async move {
+                if let Some(dialog) = picker {
+                    let Some(mut path) = dialog
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?
+                    else {
+                        return Ok(Done::Cancelled);
+                    };
+                    if path.extension().is_none() {
+                        path.set_extension("zip");
+                    }
+                    return files
+                        .run(move || match &*plan {
+                            Pending::Export(r) => svc
+                                .write_reviewed_export(r, &path, false)
+                                .map(|r| Done::Exported(r.path)),
+                            _ => unreachable!(),
+                        })
+                        .await?
+                        .map_err(|e| e.message);
+                }
+                match &*plan {
+                    Pending::Copy(_) => {
+                        files
+                            .run_async(async move {
+                                let Pending::Copy(r) = &*plan else {
+                                    unreachable!()
+                                };
+                                svc.apply_world_copy(r, accept).await
+                            })
+                            .await?
+                    }
+                    Pending::Import(_) => {
+                        files
+                            .run(move || {
+                                let Pending::Import(r) = &*plan else {
+                                    unreachable!()
+                                };
+                                svc.import_world(r, &name)
+                            })
+                            .await?
+                    }
+                    _ => unreachable!(),
+                }
+                .map(Done::Written)
+                .map_err(|e| e.message)
+            },
+            cx,
+        )
+    }
+}
+impl Render for Panel {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.busy.is_some();
+        let frozen = busy || self.review.is_some();
+        let mut d = div().flex().flex_col().gap_3().max_w(rems(62.));
+        let mut bar = row().child(title("单人世界"));
+        for (id, label, folder) in [
+            ("import-world-folder", "导入目录…", true),
+            ("import-world-zip", "导入 ZIP…", false),
+        ] {
+            bar = bar.child(
+                Button::new(id)
+                    .outline()
+                    .label(label)
+                    .disabled(frozen)
+                    .on_click(cx.listener(move |s, _, _, cx| s.import(folder, cx))),
+            );
+        }
+        d = d.child(
+            bar.child(
+                Button::new("refresh-worlds")
+                    .ghost()
+                    .label("刷新")
+                    .disabled(frozen)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.clear(cx);
+                        s.load(cx)
+                    })),
+            ),
+        );
+        if let Some(msg) = self.busy {
+            d = d.child(muted(msg, cx).id("world-busy").role(Role::Status))
+        }
+        if let Some(e) = &self.error {
+            d = d.child(
+                div()
+                    .id("world-error")
+                    .role(Role::Alert)
+                    .text_color(cx.theme().danger)
+                    .child(e.clone()),
+            )
+        }
+        if let Some(result) = &self.result {
+            let path = result.path.clone();
+            let id = result.instance_id.clone();
+            let label = if result.created {
+                "普通实例已创建，可从游戏库继续使用"
+            } else if id.is_empty() {
+                "世界已导出"
+            } else {
+                "世界已独立写入"
+            };
+            let mut done = row().child(title(label)).child(
+                Button::new("locate-world-result")
+                    .outline()
+                    .label("定位结果")
+                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
+            );
+            if !id.is_empty() && (result.created || id != self.id) {
+                done = done.child(
+                    Button::new("launch-new-copy")
+                        .primary()
+                        .label(if result.created {
+                            "启动新副本"
+                        } else {
+                            "启动目标实例"
+                        })
+                        .disabled(busy)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            let started = s
+                                .owner
+                                .update(cx, |desktop, cx| {
+                                    let ok = desktop
+                                        .dispatch_launch(
+                                            id.clone(),
+                                            cx.global::<crate::preferences::Preferences>()
+                                                .launch_window,
+                                            w,
+                                        )
+                                        .is_some();
+                                    cx.notify();
+                                    ok
+                                })
+                                .unwrap_or(false);
+                            if !started {
+                                s.error = Some("启动未受理，请检查账号和已有任务。".into())
+                            }
+                            cx.notify()
+                        })),
+                );
+            }
+            d = d.child(
+                section(cx)
+                    .child(done)
+                    .child(muted(result.path.display().to_string(), cx)),
+            );
+        }
+        let Some(list) = &self.list else { return d };
+        let target = list.targets.iter().find(|i| i.id == self.target);
+        let which = target
+            .map(|i| format!("{} · {}", i.name, describe(i)))
+            .unwrap_or_default();
+        if let Some(plan) = &self.review {
+            let mut p = section(cx).child(title("请确认操作范围"));
+            let mut require = false;
+            let action = match &**plan {
+                Pending::Import(r) => {
+                    require = true;
+                    p=p.child(muted(format!("导入「{}」到当前实例 · {} 个文件 · {}。只接受可信来源，含数据包的世界可能改变游戏行为。",r.level().name,r.files(),bytes(r.bytes())),cx))
+ .child("新世界文件夹名（留空使用“导入的世界”）").child(Input::new(&self.input).id("incoming-world-name").disabled(busy));
+                    "确认导入"
+                }
+                Pending::Export(r) => {
+                    p = p.child(muted(
+                        format!(
+                            "{} · 独立 ZIP · {} 项 · 约 {}。包含玩家数据，仅限私人迁移。",
+                            self.folder.as_deref().unwrap_or_default(),
+                            r.entries(),
+                            bytes(r.bytes())
+                        ),
+                        cx,
+                    ));
+                    "保存世界 ZIP…"
+                }
+                Pending::Copy(r) => {
+                    require = r.cross_instance();
+                    p = p
+                        .child(muted(
+                            format!(
+                                "源世界：{} · 世界与附带资料 {} 个文件 · {}",
+                                self.folder.as_deref().unwrap_or("不复制世界"),
+                                r.files(),
+                                bytes(r.bytes())
+                            ),
+                            cx,
+                        ))
+                        .child(muted(format!("目标环境：{which}"), cx));
+                    match r.destination() {
+                        Destination::World { folder, extras } => {
+                            p = p
+                                .child(format!("在目标的 saves 下新增 {folder}，不覆盖已有文件。"));
+                            if !extras.is_empty() {
+                                p = p.child(format!(
+                                    "同时新增资料：{}",
+                                    extras.iter().cloned().collect::<Vec<_>>().join("、")
+                                ));
+                            }
+                            "确认复制世界"
+                        }
+                        Destination::Playable { name, extras } => {
+                            let detail = "复制候选版本、库、资源、Mod、配置、脚本、资源包和光影。沿用来源离线身份，不搬其他世界、账号、实例启动命令和自定义参数。缺失依赖仍需补齐。";
+                            let included = if extras.is_empty() {
+                                "无".into()
+                            } else {
+                                extras.iter().cloned().collect::<Vec<_>>().join("、")
+                            };
+                            p = p
+                                .child(format!("创建普通实例「{name}」"))
+                                .child(muted(detail, cx))
+                                .child(muted(format!("从来源附带：{included}"), cx));
+                            "确认创建长期副本"
+                        }
+                    }
+                }
+            };
+            if require {
+                p=p.child(Checkbox::new("accept-world-version").label("我已核对目标环境。加载器和游戏版本相同也可能丢失方块、物品或模组数据。").checked(self.accepted).disabled(busy).on_click(cx.listener(|s,on,_,cx|{s.accepted=*on;cx.notify()})))
+            }
+            return d.child(
+                p.child(
+                    row()
+                        .child(
+                            Button::new("commit-world")
+                                .primary()
+                                .label(action)
+                                .disabled(busy || require && !self.accepted)
+                                .on_click(cx.listener(|s, _, _, cx| s.apply(cx))),
+                        )
+                        .child(
+                            Button::new("cancel-world")
+                                .ghost()
+                                .label("取消")
+                                .disabled(busy)
+                                .on_click(cx.listener(|s, _, _, cx| s.clear(cx))),
+                        ),
+                ),
+            );
+        }
+        let current = list
+            .worlds
+            .iter()
+            .find(|i| Some(&i.folder) == self.folder.as_ref());
+        let mut choices = vec![Choice::new("", "不带世界", "只复制实例运行环境")];
+        choices.extend(list.worlds.iter().map(|i| {
+            Choice::new(
+                &i.folder,
+                i.level
+                    .as_ref()
+                    .map_or_else(|_| i.folder.clone(), |l| l.name.clone()),
+                i.folder.clone(),
+            )
+        }));
+        picker::sync(
+            &self.worlds,
+            choices,
+            Some(self.folder.as_ref().unwrap_or(&String::new())),
+            w,
+            cx,
+        );
+        let mut card = section(cx).child(
+            Field::new(&self.worlds)
+                .accessibility_label("选择世界")
+                .disabled(busy),
+        );
+        if let Some(i) = current {
+            let path = i.path.join("level.dat");
+            card = card
+                .child(muted(info(i), cx))
+                .child(muted(i.path.display().to_string(), cx))
+                .child(
+                    row()
+                        .child(
+                            Button::new("world-folder")
+                                .outline()
+                                .label("打开世界目录")
+                                .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                        )
+                        .child(
+                            Button::new("export-world")
+                                .outline()
+                                .label("导出世界…")
+                                .disabled(busy)
+                                .on_click(cx.listener(|s, _, _, cx| s.preview("export", cx))),
+                        ),
+                );
+        } else if list.worlds.is_empty() {
+            card = card.child(muted("尚未发现单人世界，可导入世界目录或 ZIP。", cx));
+        }
+        d = d.child(card);
+        picker::sync(
+            &self.targets,
+            list.targets
+                .iter()
+                .map(|i| {
+                    Choice::new(
+                        &i.id,
+                        format!(
+                            "{}{}",
+                            i.name,
+                            if i.id == self.id { "（当前）" } else { "" }
+                        ),
+                        format!("{} · {}", describe(i), i.id),
+                    )
+                })
+                .collect(),
+            Some(&self.target),
+            w,
+            cx,
+        );
+        let mut copy=section(cx).child(title("复制与独立试玩")).child(muted("选择当前环境，或先并排安装新版，再刷新并手动选择候选。长期副本可继续游玩与修改，不属于诊断试跑。",cx))
+ .child(Field::new(&self.targets).accessibility_label("选择候选实例").disabled(busy)).child(muted(which,cx))
+ .child(Input::new(&self.input).id("world-copy-name").aria_label("副本名称").disabled(busy));
+        if !list.extras.is_empty() {
+            let mut extras = row();
+            for (idx, name) in list.extras.iter().enumerate() {
+                let n = name.clone();
+                extras = extras.child(
+                    Checkbox::new(("world-extra", idx))
+                        .label(name.clone())
+                        .checked(self.extras.contains(name))
+                        .disabled(busy)
+                        .on_click(cx.listener(move |s, on, _, cx| {
+                            if *on {
+                                s.extras.insert(n.clone());
+                            } else {
+                                s.extras.remove(&n);
+                            }
+                            s.clear(cx)
+                        })),
+                );
+            }
+            copy = copy
+                .child(muted(
+                    if self.target == self.id {
+                        "仅新建长期副本时附带原实例资料（所选目录整体复制）"
+                    } else {
+                        "从原实例附带以下资料（整个目录）。复制到已有实例时同名资料会阻止提交。"
+                    },
+                    cx,
+                ))
+                .child(extras);
+        }
+        let valid = current.is_none_or(|i| i.level.is_ok());
+        let installed = target.is_some_and(|i| i.installed);
+        if !installed {
+            copy = copy.child(muted("请先安装候选实例，再创建完整副本。", cx));
+        }
+        d.child(
+            copy.child(
+                row()
+                    .child(
+                        Button::new("preview-world-only")
+                            .outline()
+                            .label(if self.target != self.id && !self.extras.is_empty() {
+                                "复制世界和资料…"
+                            } else {
+                                "仅复制世界…"
+                            })
+                            .disabled(busy || current.is_none() || !valid)
+                            .on_click(cx.listener(|s, _, _, cx| s.preview("world", cx))),
+                    )
+                    .child(
+                        Button::new("preview-playable")
+                            .primary()
+                            .label("新建长期副本…")
+                            .disabled(busy || !installed || !valid)
+                            .on_click(cx.listener(|s, _, _, cx| s.preview("playable", cx))),
+                    ),
+            ),
+        )
+    }
+}

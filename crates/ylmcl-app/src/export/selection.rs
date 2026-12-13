@@ -110,6 +110,7 @@ pub struct Catalog {
     id: String,
     components: Vec<ylmcl_contract::InstanceComponent>,
     expanded: BTreeSet<String>,
+    world: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -320,7 +321,7 @@ impl Evidence {
         })
     }
 }
-fn source_root(app: &AppService, id: &str) -> Result<resource_install::ResourceDirs> {
+pub(crate) fn source_root(app: &AppService, id: &str) -> Result<resource_install::ResourceDirs> {
     let dirs = resource_install::resource_root(app.require_data_dir()?, id)?;
     resource_install::ensure_writable(&dirs)?;
     plain(&dirs.root)?;
@@ -334,10 +335,21 @@ fn source_root(app: &AppService, id: &str) -> Result<resource_install::ResourceD
 }
 impl AppService {
     pub fn export_catalog(&self, id: &str, extra: &BTreeSet<String>) -> Result<Catalog> {
+        self.scan_export(id, extra, None)
+    }
+    pub(crate) fn export_world_catalog(&self, id: &str, world: &str) -> Result<Catalog> {
+        self.scan_export(id, &BTreeSet::new(), Some(world))
+    }
+    fn scan_export(
+        &self,
+        id: &str,
+        extra: &BTreeSet<String>,
+        world: Option<&str>,
+    ) -> Result<Catalog> {
         let data = self.require_data_dir()?;
         let dirs = source_root(self, id)?;
-        let instance = instances::load(data, id)?;
         let mut c = Catalog {
+            world: world.map(str::to_owned),
             root: dirs.writable.clone(),
             id: id.into(),
             components: self.instance(id)?.components,
@@ -345,34 +357,49 @@ impl AppService {
             ..Default::default()
         };
         let mut ev = Evidence::default();
-        match crate::modpack::export_members(&instance) {
-            Ok(map) => ev.release = map,
-            Err(_) => c.warnings.push("发行清单无法核对，未推断发行归属。".into()),
-        }
-        match crate::addons::export_members(&dirs.root) {
-            Ok(map) => {
-                for (p, h) in map {
-                    if let Ok(name) = dirs.root.join(p).strip_prefix(&dirs.writable) {
-                        ev.local.entry(zip_name(name)).or_default().insert(h);
+        if world.is_none() {
+            let instance = instances::load(data, id)?;
+            match crate::modpack::export_members(&instance) {
+                Ok(map) => ev.release = map,
+                Err(_) => c.warnings.push("发行清单无法核对，未推断发行归属。".into()),
+            }
+            match crate::addons::export_members(&dirs.root) {
+                Ok(map) => {
+                    for (p, h) in map {
+                        if let Ok(name) = dirs.root.join(p).strip_prefix(&dirs.writable) {
+                            ev.local.entry(zip_name(name)).or_default().insert(h);
+                        }
                     }
                 }
+                Err(_) => c.warnings.push("附加内容记录不可用。".into()),
             }
-            Err(_) => c.warnings.push("附加内容记录不可用。".into()),
-        }
-        for receipt in resource_install::instance_receipts(data, id, &dirs.root) {
-            if let Ok(p) = dirs
-                .root
-                .join(receipt.relative_path)
-                .strip_prefix(&dirs.writable)
-            {
-                ev.local
-                    .entry(zip_name(p))
-                    .or_default()
-                    .insert(receipt.sha1);
+            for receipt in resource_install::instance_receipts(data, id, &dirs.root) {
+                if let Ok(p) = dirs
+                    .root
+                    .join(receipt.relative_path)
+                    .strip_prefix(&dirs.writable)
+                {
+                    ev.local
+                        .entry(zip_name(p))
+                        .or_default()
+                        .insert(receipt.sha1);
+                }
             }
         }
         extra_directories(&extra.iter().cloned().collect::<Vec<_>>())?;
-        let mut todo = vec![PathBuf::new()];
+        // The world page only needs the requested subtree. Do not fingerprint
+        // unrelated mods or enumerate other players' worlds for this operation.
+        let start = if let Some(name) = world {
+            if crate::resource_source::safe_file_name(name)? != name {
+                return Err(bad("世界路径无效"));
+            }
+            let dir = Path::new("saves").join(name);
+            checked(&dirs.writable, &zip_name(&dir), true)?;
+            dir
+        } else {
+            PathBuf::new()
+        };
+        let mut todo = vec![start];
         let mut seen = BTreeSet::new();
         while let Some(rel) = todo.pop() {
             let folder = dirs.writable.join(&rel);
@@ -476,6 +503,7 @@ pub struct Review {
     root: PathBuf,
     components: Vec<ylmcl_contract::InstanceComponent>,
     selected: BTreeMap<String, Option<String>>,
+    whole_world: Option<String>,
     share: bool,
     extra: Vec<String>,
     headers: Vec<(String, Vec<u8>)>,
@@ -582,7 +610,7 @@ impl AppService {
         if c.expanded != plan.extra || source_root(self, &c.id)?.writable != c.root {
             return Err(bad("目录选择已改变，请刷新"));
         }
-        let current = self.export_catalog(&c.id, &plan.extra)?;
+        let current = self.scan_export(&c.id, &plan.extra, c.world.as_deref())?;
         if c.components != current.components || c.root != current.root || c.items != current.items
         {
             return Err(bad("文件或归属发生变化，请重新扫描"));
@@ -644,6 +672,7 @@ impl AppService {
             root: c.root.clone(),
             components: c.components.clone(),
             selected,
+            whole_world: c.world.clone(),
             share,
             extra,
             headers,
@@ -696,6 +725,27 @@ pub(super) fn publish(
                 .zip
                 .add_directory(&name, zip::write::SimpleFileOptions::default())
                 .map_err(bad)?;
+        }
+    }
+    if let Some(world) = &review.whole_world {
+        // Exact-file plans may intentionally omit files. A whole-world operation
+        // must also account for files added after the player confirmed the list.
+        let prefix = format!("saves/{world}/");
+        let mut facts = BTreeMap::new();
+        crate::player::world_files(
+            &checked(source, &format!("saves/{world}"), true)?,
+            &mut facts,
+        )?;
+        if facts.len() != review.selected.values().filter(|s| s.is_some()).count()
+            || facts.iter().any(|(path, hash)| {
+                review
+                    .selected
+                    .get(&format!("{prefix}{}", zip_name(path)))
+                    .and_then(Option::as_ref)
+                    != Some(hash)
+            })
+        {
+            return Err(bad("导出期间世界发生变化，请重新预览"));
         }
     }
     writer.finish()?;

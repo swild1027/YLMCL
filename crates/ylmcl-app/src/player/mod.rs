@@ -2,8 +2,20 @@
 mod cost;
 mod experiments;
 pub(crate) use experiments::world_lock;
+pub(crate) fn world_files(
+    dir: &Path,
+    out: &mut std::collections::BTreeMap<PathBuf, String>,
+) -> Result<()> {
+    let mut facts = std::collections::BTreeMap::new();
+    experiments::tree(dir, None, Path::new("world"), &mut facts)?;
+    for (rel, hash) in facts {
+        out.insert(rel.strip_prefix("world").map_err(error)?.to_owned(), hash);
+    }
+    Ok(())
+}
 mod metrics;
 mod records;
+pub mod saves;
 mod worlds;
 use crate::{instances, runtime, AppService};
 use serde::{de::DeserializeOwned, Serialize};

@@ -86,8 +86,32 @@ pub(crate) fn trial_document(
     id: &str,
     folder: &str,
 ) -> Result<(), CommandError> {
+    independent_document(source, dir, id, folder, None)
+}
+
+pub(crate) fn independent_document(
+    source: &LoadedInstance,
+    dir: &Path,
+    id: &str,
+    folder: &str,
+    playable: Option<(&str, &OfflineIdentity)>,
+) -> Result<(), CommandError> {
     let mut document = source.document.clone();
+    document.pack_candidate = None;
     let settings = &mut document.settings;
+    if playable.is_some() {
+        settings.pre_launch_command = None;
+        settings.pre_launch_wait = None;
+        settings.jvm_arguments = Some(vec![]);
+        settings.game_arguments = Some(vec![]);
+        settings.favorite = None;
+        settings.category = None;
+        settings.description = None;
+        settings.pre_launch_file_check = None;
+        if settings.java == JavaSelection::Bundled {
+            settings.java = JavaSelection::Auto;
+        }
+    }
     if settings
         .pre_launch_command
         .as_ref()
@@ -116,8 +140,16 @@ pub(crate) fn trial_document(
     settings.auto_join_server = None;
     settings.login = None;
     document.id = id.into();
-    document.name = format!("试验 · {}", source.document.name);
-    document.identity = default_identity("TrialPlayer");
+    if let Some((name, identity)) = playable {
+        if name.trim().is_empty() {
+            return Err(invalid_argument("请填写副本名称"));
+        }
+        document.name = name.to_owned();
+        document.identity = identity.clone();
+    } else {
+        document.name = format!("试验 · {}", source.document.name);
+        document.identity = default_identity("TrialPlayer");
+    }
     document.layout = StoredLayout {
         imported_version: Some(folder.into()),
         ..Default::default()
@@ -728,7 +760,7 @@ fn valid_instance_id(id: &str) -> bool {
     )
 }
 
-fn new_instance_id(parent: &Path) -> String {
+pub(crate) fn new_instance_id(parent: &Path) -> String {
     loop {
         let counter = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
         let stamp = SystemTime::now()

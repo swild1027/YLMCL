@@ -71,6 +71,7 @@ pub use modpack::PackMaterialUsage;
 mod mods;
 pub use mods::{ModBatchReport, ModToggleOutcome};
 mod player;
+pub use player::saves;
 mod raster;
 mod recipe;
 mod resource_install;

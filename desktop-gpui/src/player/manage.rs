@@ -1,5 +1,6 @@
 mod maintenance;
 mod presentation;
+mod worlds;
 
 use super::super::{Desktop, Event, Page};
 use crate::{
@@ -23,6 +24,7 @@ enum Section {
     Overview,
     Settings,
     Mods,
+    Worlds,
     Archive,
 }
 pub(crate) struct Manage {
@@ -32,6 +34,7 @@ pub(crate) struct Manage {
     runtime: Handle,
     files: crate::file_work::FileWork,
     tab: Section,
+    worlds: Option<Entity<worlds::Panel>>,
     archive: Option<Entity<super::archive::Panel>>,
     archives: Entity<super::archive::Archives>,
     launch: Option<Entity<crate::settings::Editor>>,
@@ -166,6 +169,7 @@ impl Desktop {
                 launch: None,
                 java_saved: None,
                 launch_saved: None,
+                worlds: None,
                 archive: None,
                 archives,
                 policy: None,
@@ -392,6 +396,7 @@ impl Render for Note {
 impl Manage {
     pub(crate) fn can_bookmark(&self, cx: &App) -> bool {
         self.tab == Section::Overview
+            && self.worlds.is_none()
             && self.archive.is_none()
             && self.launch.is_none()
             && self.policy.is_none()
@@ -684,6 +689,8 @@ impl Render for Manage {
                 .child(self.policy.as_ref().expect("settings opened").clone())
                 .children(self.login.clone())
                 .children(self.launch.clone());
+        } else if self.tab == Section::Worlds {
+            body = body.children(self.worlds.clone());
         } else if self.tab == Section::Archive {
             body = body.children(self.archive.clone());
         } else if self.tab == Section::Overview {
@@ -906,6 +913,7 @@ impl Render for Manage {
                             (Section::Overview, "概览", assets::IconName::Box),
                             (Section::Settings, "设置", assets::IconName::Wrench),
                             (Section::Mods, "Mod 管理", assets::IconName::Puzzle),
+                            (Section::Worlds, "世界", assets::IconName::FolderOpen),
                             (Section::Archive, "导出", assets::IconName::Package),
                         ]
                         .map(|(tab, label, icon)| {
@@ -937,6 +945,15 @@ impl Render for Manage {
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     if tab == Section::Settings {
                                         s.show_settings(w, cx);
+                                        return;
+                                    }
+                                    if tab == Section::Worlds {
+                                        if s.worlds.is_none() {
+                                            s.worlds =
+                                                Some(cx.new(|cx| worlds::Panel::new(s, w, cx)));
+                                        }
+                                        s.tab = tab;
+                                        cx.notify();
                                         return;
                                     }
                                     if tab == Section::Archive {

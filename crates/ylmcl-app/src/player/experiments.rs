@@ -62,7 +62,7 @@ fn trial_history_orders_by_time_across_launcher_restarts() {
     );
 }
 
-fn tree(
+pub(super) fn tree(
     src: &Path,
     dst: Option<&Path>,
     label: &Path,
@@ -70,7 +70,7 @@ fn tree(
 ) -> Result<()> {
     let meta = fs::symlink_metadata(src).map_err(error)?;
     if is_link(&meta) {
-        return Err(invalid(format!("试验不跟随链接：{}", src.display())));
+        return Err(invalid(format!("复制时不跟随链接：{}", src.display())));
     }
     if meta.is_dir() {
         if let Some(dst) = dst {
@@ -79,7 +79,10 @@ fn tree(
         for row in fs::read_dir(src).map_err(error)? {
             let row = row.map_err(error)?;
             let name = row.file_name();
-            if name == "session.lock" {
+            if name.eq_ignore_ascii_case("session.lock")
+                && (label == Path::new("world")
+                    || (label.starts_with("saves") && label.components().count() == 2))
+            {
                 continue;
             }
             tree(
@@ -119,17 +122,17 @@ fn tree(
         };
         facts.insert(label.into(), digest);
     } else {
-        return Err(invalid("试验不能复制特殊文件。"));
+        return Err(invalid("不能复制特殊文件。"));
     }
     Ok(())
 }
-fn stamp(facts: &BTreeMap<PathBuf, String>) -> Result<String> {
+pub(super) fn stamp(facts: &BTreeMap<PathBuf, String>) -> Result<String> {
     Ok(format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(facts).map_err(error)?)
     ))
 }
-fn copy_if(
+pub(super) fn copy_if(
     src: &Path,
     dst: &Path,
     rel: &Path,
@@ -201,6 +204,25 @@ fn profile_files(
     }
     Ok(())
 }
+pub(super) fn copy_runtime(
+    environment: &instances::LoadedInstance,
+    dst: &Path,
+    facts: &mut BTreeMap<PathBuf, String>,
+) -> Result<String> {
+    let src = environment.game_dir();
+    for name in ["assets", "libraries", "resources", "cache/log4j2.xml"] {
+        copy_if(&src, dst, Path::new(name), facts)?;
+    }
+    let folder = environment
+        .version_dir(&environment.runtime_version()?)
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or_else(|| invalid("无有效版本目录。"))?
+        .to_string();
+    profile_files(&src, vec![folder.clone()], dst, facts)?;
+    Ok(folder)
+}
+
 impl AppService {
     pub(super) fn trial(&self, id: &str) -> Result<TrialInfo> {
         let instance = instances::load(self.require_data_dir()?, id)?;
@@ -352,16 +374,7 @@ impl AppService {
         let src = environment.game_dir();
         let dirs = resource_root(data, environment.id())?;
         let mut facts = BTreeMap::new();
-        for name in ["assets", "libraries", "resources", "cache/log4j2.xml"] {
-            copy_if(&src, &dst, Path::new(name), &mut facts)?;
-        }
-        let folder = environment
-            .version_dir(&environment.runtime_version()?)
-            .file_name()
-            .and_then(|v| v.to_str())
-            .ok_or_else(|| invalid("无有效版本目录。"))?
-            .to_string();
-        profile_files(&src, vec![folder.clone()], &dst, &mut facts)?;
+        let folder = copy_runtime(&environment, &dst, &mut facts)?;
         let mut inputs: BTreeSet<&str> = PLAY_DIRS.iter().copied().collect();
         if spec.extra_inputs.len() > 64 {
             return Err(invalid("额外的整合包输入目录过多。"));

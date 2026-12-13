@@ -64,6 +64,51 @@ pub mod probe {
         }
         Ok(p)
     }
+    /// Only fields displayed by the player. Unknown or older tags are optional.
+    #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+    pub struct Level {
+        #[serde(rename = "LevelName")]
+        pub name: String,
+        #[serde(rename = "DataVersion")]
+        pub data_version: Option<i32>,
+        #[serde(rename = "LastPlayed")]
+        pub last_played: Option<i64>,
+        #[serde(rename = "GameType")]
+        pub mode: Option<i32>,
+        #[serde(rename = "hardcore")]
+        pub hardcore: Option<bool>,
+        #[serde(rename = "Version")]
+        pub version: Option<LevelVersion>,
+    }
+    #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+    pub struct LevelVersion {
+        #[serde(rename = "Name")]
+        pub name: Option<String>,
+    }
+    pub fn level(world: &Path) -> Result<Level> {
+        #[derive(Deserialize)]
+        struct Root {
+            #[serde(rename = "Data")]
+            data: Level,
+        }
+        let path = checked_under(world, Path::new("level.dat"))?;
+        let meta = fs::symlink_metadata(&path).map_err(error)?;
+        if !meta.is_file() || meta.len() > 16 << 20 {
+            return Err(invalid("level.dat 不是可读取的普通文件或过大"));
+        }
+        let file = fs::File::open(path).map_err(error)?;
+        let mut raw = Vec::new();
+        flate2::read::GzDecoder::new(file)
+            .take((32 << 20) + 1)
+            .read_to_end(&mut raw)
+            .map_err(error)?;
+        if raw.len() > 32 << 20 {
+            return Err(invalid("level.dat 解压后超过 32 MiB"));
+        }
+        let value: Root = fastnbt::from_bytes(&raw).map_err(error)?;
+        Ok(value.data)
+    }
+
     pub fn region(world: &Path, p: &WorldPoint) -> Result<(PathBuf, i32, i32)> {
         let rel = match p.dimension.as_str() {
             "minecraft:overworld" => PathBuf::new(),
