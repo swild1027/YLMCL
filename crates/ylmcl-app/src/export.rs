@@ -19,7 +19,7 @@ use ylmcl_contract::{
 
 use crate::{resource_install, AppService};
 
-mod migration;
+pub(crate) mod migration;
 
 const CONFIG_DIR: &str = "config";
 const CMD_LINE_LIMIT: usize = 8191;
@@ -144,6 +144,18 @@ impl StoredArchive {
         path: &Path,
         limit: u64,
     ) -> Result<(), CommandError> {
+        self.add_checked(name, path, limit, None)
+    }
+
+    fn add_checked(
+        &mut self,
+        name: &str,
+        path: &Path,
+        limit: u64,
+        expected: Option<&str>,
+    ) -> Result<(), CommandError> {
+        use sha2::Digest;
+        let mut digest = expected.map(|_| sha2::Sha256::new());
         let mut source = File::open(path).map_err(|error| storage_error(path, "read", error))?;
         let before = source
             .metadata()
@@ -179,6 +191,9 @@ impl StoredArchive {
                     path.display()
                 ))
             })?;
+            if let Some(hash) = &mut digest {
+                hash.update(&self.buffer[..read]);
+            }
             self.zip
                 .write_all(&self.buffer[..read])
                 .map_err(|error| storage_error(path, "write", error))?;
@@ -191,6 +206,11 @@ impl StoredArchive {
                 "{} 在导出时发生更改，请关闭正在使用它的程序再试。",
                 path.display()
             )));
+        }
+        if let (Some(hash), Some(expected)) = (digest, expected) {
+            if format!("{:x}", hash.finalize()) != expected {
+                return Err(invalid_argument(format!("{name} 已改变，请重新预览。")));
+            }
         }
         self.bytes += size;
         Ok(())

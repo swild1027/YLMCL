@@ -190,15 +190,50 @@ impl AppService {
         token: &str,
         target: &Path,
     ) -> Result<(), CommandError> {
+        self.export_recipe_selection(id, token, target, &BTreeSet::new())
+            .await
+    }
+
+    /// Indices address the confirmed sorted downloads followed by the manual list.
+    /// Recompute the full token before applying any exclusion.
+    pub async fn export_recipe_selection(
+        &self,
+        id: &str,
+        token: &str,
+        target: &Path,
+        omitted: &BTreeSet<usize>,
+    ) -> Result<(), CommandError> {
         if !target
             .extension()
             .is_some_and(|v| v.eq_ignore_ascii_case("mrpack"))
         {
             return Err(error("请选择 .mrpack 目标"));
         }
-        let preview = self.environment_recipe(id).await?;
+        let mut preview = self.environment_recipe(id).await?;
         if token != preview.token {
             return Err(error("文件或可用的公开来源已改变，请重新预览"));
+        }
+        if !omitted.is_empty() {
+            let files = preview.index["files"]
+                .as_array_mut()
+                .ok_or_else(|| error("公开清单缺少下载条目"))?;
+            if omitted
+                .last()
+                .is_some_and(|i| *i >= files.len() + preview.manual.len())
+            {
+                return Err(error("排除项已失效，请重新预览"));
+            }
+            let mut index = 0;
+            let mut selected = |_: &Value| {
+                let keep = !omitted.contains(&index);
+                index += 1;
+                keep
+            };
+            files.retain(&mut selected);
+            preview.manual.retain(selected);
+            preview.index["versionId"] = json!(ylmcl_storage::sha1_hex(
+                &serde_json::to_vec(&(&preview.index, &preview.manual)).map_err(error)?
+            ));
         }
         let target = target.to_owned();
         tokio::task::spawn_blocking(move || {

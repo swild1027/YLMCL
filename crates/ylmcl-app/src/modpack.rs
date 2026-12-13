@@ -39,12 +39,12 @@ mod lineage;
 mod packwiz;
 pub(crate) mod prism;
 mod reserve;
-pub(crate) use reserve::donor_hints;
 pub(crate) use reserve::intent as pack_intent;
 pub(crate) use reserve::pack_origin;
 pub(crate) use reserve::recorded_public_mods;
 pub(crate) use reserve::repair::RepairAcquisition;
 pub use reserve::PackMaterialUsage;
+pub(crate) use reserve::{donor_hints, export_members};
 pub(crate) use reserve::{sharing_member, sharing_release};
 mod solder;
 mod upgrade;
@@ -1993,6 +1993,26 @@ mod tests {
         let id = &result.instance.id;
         let preview = app.environment_recipe(id).await.unwrap();
         assert!(preview.manual.is_empty());
+        let subset = data.path().join("selected.mrpack");
+        app.export_recipe_selection(
+            id,
+            &preview.token,
+            &subset,
+            &std::collections::BTreeSet::from([0]),
+        )
+        .await
+        .unwrap();
+        let reimport = app
+            .import_modpack(ImportModpackRequest {
+                path: subset,
+                name: None,
+                java: None,
+                keep_repair_materials: Some(false),
+                update_from: None,
+            })
+            .await
+            .unwrap();
+        assert!(!reimport.instance.game_dir.join("mods/fixture.jar").exists());
         let out = data.path().join("public.mrpack");
         app.export_environment_recipe(id, &preview.token, &out)
             .await

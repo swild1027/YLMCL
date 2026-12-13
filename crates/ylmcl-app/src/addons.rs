@@ -683,6 +683,19 @@ async fn stage(
         .map_err(error)
 }
 
+pub(crate) fn export_members(root: &Path) -> Result<BTreeMap<String, String>, CommandError> {
+    let ledger = ledger(root)?;
+    let mut members = BTreeMap::new();
+    for layer in ledger.layers {
+        for (name, m) in layer.members {
+            if !ledger.withheld.contains(&name) {
+                members.insert(name, m.sha1);
+            }
+        }
+    }
+    Ok(members)
+}
+
 pub(crate) fn claims(root: &Path) -> Result<(u64, BTreeSet<String>), CommandError> {
     let state = ledger(root)?;
     Ok((

@@ -35,6 +35,7 @@ mod credentials;
 mod curseforge;
 mod environment;
 mod export;
+pub use export::migration::selection as export_selection;
 mod install;
 pub mod install_events;
 mod install_request;

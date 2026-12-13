@@ -1,8 +1,11 @@
 use super::*;
+use gpui_kit::component::checkbox::Checkbox;
+use std::collections::BTreeSet;
 use ylmcl_contract::player::EnvironmentRecipe;
 
 struct Offer {
     downloads: Vec<String>,
+    sizes: Vec<u64>,
     manual: Vec<String>,
     unreadable: usize,
     token: String,
@@ -21,6 +24,12 @@ impl Offer {
                     .ok_or("公开下载条目缺少文件名。")
             })
             .collect::<Result<_, _>>()?;
+        let sizes = reply.index["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["fileSize"].as_u64().unwrap_or(0))
+            .collect();
         let manual = reply
             .manual
             .iter()
@@ -34,6 +43,7 @@ impl Offer {
             .collect();
         Ok(Self {
             downloads,
+            sizes,
             manual,
             unreadable: reply.unreadable,
             token: reply.token,
@@ -53,6 +63,8 @@ pub(super) struct Recipe {
     offer: Option<Arc<Offer>>,
     busy: Option<Busy>,
     expanded: bool,
+    omitted: BTreeSet<usize>,
+    page: usize,
     error: Option<String>,
     notice: Option<String>,
 }
@@ -64,6 +76,8 @@ impl Recipe {
             offer: None,
             busy: None,
             expanded: false,
+            omitted: BTreeSet::new(),
+            page: 0,
             error: None,
             notice: None,
         }
@@ -78,6 +92,8 @@ impl Recipe {
             return;
         }
         self.offer = None;
+        self.omitted.clear();
+        self.page = 0;
         self.expanded = false;
         self.error = None;
         self.notice = None;
@@ -117,6 +133,7 @@ impl Recipe {
         let Some(token) = self.offer.as_ref().map(|offer| offer.token.clone()) else {
             return;
         };
+        let omitted = self.omitted.clone();
         let picker =
             cx.prompt_for_new_path(&self.target.directory, Some("Minecraft-environment.mrpack"));
         self.busy = Some(Busy::PickOutput);
@@ -143,10 +160,11 @@ impl Recipe {
                         .clone()
                         .run_async(async move {
                             t.service
-                                .export_environment_recipe(
+                                .export_recipe_selection(
                                     &t.id,
                                     &token,
                                     &output_path(path, "mrpack"),
+                                    &omitted,
                                 )
                                 .await
                                 .map_err(|e| e.message)
@@ -202,14 +220,22 @@ impl Render for Recipe {
                 ),
             );
         if let Some(offer) = &self.offer {
+            let n = offer.downloads.len() + offer.manual.len();
+            let download = offer
+                .sizes
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !self.omitted.contains(i))
+                .fold(0u64, |sum, (_, size)| sum.saturating_add(*size));
+            let skipped = self.omitted.range(..offer.downloads.len()).count();
             out = out
                 .child(status(
                     "checklist-recipe-summary",
                     format!(
-                        "可下载 {} 项 · 需手动取得 {} 项 · 读取问题 {} 项",
-                        offer.downloads.len(),
-                        offer.manual.len(),
-                        offer.unreadable
+                        "可下载 {} 项 · 需手动取得 {} 项 · 读取问题 {} 项 · 已排除 {} 项 · 下载量 {}",
+                        offer.downloads.len()-skipped,
+                        offer.manual.len()-(self.omitted.len()-skipped),
+                        offer.unreadable,self.omitted.len(),crate::transfers::bytes(download)
                     ),
                     false,
                     cx,
@@ -248,21 +274,65 @@ impl Render for Recipe {
                 ));
             }
             if self.expanded {
-                out = out
-                    .children(lines(
-                        "checklist-recipe-downloads",
-                        format!("公开下载引用 · {}", offer.downloads.len()),
-                        offer.clone(),
-                        |v| &v.downloads,
-                        cx,
-                    ))
-                    .children(lines(
-                        "checklist-recipe-manual",
-                        format!("需手动取得 · {}", offer.manual.len()),
-                        offer.clone(),
-                        |v| &v.manual,
-                        cx,
-                    ));
+                out = out.child(small(
+                    "仅处理已启用 Mod。缺少已核验公开源的条目仅写手动提示。取消勾选可能缺少依赖。",
+                    cx,
+                ));
+                for (idx, name) in offer
+                    .downloads
+                    .iter()
+                    .chain(&offer.manual)
+                    .enumerate()
+                    .skip(self.page * 5)
+                    .take(5)
+                {
+                    let kind = if idx < offer.downloads.len() {
+                        "引用"
+                    } else {
+                        "手动"
+                    };
+                    out = out.child(
+                        Checkbox::new(("recipe-entry", idx))
+                            .label(format!("{kind} · {name}"))
+                            .checked(!self.omitted.contains(&idx))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |s, on, _, cx| {
+                                if *on {
+                                    s.omitted.remove(&idx);
+                                } else {
+                                    s.omitted.insert(idx);
+                                }
+                                s.notice = None;
+                                cx.notify()
+                            })),
+                    );
+                }
+                if n > 5 {
+                    out = out.child(
+                        actions()
+                            .child(
+                                Button::new("recipe-prev")
+                                    .ghost()
+                                    .label("上一页")
+                                    .disabled(self.page == 0)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.page = s.page.saturating_sub(1);
+                                        cx.notify()
+                                    })),
+                            )
+                            .child(small(format!("{} / {}", self.page + 1, n.div_ceil(5)), cx))
+                            .child(
+                                Button::new("recipe-next")
+                                    .ghost()
+                                    .label("下一页")
+                                    .disabled((self.page + 1) * 5 >= n)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.page += 1;
+                                        cx.notify()
+                                    })),
+                            ),
+                    );
+                }
             }
         }
         out.children(

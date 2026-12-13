@@ -1,3 +1,4 @@
+mod selection;
 use crate::file_work::FileWork;
 use gpui_kit::{
     component::{
@@ -87,6 +88,7 @@ pub(crate) struct Archives {
     files: FileWork,
     directory: PathBuf,
     entries: HashMap<String, Exports>,
+    editors: HashMap<String, Entity<selection::Editor>>,
 }
 
 impl Archives {
@@ -96,6 +98,7 @@ impl Archives {
             files,
             directory,
             entries: HashMap::new(),
+            editors: HashMap::new(),
         }
     }
 
@@ -228,6 +231,7 @@ pub(super) struct Panel {
     id: String,
     title: String,
     _archive: Subscription,
+    editor: Option<Entity<selection::Editor>>,
     skipped: crate::disclosure::Disclosure,
     migration_skipped: crate::disclosure::Disclosure,
     copied: Option<PathBuf>,
@@ -248,6 +252,7 @@ impl Panel {
             id,
             title,
             _archive: subscription,
+            editor: None,
             skipped: Default::default(),
             migration_skipped: Default::default(),
             copied: None,
@@ -281,6 +286,11 @@ impl Render for Panel {
             .flex()
             .flex_col()
             .gap_3()
+            .child(self.selection_bar(cx));
+        if let Some(editor) = &self.editor {
+            return page.child(editor.clone());
+        }
+        let page = page
             .child(self.zip_card(Kind::Zip, w, cx))
             .child(self.zip_card(Kind::GameData, w, cx));
         #[cfg(windows)]
@@ -339,7 +349,7 @@ impl Panel {
                 .child(if migration {
                     "保存存档、设置、Mod 和常见玩家资料，供其他兼容环境使用。请先退出游戏；游戏程序、Java、账号和未列出的自定义目录不在包内。它可能含有私有地址和配置，请勿直接分享。"
                 } else {
-                    "将游戏与加载器清单、已启用的 Mod 和配置打包为 ZIP。这不是存档备份，分享前请核对包里的配置。"
+                    "旧版 ZIP 包含已启用的 Mod 和配置，仅供本地取回。对外分发请使用上方的精细导出或公开引用清单。"
                 }))
             .child(div().flex().child(Button::new(start_id).when(migration, |b|b.outline()).when(!migration, |b|b.primary())
                 .label(match phase {Phase::Choosing=>"选择保存位置…",Phase::Writing=>"正在导出…",Phase::Idle if migration=>"迁出为 ZIP…",Phase::Idle=>"开始导出…"})

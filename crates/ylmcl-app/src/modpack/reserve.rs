@@ -512,6 +512,16 @@ fn material_usage(
     Ok(Some(usage))
 }
 
+pub(crate) fn export_members(
+    instance: &instances::LoadedInstance,
+) -> Result<BTreeMap<String, String>, CommandError> {
+    Ok(read_index(instance)?
+        .into_iter()
+        .flat_map(|index| index.members)
+        .map(|(path, m)| (path, m.sha1))
+        .collect())
+}
+
 pub(crate) fn recorded_public_mods(
     service: &AppService,
     id: &str,

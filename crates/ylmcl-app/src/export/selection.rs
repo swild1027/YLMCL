@@ -1,0 +1,715 @@
+//! Optional selection over the existing private and Prism archive paths.
+//! Plans contain only relative names. Neither permissions nor confirmed bytes travel in a plan.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use ylmcl_contract::InstanceSummary;
+use ylmcl_orchestrator::zip::{PackArchive, MAX_UNPACKED_BYTES};
+use ylmcl_storage::copy_hash::sha256_file;
+#[path = "selection/restore.rs"]
+mod restore;
+pub use restore::Restore;
+
+type Result<T> = std::result::Result<T, CommandError>;
+fn bad(e: impl std::fmt::Display) -> CommandError {
+    invalid_argument(e.to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    Share,
+    Private,
+    Personal,
+    Custom,
+}
+impl Preset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Share => "分享整合包",
+            Self::Private => "私人迁移",
+            Self::Personal => "个人资料",
+            Self::Custom => "从空白选择",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Publisher,
+    Added,
+    Modified,
+    Unknown,
+}
+impl Origin {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Publisher => "发行预置",
+            Self::Added => "玩家新增",
+            Self::Modified => "本地修改",
+            Self::Unknown => "未知",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub path: String,
+    pub group: &'static str,
+    pub section: String,
+    pub size: u64,
+    pub origin: Origin,
+    pub private: bool,
+    pub blocked: Option<&'static str>,
+    pub directory: bool,
+    modified: Option<std::time::SystemTime>,
+}
+impl Item {
+    pub fn reason(&self, preset: Preset) -> Option<&'static str> {
+        self.blocked
+            .or_else(|| (preset == Preset::Share && self.private).then_some("仅限私人迁移"))
+    }
+    fn default_for(&self, p: Preset) -> bool {
+        self.reason(p).is_none()
+            && match p {
+                Preset::Share => {
+                    !matches!(self.group, "游戏设置" | "额外资料")
+                        && self.section != "禁用 Mod"
+                        && self.origin == Origin::Publisher
+                }
+                Preset::Private => true,
+                Preset::Personal => {
+                    self.private
+                        || self.group == "游戏设置"
+                        || matches!(self.origin, Origin::Added | Origin::Modified)
+                }
+                Preset::Custom => false,
+            }
+    }
+    pub fn matches(&self, query: &str) -> bool {
+        let path = self.path.to_lowercase();
+        query.split_whitespace().all(|word| {
+            let (neg, word) = word.strip_prefix('!').map_or((false, word), |s| (true, s));
+            let word = word.to_lowercase();
+            let hit = if let Some(suffix) = word.strip_prefix("*.") {
+                path.ends_with(&format!(".{suffix}"))
+            } else if let Some(prefix) = word.strip_suffix('*') {
+                path.starts_with(prefix)
+            } else {
+                path.contains(&word)
+            };
+            hit != neg
+        })
+    }
+}
+#[derive(Clone, Default)]
+pub struct Catalog {
+    pub items: Vec<Item>,
+    pub extra: Vec<String>,
+    pub warnings: Vec<String>,
+    root: PathBuf,
+    id: String,
+    components: Vec<ylmcl_contract::InstanceComponent>,
+    expanded: BTreeSet<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub preset: Preset,
+    pub files: BTreeSet<String>,
+    pub extra: BTreeSet<String>,
+    #[serde(default)]
+    pub filter: String,
+    #[serde(default)]
+    pub origin: Option<Origin>,
+}
+const PLAN_LIMIT: u64 = 32 * 1024 * 1024;
+impl Plan {
+    pub fn new(c: &Catalog, preset: Preset) -> Self {
+        Self {
+            preset,
+            files: c
+                .items
+                .iter()
+                .filter(|i| i.default_for(preset))
+                .map(|i| i.path.clone())
+                .collect(),
+            extra: c.expanded.clone(),
+            filter: String::new(),
+            origin: None,
+        }
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(&json!({"format":"ylmcl-selection/1","plan":self}))
+            .map_err(bad)?;
+        if bytes.len() as u64 > PLAN_LIMIT {
+            return Err(bad("方案超过 32 MiB"));
+        }
+        let mut file =
+            tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| bad("需要保存目录"))?)
+                .map_err(bad)?;
+        std::io::Write::write_all(&mut file, &bytes).map_err(bad)?;
+        publish_export(file, path, false)
+    }
+    pub fn load(path: &Path) -> Result<Self> {
+        use std::io::Read;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Document {
+            format: String,
+            plan: Plan,
+        }
+        if !plain(path)?.is_file() {
+            return Err(bad("请选择普通方案文件"));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .map_err(bad)?
+            .take(PLAN_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(bad)?;
+        if bytes.len() as u64 > PLAN_LIMIT {
+            return Err(bad("方案过大"));
+        }
+        let doc: Document = serde_json::from_slice(&bytes).map_err(bad)?;
+        let plan = doc.plan;
+        if doc.format != "ylmcl-selection/1"
+            || plan.files.len() >= MAX_ENTRIES
+            || plan.filter.len() > 1024
+            || plan.extra.len() > MAX_ENTRIES
+            || plan.files.iter().any(|p| !valid(p))
+        {
+            return Err(bad("方案版本、数量或相对路径无效"));
+        }
+        extra_directories(&plan.extra.iter().cloned().collect::<Vec<_>>())?;
+        Ok(plan)
+    }
+}
+fn valid(p: &str) -> bool {
+    !p.is_empty()
+        && p.split('/')
+            .all(|n| crate::resource_source::safe_file_name(n).is_ok_and(|s| s == n))
+}
+fn classify(path: &str) -> (&'static str, String, bool) {
+    let p = path.to_ascii_lowercase();
+    let top = p.split('/').next().unwrap_or_default();
+    let second = path.split('/').nth(1).unwrap_or_default();
+    let (group, section, private) = match top {
+        "mods" if p.ends_with(".disabled") || p.ends_with(".old") => ("Mod", "禁用 Mod", false),
+        "mods" if p.ends_with(".jar") || p.ends_with(".zip") => ("Mod", "启用 Mod", false),
+        "mods" => ("Mod", "其他文件", false),
+        "config" if p.contains("jei") && (p.contains("bookmark") || p.contains("favorit")) => {
+            ("个人修改", "JEI 收藏", true)
+        }
+        "config" if p.contains("patchouli") => ("个人修改", "手册记录", true),
+        "config" if p.contains("xaero") || p.contains("journeymap") => {
+            ("地图资料", "地图配置", true)
+        }
+        "config" => ("配置", "Mod 设置", false),
+        "defaultconfigs" => ("配置", "默认配置", false),
+        "scripts" | "kubejs"
+            if p.starts_with("kubejs/assets/") || p.starts_with("kubejs/data/") =>
+        {
+            ("整合包重要数据", "内置资源与数据", false)
+        }
+        "scripts" | "kubejs" => ("脚本", top, false),
+        "resources" | "global_packs" | "datapacks" | "openloader" | "patchouli_books"
+        | "configdefaults" | "crafttweaker" => ("整合包重要数据", top, false),
+        "options.txt" | "optionsof.txt" | "optionsshaders.txt" => {
+            ("游戏设置", "按键、视频和音量", false)
+        }
+        "hotbar.nbt" | "command_history.txt" | "patchouli_data.json" | "usercache.json" => {
+            ("个人修改", "快捷栏与个人记录", true)
+        }
+        "xaeroworldmap" | "xaerominimap" | "journeymap" | "voxelmap" | "xaero" | "ftbchunks" => {
+            ("地图资料", top, true)
+        }
+        "resourcepacks" => (
+            "资源包",
+            if path.matches('/').count() > 1 {
+                second
+            } else {
+                "压缩包"
+            },
+            false,
+        ),
+        "shaderpacks" => (
+            "光影",
+            if path.matches('/').count() > 1 {
+                second
+            } else {
+                "光影文件"
+            },
+            false,
+        ),
+        "screenshots" => ("截图", "游戏截图", true),
+        "saves" => ("世界", second, true),
+        "servers.dat" | "servers.dat_old" => ("服务器列表", "多人游戏", true),
+        _ => ("额外资料", path.split('/').next().unwrap_or_default(), true),
+    };
+    (group, section.to_owned(), private)
+}
+const EXTRA_KNOWN: &[&str] = &[
+    "resources",
+    "global_packs",
+    "datapacks",
+    "openloader",
+    "patchouli_books",
+    "configdefaults",
+    "crafttweaker",
+    "xaeroworldmap",
+    "xaerominimap",
+    "journeymap",
+    "voxelmap",
+    "xaero",
+    "ftbchunks",
+];
+fn protected(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with(".ylmcl")
+        || matches!(
+            n.as_str(),
+            ".git"
+                | ".ssh"
+                | ".env"
+                | "accounts"
+                | "launcher_accounts.json"
+                | "launcher_profiles.json"
+                | "authlib-injector.json"
+                | "usercache.json"
+                | "profilekeys"
+                | "session.lock"
+                | "access_tokens.json"
+                | "credentials.json"
+                | "tokens.json"
+                | "logs"
+                | "crash-reports"
+                | "webcache"
+        )
+        || n.ends_with(".key")
+        || n.ends_with(".pem")
+        || n.ends_with(".pfx")
+}
+fn root_kind(n: &str) -> Option<bool> {
+    if DIRECTORIES.contains(&n) || EXTRA_KNOWN.contains(&n) {
+        Some(true)
+    } else if FILES.contains(&n) || matches!(n, "command_history.txt" | "patchouli_data.json") {
+        Some(false)
+    } else {
+        None
+    }
+}
+#[derive(Default)]
+struct Evidence {
+    release: BTreeMap<String, String>,
+    local: BTreeMap<String, BTreeSet<String>>,
+}
+impl Evidence {
+    fn identify(&self, path: &str, file: &Path) -> Result<Origin> {
+        let enabled = path.strip_suffix(".disabled").unwrap_or(path);
+        let upstream = self.release.get(path).or_else(|| self.release.get(enabled));
+        let local = self.local.get(path).or_else(|| self.local.get(enabled));
+        if local.is_none() && upstream.is_none() {
+            return Ok(Origin::Unknown);
+        }
+        let hash = ylmcl_storage::sha1_file_blocking(file).map_err(bad)?;
+        Ok(match (upstream, local) {
+            (Some(base), _) if *base == hash => Origin::Publisher,
+            (Some(_), _) if self.release.contains_key(path) => Origin::Modified,
+            (None, Some(hashes)) if hashes.contains(&hash) => Origin::Added,
+            _ => Origin::Unknown,
+        })
+    }
+}
+fn source_root(app: &AppService, id: &str) -> Result<resource_install::ResourceDirs> {
+    let dirs = resource_install::resource_root(app.require_data_dir()?, id)?;
+    resource_install::ensure_writable(&dirs)?;
+    plain(&dirs.root)?;
+    let rel = dirs.writable.strip_prefix(&dirs.root).map_err(bad)?;
+    let mut dir = dirs.root.clone();
+    for part in rel.components() {
+        dir.push(part);
+        plain(&dir)?;
+    }
+    Ok(dirs)
+}
+impl AppService {
+    pub fn export_catalog(&self, id: &str, extra: &BTreeSet<String>) -> Result<Catalog> {
+        let data = self.require_data_dir()?;
+        let dirs = source_root(self, id)?;
+        let instance = instances::load(data, id)?;
+        let mut c = Catalog {
+            root: dirs.writable.clone(),
+            id: id.into(),
+            components: self.instance(id)?.components,
+            expanded: extra.clone(),
+            ..Default::default()
+        };
+        let mut ev = Evidence::default();
+        match crate::modpack::export_members(&instance) {
+            Ok(map) => ev.release = map,
+            Err(_) => c.warnings.push("发行清单无法核对，未推断发行归属。".into()),
+        }
+        match crate::addons::export_members(&dirs.root) {
+            Ok(map) => {
+                for (p, h) in map {
+                    if let Ok(name) = dirs.root.join(p).strip_prefix(&dirs.writable) {
+                        ev.local.entry(zip_name(name)).or_default().insert(h);
+                    }
+                }
+            }
+            Err(_) => c.warnings.push("附加内容记录不可用。".into()),
+        }
+        for receipt in resource_install::instance_receipts(data, id, &dirs.root) {
+            if let Ok(p) = dirs
+                .root
+                .join(receipt.relative_path)
+                .strip_prefix(&dirs.writable)
+            {
+                ev.local
+                    .entry(zip_name(p))
+                    .or_default()
+                    .insert(receipt.sha1);
+            }
+        }
+        extra_directories(&extra.iter().cloned().collect::<Vec<_>>())?;
+        let mut todo = vec![PathBuf::new()];
+        let mut seen = BTreeSet::new();
+        while let Some(rel) = todo.pop() {
+            let folder = dirs.writable.join(&rel);
+            plain(&folder)?;
+            let mut empty = true;
+            for entry in fs::read_dir(&folder).map_err(bad)? {
+                empty = false;
+                let entry = entry.map_err(bad)?;
+                let name = entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| bad("存在无法无损表示的文件名"))?;
+                let sub = rel.join(&name);
+                let path = zip_name(&sub);
+                let lower = name.to_ascii_lowercase();
+                let top = rel.as_os_str().is_empty();
+                let meta = plain(&entry.path()).ok();
+                let directory = meta.as_ref().is_some_and(fs::Metadata::is_dir);
+                let mut blocked = None;
+                if !valid(&path) || !seen.insert(path.to_lowercase()) {
+                    blocked = Some("文件名无效或大小写冲突")
+                } else if protected(&name)
+                    || crate::managed_sharing::is_deployment_stage(&name)
+                    || (top && (MANAGED_ROOTS.contains(&lower.as_str()) || name.starts_with('.')))
+                {
+                    blocked = Some("凭据、运行环境或临时数据")
+                } else if meta.is_none() {
+                    blocked = Some("链接、特殊文件或不可读取")
+                } else if top {
+                    match root_kind(&lower) {
+                        Some(expected) if expected != directory => {
+                            blocked = Some("文件与目录类型不符")
+                        }
+                        None if directory => {
+                            c.extra.push(name.clone());
+                            if !extra.contains(&name) {
+                                blocked = Some("额外目录未授权")
+                            }
+                        }
+                        None => blocked = Some("不属于已支持的资料类型"),
+                        _ => {}
+                    }
+                }
+                if seen.len() + c.items.len() > 2 * MAX_ENTRIES {
+                    return Err(bad("资料过多，请缩小选择范围"));
+                }
+                if directory && blocked.is_none() {
+                    todo.push(sub);
+                    continue;
+                }
+                let (group, section, private) =
+                    if blocked.is_some() && blocked != Some("额外目录未授权") {
+                        ("未收录项", "不可选".to_owned(), true)
+                    } else {
+                        classify(&path)
+                    };
+                let origin = if blocked.is_none() {
+                    ev.identify(&path, &entry.path())?
+                } else {
+                    Origin::Unknown
+                };
+                c.items.push(Item {
+                    path,
+                    group,
+                    section,
+                    private,
+                    directory,
+                    origin,
+                    blocked,
+                    size: meta
+                        .as_ref()
+                        .filter(|m| m.is_file())
+                        .map_or(0, fs::Metadata::len),
+                    modified: meta.and_then(|m| m.modified().ok()),
+                });
+            }
+            if empty && !rel.as_os_str().is_empty() {
+                let path = zip_name(&rel);
+                let (group, section, private) = classify(&path);
+                c.items.push(Item {
+                    path,
+                    group,
+                    section,
+                    private,
+                    directory: true,
+                    origin: Origin::Unknown,
+                    blocked: None,
+                    size: 0,
+                    modified: None,
+                });
+            }
+        }
+        c.items.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        c.extra.sort();
+        Ok(c)
+    }
+}
+
+pub struct Review {
+    id: String,
+    root: PathBuf,
+    components: Vec<ylmcl_contract::InstanceComponent>,
+    selected: BTreeMap<String, Option<String>>,
+    share: bool,
+    extra: Vec<String>,
+    headers: Vec<(String, Vec<u8>)>,
+    size: u64,
+}
+impl Review {
+    pub fn bytes(&self) -> u64 {
+        self.size
+    }
+    pub fn entries(&self) -> usize {
+        self.selected.len() + self.headers.len()
+    }
+    pub fn headers(&self) -> impl Iterator<Item = &str> {
+        self.headers.iter().map(|(name, _)| name.as_str())
+    }
+    pub fn sharing(&self) -> bool {
+        self.share
+    }
+}
+fn checked(root: &Path, path: &str, dir: bool) -> Result<PathBuf> {
+    let mut p = root.to_owned();
+    for part in path.split('/') {
+        p.push(part);
+        plain(&p)?;
+    }
+    if plain(&p)?.is_dir() != dir {
+        return Err(bad(format!("{path} 类型已改变")));
+    }
+    Ok(p)
+}
+fn lock_worlds<'a>(
+    root: &Path,
+    paths: impl Iterator<Item = &'a String>,
+) -> Result<Vec<Option<fs::File>>> {
+    let mut seen = BTreeSet::new();
+    let mut locks = Vec::new();
+    for name in paths {
+        let mut parts = name.split('/');
+        if parts
+            .next()
+            .is_some_and(|n| n.eq_ignore_ascii_case("saves"))
+        {
+            if let Some(world) = parts.next() {
+                let parent = root.join(name.split('/').next().unwrap());
+                plain(&parent)?;
+                let dir = parent.join(world);
+                if seen.insert(dir.clone()) && plain(&dir)?.is_dir() {
+                    locks.push(crate::player::world_lock(&dir)?);
+                }
+            }
+        }
+    }
+    Ok(locks)
+}
+fn prism(c: &Catalog) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut components = Vec::new();
+    let mut game = false;
+    for part in &c.components {
+        let uid = match part.id.as_str() {
+            "game" => {
+                game = true;
+                "net.minecraft"
+            }
+            "fabric" => "net.fabricmc.fabric-loader",
+            "forge" => "net.minecraftforge",
+            "neoforge" => "net.neoforged",
+            _ => {
+                return Err(bad(format!(
+                    "Prism 导入不支持组件 {}，请选择私人迁移。",
+                    part.id
+                )))
+            }
+        };
+        crate::source::validate_segment(&part.version, "Prism version")?;
+        components.push(json!({"uid":uid,"version":part.version}));
+    }
+    if !game
+        || components.len() > 2
+        || components
+            .iter()
+            .filter(|c| c["uid"] == "net.minecraft")
+            .count()
+            != 1
+    {
+        return Err(bad("无法准确表示此游戏与加载器组合"));
+    }
+    Ok(vec![
+        (
+            "mmc-pack.json".into(),
+            serde_json::to_vec_pretty(&json!({"formatVersion":1,"components":components}))
+                .map_err(bad)?,
+        ),
+        (
+            "instance.cfg".into(),
+            b"InstanceType=OneSix\nname=Minecraft Pack\n".to_vec(),
+        ),
+    ])
+}
+impl AppService {
+    pub fn review_export(&self, c: &Catalog, plan: &Plan) -> Result<Review> {
+        if plan.files.is_empty() || plan.files.len() >= MAX_ENTRIES {
+            return Err(bad("请选择要导出的内容，最多 249999 项"));
+        }
+        if c.expanded != plan.extra || source_root(self, &c.id)?.writable != c.root {
+            return Err(bad("目录选择已改变，请刷新"));
+        }
+        let current = self.export_catalog(&c.id, &plan.extra)?;
+        if c.components != current.components || c.root != current.root || c.items != current.items
+        {
+            return Err(bad("文件或归属发生变化，请重新扫描"));
+        }
+        let share = plan.preset == Preset::Share;
+        let _worlds = lock_worlds(
+            &c.root,
+            current
+                .items
+                .iter()
+                .filter(|i| i.reason(plan.preset).is_none() && plan.files.contains(&i.path))
+                .map(|i| &i.path),
+        )?;
+        let mut selected = BTreeMap::new();
+        let mut size = 0u64;
+        let mut roots = BTreeSet::new();
+        for item in &current.items {
+            if !plan.files.contains(&item.path) {
+                continue;
+            }
+            if share && item.path.rsplit('/').next() == Some("mmc-pack.json") {
+                return Err(bad("所选文件含嵌套 Prism 清单，请取消勾选或改用私人迁移"));
+            }
+            if let Some(why) = item.reason(plan.preset) {
+                return Err(bad(format!("{}：{why}", item.path)));
+            }
+            let file = checked(&c.root, &item.path, item.directory)?;
+            let digest = if item.directory {
+                None
+            } else {
+                Some(sha256_file(&file).map_err(bad)?)
+            };
+            size = size
+                .checked_add(item.size)
+                .ok_or_else(|| bad("总大小超限"))?;
+            roots.insert(item.path.split('/').next().unwrap().to_owned());
+            selected.insert(item.path.clone(), digest);
+        }
+        if selected.len() != plan.files.len() {
+            return Err(bad("方案中的文件当前不可用，请核对选择"));
+        }
+        let extra = plan.extra.intersection(&roots).cloned().collect::<Vec<_>>();
+        let headers = if share {
+            if size > MAX_UNPACKED_BYTES {
+                return Err(bad("分享包超过可导入的 16 GiB 上限"));
+            }
+            prism(c)?
+        } else {
+            let manifest = json!({"format":"ylmcl-native-game-data","version":1,"components":c.components,"included":roots,"explicit_additional_directories":extra,
+ "intended_use":"Private partial selection. Extract native files into a new compatible game directory. Not for redistribution."});
+            vec![(
+                MANIFEST.into(),
+                serde_json::to_vec_pretty(&manifest).map_err(bad)?,
+            )]
+        };
+        size += headers.iter().map(|(_, b)| b.len() as u64).sum::<u64>();
+        Ok(Review {
+            id: c.id.clone(),
+            root: c.root.clone(),
+            components: c.components.clone(),
+            selected,
+            share,
+            extra,
+            headers,
+            size,
+        })
+    }
+
+    pub fn write_reviewed_export(
+        &self,
+        review: &Review,
+        target: &Path,
+        distribution_confirmed: bool,
+    ) -> Result<ExportVersionZipResponse> {
+        if review.share && !distribution_confirmed {
+            return Err(bad("请先确认所选文件的再分发许可和隐私"));
+        }
+        self.write_data_zip(&review.id, target, &review.extra, Some(review))
+    }
+}
+pub(super) fn publish(
+    review: &Review,
+    info: &InstanceSummary,
+    source: &Path,
+    mut writer: StoredArchive,
+    temp: tempfile::NamedTempFile,
+    target: &Path,
+    display_path: PathBuf,
+) -> Result<ExportVersionZipResponse> {
+    if source != review.root || info.components != review.components {
+        return Err(bad("实例已改变，请重新预览"));
+    }
+    let _worlds = lock_worlds(source, review.selected.keys())?;
+    for (name, bytes) in &review.headers {
+        writer.add_bytes(name, bytes)?;
+    }
+    for (path, hash) in &review.selected {
+        let file = checked(source, path, hash.is_none())?;
+        let name = if review.share {
+            format!(".minecraft/{path}")
+        } else {
+            path.clone()
+        };
+        if let Some(sha) = hash {
+            writer.add_checked(&name, &file, u64::MAX, Some(sha))?;
+        } else {
+            if fs::read_dir(&file).map_err(bad)?.next().is_some() {
+                return Err(bad("空目录已变化，请重新预览"));
+            }
+            writer
+                .zip
+                .add_directory(&name, zip::write::SimpleFileOptions::default())
+                .map_err(bad)?;
+        }
+    }
+    writer.finish()?;
+    let bytes = temp.as_file().metadata().map_err(bad)?.len();
+    publish_export(temp, target, false)?;
+    Ok(ExportVersionZipResponse {
+        instance_id: info.id.clone(),
+        path: display_path,
+        entries: review.entries(),
+        bytes,
+        skipped: vec![],
+    })
+}
+
+#[cfg(test)]
+#[path = "selection/tests.rs"]
+mod tests;

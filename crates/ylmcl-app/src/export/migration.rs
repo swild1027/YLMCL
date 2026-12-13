@@ -10,6 +10,8 @@ use std::{
 };
 use ylmcl_contract::{CommandError, ExportVersionZipResponse};
 
+#[path = "selection.rs"]
+pub mod selection;
 const MANIFEST: &str = "YLMCL-MIGRATION.json";
 // The ZIP central directory is retained in memory. This is not the smaller
 // sharing ZIP's byte limit; large worlds and files use ZIP64.
@@ -196,6 +198,16 @@ impl AppService {
         target: &Path,
         additional: &[String],
     ) -> Result<ExportVersionZipResponse, CommandError> {
+        self.write_data_zip(instance_id, target, additional, None)
+    }
+
+    fn write_data_zip(
+        &self,
+        instance_id: &str,
+        target: &Path,
+        additional: &[String],
+        review: Option<&selection::Review>,
+    ) -> Result<ExportVersionZipResponse, CommandError> {
         let mut requested = extra_directories(additional)?;
         let data = self.require_data_dir()?;
         let instance = instances::load(data, instance_id)?;
@@ -259,6 +271,9 @@ impl AppService {
             temp.reopen()
                 .map_err(|e| storage_error(&target, "open", e))?,
         );
+        if let Some(review) = review {
+            return selection::publish(review, &info, &source, writer, temp, &target, display_path);
+        }
         let mut collector = Collector {
             root: &source,
             writer: &mut writer,
@@ -482,9 +497,31 @@ mod tests {
         let receiver = temp.path().join("receiver");
         fs::create_dir(&receiver).unwrap();
         let target = receiver.join("migration.zip");
-        app.export_game_data(&id, &target).unwrap();
+        let legacy = receiver.join("legacy.zip");
+        app.export_game_data(&id, &legacy).unwrap();
+        let catalog = app.export_catalog(&id, &BTreeSet::new()).unwrap();
+        let mut plan = selection::Plan::new(&catalog, selection::Preset::Custom);
+        plan.files.extend(
+            catalog
+                .items
+                .iter()
+                .filter(|i| i.group == "世界" && i.blocked.is_none())
+                .map(|i| i.path.clone()),
+        );
+        let review = app.review_export(&catalog, &plan).unwrap();
+        app.write_reviewed_export(&review, &target, false).unwrap();
         drop(app);
         fs::rename(temp.path().join("sender"), temp.path().join("offline")).unwrap();
+        for (package, folder) in [(&legacy, "old"), (&target, "selected")] {
+            let dest = receiver.join(folder);
+            selection::Restore::inspect(package)
+                .unwrap()
+                .extract(&dest)
+                .unwrap();
+            let mut native = std::collections::BTreeMap::new();
+            files(&dest.join("saves/原生世界"), Path::new(""), &mut native);
+            assert_eq!(native, expected);
+        }
         let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
         assert!(std::process::Command::new(tar)
             .current_dir(&receiver)
