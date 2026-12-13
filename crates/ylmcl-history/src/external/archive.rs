@@ -14,7 +14,12 @@ pub(super) fn open(p: &Path) -> Result<fs::File> {
     }
     opts.open(p).map_err(err)
 }
-fn metadata(p: &Path, scan: &mut Scan, file: Option<&mut fs::File>, confirm: bool) -> Result<()> {
+pub(super) fn metadata(
+    p: &Path,
+    scan: &mut Scan,
+    file: Option<&mut fs::File>,
+    confirm: bool,
+) -> Result<()> {
     let parent = p.parent().ok_or("缺少来源目录")?;
     let name = p
         .file_name()

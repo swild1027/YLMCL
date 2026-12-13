@@ -34,6 +34,8 @@
 
 ## 世界与外部历史
 
+[自动接收与空间管理](research/STAGE5C-2C.md)由本机订阅触发，共用历史库租约。保留预览需要明确确认才移除自动点。
+
 [玩家离线点](research/STAGE5C-2A.md)与[第三方来源](research/STAGE5C-2B.md)共用世界历史视图。`ylmcl_history::external` 的 Reference 仅指向来源，inspect 返回已核对的范围，export 独立提取。完整归档经确认后可用 Store::ingest 发布独立点。Git 和 Restic 只原位读取。玩家恢复由 AppService::recover_history 承接，服主原仓库与事务回档仍走服主套件。
 
 ## 可选服主控制台

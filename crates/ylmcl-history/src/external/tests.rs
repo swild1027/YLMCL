@@ -338,3 +338,201 @@ fn external_restic_native_repository_is_unchanged() {
     );
     assert_eq!(before, inventory(&repo).unwrap());
 }
+
+#[test]
+fn rotation_retention_and_recovery() {
+    use lifecycle::Cycle;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let dir = base.join("archives");
+    fs::create_dir(&dir).unwrap();
+    let mut shared = vec![0; 512 * 1024];
+    getrandom::fill(&mut shared).unwrap();
+    let mut rows = Vec::new();
+    let mut stamps = Vec::new();
+    let mut total = 0;
+    for i in 0..6 {
+        let path = dir.join(format!("{i}.zip"));
+        let mut unique = vec![0; 128 * 1024];
+        getrandom::fill(&mut unique).unwrap();
+        zipfile(
+            &path,
+            &[("world/shared", &shared), ("world/change", &unique)],
+        );
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(600 - i))
+            .unwrap();
+        let n = path.metadata().unwrap().len();
+        total += n;
+        rows.push(serde_json::json!({"file":format!("{i}.zip"),"time":1000+i,"size":n,"success":true,"archival_plugin":"ftbbackups3:zip"}));
+        stamps.push(Reference::archive(&path).unwrap().inspect("").unwrap().hash);
+    }
+    fs::write(dir.join("backups.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
+    let before = inventory(&dir).unwrap();
+    let vault = base.join("vault");
+    let pw = uid().unwrap();
+    create(&vault, &pw).unwrap();
+    let s = Store::open(&vault, &pw).unwrap();
+    let prefs = base.join("prefs");
+    let mut cycle = Cycle::open(&s, &prefs).unwrap();
+    assert!(cycle.subscribe(&s, &vault, false).is_err());
+    cycle.subscribe(&s, &dir, false).unwrap();
+    cycle.turn(&s).unwrap();
+    assert_eq!(s.catalog().unwrap().points.len(), 4, "{}", cycle.report);
+    cycle.toggle(&s, 0).unwrap();
+    cycle.turn(&s).unwrap();
+    assert_eq!(s.catalog().unwrap().points.len(), 4);
+    cycle.toggle(&s, 0).unwrap();
+    let mut cycle = Cycle::open(&s, &prefs).unwrap();
+    cycle.turn(&s).unwrap();
+    let c = s.catalog().unwrap();
+    assert_eq!(c.points.len(), 6);
+    let old = cycle.preview(&c, 2);
+    assert_eq!(old.points.len(), 4);
+    let pinned = &old.points[0];
+    cycle.pin(&s, pinned).unwrap();
+    assert!(cycle.apply(&s, &old).is_err());
+    let plan = cycle.preview(&c, 2);
+    assert_eq!(plan.points.len(), 3);
+    cycle.apply(&s, &plan).unwrap();
+    cycle.turn(&s).unwrap();
+    let kept = s.catalog().unwrap();
+    assert_eq!(kept.points.len(), 3);
+    assert!(kept.points.contains(pinned));
+    assert_eq!(inventory(&dir).unwrap(), before);
+    println!(
+        "original={total} vault={} pruned={} policy={}",
+        c.bytes,
+        kept.bytes,
+        inventory(&prefs).unwrap().2
+    );
+    assert!(kept.bytes < c.bytes);
+    // Simulate the producer rotating old ZIPs out of this isolated directory.
+    let rotated = base.join("rotated");
+    fs::create_dir(&rotated).unwrap();
+    for i in 0..5 {
+        let name = format!("{i}.zip");
+        fs::rename(dir.join(&name), rotated.join(&name)).unwrap();
+    }
+    cycle.turn(&s).unwrap();
+    assert_eq!(s.catalog().unwrap().points.len(), 3);
+    let equivalent: u64 = kept
+        .points
+        .iter()
+        .map(|pt| match &pt.record.evidence {
+            Evidence::ArchiveV1(a) => a.automatic.as_ref().unwrap().bytes,
+            _ => unreachable!(),
+        })
+        .sum();
+    let coexist =
+        kept.bytes + dir.join("5.zip").metadata().unwrap().len() + inventory(&prefs).unwrap().2;
+    assert!(coexist < equivalent);
+    println!(
+        "retained_originals={equivalent} rotating_zip_plus_vault_and_policy={coexist} saved={}",
+        equivalent - coexist
+    );
+    fs::rename(dir, base.join("offline")).unwrap();
+    for pt in kept.points {
+        let out = base.join(&pt.record.event);
+        s.restore(&pt, &out).unwrap();
+        let n: usize = pt.record.note.trim_end_matches(".zip").parse().unwrap();
+        assert!(matches!(n, 0 | 4 | 5));
+        assert_eq!(inventory(&out).unwrap().0, stamps[n]);
+    }
+}
+
+#[test]
+#[ignore = "Requires a read-only seven-point FTB fixture and official restic"]
+fn lifecycle_witness() {
+    let root = PathBuf::from(std::env::var_os("YLMCL_ROTATION_SOURCE").unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+    let vault = tmp.path().join("history");
+    let prefs = tmp.path().join("local");
+    let pw = uid().unwrap();
+    let before = inventory(&root).unwrap();
+    create(&vault, &pw).unwrap();
+    let store = Store::open(&vault, &pw).unwrap();
+    let mut cycle = lifecycle::Cycle::open(&store, &prefs).unwrap();
+    cycle.subscribe(&store, &root, false).unwrap();
+    for i in 0..3 {
+        let t = std::time::Instant::now();
+        cycle.turn(&store).unwrap();
+        println!("turn {i} ms={} {}", t.elapsed().as_millis(), cycle.report);
+    }
+    let all = store.catalog().unwrap();
+    assert_eq!(all.points.len(), 7);
+    let plan = cycle.preview(&all, 3);
+    assert_eq!(plan.points.len(), 4);
+    cycle.apply(&store, &plan).unwrap();
+    let kept = store.catalog().unwrap();
+    println!("{} prefs={}", cycle.report, inventory(&prefs).unwrap().2);
+    assert_eq!(kept.points.len(), 3);
+    drop(store);
+    for p in kept.points {
+        let Location::Managed { snapshot, .. } = p.location else {
+            panic!()
+        };
+        let out = tmp.path().join(&p.record.event);
+        assert!(
+            std::process::Command::new(std::env::var_os("YLMCL_TEST_RESTIC").unwrap())
+                .arg("--no-cache")
+                .arg("-r")
+                .arg(&vault)
+                .args(["restore", &snapshot, "--target"])
+                .arg(&out)
+                .env("RESTIC_PASSWORD", &pw)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let original = Reference::archive(&root.join(p.record.note))
+            .unwrap()
+            .inspect("")
+            .unwrap();
+        assert_eq!(inventory(&out.join("world")).unwrap().0, original.hash);
+        println!("matched {} files", original.files());
+    }
+    assert_eq!(inventory(&root).unwrap(), before);
+}
+
+#[test]
+fn generic_requires_two_observations_and_forgetting_never_deletes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join("archives");
+    fs::create_dir(&dir).unwrap();
+    let z = dir.join("complete.zip");
+    let write = |data: &[u8]| {
+        zipfile(&z, &[("world/change", data)]);
+        fs::File::options()
+            .write(true)
+            .open(&z)
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(500))
+            .unwrap();
+    };
+    write(b"A");
+    let vault = root.join("vault");
+    let pw = uid().unwrap();
+    create(&vault, &pw).unwrap();
+    let s = Store::open(&vault, &pw).unwrap();
+    let mut c = lifecycle::Cycle::open(&s, &root.join("prefs")).unwrap();
+    c.subscribe(&s, &dir, true).unwrap();
+    c.turn(&s).unwrap();
+    assert!(s.catalog().unwrap().points.is_empty());
+    c.age_observations(&s).unwrap();
+    write(b"changed");
+    c.turn(&s).unwrap();
+    assert!(s.catalog().unwrap().points.is_empty());
+    c.age_observations(&s).unwrap();
+    c.turn(&s).unwrap();
+    assert_eq!(s.catalog().unwrap().points.len(), 1);
+    c.forget_source(&s, 0).unwrap();
+    write(b"new");
+    c.turn(&s).unwrap();
+    assert!(z.exists());
+    assert_eq!(s.catalog().unwrap().points.len(), 1);
+}

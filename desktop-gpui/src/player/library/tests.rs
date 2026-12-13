@@ -520,6 +520,10 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
     );
 
     for key in [
+        "history-management",
+        "cycle-three",
+        "cycle-back",
+        "cycle-back",
         "外部来源",
         "选择备份目录…",
         "验证所选记录",

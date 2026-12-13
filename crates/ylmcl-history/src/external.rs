@@ -7,6 +7,7 @@ use std::{
 };
 mod archive;
 mod discover;
+pub mod lifecycle;
 mod repositories;
 mod stream;
 pub use discover::{discover, discover_environment, Discovery};
@@ -15,6 +16,8 @@ const MAX: u64 = 64 << 30;
 const ENTRIES: usize = 250_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<lifecycle::Receipt>,
     pub producer: String,
     pub artifact: String,
     pub completion: String,
@@ -318,6 +321,7 @@ impl Scan {
             self.producer
         };
         let proof = Provenance {
+            automatic: None,
             producer,
             artifact: source.label.clone(),
             index_hash: self.index,

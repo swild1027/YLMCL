@@ -1,5 +1,6 @@
 //! Foreground, explicit operations only. No repository scan at launcher startup.
 mod external;
+mod lifecycle;
 use crate::{
     Desktop, Event,
     file_work::FileWork,
@@ -15,6 +16,7 @@ use gpui_kit::{
     },
     *,
 };
+use history::external::lifecycle::{Cycle, Review};
 use std::{path::PathBuf, sync::Arc};
 use ylmcl_app::{
     AppService,
@@ -53,6 +55,10 @@ struct Panel {
     svc: Arc<AppService>,
     files: FileWork,
     owner: Option<WeakEntity<Desktop>>,
+    skip_auto: bool,
+    cycle: Option<Cycle>,
+    managing: bool,
+    review: Option<Review>,
     external: external::Browser,
     world: Option<ContextWorld>,
     store: Option<Arc<Store>>,
@@ -71,7 +77,7 @@ struct Panel {
     output: Option<PathBuf>,
 }
 enum Outcome {
-    Opened(Arc<Store>, Catalog),
+    Opened(Arc<Store>, Catalog, Result<Cycle, String>),
     Saved(Catalog),
     Result(String, Option<PathBuf>),
     Cancel,
@@ -122,6 +128,10 @@ fn show(
             svc,
             files,
             owner,
+            skip_auto: false,
+            cycle: None,
+            managing: false,
+            review: None,
             external: external::Browser::new(server, w, cx),
             world,
             store: None,
@@ -215,6 +225,7 @@ impl Panel {
                 prompt: Some(p.into()),
             })
         });
+        let skip_auto = self.skip_auto;
         let server = self.external.server.clone();
         let store = self.store.clone();
         let svc = self.svc.clone();
@@ -252,8 +263,20 @@ impl Panel {
                             if a == Action::Create {
                                 history::create(&path, &password)?;
                             }
-                            let (repo, items) = Store::browse(&path, &password)?;
-                            return Ok(Outcome::Opened(Arc::new(repo), items));
+                            let (repo, mut items) = Store::browse(&path, &password)?;
+                            let mut cycle = svc
+                                .history_preferences()
+                                .and_then(|base| Cycle::open(&repo, &base));
+                            if let Ok(c) = &mut cycle
+                                && !skip_auto
+                                && c.feeds().iter().any(|f| f.enabled)
+                            {
+                                if let Err(e) = c.turn(&repo) {
+                                    c.report = format!("自动接收未完成：{e}");
+                                }
+                                items = repo.catalog()?;
+                            }
+                            return Ok(Outcome::Opened(Arc::new(repo), items, cycle));
                         }
                         let repo = store.ok_or("请先打开仓库")?;
                         match a {
@@ -348,7 +371,11 @@ impl Panel {
                         s.message = Some(Ok(msg));
                         s.output = path;
                     }
-                    Ok(Outcome::Opened(repo, c)) => {
+                    Ok(Outcome::Opened(repo, c, cycle)) => {
+                        match cycle {
+                            Ok(v) => s.cycle = Some(v),
+                            Err(e) => s.message = Some(Err(format!("自动归档不可用：{e}"))),
+                        }
                         s.store = Some(repo);
                         s.select(c);
                     }
@@ -407,7 +434,7 @@ impl Render for Panel {
             .flex()
             .flex_col()
             .gap_3();
-        if self.confirm.is_none() {
+        if self.confirm.is_none() && !self.managing {
             d = d.child(self.source_tabs(cx));
         }
         if self.busy {
@@ -510,6 +537,16 @@ impl Render for Panel {
                 "仓库独立于实例。换机时可打开整个仓库，也可用 restic。请在另一块磁盘保留副本。",
                 cx,
             ));
+            d = d.child(
+                gpui_kit::component::checkbox::Checkbox::new("skip-archive")
+                    .checked(self.skip_auto)
+                    .label("本次打开跳过已订阅目录的自动接收")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|s, on, _, cx| {
+                        s.skip_auto = *on;
+                        cx.notify()
+                    })),
+            );
             return self.credentials(d, false, cx).child(
                 row()
                     .child(self.button(Action::Open, cx))
@@ -525,6 +562,24 @@ impl Render for Panel {
             ),
             cx,
         ));
+        if let Some(cycle) = &self.cycle {
+            if !cycle.report.is_empty() {
+                d = d.child(muted(cycle.report.clone(), cx));
+            }
+            if self.managing {
+                return d.child(self.lifecycle(cycle, c, cx));
+            }
+            d = d.child(
+                Button::new("history-management")
+                    .outline()
+                    .label("自动归档与空间管理")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.managing = true;
+                        cx.notify()
+                    })),
+            );
+        }
         let selected = self.current();
         if let Some(reference) = selected {
             let mut filters = row();
@@ -586,6 +641,20 @@ impl Render for Panel {
                 }
                 history::Evidence::ArchiveV1(meta) => {
                     d = d.child(muted(external::details(meta), cx));
+                    if let Some(r) = &meta.automatic {
+                        d = d.child(muted(
+                            format!(
+                                "自动收录 · 来源 ZIP {} · {}",
+                                bytes(r.bytes),
+                                if self.cycle.as_ref().is_some_and(|v| v.pinned(p)) {
+                                    "已固定"
+                                } else {
+                                    "未固定"
+                                }
+                            ),
+                            cx,
+                        ));
+                    }
                     d=d.child(muted("时间轴为收录时间。完整取回保留全包；恢复进实例只使用单个世界，附带资料另行取回。",cx));
                     meta.roots.len() == 1
                 }

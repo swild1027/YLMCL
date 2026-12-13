@@ -63,6 +63,12 @@ fn separate(repo: &Path, dir: &Path) -> Outcome<()> {
     Ok(())
 }
 impl AppService {
+    pub fn history_preferences(&self) -> Outcome<PathBuf> {
+        Ok(self
+            .require_data_dir()
+            .map_err(|e| e.message)?
+            .join("history-sources"))
+    }
     pub fn history_path(&self, path: &Path, new: bool) -> Outcome<PathBuf> {
         if !path.is_absolute() {
             return Err("请选择绝对路径".into());

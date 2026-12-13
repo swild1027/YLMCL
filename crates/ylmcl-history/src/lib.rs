@@ -77,7 +77,7 @@ pub struct Record {
     pub files: u64,
     pub logical: u64,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Point {
     pub location: Location,
     pub record: Record,
