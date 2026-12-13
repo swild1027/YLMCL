@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { execFileSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
-import { resolve, join } from 'node:path';
+import { resolve, join, dirname } from 'node:path';
 import fs from 'node:fs';
 const root = fs.mkdtempSync(join(tmpdir(), 'ylmcl-rehearsal-'));
 const out = resolve(process.env.CARGO_TARGET_DIR || 'target', 'debug');
@@ -23,6 +23,7 @@ const server = createServer((req,res) => {
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const env = {...process.env, YLMCL_RELEASE_PUBLIC_KEY:pub(release), YLMCL_SUITE_PUBLIC_KEY:pub(suite),
   YLMCL_QA_RELEASE_PORT:String(server.address().port)};
+env.YLMCL_LAUNCHER_MIN_SUITE='0.0.0';
 const cargo = (...args)=>execFileSync('cargo',['build','--locked',...args],{env,stdio:'inherit'});
 function zip(entries){
   const dir=fs.mkdtempSync(join(root,'bundle-'));
@@ -73,7 +74,7 @@ try{
     const payload=JSON.stringify({schema:1,product:'1.0.'+n,platform:'windows-x64',protocol:1,notes:'QA '+n,
       expires:Math.floor(Date.now()/1000)+3600,launcher,suite:asset('suite.zip',versionSuite,jar),
       launcher_sha256:sha(bytes(exe)),supervisor_sha256:sha(bytes(supervisor)),
-      min_launcher:minimum,min_suite:versionSuite});
+      min_launcher:minimum,min_suite:env.YLMCL_LAUNCHER_MIN_SUITE});
     const signature=sign(null,Buffer.from(payload),release.privateKey);
     if(n===1){
       const spec=JSON.parse(payload);
@@ -91,7 +92,65 @@ try{
       files.set(index,fs.readFileSync(seal));
     }else files.set(index,Buffer.from(JSON.stringify({payload,signature:signature.toString('hex')})));
   }
-  if(process.argv.includes('--fallback-only')){
+  if(process.argv.includes('--floor-only')){
+    const data=profile('direct');
+    publish(1);
+    const first=files.get(index);
+    const test=async(binary,action,expected)=>{
+      try{
+        await promisify(execFile)(binary,['--qa-release',action,data],{windowsHide:true,timeout:30000});
+      }catch(e){
+        if(!expected) throw e;
+        assert.match(e.stderr,expected);
+        return;
+      }
+      assert.ok(!expected,'expected suite management to be blocked');
+    };
+    const local=join(data,'local.zip');
+    fs.writeFileSync(local,files.get('suite.zip'));
+    await run('local',data);
+    await test(join(out,exe),'manage');
+    console.log('PASS zero floor, real manager hello');
+    env.YLMCL_LAUNCHER_MIN_SUITE='0.1.2';
+    cargo('--manifest-path','desktop-gpui/Cargo.toml','--features','ui-replay','--bin','ylmcl-gpui');
+    const packaged=zip({[exe]:bytes(exe),[supervisor]:bytes(supervisor)});
+    fs.writeFileSync(join(root,'launcher.zip'),packaged);
+    const unpacked=join(root,'manual');
+    execFileSync('pwsh',['-NoProfile','-Command',
+      '[IO.Compression.ZipFile]::ExtractToDirectory($env:QA_PAIR,$env:QA_DIRECT)'],
+      {env:{...process.env,QA_PAIR:join(root,'launcher.zip'),QA_DIRECT:unpacked}});
+    const binary=join(unpacked,exe);
+    const old=current(data);
+    const reason=/需要服主套件 0\.1\.2/;
+    const active=receipt(data,'active.json');
+    assert.ok(!fs.existsSync(active));
+    await test(binary,'manage',reason);
+    fs.mkdirSync(dirname(active),{recursive:true});
+    fs.writeFileSync(active,first);
+    fs.writeFileSync(receipt(data,'latest.json'),first);
+    await test(binary,'manage',reason);
+    assert.equal(current(data),old);
+    console.log('PASS direct unzipped launcher blocks old suite with absent or stale records');
+    publish(2);
+    fs.writeFileSync(local,files.get('suite.zip'));
+    await test(binary,'local');
+    await test(binary,'manage');
+    console.log('PASS compatible suite at floor, real manager hello');
+    const spec=JSON.parse(fs.readFileSync(join(root,'spec.json')));
+    fs.writeFileSync(join(root,'suite.zip'),files.get('suite.zip'));
+    spec.suite.version='0.1.2';
+    const input=join(root,'direct.json');
+    const request=join(root,'direct-payload.json');
+    const issue=()=>execFileSync(process.execPath,['scripts/release/manifest.mjs','prepare',input,request],{env,stdio:'pipe'});
+    fs.writeFileSync(input,JSON.stringify(spec));
+    assert.throws(issue,/Launcher EXE min_suite differs/);
+    assert.ok(!fs.existsSync(request));
+    spec.min_suite='0.1.2';
+    fs.writeFileSync(input,JSON.stringify(spec));
+    issue();
+    assert.equal(JSON.parse(fs.readFileSync(request)).min_suite,'0.1.2');
+    console.log('PASS mismatched floor rejected before signing, matching EXE accepted');
+  }else if(process.argv.includes('--fallback-only')){
     const {fallback}=await import('./fallback.mjs');
     await fallback({root,profile,publish,files,index,current,receipt,run,manager,version});
   }else{

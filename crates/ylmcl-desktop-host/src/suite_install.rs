@@ -71,7 +71,36 @@ struct Host {
 }
 static HOST: OnceLock<Host> = OnceLock::new();
 
-pub(crate) fn configure(version: Version, min_suite: Option<Version>, blocked: Option<String>) {
+// The issuer reads the same bytes from the final PE, without executing it.
+// SAFETY: this dedicated read-only section contains only the ASCII floor.
+#[used]
+#[cfg_attr(windows, unsafe(link_section = ".ylmcl"))]
+static SUITE_FLOOR: [u8; 128] = {
+    let text = match option_env!("YLMCL_LAUNCHER_MIN_SUITE") {
+        Some(value) => value,
+        None => "0.0.0",
+    };
+    assert!(!text.is_empty() && text.len() < 128);
+    let mut field = [0; 128];
+    let mut i = 0;
+    while i < text.len() {
+        field[i] = text.as_bytes()[i];
+        i += 1;
+    }
+    field
+};
+
+pub(crate) fn suite_floor() -> Result<Version, String> {
+    let bytes = std::hint::black_box(&SUITE_FLOOR);
+    let raw = std::str::from_utf8(bytes).map_err(|_| "启动器套件要求编码无效")?;
+    Version::parse(raw.trim_end_matches('\0')).map_err(|_| "启动器内置套件要求无效".into())
+}
+
+pub(crate) fn configure(version: Version, blocked: Option<String>) {
+    let (min_suite, blocked) = match suite_floor() {
+        Ok(min) => (Some(min).filter(|v| v != &Version::new(0, 0, 0)), blocked),
+        Err(e) => (None, Some(e)),
+    };
     let _ = HOST.set(Host {
         version,
         min_suite,

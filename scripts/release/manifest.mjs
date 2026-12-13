@@ -25,6 +25,7 @@ const suiteKey=key(process.env.YLMCL_SUITE_PUBLIC_KEY);
 assert.ok(!releaseKey.equals(suiteKey),'Use separate trust roots');
 assert.ok(verify(null,Buffer.from(suite.payload,'base64'),suiteKey,Buffer.from(suite.signature,'hex')),'Invalid suite signature');
 assert.equal(suite.version,spec.suite.version);
+assert.equal(pair.min_suite,spec.min_suite,'Launcher EXE min_suite differs from release spec');
 assert.ok(Number.isSafeInteger(spec.expires)&&spec.expires>Date.now()/1000);
 assert.ok(typeof spec.notes==='string' && spec.notes.trim() && [...spec.notes].length<=2000);
 validateVersions(spec,JSON.parse(Buffer.from(suite.payload,'base64')));

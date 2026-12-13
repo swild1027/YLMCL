@@ -13,6 +13,16 @@ pub fn run() -> Result<(), String> {
     let service =
         Arc::new(AppService::new(entry::profile_app_config(&data)).map_err(|e| e.message)?);
     let actual = env!("CARGO_PKG_VERSION");
+    if action == "manage" {
+        let Startup::Local(_session) = distribution::start(&data, actual, true, false, vec![])?
+        else {
+            return Err("unexpected forwarding".into());
+        };
+        let reply = ylmcl_desktop_host::suite::request(&data, serde_json::json!({"op":"hello"}))?;
+        assert_eq!(reply["protocol"], 1);
+        ylmcl_desktop_host::suite::request(&data, serde_json::json!({"op":"retireManager"}))?;
+        return Ok(());
+    }
     let current = if matches!(action.as_str(), "candidate" | "suite" | "local") {
         actual
     } else {

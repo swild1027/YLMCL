@@ -117,7 +117,7 @@ pub fn start(
         if let Err(e) = recover(data) {
             let reason = format!("更新恢复待核对，暂时只打开玩家端。{e}");
             note(data, &reason);
-            suite_install::configure(version, None, Some(reason));
+            suite_install::configure(version, Some(reason));
             _exclusive.downgrade().map_err(err)?;
             return Ok(Startup::Local(Session {
                 data: data.into(),
@@ -156,7 +156,10 @@ pub fn start(
                         return Err("启动器内置版本与发行记录不符。".into());
                     }
                     let release = p.signed.verify(&public_key()?, true)?;
-                    suite_install::configure(version, Some(release.min_suite), None);
+                    if suite_install::suite_floor()? != release.min_suite {
+                        return Err("启动器内置套件要求与发行记录不符。".into());
+                    }
+                    suite_install::configure(version, None);
                     return Ok(Startup::Local(Session {
                         data: data.into(),
                         activity: exclusive,
@@ -187,16 +190,11 @@ pub fn start(
         }
     }
     let shared = activity(data, true)?;
-    let mut min_suite = None;
     if active.try_exists().map_err(err)? {
-        let mut launch = || -> Result<Option<i32>> {
+        let launch = || -> Result<Option<i32>> {
             let signed: Envelope = read(&active)?;
             let r = signed.verify(&public_key()?, false)?;
             let slot = r.slot(data);
-            if same_file(&exe, &slot.join(LAUNCHER)) && version == r.launcher.version {
-                min_suite = Some(r.min_suite);
-                return Ok(None);
-            }
             if version >= r.launcher.version || same_file(&exe, &slot.join(LAUNCHER)) {
                 return Ok(None);
             }
@@ -211,7 +209,7 @@ pub fn start(
     }
     // The active launcher record describes a release, not necessarily the
     // currently installed optional suite. Gate only that suite's actual uses.
-    suite_install::configure(version, min_suite, None);
+    suite_install::configure(version, None);
     if let Err(reason) = suite_install::installed(data) {
         note(data, &format!("服主管理暂不可用。{reason}"))
     }
