@@ -176,7 +176,7 @@ pub struct Transfers {
     stage_fold: crate::disclosure::Disclosure,
     previous: crate::disclosure::Disclosure,
     log: log::Log,
-    confirm_remove: bool,
+    confirm_remove: Option<(String, String)>,
     observe: Option<Task<()>>,
     timer: Option<Task<()>>,
 }
@@ -198,7 +198,7 @@ impl Transfers {
             stage_fold: Default::default(),
             previous: Default::default(),
             log: Default::default(),
-            confirm_remove: false,
+            confirm_remove: None,
             observe: None,
             timer: None,
         }
@@ -225,14 +225,18 @@ impl Transfers {
     pub(crate) fn selected_id(&self) -> Option<String> {
         self.selected.clone()
     }
-    pub(crate) fn resume(&mut self, cx: &mut Context<Self>) {
-        self.open(self.selected.clone(), cx)
-    }
     pub fn open(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
+        self.selected = selected;
+        self.confirm_remove = None;
+        self.note = None;
+        self.resume(cx);
+    }
+
+    pub(crate) fn resume(&mut self, cx: &mut Context<Self>) {
+        // A control request can fail while the window is parked. Resubscribing
+        // to progress must not acknowledge that result on the user's behalf.
         self.leave();
         self.visible = true;
-        self.selected = selected;
-        self.note = None;
         let mut changes = self.service.subscribe_download_changes();
         self.observe = Some(cx.spawn(async move |view, cx| {
             while changes.changed().await.is_ok() {
@@ -281,7 +285,7 @@ impl Transfers {
             };
             let detail = id
                 .as_ref()
-                .map(|id| svc.download_status(id).map_err(|e| e.message));
+                .map(|id| task_detail(&svc, id));
             let origins = if show_origins {
                 svc.download_origin_activity()
             } else {
@@ -335,7 +339,7 @@ impl Transfers {
         .detach()
     }
     fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.confirm_remove = false;
+        self.confirm_remove = None;
         self.log = Default::default();
         self.selected = id;
         self.note = None;
@@ -377,8 +381,12 @@ impl Transfers {
         })
         .detach()
     }
+    fn confirming(&self, id: &str, execution: &str) -> bool {
+        self.confirm_remove.as_ref().is_some_and(|(task, attempt)| task == id && attempt == execution)
+    }
+
     fn dismiss(&mut self, id: String, exec: String, cx: &mut Context<Self>) {
-        if self.action_busy || !self.confirm_remove {
+        if self.action_busy || !self.confirming(&id, &exec) {
             return;
         }
         let svc = self.service.clone();
@@ -394,7 +402,7 @@ impl Transfers {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = v.update(cx, |s, cx| {
                 s.action_busy = false;
-                s.confirm_remove = false;
+                s.confirm_remove = None;
                 match r {
                     Ok(()) => {
                         s.page = None;
@@ -449,6 +457,81 @@ impl Transfers {
         cx.notify()
     }
 }
+// Only the detail panel needs a navigation destination. A reserved ID
+// (or a missing stage after a restart) is not proof of publication.
+// Resolve interrupted jobs through the same visibility gate as the library,
+// on the blocking worker, never from render or the active badge.
+fn task_detail(service: &AppService, id: &str) -> Result<Snapshot, String> {
+    let mut detail = service.download_status(id).map_err(|e| e.message)?;
+    if matches!(detail.kind.as_str(), "pack" | "pack_import")
+        && matches!(detail.state, State::RequiresResume | State::Failed | State::Cancelled)
+        && let Some(target) = &detail.instance_id
+        && service.instance(target).is_err()
+    {
+        detail.instance_id = None;
+    }
+    Ok(detail)
+}
+
+fn pack_recovery(kind: &str, state: State, can_retry: bool, published: bool) -> Option<&'static str> {
+    if !can_retry || state != State::RequiresResume {
+        return None;
+    }
+    match (kind, published) {
+        ("pack" | "pack_import", false) => Some("继续导入"),
+        ("pack", true) => Some("继续安装"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::{State, pack_recovery};
+
+    #[test]
+    fn publication_and_recovery_are_independent() {
+        let interrupted = State::RequiresResume;
+        for kind in ["pack", "pack_import"] {
+            assert_eq!(pack_recovery(kind, interrupted, true, false), Some("继续导入"));
+            assert_eq!(pack_recovery(kind, interrupted, false, false), None);
+            assert_eq!(pack_recovery(kind, State::Failed, true, false), None);
+        }
+        assert_eq!(pack_recovery("pack", interrupted, true, true), Some("继续安装"));
+        assert_eq!(pack_recovery("url", interrupted, true, false), None);
+    }
+}
+
+#[cfg(all(test, feature = "headless-ui"))]
+mod parked_tests {
+    use super::{AppService, Arc, Transfers};
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    #[gpui_kit::test]
+    async fn resuming_a_parked_task_keeps_the_action_result(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let service = Arc::new(AppService::new(Default::default()).unwrap());
+        cx.update(|cx| {
+            let view = cx.new(|_| Transfers::new(service, runtime.handle().clone()));
+            view.update(cx, |s, cx| {
+                s.open(Some("fixture".into()), cx);
+                s.leave();
+                s.release_page();
+                s.note = Some("操作失败".into());
+                s.resume(cx);
+                assert_eq!(s.selected.as_deref(), Some("fixture"));
+                assert_eq!(s.note.as_deref(), Some("操作失败"));
+                assert!(s.observe.is_some());
+                s.confirm_remove = Some(("fixture".into(), "old".into()));
+                assert!(!s.confirming("fixture", "new"));
+                s.open(None, cx);
+                assert!(s.confirm_remove.is_none());
+                assert!(s.note.is_none());
+                s.leave();
+            });
+        });
+    }
+}
+
 fn state(s: State) -> &'static str {
     match s {
         State::Running => "进行中",
@@ -583,12 +666,18 @@ impl Render for Transfers {
                     .map(bytes)
                     .unwrap_or_else(|| "—".into())
             ));
+            let pack = matches!(detail.kind.as_str(), "pack" | "pack_import");
+            let recovery = pack_recovery(
+                &detail.kind, detail.state, detail.can_retry, detail.instance_id.is_some(),
+            );
+            let recover_import = recovery.is_some() && detail.instance_id.is_none();
+            let retry_label = recovery.unwrap_or("重试任务");
             let mut controls = div().flex().gap_2();
             for (allowed, label, action) in [
                 (detail.can_pause, "暂停", Some(DownloadAction::Pause)),
                 (detail.can_resume, "继续", Some(DownloadAction::Resume)),
                 (detail.can_cancel, "取消任务", Some(DownloadAction::Cancel)),
-                (detail.can_retry, "重试任务", None),
+                (detail.can_retry, retry_label, None),
             ] {
                 if allowed {
                     let id = detail.task_id.clone();
@@ -628,13 +717,15 @@ impl Render for Transfers {
                 State::Running | State::Paused | State::Cancelling
             );
             if terminal {
+                let task = detail.task_id.clone();
+                let execution = detail.execution_id.clone();
                 controls = controls.child(
                     Button::new("remove-record")
                         .ghost()
-                        .label("移除任务记录")
+                        .label(if recover_import { "放弃导入" } else { "移除任务记录" })
                         .disabled(self.action_busy)
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.confirm_remove = true;
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.confirm_remove = Some((task.clone(), execution.clone()));
                             cx.notify()
                         })),
                 );
@@ -642,7 +733,7 @@ impl Render for Transfers {
             if detail.state == State::Succeeded
                 && let Some(id) = detail.instance_id.clone()
             {
-                if matches!(detail.kind.as_str(), "install" | "pack" | "pack_import") {
+                if matches!(detail.kind.as_str(), "install" | "pack") {
                     let launch = id.clone();
                     controls = controls.child(
                         Button::new("launch-completed-game")
@@ -680,11 +771,17 @@ impl Render for Transfers {
                     );
             }
             body = body.child(controls);
-            if self.confirm_remove && terminal {
+            if terminal && self.confirming(&detail.task_id, &detail.execution_id) {
                 let id = detail.task_id.clone();
                 let exec = detail.execution_id.clone();
                 body = body
-                    .child("只移除这一条任务记录，不删除已安装文件。")
+                    .child(if recover_import {
+                        "放弃后将清理本次导入的私有暂存内容，无法再从此任务继续导入。已发布的实例不受影响。"
+                    } else if pack && detail.can_retry && detail.instance_id.is_some() {
+                        "移除记录后无法再从此任务继续。已发布的实例和文件会保留。"
+                    } else {
+                        "只移除这一条任务记录，不删除已安装文件。"
+                    })
                     .child(
                         div()
                             .flex()
@@ -694,14 +791,14 @@ impl Render for Transfers {
                                     .outline()
                                     .label("保留记录")
                                     .on_click(cx.listener(|s, _, _, cx| {
-                                        s.confirm_remove = false;
+                                        s.confirm_remove = None;
                                         cx.notify()
                                     })),
                             )
                             .child(
                                 Button::new("confirm-remove-task")
                                     .danger()
-                                    .label("确认移除记录")
+                                    .label(if recover_import { "确认放弃导入" } else { "确认移除记录" })
                                     .disabled(self.action_busy)
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         s.dismiss(id.clone(), exec.clone(), cx)
@@ -723,7 +820,7 @@ impl Render for Transfers {
                         SourceChecksum => "与平台清单的 SHA-1 一致。",
                     });
             }
-            if let Some(url) = detail
+            if !recover_import && let Some(url) = detail
                 .source_page
                 .as_deref()
                 .and_then(|s| reqwest::Url::parse(s).ok())

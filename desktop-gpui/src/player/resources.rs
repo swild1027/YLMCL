@@ -520,7 +520,7 @@ impl Resources {
     }
 
     fn visible(&self, cx: &App) -> bool {
-        self.owner
+        self.catalogue_visible && self.owner
             .read_with(cx, |owner, _| {
                 owner.page == Page::Resources
                     && owner
@@ -570,6 +570,7 @@ impl Resources {
             "cancelled": self.feed.cancelled(),
             "results": (0..self.feed.len().min(36)).filter_map(|i| self.feed.row(i)).map(|(_, p)| (&p.source_id, &p.project_id)).collect::<Vec<_>>(),
             "lifecycle": {
+                "visible_rows": self.visible_rows.len(),
                 "browse_controls": self.catalogue_fields.is_some(),
                 "browse_edited": self.catalogue_edited,
                 "project_controls": self.project_fields.is_some(),

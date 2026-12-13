@@ -38,6 +38,14 @@ try {
   const first = await rows();
   assert.equal(first.page, "resources");
   assert.ok(first.rows.length > 0);
+  assert.ok(first.catalog.lifecycle.visible_rows > 0);
+  const parked = await op({op: "preview_catalogue_park"});
+  assert.equal(parked.lifecycle.visible_rows, 0);
+  await op({op:"wait_for",target:label("查看项目：回放项目 feed-000"),timeout_ms:3000});
+  const resumed = await rows();
+  assert.ok(resumed.catalog.lifecycle.visible_rows > 0);
+  assert.equal(resumed.catalog.lifecycle.generation, first.catalog.lifecycle.generation);
+  assert.equal(resumed.catalog.lifecycle.pages_started, first.catalog.lifecycle.pages_started);
   const events = [{ at_ms: 0, event: { op: "move", target: point(first, first.rows[0]) } }];
   for (let i = 1; i <= 44; i++) {
     events.push({ at_ms: i * 45, event: { op: "scroll", dx: 0, dy: -66 } });

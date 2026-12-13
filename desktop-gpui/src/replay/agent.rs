@@ -41,6 +41,7 @@ enum Action {
     Screenshot,
     PreviewBackgroundNotice,
     PreviewMemoryPressure,
+    PreviewCataloguePark,
     PreviewServerLaunchChoice,
     ServerLaunchChoiceResult,
     Resize {
@@ -554,6 +555,20 @@ impl Driver {
                 Ok(json!({}))
             }
             Action::Describe => Ok(describe()),
+            Action::PreviewCataloguePark => self.update(cx, |w, cx| {
+                self.desktop.update(cx, |s, cx| {
+                    if s.page != Page::Resources {
+                        return Err(issue("Open a resource list first").into());
+                    }
+                    crate::session_window::park_lists(s, cx);
+                    let visit = s.resources.as_ref().ok_or_else(|| issue("No resource visit"))?;
+                    let parked = visit.read(cx).replay_status(w);
+                    s.manage_resources(true, cx);
+                    s.manage_resources(false, cx);
+                    cx.notify();
+                    Ok(parked)
+                })
+            }),
             Action::PreviewMemoryPressure => self.update(cx, |_, cx| {
                 self.desktop.update(cx, |s, cx| s.apply_capacity(false, Some((16384, 512)), cx));
                 Ok(json!({}))

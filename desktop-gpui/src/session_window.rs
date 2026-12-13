@@ -42,6 +42,18 @@ pub fn init(cx: &mut App) {
 }
 
 #[cfg(windows)]
+pub(super) fn park_lists(view: &Desktop, cx: &mut App) {
+    if view.page == super::Page::Resources && let Some(resources) = &view.resources {
+        // Invalidate the deferred viewport before trimming the shared gallery.
+        // Keep the visit, in-flight pages, edits and scroll anchor.
+        resources.update(cx, |r, cx| r.park_catalogue(cx));
+    }
+    if let Some(t) = &view.transfers {
+        t.update(cx, |t, _| t.leave());
+    }
+}
+
+#[cfg(windows)]
 pub fn on_game_window(
     pid: u32,
     view: Entity<Desktop>,
@@ -67,9 +79,7 @@ pub fn on_game_window(
             if let Some(op) = &v.operator {
                 op.update(cx, |s, cx| s.leave(cx));
             }
-            if let Some(t) = &v.transfers {
-                t.update(cx, |t, _| t.leave());
-            }
+            park_lists(v, cx);
             v.manage_resources(true, cx);
             if let Some(im) = v.sidebar_poster.take() {
                 super::portrait::retire_image(im, cx)
