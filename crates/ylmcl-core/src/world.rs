@@ -86,17 +86,20 @@ pub mod probe {
         pub name: Option<String>,
     }
     pub fn level(world: &Path) -> Result<Level> {
-        #[derive(Deserialize)]
-        struct Root {
-            #[serde(rename = "Data")]
-            data: Level,
-        }
         let path = checked_under(world, Path::new("level.dat"))?;
         let meta = fs::symlink_metadata(&path).map_err(error)?;
         if !meta.is_file() || meta.len() > 16 << 20 {
             return Err(invalid("level.dat 不是可读取的普通文件或过大"));
         }
         let file = fs::File::open(path).map_err(error)?;
+        read_level(file)
+    }
+    pub fn read_level(file: impl Read) -> Result<Level> {
+        #[derive(Deserialize)]
+        struct Root {
+            #[serde(rename = "Data")]
+            data: Level,
+        }
         let mut raw = Vec::new();
         flate2::read::GzDecoder::new(file)
             .take((32 << 20) + 1)

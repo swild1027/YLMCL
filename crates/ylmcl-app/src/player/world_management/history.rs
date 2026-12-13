@@ -1,4 +1,4 @@
-//! Player policy. A point protects one save, not the whole instance.
+//! Publish one verified world into a candidate. Full exports retain archive sidecars.
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 use ylmcl_history::{uid, Catalog, Evidence, Origin, Point, Record, Store};
@@ -15,7 +15,22 @@ fn verify(path: &Path, record: &Record) -> Outcome<()> {
     {
         return Err("历史包含不应恢复的世界锁".into());
     }
-    probe::level(path)?;
+    match &record.evidence {
+        Evidence::OfflineWorldV1 => {
+            probe::level(path)?;
+        }
+        Evidence::ArchiveV1(v) => {
+            if v.roots.is_empty() {
+                return Err("归档没有世界".into());
+            }
+            for root in &v.roots {
+                if !root.is_empty() {
+                    ylmcl_core::SafeRelativePath::parse(root).map_err(|e| e.to_string())?;
+                }
+                probe::level(&path.join(root))?;
+            }
+        }
+    }
     // Only touch unpublished independent files, never source or repository attributes.
     #[cfg(windows)]
     {
@@ -90,10 +105,16 @@ impl AppService {
         let _guard = self.stopped(&instance).map_err(|e| e.message)?;
         let dir = folder(self, id, name).map_err(|e| e.message)?;
         separate(store.path(), &instance.game_dir())?;
+        if dir.join(".git").try_exists().map_err(|e| e.to_string())? {
+            return Err("此世界含 Git 历史，请在外部来源中直接打开，避免重复归档。".into());
+        }
         let _world = world_lock(&dir).map_err(|e| e.message)?;
         let level = probe::level(&dir)?;
         let (world_id, copy_id, parent) = if let Some(p) = prior {
             store.confirm(p)?;
+            if matches!(&p.record.evidence, Evidence::ArchiveV1(v) if v.roots.len()!=1) {
+                return Err("不能将单个世界接续到多世界归档".into());
+            }
             let old = &p.record;
             let same = old.origin.instance == id && old.origin.folder == name;
             (
@@ -207,8 +228,23 @@ impl AppService {
             let dest = new_world(&saves, name).map_err(|e| e.message)?;
             (stage.path().join("world"), dest, target.into())
         };
-        store.restore(point, &world)?;
-        verify(&world, &point.record)?;
+        let root = match &point.record.evidence {
+            Evidence::OfflineWorldV1 => "",
+            Evidence::ArchiveV1(v) if v.roots.len() == 1 => v.roots[0].as_str(),
+            Evidence::ArchiveV1(_) => return Err("多世界包请先完整取回到独立目录".into()),
+        };
+        if root.is_empty() {
+            store.restore(point, &world)?;
+            verify(&world, &point.record)?;
+        } else {
+            // Keep unrelated sidecars outside the environment being published.
+            let temp = tempfile::tempdir_in(stage.path().parent().ok_or("缺少暂存父目录")?)
+                .map_err(|e| e.to_string())?;
+            let payload = temp.path().join("archive");
+            store.restore(point, &payload)?;
+            verify(&payload, &point.record)?;
+            rename_noclobber_blocking(&payload.join(root), &world).map_err(|e| e.to_string())?;
+        }
         if playable {
             publish(stage, &dest).map_err(|e| e.message)?;
         } else {

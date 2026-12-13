@@ -15,8 +15,12 @@ restic -r . check --read-data
 restic -r . snapshots --json
 restic -r . restore SNAPSHOT_ID --target NEW_EMPTY_DIRECTORY
 
-world 子目录即普通存档，不含运行锁。仅对恢复出的副本按需解除只读属性。
-放入兼容游戏环境后使用。仓库不包含完整整合包、实例外部资料或外部数据库。
-The world/ directory is the ordinary save without the runtime lock.
-Only clear read-only attributes on the restored copy. Use a compatible game
-profile. This does not include the full modpack or external databases.
+自主离线取点的 world/ 即普通存档。第三方归档的 world/ 保留归档内目录结构，
+请按快照 description 的 ArchiveV1.roots 查找含 level.dat 的世界。另行检查并取回
+附带资料，不要把整个服务端或多世界包放进游戏存档目录。仅对副本按需解除只读属性。
+请核对兼容环境。无法保证包含原整合包、全部区块、外部数据库或完整的游戏保存状态。
+
+For an offline point, world/ is the save. For a received archive, world/
+contains its tree. See ArchiveV1.roots in the snapshot description for
+directories with level.dat. Keep sidecars separate. Clear read-only flags
+only on a copy. Check game compatibility, coverage and consistency yourself.

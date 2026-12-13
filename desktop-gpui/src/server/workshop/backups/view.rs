@@ -250,15 +250,23 @@ impl Archive {
                                 };
                             d = d
                                 .child(quiet(
-                                    format!("{} · {state} · {}", c.name, crate::server::display_path(&c.root)),
+                                    format!(
+                                        "{} · {state} · {}",
+                                        c.name,
+                                        crate::server::display_path(&c.root)
+                                    ),
                                     cx,
                                 ))
                                 .child(
                                     row().child(
-                                        Button::new(SharedString::from(format!("open-trial-{}", c.id)))
-                                            .ghost()
-                                            .label("打开这个测试副本")
-                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                        Button::new(SharedString::from(format!(
+                                            "open-trial-{}",
+                                            c.id
+                                        )))
+                                        .ghost()
+                                        .label("打开这个测试副本")
+                                        .on_click(
+                                            cx.listener(move |s, _, _, cx| {
                                                 let o = s.owner.clone();
                                                 let key = key.clone();
                                                 cx.defer(move |cx| {
@@ -266,7 +274,8 @@ impl Archive {
                                                         w.reload_fleet(Some(key), cx)
                                                     });
                                                 });
-                                            })),
+                                            }),
+                                        ),
                                     ),
                                 );
                         }
@@ -321,6 +330,28 @@ impl Render for Archive {
             .child(
                 row().justify_between().child(title("备份时间轴")).child(
                     row()
+                        .child(
+                            Button::new("server-external-history")
+                                .outline()
+                                .label("外部历史…")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    if let Some(owner) = s.owner.upgrade() {
+                                        let workspace = owner.read(cx);
+                                        if let Some(server) = workspace
+                                            .selected_row()
+                                            .filter(|r| r.id == s.b.id && r.provider.is_none())
+                                        {
+                                            crate::player::history::open_server(
+                                                workspace.service.clone(),
+                                                crate::file_work::FileWork::Tokio(s.b.rt.clone()),
+                                                PathBuf::from(&server.root),
+                                                w,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                })),
+                        )
                         .child(
                             Button::new("refresh-backups")
                                 .ghost()

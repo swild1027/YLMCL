@@ -1,4 +1,5 @@
 //! Foreground, explicit operations only. No repository scan at launcher startup.
+mod external;
 use crate::{
     Desktop, Event,
     file_work::FileWork,
@@ -51,7 +52,8 @@ impl Action {
 struct Panel {
     svc: Arc<AppService>,
     files: FileWork,
-    owner: WeakEntity<Desktop>,
+    owner: Option<WeakEntity<Desktop>>,
+    external: external::Browser,
     world: Option<ContextWorld>,
     store: Option<Arc<Store>>,
     catalog: Option<Catalog>,
@@ -85,6 +87,26 @@ pub(super) fn open(
     w: &mut Window,
     cx: &mut App,
 ) {
+    show(svc, files, Some(owner), world, None, w, cx)
+}
+pub(crate) fn open_server(
+    svc: Arc<AppService>,
+    files: FileWork,
+    root: PathBuf,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    show(svc, files, None, None, Some(root), w, cx)
+}
+fn show(
+    svc: Arc<AppService>,
+    files: FileWork,
+    owner: Option<WeakEntity<Desktop>>,
+    world: Option<ContextWorld>,
+    server: Option<PathBuf>,
+    w: &mut Window,
+    cx: &mut App,
+) {
     let panel = cx.new(|cx| {
         let picker = picker::new(w, cx);
         let sub = cx.subscribe(&picker, |s: &mut Panel, _, e: &Confirm, cx| {
@@ -100,6 +122,7 @@ pub(super) fn open(
             svc,
             files,
             owner,
+            external: external::Browser::new(server, w, cx),
             world,
             store: None,
             catalog: None,
@@ -192,6 +215,7 @@ impl Panel {
                 prompt: Some(p.into()),
             })
         });
+        let server = self.external.server.clone();
         let store = self.store.clone();
         let svc = self.svc.clone();
         let world = self.world.clone();
@@ -224,6 +248,7 @@ impl Panel {
                                 path.push("YLMCL-History")
                             }
                             let path = svc.history_path(&path, a == Action::Create)?;
+                            external::outside_server(&server, &path)?;
                             if a == Action::Create {
                                 history::create(&path, &password)?;
                             }
@@ -259,6 +284,7 @@ impl Panel {
                                 if target.starts_with(repo.path()) {
                                     return Err("迁出位置必须在原仓库之外".into());
                                 }
+                                external::outside_server(&server, &target)?;
                                 repo.export(&target, &password)?;
                                 Ok(Outcome::Result(
                                     "已使用新口令重新打开并完成全量校验。".into(),
@@ -266,13 +292,14 @@ impl Panel {
                                 ))
                             }
                             Action::Extract => {
+                                external::outside_server(&server, &path.join("Recovered-World"))?;
                                 let p = svc.extract_history(
                                     &repo,
                                     &point.ok_or("未选择历史")?,
                                     &path.join("Recovered-World"),
                                 )?;
                                 Ok(Outcome::Result(
-                                    "已取回普通存档并核对文件摘要。".into(),
+                                    "已取回全部存档资料并核对文件摘要。".into(),
                                     Some(p),
                                 ))
                             }
@@ -304,7 +331,10 @@ impl Panel {
                     .await?
             };
             let result = work.await;
-            if matches!(a, Action::Play | Action::Restore) && result.is_ok() {
+            if matches!(a, Action::Play | Action::Restore)
+                && result.is_ok()
+                && let Some(owner) = owner
+            {
                 let _ = owner.update(cx, |d, _| {
                     let _ = d.send.send(Event::RefreshShelf);
                 });
@@ -377,6 +407,9 @@ impl Render for Panel {
             .flex()
             .flex_col()
             .gap_3();
+        if self.confirm.is_none() {
+            d = d.child(self.source_tabs(cx));
+        }
         if self.busy {
             d = d.child("正在处理，完成前请勿关闭启动器或修改世界…");
         }
@@ -393,6 +426,9 @@ impl Render for Panel {
                     .label("定位结果")
                     .on_click(move |_, _, cx| cx.reveal_path(&path)),
             )
+        }
+        if self.external.visible {
+            return d.child(self.source_view(w, cx));
         }
         if let Some(a) = self.confirm {
             if matches!(a, Action::Create | Action::Export) {
@@ -542,7 +578,18 @@ impl Render for Panel {
             let o = &p.record.origin;
             d=d.child(Field::new(&self.picker).accessibility_label("选择恢复点").disabled(self.busy))
  .child(muted(format!("{} / {} · {} · 副本 {}",o.instance_name,o.folder,o.components.iter().map(|(a,b)|format!("{a} {b}")).collect::<Vec<_>>().join(" · "),o.copy_id),cx))
- .child(muted(format!("离线世界 · {} 个文件 · 原始 {} · 写入时新增块 {} · 取点时已核对内容，未验证游戏内一致性",p.record.files,bytes(p.record.logical),bytes(p.packed)),cx));
+ .child(muted(format!("{} 个文件 · 原始 {} · 写入时新增块 {} · 已核对文件内容，未验证游戏内一致性",p.record.files,bytes(p.record.logical),bytes(p.packed)),cx));
+            let single = match &p.record.evidence {
+                history::Evidence::OfflineWorldV1 => {
+                    d = d.child(muted("自主离线取点 · 世界目录", cx));
+                    true
+                }
+                history::Evidence::ArchiveV1(meta) => {
+                    d = d.child(muted(external::details(meta), cx));
+                    d=d.child(muted("时间轴为收录时间。完整取回保留全包；恢复进实例只使用单个世界，附带资料另行取回。",cx));
+                    meta.roots.len() == 1
+                }
+            };
             let count = c
                 .points
                 .iter()
@@ -556,7 +603,7 @@ impl Render for Panel {
                 .unwrap_or_default();
             d = d.child(muted(format!("此副本共 {count} 个点{lineage}"), cx));
             let mut actions = row().child(self.button(Action::Extract, cx));
-            if let Some((_, _, Some(i))) = &self.world {
+            if single && let Some((_, _, Some(i))) = &self.world {
                 actions = actions.child(self.button(Action::Restore, cx));
                 if i.installed {
                     actions = actions.child(self.button(Action::Play, cx));
@@ -572,11 +619,17 @@ impl Render for Panel {
                 controls = controls.child(self.button(Action::Continue, cx))
             }
             d = d.child(format!("当前世界 · {folder}")).child(controls);
-        } else {
+        } else if self.external.server.is_none() {
             d = d.child(muted(
                 "在实例的世界页选择世界即可取点，选择目标环境后可恢复为可玩副本。",
                 cx,
             ))
+        }
+        if self.external.server.is_some() {
+            d = d.child(muted(
+                "这是独立归档库。原服回退点和整服备份仍由服主工作台管理，不覆盖运行目录。",
+                cx,
+            ));
         }
         d.child(
             row()

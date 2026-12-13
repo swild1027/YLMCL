@@ -1,3 +1,4 @@
+pub mod external;
 use rustic_backend::BackendOptions;
 use rustic_core::*;
 use std::path::{Path, PathBuf};
@@ -63,6 +64,7 @@ pub enum Evidence {
     /// source and stored tree were compared at publication. No game save
     /// attestation, external assets or future readability are implied.
     OfflineWorldV1,
+    ArchiveV1(Box<external::Provenance>),
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -138,6 +140,15 @@ fn unlock(path: &Path, password: &str) -> Result<Repository<OpenStatus>> {
         .open(&Credentials::password(password))
         .map_err(|_| "无法打开历史仓库，请检查恢复口令和仓库完整性。".into())
 }
+// rustic reads whole packs concurrently during check and copy. Keep this
+// budget local to the operation, never resize the launcher global pool.
+fn bounded<T: Send>(task: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .map_err(err)?
+        .install(task)
+}
 fn fresh(
     path: &Path,
     password: &str,
@@ -158,10 +169,12 @@ fn fresh(
         .map_err(|_| "无法初始化独立加密仓库")?;
     let expected = fill(repo)?;
     let reopened = unlock(root, password)?;
-    reopened
-        .check(CheckOptions::default().read_data(true))
-        .and_then(|r| r.is_ok())
-        .map_err(err)?;
+    bounded(|| {
+        reopened
+            .check(CheckOptions::default().read_data(true))
+            .and_then(|r| r.is_ok())
+            .map_err(err)
+    })?;
     let actual = records(&reopened)?
         .into_iter()
         .map(|(_, r)| r)
@@ -270,10 +283,12 @@ impl Store {
         })
     }
     pub fn check(&self) -> Result<()> {
-        self.repo
-            .check(CheckOptions::default().read_data(true))
-            .and_then(|r| r.is_ok())
-            .map_err(err)
+        bounded(|| {
+            self.repo
+                .check(CheckOptions::default().read_data(true))
+                .and_then(|r| r.is_ok())
+                .map_err(err)
+        })
     }
     pub fn export(&self, dest: &Path, password: &str) -> Result<()> {
         let snapshots = records(&self.repo)?;
@@ -284,9 +299,11 @@ impl Store {
         let source = self.indexed()?;
         fresh(dest, password, |target| {
             let snaps: Vec<_> = snapshots.into_iter().map(|(s, _)| s).collect();
-            source
-                .copy(&target.to_indexed_ids().map_err(err)?, &snaps)
-                .map_err(err)?;
+            bounded(|| {
+                source
+                    .copy(&target.to_indexed_ids().map_err(err)?, &snaps)
+                    .map_err(err)
+            })?;
             Ok(expected)
         })
     }
@@ -361,6 +378,9 @@ impl Store {
         record: Record,
         verify: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        if path.join(".git").try_exists().map_err(err)? {
+            return Err("此世界含 Git 历史，请在外部来源中直接打开，避免重复归档。".into());
+        }
         let mut opts = BackupOptions::default().as_path(PathBuf::from("world"));
         opts.parent_opts.force = true;
         opts.excludes.globs.push("!session.lock".into());
@@ -369,13 +389,21 @@ impl Store {
             .to_snapshot()
             .map_err(err)?;
         let source: PathList = std::iter::once(path.to_path_buf()).collect();
-        let mut snap = local_repository(&self.path)?
+        let snap = local_repository(&self.path)?
             .open(&Credentials::Masterkey(self.repo.key()))
             .map_err(err)?
             .to_indexed_ids()
             .map_err(err)?
             .backup(&opts, &source, seed)
             .map_err(err)?;
+        self.commit(snap, record, verify)
+    }
+    fn commit(
+        &self,
+        mut snap: SnapshotFile,
+        record: Record,
+        verify: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let draft = snap.id;
         let result = (|| {
             snap.label = format!("{LABEL}{}", record.event);

@@ -1,7 +1,7 @@
 pub(crate) mod archive;
 mod checklist;
 mod home;
-mod history;
+pub(crate) mod history;
 pub mod import;
 pub(crate) mod library;
 pub mod manage;

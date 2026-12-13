@@ -32,6 +32,10 @@
 
 [三档策略和验证边界](research/STAGE3-RESOURCES.md)适用于玩家与服主视图。设置备份在 workspace 下可选写入 `resourceMode`。旧备份缺失时保留本机偏好。启动、任务注册和活动观察不触发历史扫描，首次查询历史、查询未命中任务或执行历史控制时初始化索引并协调未完成记录。
 
+## 世界与外部历史
+
+[玩家离线点](research/STAGE5C-2A.md)与[第三方来源](research/STAGE5C-2B.md)共用世界历史视图。`ylmcl_history::external` 的 Reference 仅指向来源，inspect 返回已核对的范围，export 独立提取。完整归档经确认后可用 Store::ingest 发布独立点。Git 和 Restic 只原位读取。玩家恢复由 AppService::recover_history 承接，服主原仓库与事务回档仍走服主套件。
+
 ## 可选服主控制台
 
 协议 1 的 `status` 可选携带 `logCursor`。省略时只读状态，null 请求当前有界日志，已有游标请求增量。新套件在同一批次返回 `logTail`，遥测只在状态里给出。日志异常单独返回 `logTailError`。两个字段都不存在时，GPUI 按旧协议单独请求 `logTail`。旧调用方仍可直接使用带遥测的原日志操作。

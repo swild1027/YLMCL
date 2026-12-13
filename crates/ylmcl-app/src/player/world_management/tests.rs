@@ -438,3 +438,39 @@ fn history_storage_witness() {
     repo.check().unwrap();
     repo.export(&out.join("portable"), &password).unwrap();
 }
+
+#[test]
+fn received_world_retains_sidecars_without_injecting_them_into_playable_copy() {
+    use ylmcl_history::{create, external::Reference, Store};
+    let (tmp, app, _, b) = fixture();
+    let original = tmp.path().join("backup");
+    fs::create_dir_all(original.join("world")).unwrap();
+    fs::write(original.join("world/level.dat"), LEVEL).unwrap();
+    fs::write(original.join("sidecar.txt"), b"outside").unwrap();
+    let pw = "isolated test password";
+    let vault = tmp.path().join("history");
+    create(&vault, pw).unwrap();
+    let store = Store::open(&vault, pw).unwrap();
+    let verified = Reference::archive(&original).unwrap().inspect("").unwrap();
+    let point = store.ingest(&verified, None).unwrap().points.remove(0);
+    fs::rename(&original, tmp.path().join("removed")).unwrap();
+    let dest = tmp.path().join("exported");
+    app.extract_history(&store, &point, &dest).unwrap();
+    assert_eq!(fs::read(dest.join("sidecar.txt")).unwrap(), b"outside");
+    let saved = app
+        .recover_history(&store, &point, &b.id, "received", false)
+        .unwrap();
+    assert_eq!(fs::read(saved.path.join("level.dat")).unwrap(), LEVEL);
+    let game = app
+        .recover_history(&store, &point, &b.id, "received copy", true)
+        .unwrap();
+    assert_eq!(
+        fs::read(game.path.join("saves/world/level.dat")).unwrap(),
+        LEVEL
+    );
+    assert!(!game.path.parent().unwrap().join("archive").exists());
+    assert!(!game.path.join("saves/sidecar.txt").exists());
+    fs::write(game.path.join("saves/world/level.dat"), b"changed").unwrap();
+    assert_eq!(fs::read(saved.path.join("level.dat")).unwrap(), LEVEL);
+    assert_eq!(fs::read(dest.join("world/level.dat")).unwrap(), LEVEL);
+}

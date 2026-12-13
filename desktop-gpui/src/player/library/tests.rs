@@ -461,16 +461,7 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
     let instance = sample.instance.clone();
     let world = instance.game_dir.join("saves/Demo");
     std::fs::create_dir_all(&world).unwrap();
-    std::fs::write(
-        world.join("level.dat"),
-        [
-            31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 227, 98, 96, 224, 98, 96, 113, 73, 44, 73, 228, 96,
-            224, 244, 73, 45, 75, 205, 241, 75, 204, 77, 5, 138, 164, 230, 230, 51, 51, 112, 131,
-            36, 194, 82, 139, 138, 51, 243, 243, 24, 24, 120, 59, 25, 24, 0, 27, 218, 114, 145, 48,
-            0, 0, 0,
-        ],
-    )
-    .unwrap();
+    std::fs::write(world.join("level.dat"), HISTORY_LEVEL).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -526,5 +517,97 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
     assert_eq!(
         std::fs::read(target).unwrap(),
         std::fs::read(world.join("level.dat")).unwrap()
+    );
+
+    for key in [
+        "外部来源",
+        "选择备份目录…",
+        "验证所选记录",
+        "confirm-source",
+        "独立收录",
+        "取回普通目录…",
+    ] {
+        cx.wait_for(window.into(), timeout, |w, _| {
+            w.try_find(key).is_some_and(|b| b.disabled() != Some(true))
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| w.click(key, cx))
+            .unwrap();
+        if key == "选择备份目录…" {
+            cx.simulate_path_prompt_response(|_| Some(vec![tmp.path().join("Recovered-World")]));
+        }
+    }
+    let output = tmp.path().join("detached");
+    std::fs::create_dir(&output).unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![output.clone()]));
+    let file = output.join("Recovered-World/level.dat");
+    cx.wait_for(window.into(), timeout, |_, _| file.exists())
+        .await;
+    assert_eq!(
+        std::fs::read(file).unwrap(),
+        std::fs::read(world.join("level.dat")).unwrap()
+    );
+}
+
+const HISTORY_LEVEL: &[u8] = &[
+    31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 227, 98, 96, 224, 98, 96, 113, 73, 44, 73, 228, 96, 224,
+    244, 73, 45, 75, 205, 241, 75, 204, 77, 5, 138, 164, 230, 230, 51, 51, 112, 131, 36, 194, 82,
+    139, 138, 51, 243, 243, 24, 24, 120, 59, 25, 24, 0, 27, 218, 114, 145, 48, 0, 0, 0,
+];
+
+#[gpui_kit::test]
+async fn local_server_history_reads_archives_outside_the_live_tree(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = tmp.path().join("server");
+    let backup = server.join("backups/snapshot");
+    std::fs::create_dir_all(&backup).unwrap();
+    std::fs::write(backup.join("level.dat"), HISTORY_LEVEL).unwrap();
+    std::fs::create_dir(server.join("world")).unwrap();
+    std::fs::write(server.join("world/level.dat"), b"live").unwrap();
+    let dir = tmp.path().join("profile");
+    let service = Arc::new(
+        AppService::new(AppConfig {
+            data_dir: Some(dir.clone()),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let shelf = Shelf {
+        rows: Arc::default(),
+        selected: None,
+        accounts: service.accounts().map_err(|e| e.message),
+        login: Ok(None),
+        issues: Arc::default(),
+    };
+    let (window, _desktop) = root(cx, service.clone(), dir, runtime.handle().clone(), shelf);
+    cx.update_window(window.into(), |_, w, cx| {
+        crate::player::history::open_server(
+            service,
+            FileWork::Headless(cx.background_executor().clone()),
+            server.clone(),
+            w,
+            cx,
+        );
+    })
+    .unwrap();
+    for key in ["查找当前环境", "验证所选记录", "独立提取…"] {
+        cx.wait_for(window.into(), WAIT, |w, _| {
+            w.try_find(key).is_some_and(|b| b.disabled() != Some(true))
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| w.click(key, cx))
+            .unwrap();
+    }
+    cx.simulate_path_prompt_response(|_| Some(vec![tmp.path().to_owned()]));
+    let result = tmp.path().join("Recovered-Archive/level.dat");
+    cx.wait_for(window.into(), WAIT, |_, _| result.exists())
+        .await;
+    assert_eq!(std::fs::read(result).unwrap(), HISTORY_LEVEL);
+    assert_eq!(
+        std::fs::read(server.join("world/level.dat")).unwrap(),
+        b"live"
     );
 }

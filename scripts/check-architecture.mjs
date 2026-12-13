@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const allowed = {
   core: {},
   storage: {},
-  history: { normal: ['storage'] },
+  history: { normal: ['core', 'storage'] },
   // Session recovery is a leaf: the supervisor must not pull in launcher or UI crates.
   session: {},
   contract: { normal: ['core'] },
