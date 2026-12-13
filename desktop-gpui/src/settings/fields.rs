@@ -65,7 +65,11 @@ pub(super) const TARGET: &str = "独立安装目录";
 pub(super) const CACHE: &str = "缓存目录";
 pub(super) fn options_for(key: &str) -> &'static [(&'static str, &'static str)] {
     match key {
-        MEMORY => &[("auto", "自动估算"), ("fixed", "固定额度")],
+        MEMORY => &[
+            ("default", "默认策略"),
+            ("auto", "自动估算"),
+            ("fixed", "固定额度"),
+        ],
         JAVA => &[
             ("auto", "自动匹配"),
             ("game_default", "仅用游戏推荐版本"),
@@ -198,7 +202,8 @@ impl Record {
             Self::Game(g) => {
                 let (m, mb) = match g.memory {
                     Some(MemorySetting::Fixed { megabytes }) => ("fixed", megabytes),
-                    _ => ("auto", 4096),
+                    Some(MemorySetting::Auto) => ("auto", 4096),
+                    _ => ("default", 4096),
                 };
                 let (java, min, max, path) = match &g.java {
                     JavaSelection::Range { min, max } => ("range", *min, *max, String::new()),
@@ -346,13 +351,14 @@ impl Record {
             Self::Game(g) => {
                 let mut n = g.clone();
                 if changed(&[MEMORY]) || v[MEMORY] == "fixed" && changed(&[MB]) {
-                    n.memory = Some(if v[MEMORY] == "fixed" {
-                        MemorySetting::Fixed {
+                    n.memory = match v[MEMORY].as_str() {
+                        "fixed" => Some(MemorySetting::Fixed {
                             megabytes: number(MB)?,
-                        }
-                    } else {
-                        MemorySetting::Auto
-                    });
+                        }),
+                        "auto" => Some(MemorySetting::Auto),
+                        "default" => None,
+                        _ => return Err("未知默认内存策略。".into()),
+                    };
                 }
                 if changed(&[JAVA])
                     || v[JAVA] == "range" && changed(&[MIN, MAX])
@@ -468,4 +474,16 @@ fn draft_window(v: &Values) -> Result<GameWindow, String> {
         },
         _ => GameWindow::Default,
     })
+}
+
+#[test]
+fn global_memory_distinguishes_default_from_explicit_auto() {
+    let base = Record::Game(LaunchDefaults::default());
+    let mut v = base.fields();
+    assert_eq!(v[MEMORY], "default");
+    v.insert(MEMORY, "auto".into());
+    let auto = base.draft(&v).unwrap();
+    assert!(matches!(&auto,Record::Game(g) if g.memory==Some(MemorySetting::Auto)));
+    v.insert(MEMORY, "default".into());
+    assert!(auto.draft(&v).unwrap() == base);
 }

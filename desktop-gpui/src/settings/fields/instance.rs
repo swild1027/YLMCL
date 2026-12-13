@@ -51,6 +51,7 @@ pub(in crate::settings) struct InstanceLaunch {
     pub id: String,
     pub settings: VersionSettingsOverrides,
     pub defaults: Result<LaunchDefaults, String>,
+    pub isolation: Option<IsolationPolicy>,
 }
 
 impl InstanceLaunch {
@@ -65,6 +66,7 @@ impl InstanceLaunch {
             id: id.into(),
             settings,
             defaults: svc.launch_defaults().map_err(|e| e.message),
+            isolation: svc.launcher_state().ok().map(|s| s.isolation_policy),
         })
     }
 
@@ -276,6 +278,7 @@ impl InstanceLaunch {
             id: self.id.clone(),
             settings: saved.settings,
             defaults: self.defaults.clone(),
+            isolation: self.isolation,
         })
     }
 }
@@ -379,6 +382,7 @@ fn argument_modes_are_independent_and_follow_future_defaults() {
         id: "a".into(),
         settings: Default::default(),
         defaults: Ok(defaults.clone()),
+        isolation: None,
     };
     let mut v = doc.fields();
     v.insert(JVM_MODE, "empty".into());

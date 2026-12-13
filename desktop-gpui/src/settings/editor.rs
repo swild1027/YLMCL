@@ -524,6 +524,7 @@ impl Editor {
                     )
                     .child(muted(
                         match self.values[key].as_str() {
+                            "default"=>"优先保留手写堆参数。开启智能调优且未指定堆时自动估算，否则使用默认预算。",
                             "inherit" => "沿用启动器默认值。以后修改默认内存，这个实例也会跟随。",
                             "fixed" => "拖动快速选额度，或直接输入精确的 MiB。",
                             _ => "启动时按可用内存和实例的 Mod 数量估算，同时为系统留出空间。",
@@ -709,7 +710,7 @@ impl Editor {
 
     fn policy_line(
         name: &'static str,
-        detail: &'static str,
+        detail: impl Into<SharedString>,
         icon: IconName,
         control: impl IntoElement,
         cx: &App,
@@ -782,7 +783,21 @@ impl Editor {
         [
             Self::policy_line(
                 INSTANCE_ISOLATION,
-                "更改目录隔离策略不会移动现有存档。",
+                match &self.saved {
+                    Some(Record::Instance(doc)) if self.values[INSTANCE_ISOLATION] == "inherit" => {
+                        let label = doc
+                            .isolation
+                            .and_then(|p| {
+                                options_for(ISO)
+                                    .iter()
+                                    .find(|(k, _)| *k == p.as_str())
+                                    .map(|(_, v)| *v)
+                            })
+                            .unwrap_or("未读取");
+                        format!("全局策略：{label}。不移动已有存档。")
+                    }
+                    _ => "实例独立策略。更改不会移动现有存档。".to_string(),
+                },
                 IconName::FolderOpen,
                 self.choice_field(INSTANCE_ISOLATION, isolation, w, cx),
                 cx,
@@ -893,6 +908,9 @@ impl Editor {
                             }
                             "g1" => "通用选择，适合较老的游戏或整合包。内存吃紧时优先试 G1。",
                             "unspecified" => "由所选 Java 或你填写的 JVM 参数决定。",
+                            _ if matches!(self.kind, Kind::Instance(_)) => {
+                                "保存后跟随全局 GC 策略，后续全局修改也会生效。"
+                            }
                             _ => {
                                 "不确定时跟随游戏推荐。G1 较省内存；分代 ZGC 更重视低停顿，适合内存充裕的设备。"
                             }
@@ -900,7 +918,9 @@ impl Editor {
                         pane = pane.child(muted(hint, cx));
                     }
                     if matches!(k, SMART | LOCAL_SMART) {
-                        let note = if matches!(self.values[GC].as_str(), "g1" | "zgc") {
+                        let note = if k == LOCAL_SMART && self.values[GC] == "default" {
+                            "GC 沿用全局策略。内存预估会随调优设置更新。"
+                        } else if matches!(self.values[GC].as_str(), "g1" | "zgc") {
                             "优先采用手动选择的回收器，自动内存仍按负载估算。"
                         } else if self.values[GC] == "unspecified" {
                             "当前由 Java 或自定义参数接管 GC，智能调优不会追加回收参数。"
@@ -1109,6 +1129,13 @@ impl Editor {
     }
 
     fn advanced_summary(&self, key: &'static str) -> String {
+        if key == LOCAL_SMART
+            && [JVM_MODE, GAME_MODE, LOCAL_PRIORITY]
+                .iter()
+                .any(|k| self.values[k] != "inherit")
+        {
+            return "含实例独立设置".into();
+        }
         match self.values[GC].as_str() {
             "g1" => "G1".into(),
             "zgc" => "分代 ZGC".into(),
