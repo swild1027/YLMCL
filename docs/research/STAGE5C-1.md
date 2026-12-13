@@ -34,6 +34,6 @@ GTNH 首次运行在加载阶段异常退出，退出码为 -1073740771，未确
 
 ### 复验入口
 
-- 根工作区运行 `cargo test --locked -p ylmcl-app --lib -- player::saves:: export::`，再运行 `cargo test --locked -p ylmcl-app --test player_backend`。
+- 根工作区运行 `cargo test --locked -p ylmcl-app --lib -- player::world_management:: export::`，再运行 `cargo test --locked -p ylmcl-app --test player_backend`。
 - 真实样本准备使用显式忽略的 `prepare_playable_world_witness`。YLMCL_PLAYABLE_QA 指向含 isolated-qa 标记的专用资料目录，可用 YLMCL_QA_CASE 选择 vanilla 或 pack。该测试只生成长期副本及证据索引。进入、修改、保存、读取和原件比对另行进行。
 - GPUI 使用项目隐藏窗口回放检查「世界」页、跨实例确认、附带资料、取消、重名拒绝与完成反馈。回放样本用于检查界面；实机证据来自上述独立运行的客户端。

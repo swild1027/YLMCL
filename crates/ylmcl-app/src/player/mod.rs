@@ -15,7 +15,7 @@ pub(crate) fn world_files(
 }
 mod metrics;
 mod records;
-pub mod saves;
+pub mod world_management;
 mod worlds;
 use crate::{instances, runtime, AppService};
 use serde::{de::DeserializeOwned, Serialize};
