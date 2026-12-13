@@ -343,9 +343,57 @@ pub struct Review {
     pub points: Vec<Point>,
     all: Vec<Location>,
     keep: usize,
+    // A one-review assertion, bound to the exact snapshot set in 'all'.
+    lineage: Option<BTreeSet<String>>,
+}
+impl Review {
+    pub fn confirmed_count(&self) -> Option<usize> {
+        self.lineage.as_ref().map(BTreeSet::len)
+    }
+    pub fn space_only(&self) -> bool {
+        self.keep == usize::MAX
+    }
 }
 impl Cycle {
+    pub fn retention_feed(&self, point: &Point) -> Option<&Feed> {
+        let Evidence::ArchiveV1(a) = &point.record.evidence else {
+            return None;
+        };
+        if a.roots.len() != 1 {
+            return None;
+        }
+        let receipt = a.automatic.as_ref()?;
+        self.policy.feeds.iter().find(|f| f.id == receipt.feed)
+    }
     pub fn preview(&self, c: &Catalog, keep: usize) -> Review {
+        self.build_review(c, keep, None)
+    }
+    /// The player explicitly identifies these exact events as one copy's history.
+    /// Never extend that decision to another event, including future arrivals.
+    pub fn preview_lineage(
+        &self,
+        c: &Catalog,
+        keep: usize,
+        events: &BTreeSet<String>,
+    ) -> Result<Review> {
+        let mut members = c.points.iter().filter(|p| events.contains(&p.record.event));
+        let first = members
+            .next()
+            .and_then(|p| self.retention_feed(p))
+            .ok_or("请选择同一副本的自动点")?;
+        let mut count = 1;
+        for p in members {
+            if self.retention_feed(p) != Some(first) {
+                return Err("只能确认同一订阅内的单世界自动点".into());
+            }
+            count += 1;
+        }
+        if count < 2 || count != events.len() {
+            return Err("请选择至少两个仍在库中的自动点".into());
+        }
+        Ok(self.build_review(c, keep, Some(events)))
+    }
+    fn build_review(&self, c: &Catalog, keep: usize, lineage: Option<&BTreeSet<String>>) -> Review {
         let parents: BTreeSet<_> = c
             .points
             .iter()
@@ -354,27 +402,35 @@ impl Cycle {
         let mut counts = BTreeMap::new();
         let mut items = Vec::new();
         for pt in &c.points {
-            if let Evidence::ArchiveV1(a) = &pt.record.evidence {
-                if let Some(r) = &a.automatic {
-                    if !self.policy.feeds.iter().any(|f| f.id == r.feed) {
-                        continue;
-                    }
-                    items.push((a.reported_ms.unwrap_or(pt.record.captured_ms), pt, r, a));
+            let Some(feed) = self.retention_feed(pt) else {
+                continue;
+            };
+            let Evidence::ArchiveV1(a) = &pt.record.evidence else {
+                continue;
+            };
+            let origin = &pt.record.origin;
+            // Feed is an isolation boundary. Names, paths, timestamps and
+            // producer labels cannot establish a shared world or writable copy.
+            let identity = match lineage {
+                Some(ids) if ids.contains(&pt.record.event) => None,
+                Some(_) => continue,
+                None if !origin.world_id.is_empty() && !origin.copy_id.is_empty() => {
+                    Some((&origin.world_id, &origin.copy_id))
                 }
-            }
+                None => continue,
+            };
+            items.push((
+                a.reported_ms.unwrap_or(pt.record.captured_ms),
+                pt,
+                (&feed.id, identity),
+            ));
         }
-        items.sort_by_key(|(time, pt, _, _)| std::cmp::Reverse((*time, pt.record.captured_ms)));
+        items.sort_by_key(|(time, pt, _)| std::cmp::Reverse((*time, pt.record.captured_ms)));
         let mut points = vec![];
-        for (_, pt, r, a) in items {
-            let count = counts
-                .entry((&r.feed, &a.roots, &pt.record.origin.title))
-                .or_insert(0);
+        for (_, pt, group) in items {
+            let count = counts.entry(group).or_insert(0);
             *count += 1;
-            if *count > keep.max(1)
-                && !parents.contains(&pt.record.event)
-                && !self.pinned(pt)
-                && a.roots.len() == 1
-            {
+            if *count > keep.max(1) && !parents.contains(&pt.record.event) && !self.pinned(pt) {
                 points.push(pt.clone());
             }
         }
@@ -384,13 +440,18 @@ impl Cycle {
             points,
             all: c.points.iter().map(|p| p.location.clone()).collect(),
             keep,
+            lineage: lineage.cloned(),
         }
     }
     /// An explicit destructive operation. Revalidate the exact list under the store lease.
     pub fn apply(&mut self, s: &Store, review: &Review) -> Result<()> {
         self.validate(s)?;
         let before = s.catalog()?;
-        if &self.preview(&before, review.keep) != review {
+        let fresh = match &review.lineage {
+            Some(ids) => self.preview_lineage(&before, review.keep, ids)?,
+            None => self.preview(&before, review.keep),
+        };
+        if &fresh != review {
             return Err("预览已变化，请重新确认".into());
         }
         let locks = s.path().join("locks");

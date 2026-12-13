@@ -390,12 +390,13 @@ fn rotation_retention_and_recovery() {
     cycle.turn(&s).unwrap();
     let c = s.catalog().unwrap();
     assert_eq!(c.points.len(), 6);
-    let old = cycle.preview(&c, 2);
+    let lineage = c.points.iter().map(|p| p.record.event.clone()).collect();
+    let old = cycle.preview_lineage(&c, 2, &lineage).unwrap();
     assert_eq!(old.points.len(), 4);
     let pinned = &old.points[0];
     cycle.pin(&s, pinned).unwrap();
     assert!(cycle.apply(&s, &old).is_err());
-    let plan = cycle.preview(&c, 2);
+    let plan = cycle.preview_lineage(&c, 2, &lineage).unwrap();
     assert_eq!(plan.points.len(), 3);
     cycle.apply(&s, &plan).unwrap();
     cycle.turn(&s).unwrap();
@@ -464,7 +465,8 @@ fn lifecycle_witness() {
     }
     let all = store.catalog().unwrap();
     assert_eq!(all.points.len(), 7);
-    let plan = cycle.preview(&all, 3);
+    let lineage = all.points.iter().map(|p| p.record.event.clone()).collect();
+    let plan = cycle.preview_lineage(&all, 3, &lineage).unwrap();
     assert_eq!(plan.points.len(), 4);
     cycle.apply(&store, &plan).unwrap();
     let kept = store.catalog().unwrap();
@@ -535,4 +537,147 @@ fn generic_requires_two_observations_and_forgetting_never_deletes() {
     c.turn(&s).unwrap();
     assert!(z.exists());
     assert_eq!(s.catalog().unwrap().points.len(), 1);
+}
+
+#[test]
+fn reused_world_name_does_not_retire_the_only_surviving_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("backups");
+    fs::create_dir(&dir).unwrap();
+    let vault = tmp.path().join("history");
+    let password = uid().unwrap();
+    create(&vault, &password).unwrap();
+    let store = Store::open(&vault, &password).unwrap();
+    let prefs = tmp.path().join("prefs");
+    let mut cycle = lifecycle::Cycle::open(&store, &prefs).unwrap();
+    cycle.subscribe(&store, &dir, false).unwrap();
+    let mut index = Vec::new();
+    let mut produce = |name: &str, time: u64, data: &[u8]| {
+        let path = dir.join(name);
+        zipfile(&path, &[("world/region/r.0.0.mca", data)]);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - std::time::Duration::from_secs(600 - time))
+            .unwrap();
+        index.push(serde_json::json!({"file":name,"time":time,"world_name":"Demo","size":file.metadata().unwrap().len(),"success":true,"archival_plugin":"ftbbackups3:zip"}));
+        fs::write(
+            dir.join("backups.json"),
+            serde_json::to_vec(&index).unwrap(),
+        )
+        .unwrap();
+    };
+    produce("a.zip", 1, b"original A");
+    cycle.turn(&store).unwrap();
+    let a = store.catalog().unwrap().points.remove(0);
+    fs::remove_file(dir.join("a.zip")).unwrap();
+    produce("b1.zip", 2, b"B1");
+    produce("b2.zip", 3, b"B2");
+    produce("b3.zip", 4, b"B3");
+    cycle.turn(&store).unwrap();
+    let four = store.catalog().unwrap();
+    assert_eq!(four.points.len(), 4);
+    assert!(four
+        .points
+        .iter()
+        .all(|pt| pt.record.origin.title == a.record.origin.title
+            && pt.record.origin.folder == a.record.origin.folder));
+    let plan = cycle.preview(&four, 3);
+    assert!(
+        plan.points.is_empty(),
+        "unexpected removal: {:?}",
+        plan.points
+            .iter()
+            .map(|pt| &pt.record.note)
+            .collect::<Vec<_>>()
+    );
+
+    let mut b: BTreeSet<_> = four
+        .points
+        .iter()
+        .filter(|p| p.record.event != a.record.event)
+        .map(|p| p.record.event.clone())
+        .collect();
+    let previous = cycle.preview_lineage(&four, 3, &b).unwrap();
+    assert!(previous.points.is_empty());
+    produce("b4.zip", 5, b"B4");
+    cycle.turn(&store).unwrap();
+    let five = store.catalog().unwrap();
+    assert_eq!(five.points.len(), 5);
+    assert!(cycle.apply(&store, &previous).is_err());
+    assert!(cycle.preview(&five, 3).points.is_empty());
+    assert!(cycle
+        .preview_lineage(&five, 3, &b)
+        .unwrap()
+        .points
+        .is_empty());
+    b.insert(
+        five.points
+            .iter()
+            .find(|p| p.record.note == "b4.zip")
+            .unwrap()
+            .record
+            .event
+            .clone(),
+    );
+    // Simulate already-established IDs in a read-only catalog. Even a
+    // sibling copy of the same world must not be counted with this branch.
+    let mut established = store.catalog().unwrap();
+    let mut copy = String::new();
+    for p in &mut established.points {
+        if b.contains(&p.record.event) {
+            let origin = &mut p.record.origin;
+            origin.world_id = a.record.origin.world_id.clone();
+            if copy.is_empty() {
+                copy = origin.copy_id.clone();
+            }
+            origin.copy_id = copy.clone();
+        }
+    }
+    assert_ne!(copy, a.record.origin.copy_id);
+    let by_identity = cycle.preview(&established, 3);
+    assert_eq!(by_identity.points.len(), 1);
+    assert_eq!(by_identity.points[0].record.note, "b1.zip");
+    // Use the unmodified, independently identified snapshots for actual deletion.
+    let mut plan = cycle.preview_lineage(&five, 3, &b).unwrap();
+    assert_eq!(plan.points.len(), 1);
+    assert_eq!(plan.points[0].record.note, "b1.zip");
+    plan.points.push(a.clone());
+    assert!(cycle.apply(&store, &plan).is_err());
+    plan.points.pop();
+    cycle.apply(&store, &plan).unwrap();
+    drop(store);
+    fs::rename(&dir, tmp.path().join("offline")).unwrap();
+    let store = Store::open(&vault, &password).unwrap();
+    let kept = store.catalog().unwrap();
+    assert_eq!(kept.points.len(), 4);
+    assert!(kept.points.contains(&a));
+    let out = tmp.path().join("recovered-a");
+    store.restore(&a, &out).unwrap();
+    assert_eq!(inventory(&out).unwrap().0, a.record.digest);
+    assert_eq!(fs::read(out.join("world/level.dat")).unwrap(), LEVEL);
+    assert_eq!(
+        fs::read(out.join("world/region/r.0.0.mca")).unwrap(),
+        b"original A"
+    );
+
+    drop(store);
+    if let Some(restic) = std::env::var_os("YLMCL_TEST_RESTIC") {
+        let Location::Managed { snapshot, .. } = a.location else {
+            panic!()
+        };
+        let external = tmp.path().join("independent");
+        assert!(std::process::Command::new(restic)
+            .arg("--no-cache")
+            .arg("-r")
+            .arg(&vault)
+            .args(["restore", &snapshot, "--target"])
+            .arg(&external)
+            .env("RESTIC_PASSWORD", &password)
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(
+            inventory(&external.join("world")).unwrap().0,
+            a.record.digest
+        );
+    }
 }

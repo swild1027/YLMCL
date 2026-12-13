@@ -523,6 +523,8 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
         "history-management",
         "cycle-three",
         "cycle-back",
+        "cycle-only",
+        "cycle-back",
         "cycle-back",
         "外部来源",
         "选择备份目录…",
@@ -537,6 +539,16 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
         .await;
         cx.update_window(window.into(), |_, w, cx| w.click(key, cx))
             .unwrap();
+        if matches!(key, "cycle-three" | "cycle-only") {
+            cx.wait_for(window.into(), timeout, |w, _| {
+                w.try_find("cycle-back").is_some() && w.try_find("cycle-three").is_none()
+            })
+            .await;
+            cx.update_window(window.into(), |_, w, _| {
+                assert_eq!(w.try_find("cycle-apply").is_some(), key == "cycle-only");
+            })
+            .unwrap();
+        }
         if key == "选择备份目录…" {
             cx.simulate_path_prompt_response(|_| Some(vec![tmp.path().join("Recovered-World")]));
         }

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::checkbox::Checkbox;
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -28,12 +29,21 @@ impl Panel {
             Operation::Back => {
                 if self.review.take().is_none() {
                     self.managing = false;
+                    self.lineage.clear();
+                    self.lineage_page = 0;
                 }
                 cx.notify();
                 return;
             }
             Operation::Preview(keep) => {
-                self.review = Some(cycle.preview(catalog, keep));
+                if self.lineage.is_empty() || keep == usize::MAX {
+                    self.review = Some(cycle.preview(catalog, keep));
+                } else {
+                    match cycle.preview_lineage(catalog, keep, &self.lineage) {
+                        Ok(review) => self.review = Some(review),
+                        Err(e) => self.message = Some(Err(e)),
+                    }
+                }
                 cx.notify();
                 return;
             }
@@ -96,6 +106,8 @@ impl Panel {
                 match job {
                     Ok(Some((cycle, catalog, result))) => {
                         s.cycle = Some(cycle);
+                        s.lineage.clear();
+                        s.lineage_page = 0;
                         if catalog
                             .points
                             .iter()
@@ -137,6 +149,14 @@ impl Panel {
             Back,
         ));
         if let Some(r) = &self.review {
+            if let Some(n) = r.confirmed_count() {
+                d = d.child(format!(
+                    "本次按同一世界副本整理已勾选的 {n} 个点。未选点不参与计数或移除。"
+                ));
+            }
+            if r.points.is_empty() && !r.space_only() {
+                return d.child("没有符合条件的移除项。未确认关系的独立副本各自保留。");
+            }
             d = d.child(format!(
                 "永久移除以下 {} 个自主库自动点，然后回收无引用数据。",
                 r.points.len()
@@ -216,7 +236,87 @@ impl Panel {
                     .child(muted(format!("{} · {}", p.record.note, date(p)), cx)),
             );
         }
-        d.child(muted("按来源、世界目录和名称分组，优先来源时间，缺失时按收录时间。固定点额外保留。手动点、分支父点、多世界包和未登记来源不参与移除。每次最多列出最旧的 12 个候选。",cx))
+        let eligible: Vec<_> = c
+            .points
+            .iter()
+            .filter_map(|pt| cycle.retention_feed(pt).map(|feed| (pt, feed)))
+            .collect();
+        if !eligible.is_empty() {
+            d=d.child(format!("本次共同整理 · 已选 {} 个点",self.lineage.len()))
+                .child(muted("默认仅同一订阅内世界和副本编号均相同的点共同计数。若能确认下列记录来自同一世界的同一副本，请逐项勾选。选择只用于本次整理，不关联后续备份。",cx));
+            const PER_PAGE: usize = 5;
+            let pages = eligible.len().div_ceil(PER_PAGE);
+            for (pt, feed) in eligible
+                .into_iter()
+                .skip(self.lineage_page * PER_PAGE)
+                .take(PER_PAGE)
+            {
+                let event = pt.record.event.clone();
+                let pinned = if cycle.pinned(pt) {
+                    " · 已固定"
+                } else {
+                    ""
+                };
+                let label = format!(
+                    "{} · {} · {}{pinned}",
+                    pt.record.origin.title,
+                    pt.record.note,
+                    date(pt)
+                );
+                d = d
+                    .child(
+                        Checkbox::new(SharedString::from(format!("retention-{event}")))
+                            .label(label)
+                            .checked(self.lineage.contains(&event))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |s, on, _, cx| {
+                                if *on {
+                                    s.lineage.insert(event.clone());
+                                } else {
+                                    s.lineage.remove(&event);
+                                }
+                                s.message = None;
+                                cx.notify()
+                            })),
+                    )
+                    .child(muted(
+                        format!(
+                            "{} · {} · 事件 {}",
+                            feed.folder.display(),
+                            bytes(pt.record.logical),
+                            pt.record.event
+                        ),
+                        cx,
+                    ));
+            }
+            if pages > 1 {
+                d = d.child(
+                    row()
+                        .child(
+                            Button::new("lineage-prev")
+                                .ghost()
+                                .label("上一页")
+                                .disabled(self.busy || self.lineage_page == 0)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.lineage_page = s.lineage_page.saturating_sub(1);
+                                    cx.notify()
+                                })),
+                        )
+                        .child(format!("{} / {pages}", self.lineage_page + 1))
+                        .child(
+                            Button::new("lineage-next")
+                                .ghost()
+                                .label("下一页")
+                                .disabled(self.busy || self.lineage_page + 1 >= pages)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.lineage_page += 1;
+                                    cx.notify()
+                                })),
+                        ),
+                );
+            }
+        }
+        d.child(muted("勾选后只整理所选点。按来源时间保留，缺失时用收录时间。固定点、分支父点、手动点、多世界包和未登记来源不会移除。每次最多列出 12 个候选。",cx))
          .child(row().child(button("cycle-three","预览保留最近 3 份",Preview(3))).child(button("cycle-ten","预览保留最近 10 份",Preview(10))).child(button("cycle-only","仅回收无引用空间",Preview(usize::MAX))))
     }
 }
