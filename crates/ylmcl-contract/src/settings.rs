@@ -113,15 +113,30 @@ pub const CONCURRENCY_MIN: usize = 1;
 pub const CONCURRENCY_MAX: usize = 256;
 
 /// Transferable machine preferences; deliberately excludes accounts, keys, executable paths and commands.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortableSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jvm_policy: Option<crate::JvmPolicy>,
     pub transfers: LauncherSettings,
     pub isolation: crate::IsolationPolicy,
     pub memory: Option<crate::MemorySetting>,
     pub window: crate::GameWindow,
     pub window_title: Option<String>,
     pub gc: Option<crate::GcSetting>,
+}
+impl Default for PortableSettings {
+    fn default() -> Self {
+        Self {
+            jvm_policy: Some(Default::default()),
+            transfers: Default::default(),
+            isolation: Default::default(),
+            memory: None,
+            window: Default::default(),
+            window_title: None,
+            gc: None,
+        }
+    }
 }
 impl LauncherSettings {
     pub fn validate(&self) -> Result<(), CommandError> {

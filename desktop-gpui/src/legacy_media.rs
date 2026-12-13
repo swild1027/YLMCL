@@ -1,7 +1,7 @@
 //! An explicitly selected media-only export from the old WebView.
 //! Lengths are checked against the ordinary file before any media is read.
 use crate::home_scene::{Framing, Preset};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -13,7 +13,7 @@ const MAGIC: &[u8; 12] = b"YLMCLMEDIA1\n";
 const MAX_MANIFEST: u32 = 256 * 1024;
 const MIB: u64 = 1024 * 1024;
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Entry {
     pub id: String,
@@ -35,16 +35,18 @@ impl Entry {
         };
         match copy() {
             Ok(n) if n == self.bytes => Ok(()),
-            Ok(_) => Err("迁移包不完整，请从旧版重新导出。".into()),
+            Ok(_) => Err("迁移包不完整，请重新导出。".into()),
             Err(e) => Err(format!("无法复制「{}」：{e}", self.name)),
         }
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Scene {
     pub active: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<crate::home_scene::storage::Mode>,
     pub unavailable_preset: bool,
     pub rotate: bool,
     pub framing: Framing,
@@ -56,7 +58,7 @@ impl Scene {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Music {
     pub volume: u8,
@@ -65,7 +67,7 @@ pub(crate) struct Music {
     pub pause_in_game: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Bundle {
     pub pictures: Vec<Entry>,
@@ -89,12 +91,12 @@ impl Bundle {
 
 pub(crate) fn open(source: &Path) -> Result<(File, Bundle), String> {
     if !fs::symlink_metadata(source).is_ok_and(|m| m.file_type().is_file()) {
-        return Err("请选择旧版导出的普通媒体迁移文件。".into());
+        return Err("请选择导出的普通媒体迁移文件。".into());
     }
     let mut file = File::open(source).map_err(|e| format!("无法打开迁移包：{e}"))?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
-        return Err("请选择旧版导出的普通媒体迁移文件。".into());
+        return Err("请选择导出的普通媒体迁移文件。".into());
     }
     let mut magic = [0; MAGIC.len()];
     let mut size = [0; 4];
@@ -138,7 +140,7 @@ pub(crate) fn open(source: &Path) -> Result<(File, Bundle), String> {
         }
     }
     if meta.len() != offset {
-        return Err("媒体文件长度与清单不符，请从旧版重新导出。".into());
+        return Err("媒体文件长度与清单不符，请重新导出。".into());
     }
     if bundle.music.volume > 100
         || !bundle.scene.framing.valid()
@@ -150,4 +152,86 @@ pub(crate) fn open(source: &Path) -> Result<(File, Bundle), String> {
         return Err("媒体清单含无效的取景或音乐偏好。".into());
     }
     Ok((file, bundle))
+}
+
+pub(crate) fn export(root: &Path, target: &Path) -> Result<(), String> {
+    use crate::{home_scene::storage as images, music::storage as audio};
+    let scene = images::read(root)?;
+    let music = audio::read(root)?;
+    let mut sources = Vec::new();
+    let mut entry = |id: &String,
+                     name: &String,
+                     path: std::path::PathBuf,
+                     limit: u64|
+     -> Result<Entry, String> {
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("无法读取「{name}」：{e}"))?;
+        if !meta.is_file() || !(1..=limit).contains(&meta.len()) {
+            return Err(format!("「{name}」缺失或大小异常，请重新关联。"));
+        }
+        sources.push((path, meta.len()));
+        Ok(Entry {
+            id: id.clone(),
+            name: name.clone(),
+            bytes: meta.len(),
+            offset: 0,
+        })
+    };
+    let pictures = scene
+        .assets
+        .iter()
+        .map(|a| {
+            entry(
+                &a.id,
+                &a.name,
+                images::photo_path(root, a.copy_id()),
+                24 * MIB,
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    let tracks = music
+        .tracks
+        .iter()
+        .map(|t| entry(&t.id, &t.name, audio::path(root, t), 96 * MIB))
+        .collect::<Result<_, _>>()?;
+    let o = music.options;
+    let bundle = Bundle {
+        pictures,
+        tracks,
+        scene: Scene {
+            active: scene.active.clone(),
+            display: scene.display,
+            unavailable_preset: false,
+            rotate: scene.rotate,
+            framing: scene.framing,
+        },
+        music: Music {
+            volume: o.volume,
+            autoplay: o.autoplay,
+            shuffle: o.shuffle,
+            pause_in_game: o.pause_in_game,
+        },
+    };
+    let manifest = serde_json::to_vec(&bundle).map_err(|e| e.to_string())?;
+    let write = || -> io::Result<tempfile::NamedTempFile> {
+        let mut out =
+            tempfile::NamedTempFile::new_in(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        out.write_all(MAGIC)?;
+        out.write_all(&(manifest.len() as u32).to_le_bytes())?;
+        out.write_all(&manifest)?;
+        for (path, size) in sources {
+            if io::copy(&mut File::open(path)?.take(size + 1), &mut out)? != size {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        out.as_file().sync_all()?;
+        Ok(out)
+    };
+    let out = write().map_err(|e| format!("媒体导出失败：{e}"))?;
+    open(out.path())?;
+    if images::read(root)? != scene || audio::read(root)? != music {
+        return Err("媒体库已更改，请重新导出。".into());
+    }
+    out.persist_noclobber(target)
+        .map_err(|e| format!("无法新建迁移包，请选择未使用的文件名：{e}"))?;
+    Ok(())
 }

@@ -355,6 +355,31 @@ impl Panel {
         };
         let has_changes = self.has_changes(plan, cx);
         let mut extra = Vec::new();
+        if plan.old_shell.sources != plan.shell.sources {
+            extra.push((
+                "分类下载源",
+                String::new(),
+                "应用备份中的分项选择".to_owned(),
+            ));
+        }
+        if plan.old_game.jvm_policy != plan.game.jvm_policy {
+            let describe = |p: ylmcl_contract::JvmPolicy| {
+                format!(
+                    "智能调优{} · {}",
+                    if p.smart { "开启" } else { "关闭" },
+                    match p.priority {
+                        ylmcl_contract::ProcessPriority::Normal => "正常",
+                        ylmcl_contract::ProcessPriority::BelowNormal => "低于正常",
+                        ylmcl_contract::ProcessPriority::AboveNormal => "高于正常",
+                    }
+                )
+            };
+            extra.push((
+                "游戏进程",
+                describe(plan.old_game.jvm_policy.unwrap_or_default()),
+                describe(plan.game.jvm_policy.unwrap_or_default()),
+            ));
+        }
         if let Some(old) = plan.launch_reset() {
             let default = LaunchDefaults::default();
             for (changed, label, value) in [

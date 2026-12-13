@@ -16,8 +16,14 @@ use gpui_kit::{
 };
 use std::path::PathBuf;
 use ylmcl_contract::{InstanceJavaStatus, JavaRuntime};
+#[derive(Clone, Default, Debug, PartialEq)]
+pub(crate) struct Once {
+    pub java: Option<PathBuf>,
+    pub memory: Option<i32>,
+}
 #[derive(Clone)]
 pub(super) struct Intent {
+    pub once: Once,
     pub instance: String,
     pub account: Option<String>,
     pub attempt: String,
@@ -160,6 +166,7 @@ impl Prompt {
     fn resume(&mut self, mode: Mode, w: &mut Window, cx: &mut Context<Self>) {
         let prior = self.m.intent.attempt.clone();
         let mut intent = self.m.intent.clone();
+        intent.once.java = None;
         intent.resume_missing_java = self.m.may_resume_attempt;
         if !intent.resume_missing_java {
             // The previous continuation has its own failed receipt. Keep it

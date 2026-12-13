@@ -28,7 +28,7 @@ pub(crate) struct Asset {
 }
 
 impl Asset {
-    fn copy_id(&self) -> &str {
+    pub(crate) fn copy_id(&self) -> &str {
         self.copy.as_deref().unwrap_or(&self.id)
     }
 }
@@ -211,7 +211,7 @@ fn directory(root: &Path) -> PathBuf {
     root.join("native-desktop/home-scene")
 }
 
-fn photo_path(root: &Path, id: &str) -> PathBuf {
+pub(crate) fn photo_path(root: &Path, id: &str) -> PathBuf {
     directory(root).join("images").join(format!("{id}.image"))
 }
 
@@ -654,7 +654,7 @@ fn commit_batch(
             next.active.clone_from(&scene.active);
             next.framing = scene.framing;
             next.rotate = scene.rotate;
-            next.display = None;
+            next.display = scene.display;
         }
         save(&dir, &next)
     })();

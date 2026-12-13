@@ -14,6 +14,8 @@ use std::{path::PathBuf, sync::Arc};
 use tokio::runtime::Handle;
 use ylmcl_app::AppService;
 use ylmcl_contract::{GetVersionSettingsRequest, JavaSelection};
+pub(crate) struct Saved(pub JavaSelection);
+impl EventEmitter<Saved> for Policy {}
 pub(crate) struct Policy {
     service: Arc<AppService>,
     rt: Handle,
@@ -235,6 +237,7 @@ impl Policy {
                 s.busy = false;
                 match r {
                     Ok(saved) => {
+                        cx.emit(Saved(saved.clone()));
                         s.baseline = Read::Ready(saved);
                         s.notice = Some("已保存此实例的 Java 规则。".into())
                     }

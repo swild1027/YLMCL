@@ -109,6 +109,7 @@ pub(super) fn preview(svc: &AppService, dir: &Path, group: ResetGroup) -> Result
             game.window = default_launch.window;
             game.window_title = default_launch.window_title;
             game.gc = default_launch.gc;
+            game.jvm_policy = Some(default_launch.jvm_policy);
         }
         ResetGroup::Transfers => {
             game.transfers = LauncherSettings::default();

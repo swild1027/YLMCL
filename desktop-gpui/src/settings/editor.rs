@@ -16,6 +16,7 @@ use gpui_kit::{
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::runtime::Handle;
 use ylmcl_app::AppService;
+mod actions;
 enum Control {
     Choice(picker::Picker),
     MemoryMode,
@@ -30,6 +31,8 @@ const HEAP_PRESETS: [i32; 6] = [2, 4, 6, 8, 12, 16];
 const SPEED_PRESETS: [u64; 6] = [1, 5, 10, 20, 50, 100];
 const MIB: u64 = 1024 * 1024;
 pub(crate) struct Editor {
+    owner: Option<WeakEntity<crate::Desktop>>,
+    batch: actions::Batch,
     kind: Kind,
     command_only: bool,
     svc: Arc<AppService>,
@@ -84,6 +87,16 @@ impl Editor {
         )
     }
 
+    pub(crate) fn saved_java(
+        &mut self,
+        java: ylmcl_contract::JavaSelection,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Record::Instance(doc)) = &mut self.saved {
+            doc.settings.java = java;
+            cx.notify();
+        }
+    }
     pub(crate) fn busy(&self) -> bool {
         self.busy
     }
@@ -118,6 +131,8 @@ impl Editor {
             command_only,
             svc,
             files,
+            owner: None,
+            batch: Default::default(),
             saved: None,
             values: Values::new(),
             controls: BTreeMap::new(),
@@ -139,12 +154,15 @@ impl Editor {
         s
     }
     pub(crate) fn for_instance(
+        owner: WeakEntity<crate::Desktop>,
         id: String,
         svc: Arc<AppService>,
         rt: Handle,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(Kind::Instance(id), svc, rt, cx)
+        let mut s = Self::new(Kind::Instance(id), svc, rt, cx);
+        s.owner = Some(owner);
+        s
     }
 
     fn refresh_instance_preview(&mut self, cx: &mut Context<Self>) {
@@ -154,21 +172,30 @@ impl Editor {
         let Kind::Instance(id) = &self.kind else {
             return;
         };
-        let mode = self.values.get(INSTANCE_MEMORY).map(String::as_str);
-        let memory = match mode {
-            Some("inherit") => Some(ylmcl_contract::MemorySetting::FollowGlobal),
-            Some("auto") => Some(ylmcl_contract::MemorySetting::Auto),
-            _ => None,
+        let Some(Record::Instance(doc)) = &self.saved else {
+            return;
         };
+        let draft = doc.draft(&self.values).map(|d| d.settings);
+        self.instance_preview = None;
         let id = id.clone();
         let svc = self.svc.clone();
         self.preview_request = self.preview_request.wrapping_add(1);
         let ticket = self.preview_request;
-        let task = self.files.run(move || {
-            svc.version_memory_preview(&id, memory)
-                .map_err(|e| e.message)
-        });
+        let files = self.files.clone();
         cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            if !view
+                .update(cx, |s, _| s.preview_request == ticket)
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let task = files.run(move || {
+                svc.draft_memory_preview(&id, &draft?)
+                    .map_err(|e| e.message)
+            });
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
                 if s.preview_request == ticket {
@@ -201,6 +228,7 @@ impl Editor {
                 s.busy = false;
                 match r {
                     Ok((Ok(item), cap)) => {
+                        s.batch = Default::default();
                         s.values = item.fields();
                         s.saved = Some(item);
                         s.hydrate = true;
@@ -221,7 +249,7 @@ impl Editor {
             return;
         }
         self.values.insert(key, val);
-        if key == INSTANCE_MEMORY {
+        if matches!(self.kind, Kind::Instance(_)) && !matches!(key, ONCE_MB | ONCE_JAVA) {
             self.refresh_instance_preview(cx);
         }
         self.error = None;
@@ -295,7 +323,20 @@ impl Editor {
                     &p,
                     options
                         .iter()
-                        .map(|(k, l)| Choice::new(*k, *l, ""))
+                        .map(|(k, l)| {
+                            Choice::new(
+                                *k,
+                                if key == GC
+                                    && *k == "default"
+                                    && matches!(self.kind, Kind::Instance(_))
+                                {
+                                    "跟随全局"
+                                } else {
+                                    *l
+                                },
+                                "",
+                            )
+                        })
                         .collect(),
                     Some(value),
                     w,
@@ -310,7 +351,11 @@ impl Editor {
                 let e = cx.new(|cx| {
                     TextareaState::new(w, cx)
                         .rows(3)
-                        .placeholder("每行一个参数；留空使用默认值")
+                        .placeholder(if matches!(self.kind, Kind::Instance(_)) {
+                            "每行一个参数"
+                        } else {
+                            "每行一个参数，留空使用默认值"
+                        })
                         .default_value(value.clone())
                 });
                 self.subs
@@ -324,7 +369,9 @@ impl Editor {
                 let hint = match key {
                     TARGET => "使用实例目录",
                     CACHE => "使用启动器缓存",
+                    ONCE_MB | ONCE_JAVA => "留空沿用已保存的配置",
                     EXE => "选择本机 Java 可执行文件",
+                    TITLE if matches!(self.kind, Kind::Instance(_)) => "留空跟随全局标题",
                     TITLE => "使用游戏原标题",
                     PRE => "不执行额外命令",
                     INSTANCE_PRE => "只在启动此实例时执行，留空则不执行实例命令",
@@ -390,7 +437,7 @@ impl Editor {
             return;
         }
         self.busy = true;
-        let file = key == EXE;
+        let file = matches!(key, EXE | ONCE_JAVA);
         let handle = w.window_handle();
         let dialog = cx.prompt_for_paths(PathPromptOptions {
             files: file,
@@ -497,7 +544,7 @@ impl Editor {
                 slider,
                 presets,
             } => {
-                let pick = matches!(key, TARGET | CACHE | EXE);
+                let pick = matches!(key, TARGET | CACHE | EXE | ONCE_JAVA);
                 let rail = slider.as_ref().map(|slider| {
                     div()
                         .id(("number-slider", slider.entity_id()))
@@ -635,7 +682,17 @@ impl Editor {
             p,
             options_for(key)
                 .iter()
-                .map(|(k, l)| Choice::new(*k, *l, ""))
+                .map(|(k, l)| {
+                    Choice::new(
+                        *k,
+                        if key == GC && *k == "default" && matches!(self.kind, Kind::Instance(_)) {
+                            "跟随全局"
+                        } else {
+                            *l
+                        },
+                        "",
+                    )
+                })
                 .collect(),
             self.values.get(key),
             w,
@@ -801,6 +858,12 @@ impl Editor {
                 ),
         );
         if open {
+            if let Some(Record::Instance(doc)) = &self.saved
+                && let Ok(draft) = doc.draft(&self.values)
+                && let Some(info) = draft.summary(label)
+            {
+                pane = pane.child(muted(info, cx));
+            }
             let mut fields = keys.iter().copied().peekable();
             while let Some(k) = fields.next() {
                 let paired = match k {
@@ -995,6 +1058,7 @@ impl Editor {
                 s.busy = false;
                 match r {
                     Ok(n) => {
+                        s.batch = Default::default();
                         s.values = n.fields();
                         s.saved = Some(n);
                         s.hydrate = true;
@@ -1027,6 +1091,9 @@ impl Editor {
         let Ok(defaults) = &doc.defaults else {
             return "跟随启动器 · 默认值未读取".into();
         };
+        if field == MEMORY && defaults.memory.is_none() {
+            return "跟随启动器 · 按启动配置解析".into();
+        }
         let values = Record::Game(defaults.clone()).fields();
         let current = &values[field];
         let desc = if field == MEMORY && current == "fixed" {
@@ -1165,8 +1232,14 @@ impl Render for Editor {
                         window.extend([W, H]);
                     }
                     window.push(TITLE);
-                    let mut advanced =
-                        vec![LOCAL_SMART, LOCAL_PRIORITY, GC, JVM, ARGS, INSTANCE_PRE];
+                    let mut advanced = vec![LOCAL_SMART, LOCAL_PRIORITY, GC];
+                    for (mode, key) in [(JVM_MODE, JVM), (GAME_MODE, ARGS)] {
+                        advanced.push(mode);
+                        if self.values[mode] == "custom" {
+                            advanced.push(key);
+                        }
+                    }
+                    advanced.push(INSTANCE_PRE);
                     if !self.values[INSTANCE_PRE].trim().is_empty() {
                         advanced.push(WAIT);
                     }
@@ -1296,6 +1369,9 @@ impl Render for Editor {
                     )
                 }),
         )
+        .when(instance && loaded && !self.command_only, |d| {
+            d.child(self.actions(dirty, w, cx))
+        })
     }
 }
 
@@ -1499,5 +1575,35 @@ mod tests {
         .await;
         assert!(read(&id).window.is_none());
         assert!(read(&other).window_title.is_none());
+
+        // Round-trip all three states through the actual instance document.
+        let saved = read(&id);
+        let mut independent = saved.clone();
+        independent.jvm_arguments = Some(vec![]);
+        independent.game_arguments = Some(vec!["--demo".into()]);
+        service
+            .save_instance_launch_options(&id, &saved, &independent)
+            .unwrap();
+        assert_eq!(read(&id), independent);
+        service
+            .save_instance_launch_options(&id, &independent, &saved)
+            .unwrap();
+        assert_eq!(read(&id), saved);
+
+        // A stale multi-target preview cannot overwrite a later value.
+        let base = read(&other);
+        let mut concurrent = base.clone();
+        concurrent.window = Some(ylmcl_contract::GameWindow::Fullscreen);
+        service
+            .save_instance_launch_options(&other, &base, &concurrent)
+            .unwrap();
+        let mut planned = base.clone();
+        planned.window = Some(ylmcl_contract::GameWindow::Maximized);
+        assert!(
+            service
+                .save_instance_launch_options(&other, &base, &planned)
+                .is_err()
+        );
+        assert_eq!(read(&other), concurrent);
     }
 }

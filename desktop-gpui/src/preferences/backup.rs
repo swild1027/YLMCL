@@ -33,6 +33,7 @@ struct Backup {
 
 #[derive(Default, Deserialize)]
 struct Community {
+    sources: Option<crate::catalog_selection::Selections>,
     #[serde(rename = "resourceMode")]
     resources: Option<Mode>,
     catalog: Option<BackupSource>,
@@ -142,12 +143,13 @@ pub(crate) fn preview(svc: &AppService, dir: &Path, source: PathBuf) -> Result<P
             BackupSource::CurseForge => CatalogSource::CurseForge,
         }),
         naming: community.naming.unwrap_or(old_shell.naming),
-        sources: old_shell.sources,
+        sources: community.sources.unwrap_or(old_shell.sources),
         mod_file_first: community
             .mod_title
             .map_or(old_shell.mod_file_first, |v| v == ModTitle::File),
     };
     let game = &mut backup.game;
+    game.jvm_policy = game.jvm_policy.or(old_game.jvm_policy);
     game.transfers.validate().map_err(|e| e.message)?;
     for (target, previous, note) in [
         (
@@ -320,6 +322,10 @@ pub(crate) fn export(svc: &AppService, dir: &Path, target: &Path) -> Result<(), 
     let mut workspace = workbench::export(dir)?;
     workspace.extend([
         (
+            "sources".into(),
+            serde_json::to_value(p.sources).map_err(|e| e.to_string())?,
+        ),
+        (
             "resourceMode".into(),
             serde_json::to_value(p.resources).map_err(|e| e.to_string())?,
         ),
@@ -386,6 +392,7 @@ mod tests {
         .unwrap();
         let old = svc.launch_defaults().unwrap();
         let mut initial = old.clone();
+        initial.jvm_policy.smart = true;
         initial.pre_launch_command = Some("untouched by settings backup".into());
         svc.save_launch_defaults(initial.clone(), old).unwrap();
         let game = svc.portable_settings().unwrap();
@@ -420,10 +427,31 @@ mod tests {
         let saved = svc.launch_defaults().unwrap();
         assert_eq!(saved.window, ylmcl_contract::GameWindow::Fullscreen);
         assert_eq!(saved.pre_launch_command, initial.pre_launch_command);
+        assert!(saved.jvm_policy.smart);
+        let mut with_sources = applied;
+        with_sources.sources.set(
+            crate::catalog_selection::Scope::ServerPlugin,
+            crate::catalog_selection::Choice::All,
+        );
+        super::write_preferences(dir, with_sources).unwrap();
 
         let output = dir.join("新备份.json");
         export(&svc, dir, &output).unwrap();
         let first = fs::read(&output).unwrap();
+        let fresh = tempfile::tempdir().unwrap();
+        let other = AppService::new(AppConfig {
+            data_dir: Some(fresh.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let imported = preview(&other, fresh.path(), output.clone())
+            .unwrap()
+            .apply(&other, fresh.path())
+            .unwrap();
+        assert_eq!(imported.sources, with_sources.sources);
+        let launch = other.launch_defaults().unwrap();
+        assert!(launch.jvm_policy.smart);
+        assert!(launch.pre_launch_command.is_none());
         assert!(!String::from_utf8_lossy(&first).contains("untouched"));
         assert!(export(&svc, dir, &output).is_err());
         assert_eq!(fs::read(&output).unwrap(), first);

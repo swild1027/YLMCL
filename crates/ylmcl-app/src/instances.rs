@@ -1592,6 +1592,7 @@ pub(crate) fn launch_defaults(data: &Path) -> Result<ylmcl_contract::LaunchDefau
 impl LauncherDocument {
     fn portable(&self) -> ylmcl_contract::PortableSettings {
         ylmcl_contract::PortableSettings {
+            jvm_policy: Some(self.launch_defaults.jvm_policy),
             transfers: self.settings.clone(),
             isolation: self.isolation_policy,
             memory: self.launch_defaults.memory,
@@ -1634,6 +1635,9 @@ pub(crate) fn restore_portable(
             {
                 return Err(invalid_argument("导入目录已失效，请重新预览。"));
             }
+        }
+        if let Some(policy) = v.jvm_policy {
+            d.launch_defaults.jvm_policy = policy;
         }
         d.launch_defaults.memory = v.memory;
         d.launch_defaults.window = v.window;

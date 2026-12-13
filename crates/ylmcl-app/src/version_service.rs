@@ -367,6 +367,16 @@ impl AppService {
         crate::launch_settings::memory_preview(&effective, &instance)
     }
 
+    pub fn draft_memory_preview(
+        &self,
+        instance_id: &str,
+        draft: &VersionSettingsOverrides,
+    ) -> Result<VersionMemoryPreview, CommandError> {
+        let instance = instances::load(self.require_data_dir()?, instance_id)?;
+        let effective = self.launch_defaults()?.effective(draft);
+        crate::launch_settings::memory_preview(&effective, &instance)
+    }
+
     pub fn version_cover(&self, instance_id: &str) -> Result<VersionCover, CommandError> {
         let instance = instances::load(self.require_data_dir()?, instance_id)?;
         version_pools::instance_cover(&instance).map(|(cover, _)| cover)

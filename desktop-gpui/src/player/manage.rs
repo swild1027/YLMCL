@@ -35,6 +35,7 @@ pub(crate) struct Manage {
     archive: Option<Entity<super::archive::Panel>>,
     archives: Entity<super::archive::Archives>,
     launch: Option<Entity<crate::settings::Editor>>,
+    java_saved: Option<Subscription>,
     launch_saved: Option<Subscription>,
     policy: Option<Entity<crate::java::policy::Policy>>,
     login: Option<Entity<crate::accounts::policy::Policy>>,
@@ -163,6 +164,7 @@ impl Desktop {
                     Section::Overview
                 },
                 launch: None,
+                java_saved: None,
                 launch_saved: None,
                 archive: None,
                 archives,
@@ -501,6 +503,7 @@ impl Manage {
         if self.launch.is_none() {
             let editor = cx.new(|cx| {
                 crate::settings::Editor::for_instance(
+                    self.owner.clone(),
                     self.row.instance.id.clone(),
                     self.service.clone(),
                     self.runtime.clone(),
@@ -518,7 +521,7 @@ impl Manage {
             self.launch = Some(editor);
         }
         if self.policy.is_none() {
-            self.policy = Some(cx.new(|cx| {
+            let policy = cx.new(|cx| {
                 crate::java::policy::Policy::new(
                     self.service.clone(),
                     self.runtime.clone(),
@@ -526,7 +529,16 @@ impl Manage {
                     w,
                     cx,
                 )
-            }))
+            });
+            self.java_saved = Some(cx.subscribe(
+                &policy,
+                |s, _, saved: &crate::java::policy::Saved, cx| {
+                    if let Some(editor) = &s.launch {
+                        editor.update(cx, |e, cx| e.saved_java(saved.0.clone(), cx));
+                    }
+                },
+            ));
+            self.policy = Some(policy);
         }
         if self.login.is_none() {
             self.login = Some(cx.new(|cx| {

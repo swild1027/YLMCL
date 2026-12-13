@@ -15,7 +15,7 @@ const MAX_BATCH_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Track {
+pub(crate) struct Track {
     pub id: String,
     pub name: String,
     copy: String,
@@ -44,7 +44,7 @@ impl Default for Options {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Config {
-    pub(super) tracks: Vec<Track>,
+    pub(crate) tracks: Vec<Track>,
     pub options: Options,
 }
 
@@ -87,7 +87,7 @@ fn directory(root: &Path) -> PathBuf {
     root.join("native-desktop/music")
 }
 
-pub(super) fn path(root: &Path, track: &Track) -> PathBuf {
+pub(crate) fn path(root: &Path, track: &Track) -> PathBuf {
     directory(root)
         .join("tracks")
         .join(format!("{}.audio", track.copy))
@@ -113,7 +113,11 @@ pub(crate) fn read(root: &Path) -> Result<Config, String> {
     Ok(config)
 }
 
-pub(crate) fn restore_options(root: &Path, expected: &Config, options: Options) -> Result<(), String> {
+pub(crate) fn restore_options(
+    root: &Path,
+    expected: &Config,
+    options: Options,
+) -> Result<(), String> {
     change(root, expected.clone(), Change::Options(options)).map(|_| ())
 }
 

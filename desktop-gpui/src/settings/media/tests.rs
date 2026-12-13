@@ -232,3 +232,39 @@ fn truncated_or_overlong_package_is_not_a_preview() {
     fs::write(&file, &contents).unwrap();
     assert!(legacy_media::open(&file).is_err());
 }
+
+#[test]
+fn native_media_round_trip_preserves_bytes_and_refuses_overwrite() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("first");
+    let dst = tmp.path().join("second");
+    let legacy = tmp.path().join("legacy");
+    let package = tmp.path().join("native");
+    write_package(&legacy);
+    let import = |root: &Path, path: &Path| {
+        let (mut file, b) = legacy_media::open(path).unwrap();
+        HomeScene::migrate(root, &mut file, &b, true).unwrap();
+        Music::migrate(root, &mut file, &b, true).unwrap();
+    };
+    import(&src, &legacy);
+    legacy_media::export(&src, &package).unwrap();
+    let bytes = fs::read(&package).unwrap();
+    assert!(legacy_media::export(&src, &package).is_err());
+    assert_eq!(bytes, fs::read(&package).unwrap());
+    let n = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[16 + n..], [IMAGE, wave().as_slice()].concat());
+    import(&dst, &package);
+    let again = tmp.path().join("again");
+    legacy_media::export(&dst, &again).unwrap();
+    assert_eq!(bytes, fs::read(again).unwrap());
+    let photo = fs::read_dir(src.join("native-desktop/home-scene/images"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::rename(photo, src.join("detached")).unwrap();
+    let missing = tmp.path().join("missing");
+    assert!(legacy_media::export(&src, &missing).is_err());
+    assert!(!missing.exists());
+}

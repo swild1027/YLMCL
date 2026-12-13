@@ -922,6 +922,15 @@ impl Desktop {
     }
 
     fn dispatch_launch(&mut self, id: String, policy: LaunchWindow, w: &Window) -> Option<String> {
+        self.dispatch_once(id, policy, Default::default(), w)
+    }
+    fn dispatch_once(
+        &mut self,
+        id: String,
+        policy: LaunchWindow,
+        once: launch_java::Once,
+        w: &Window,
+    ) -> Option<String> {
         if self.launching || self.player_busy {
             return None;
         }
@@ -932,14 +941,31 @@ impl Desktop {
                 return None;
             }
         };
-        self.dispatch_prepared_launch(id, policy, account, None, w)
+        self.dispatch_with_options(id, policy, account, None, w, once)
     }
 
     fn dispatch_prepared_launch(
-        &mut self, id: String, policy: LaunchWindow, account: Option<String>,
-        join: Option<server::JoinTarget>, w: &Window,
+        &mut self,
+        id: String,
+        policy: LaunchWindow,
+        account: Option<String>,
+        join: Option<server::JoinTarget>,
+        w: &Window,
     ) -> Option<String> {
-        if self.launching || self.player_busy { return None; }
+        self.dispatch_with_options(id, policy, account, join, w, Default::default())
+    }
+    fn dispatch_with_options(
+        &mut self,
+        id: String,
+        policy: LaunchWindow,
+        account: Option<String>,
+        join: Option<server::JoinTarget>,
+        w: &Window,
+        once: launch_java::Once,
+    ) -> Option<String> {
+        if self.launching || self.player_busy {
+            return None;
+        }
         let viewport = w.viewport_size();
         let scale = w.scale_factor();
         let size = (
@@ -949,6 +975,7 @@ impl Desktop {
         let attempt = uuid::Uuid::new_v4().to_string();
         self.start_intent(
             launch_java::Intent {
+                once,
                 instance: id,
                 account,
                 attempt: attempt.clone(),
@@ -1010,6 +1037,8 @@ async fn run_game(
         let _ = send.send(Event::Launch(stage_label(stage).into()));
     };
     let mut request = LaunchRequest::for_instance(intent.instance.clone());
+    request.java = intent.once.java.clone();
+    request.memory_mb = intent.once.memory;
     request.account_id = intent.account.clone();
     request.attempt_id = Some(intent.attempt.clone());
     request.launcher_size = Some(intent.size);

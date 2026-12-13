@@ -8,8 +8,17 @@ pub(in crate::settings) const AUTO_JOIN: &str = "自动进入服务器";
 pub(in crate::settings) const MOD_UPDATES: &str = "Mod 更新";
 pub(in crate::settings) const FILE_CHECK: &str = "启动前文件复核";
 
+pub(in crate::settings) const JVM_MODE: &str = "JVM 参数来源";
+pub(in crate::settings) const GAME_MODE: &str = "游戏参数来源";
+pub(in crate::settings) const ONCE_MB: &str = "本次内存（MiB）";
+pub(in crate::settings) const ONCE_JAVA: &str = "本次 Java 可执行文件";
 pub(super) fn instance_options(key: &str) -> &'static [(&'static str, &'static str)] {
     match key {
+        JVM_MODE | GAME_MODE => &[
+            ("inherit", "跟随全局"),
+            ("empty", "不使用自定义参数"),
+            ("custom", "实例独立参数"),
+        ],
         INSTANCE_MEMORY => &[
             ("inherit", "跟随启动器"),
             ("auto", "自动配置"),
@@ -81,6 +90,19 @@ impl InstanceLaunch {
     pub(super) fn fields(&self) -> Values {
         let s = &self.settings;
         let mut v = self.common();
+        v.insert(ONCE_MB, String::new());
+        v.insert(ONCE_JAVA, String::new());
+        for (mode, args) in [(JVM_MODE, &s.jvm_arguments), (GAME_MODE, &s.game_arguments)] {
+            v.insert(
+                mode,
+                match args {
+                    None => "inherit",
+                    Some(a) if a.is_empty() => "empty",
+                    Some(_) => "custom",
+                }
+                .into(),
+            );
+        }
         v.insert(
             LOCAL_SMART,
             match s.smart_tuning {
@@ -148,7 +170,7 @@ impl InstanceLaunch {
         v
     }
 
-    pub(super) fn draft(&self, v: &Values) -> Result<Self, String> {
+    pub(in crate::settings) fn draft(&self, v: &Values) -> Result<Self, String> {
         let base = self.fields();
         let changed = |k| v[k] != base[k];
         let text = |k| {
@@ -211,9 +233,20 @@ impl InstanceLaunch {
                 _ => None,
             };
         }
-        for (k, dest) in [(JVM, &mut s.jvm_arguments), (ARGS, &mut s.game_arguments)] {
-            if changed(k) {
-                *dest = argument_lines(&v[k]);
+        for (k, mode, dest) in [
+            (JVM, JVM_MODE, &mut s.jvm_arguments),
+            (ARGS, GAME_MODE, &mut s.game_arguments),
+        ] {
+            if changed(mode) || changed(k) {
+                *dest = match v[mode].as_str() {
+                    "inherit" => None,
+                    "empty" => Some(vec![]),
+                    "custom" => Some(
+                        argument_lines(&v[k])
+                            .ok_or_else(|| format!("请填写{k}，或选择不使用自定义参数。"))?,
+                    ),
+                    _ => return Err("未知参数来源".into()),
+                };
             }
         }
         if changed(INSTANCE_PRE) {
@@ -245,4 +278,129 @@ impl InstanceLaunch {
             defaults: self.defaults.clone(),
         })
     }
+}
+
+impl InstanceLaunch {
+    pub(in crate::settings) fn summary(&self, label: &str) -> Option<String> {
+        let g = self.defaults.as_ref().ok()?;
+        let l = &self.settings;
+        let e = g.effective(l);
+        let origin = |local| if local { "实例" } else { "全局" };
+        let memory = |m| match m {
+            Some(MemorySetting::Fixed { megabytes }) => format!("{megabytes} MiB"),
+            Some(MemorySetting::Auto) => "自动估算".into(),
+            _ => "按 JVM 参数或默认预算".into(),
+        };
+        let window = |w| match w {
+            GameWindow::Sized { width, height } => format!("{width} × {height}"),
+            GameWindow::Default => "游戏默认".into(),
+            GameWindow::LauncherSize => "启动器尺寸".into(),
+            GameWindow::Fullscreen => "全屏".into(),
+            GameWindow::Maximized => "最大化".into(),
+        };
+        let java = |j: &JavaSelection| match j {
+            JavaSelection::Auto => "自动匹配".into(),
+            JavaSelection::GameDefault => "游戏推荐".into(),
+            JavaSelection::Range { min, max } => format!("Java {min}–{max}"),
+            JavaSelection::Path { path } => path.display().to_string(),
+            JavaSelection::Bundled => "实例内置".into(),
+        };
+        let args = |v: &Option<Vec<String>>| {
+            v.as_ref().map_or_else(
+                || "无".into(),
+                |a| {
+                    if a.is_empty() {
+                        "已清空".into()
+                    } else {
+                        a.join("  ")
+                    }
+                },
+            )
+        };
+        Some(match label {
+            "内存分配" => format!(
+                "全局 {} · 生效策略 {}（{}）",
+                memory(g.memory),
+                memory(e.memory),
+                origin(!matches!(
+                    l.memory,
+                    None | Some(MemorySetting::FollowGlobal)
+                ))
+            ),
+            "游戏窗口" => format!(
+                "全局 {} · 生效 {}（{}） · 标题 {}（{}）",
+                window(g.window),
+                window(e.window?),
+                origin(l.window.is_some()),
+                e.window_title.as_deref().unwrap_or("游戏原标题"),
+                origin(l.window_title.is_some())
+            ),
+            "高级启动选项" => format!(
+                "调优 {}（{}） · 优先级 {}（{}） · GC {}（{}）\nJVM 参数（{}）{}\n游戏参数（{}）{}",
+                if e.smart_tuning? { "开" } else { "关" },
+                origin(l.smart_tuning.is_some()),
+                match e.process_priority? {
+                    ProcessPriority::Normal => "正常",
+                    ProcessPriority::AboveNormal => "高于正常",
+                    ProcessPriority::BelowNormal => "低于正常",
+                },
+                origin(l.process_priority.is_some()),
+                match e.gc {
+                    Some(GcSetting::GenerationalZgc) => "分代 ZGC",
+                    Some(GcSetting::StandardG1) => "G1",
+                    Some(GcSetting::Unspecified) => "JVM 或手动参数",
+                    _ => "游戏推荐",
+                },
+                origin(!matches!(l.gc, None | Some(GcSetting::FollowGlobal))),
+                origin(l.jvm_arguments.is_some()),
+                args(&e.jvm_arguments),
+                origin(l.game_arguments.is_some()),
+                args(&e.game_arguments)
+            ),
+            "仅本次启动" => format!(
+                "已保存的 Java（{}）{} · 内存 {}",
+                origin(!l.java.is_auto()),
+                java(&e.java),
+                memory(e.memory)
+            ),
+            _ => return None,
+        })
+    }
+}
+
+#[test]
+fn argument_modes_are_independent_and_follow_future_defaults() {
+    let mut defaults = LaunchDefaults {
+        jvm_arguments: Some(vec!["-Da=1".into()]),
+        game_arguments: Some(vec!["--demo".into()]),
+        ..Default::default()
+    };
+    let doc = InstanceLaunch {
+        id: "a".into(),
+        settings: Default::default(),
+        defaults: Ok(defaults.clone()),
+    };
+    let mut v = doc.fields();
+    v.insert(JVM_MODE, "empty".into());
+    v.insert(GAME_MODE, "custom".into());
+    v.insert(ARGS, "--name\ntwo words".into());
+    let n = doc.draft(&v).unwrap();
+    let e = defaults.effective(&n.settings);
+    assert_eq!(e.jvm_arguments, Some(vec![]));
+    assert_eq!(
+        e.game_arguments,
+        Some(vec!["--name".into(), "two words".into()])
+    );
+    let mut v = n.fields();
+    v.insert(JVM_MODE, "custom".into());
+    assert!(n.draft(&v).is_err());
+    v.insert(JVM_MODE, "inherit".into());
+    v.insert(GAME_MODE, "inherit".into());
+    let restored = n.draft(&v).unwrap();
+    assert_eq!(restored.settings, doc.settings);
+    defaults.jvm_arguments = Some(vec!["-Da=2".into()]);
+    assert_eq!(
+        defaults.effective(&restored.settings).jvm_arguments,
+        defaults.jvm_arguments
+    );
 }

@@ -55,6 +55,49 @@ impl Panel {
         }
     }
 
+    fn export(&mut self, cx: &mut Context<Self>) {
+        if self.work.is_some() {
+            return;
+        }
+        self.work = Some("正在选择导出位置");
+        self.feedback.clear();
+        let picker = cx.prompt_for_new_path(&self.data, Some("ylmcl.ylmcl-media"));
+        let data = self.data.clone();
+        let files = self.files.clone();
+        cx.spawn(async move |view, cx| {
+            let result = match picker
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()))
+            {
+                Ok(Some(path)) => {
+                    let _ = view.update(cx, |s, cx| {
+                        s.work = Some("正在导出媒体");
+                        cx.notify();
+                    });
+                    files
+                        .run(move || legacy_media::export(&data, &path))
+                        .await
+                        .and_then(|r| r)
+                        .map(|()| Some("媒体已导出。"))
+                }
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            };
+            let _ = view.update(cx, |s, cx| {
+                s.work = None;
+                s.feedback = result
+                    .transpose()
+                    .into_iter()
+                    .map(|v| v.map(String::from))
+                    .collect();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn choose(&mut self, cx: &mut Context<Self>) {
         if self.work.is_some() {
             return;
@@ -65,7 +108,7 @@ impl Panel {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择旧版导出的 .ylmcl-media 文件".into()),
+            prompt: Some("选择导出的 .ylmcl-media 文件".into()),
         });
         let files = self.files.clone();
         cx.spawn(async move |view, cx| {
@@ -225,10 +268,11 @@ impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.work.is_some();
         section(cx)
-            .child(title("从旧版迁入媒体"))
-            .child(muted("在旧版「设置 → 通知与维护」导出媒体迁移包。图片和音乐会加入本机库，旧版素材与同编号的新版副本不会被改动。", cx))
+            .child(title("图片与音乐迁移"))
+            .child(muted("先迁入媒体，再导入设置以恢复图片引用。相同编号的素材会跳过。兼容旧版迁移包。", cx))
             .child(
                 div().flex().items_center().gap_3().flex_wrap()
+                    .child(Button::new("media-export").outline().label("导出媒体包…").disabled(busy).on_click(cx.listener(|s,_,_,cx|s.export(cx))))
                     .child(Button::new("media-migration-choose").outline()
                         .label(if self.preview.is_some() { "改选迁移包…" } else { "打开迁移包…" })
                         .disabled(busy).on_click(cx.listener(|s, _, _, cx| s.choose(cx))))
@@ -244,21 +288,21 @@ impl Render for Panel {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                     .child(muted(preview_count(&plan.pictures, "首页图片"), cx))
                     .child(muted(preview_count(&plan.tracks, "背景音乐"), cx))
-                    .children(plan.scene.preset().map(|preset| muted(format!("旧版选中的内置场景：{}", preset.name()), cx)))
+                    .children(plan.scene.preset().map(|preset| muted(format!("包中选中的内置场景：{}", preset.name()), cx)))
                     .children(plan.pictures.iter().chain(&plan.tracks).any(|entry| !entry.available())
-                        .then(|| muted("缺失素材可在旧版重新关联后再导出。", cx)))
+                        .then(|| muted("缺失素材可在原设备重新关联后再导出。", cx)))
                     .children((!use_scene).then(|| muted(
                         if plan.scene.unavailable_preset {
                             "这份包没有标明旧版当前画面。若选择的是蓝夜营地，可用更新后的旧版重新导出；其他素材仍可入库。"
                         } else {
-                            "旧版当前的首页图不在迁移包内。本次可入库其他素材，但不会替换新版首页画面。"
+                            "选中的首页图不在迁移包内。本次可入库其他素材，但不会替换本机首页画面。"
                         }, cx)))
-                    .child(Checkbox::new("media-migration-scene").label("同时应用旧版首页取景与轮换")
+                    .child(Checkbox::new("media-migration-scene").label("同时应用包中首页取景与轮换")
                         .checked(preview.scene).disabled(busy || !use_scene)
                         .on_click(cx.listener(|s, checked, _, cx| {
                             if let Some(p) = &mut s.preview { p.scene = *checked; cx.notify(); }
                         })))
-                    .child(Checkbox::new("media-migration-options").label("同时应用旧版音乐偏好（不会立即开始播放）")
+                    .child(Checkbox::new("media-migration-options").label("同时应用包中音乐偏好（不会立即开始播放）")
                         .checked(preview.playback).disabled(busy)
                         .on_click(cx.listener(|s, checked, _, cx| {
                             if let Some(p) = &mut s.preview { p.playback = *checked; cx.notify(); }

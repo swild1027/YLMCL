@@ -31,6 +31,8 @@ async fn failed_java_download_keeps_recovery_bound_to_the_original_instance(
     fs::write(&java_source, r#"public class JavaRecoveryWitness {
         public static void main(String[] args) throws Exception {
             java.nio.file.Files.writeString(java.nio.file.Path.of("launch-proof"), "original target");
+            if (java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments().contains("-Xmx768M"))
+                java.nio.file.Files.writeString(java.nio.file.Path.of("temporary-heap"), System.getProperty("java.home"));
         }
     }"#).unwrap();
     let compile = |tool: &str, args: &[&std::ffi::OsStr]| {
@@ -254,5 +256,39 @@ async fn failed_java_download_keeps_recovery_bound_to_the_original_instance(
             .selected_instance_id
             .as_deref(),
         Some(other.as_str())
+    );
+
+    let metadata = version.join("witness.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+    doc["javaVersion"]["majorVersion"] = json!(17);
+    fs::write(metadata, doc.to_string()).unwrap();
+    let saved = service.instance_presentation(&target).unwrap().0.settings;
+    assert!(!target_dir.join("temporary-heap").exists());
+    cx.update_window(window.into(), |_, w, cx| {
+        desktop.update(cx, |d, cx| {
+            d.dispatch_once(
+                target.clone(),
+                crate::preferences::LaunchWindow::KeepOpen,
+                super::Once {
+                    java: Some(java.clone()),
+                    memory: Some(768),
+                },
+                w,
+            )
+            .unwrap();
+            cx.notify();
+        });
+    })
+    .unwrap();
+    cx.wait_for(window.into(), wait, |_, cx| !desktop.read(cx).launching)
+        .await;
+    let actual = fs::read_to_string(target_dir.join("temporary-heap")).unwrap();
+    assert_eq!(
+        PathBuf::from(actual).canonicalize().unwrap(),
+        jdk.parent().unwrap().canonicalize().unwrap()
+    );
+    assert_eq!(
+        service.instance_presentation(&target).unwrap().0.settings,
+        saved
     );
 }
