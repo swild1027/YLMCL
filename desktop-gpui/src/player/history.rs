@@ -17,7 +17,7 @@ use gpui_kit::{
 use std::{path::PathBuf, sync::Arc};
 use ylmcl_app::{
     AppService,
-    history::{self, Catalog, Point, Store},
+    history::{self, Catalog, Point, Scope, Store},
 };
 use ylmcl_contract::InstanceSummary;
 type ContextWorld = (String, Option<String>, Option<InstanceSummary>);
@@ -56,6 +56,7 @@ struct Panel {
     store: Option<Arc<Store>>,
     catalog: Option<Catalog>,
     selected: Option<String>,
+    scope: Scope,
     picker: Picker,
     _sub: Subscription,
     password: Entity<InputState>,
@@ -103,6 +104,7 @@ pub(super) fn open(
             store: None,
             catalog: None,
             selected: None,
+            scope: Scope::All,
             picker,
             _sub: sub,
             password: secret(w, cx),
@@ -225,9 +227,8 @@ impl Panel {
                             if a == Action::Create {
                                 history::create(&path, &password)?;
                             }
-                            let repo = Arc::new(Store::open(&path, &password)?);
-                            let items = repo.catalog()?;
-                            return Ok(Outcome::Opened(repo, items));
+                            let (repo, items) = Store::browse(&path, &password)?;
+                            return Ok(Outcome::Opened(Arc::new(repo), items));
                         }
                         let repo = store.ok_or("请先打开仓库")?;
                         match a {
@@ -488,9 +489,36 @@ impl Render for Panel {
             ),
             cx,
         ));
+        let selected = self.current();
+        if let Some(reference) = selected {
+            let mut filters = row();
+            for (scope, label) in [
+                (Scope::All, "全部世界"),
+                (Scope::World, "同一世界"),
+                (Scope::Copy, "当前副本"),
+            ] {
+                let count = c
+                    .points
+                    .iter()
+                    .filter(|item| scope.includes(&reference.record, &item.record))
+                    .count();
+                filters = filters.child(
+                    Button::new(label)
+                        .outline()
+                        .label(format!("{label} {count}"))
+                        .disabled(self.busy || self.scope == scope)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.scope = scope;
+                            cx.notify()
+                        })),
+                );
+            }
+            d = d.child(filters);
+        }
         let choices = c
             .points
             .iter()
+            .filter(|p| selected.is_none_or(|v| self.scope.includes(&v.record, &p.record)))
             .map(|p| {
                 Choice::new(
                     &p.record.event,

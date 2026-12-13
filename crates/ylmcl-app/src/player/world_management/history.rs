@@ -60,6 +60,9 @@ impl AppService {
         repo.push(path.file_name().ok_or("缺少仓库名")?);
         if !new {
             normal(&repo).map_err(|e| e.message)?;
+            // The original registry may be missing or unreadable. Opening an
+            // existing vault must not enumerate unrelated game installations.
+            return repo.canonicalize().map_err(|e| e.to_string());
         }
         let data = self.require_data_dir().map_err(|e| e.message)?;
         if data.exists() {
@@ -90,18 +93,17 @@ impl AppService {
         let _world = world_lock(&dir).map_err(|e| e.message)?;
         let level = probe::level(&dir)?;
         let (world_id, copy_id, parent) = if let Some(p) = prior {
-            let old = store
-                .catalog()?
-                .points
-                .into_iter()
-                .find(|r| r.location == p.location && r.record == p.record)
-                .ok_or("所选历史已变化")?
-                .record;
+            store.confirm(p)?;
+            let old = &p.record;
             let same = old.origin.instance == id && old.origin.folder == name;
             (
-                old.origin.world_id,
-                if same { old.origin.copy_id } else { uid()? },
-                Some(old.event),
+                old.origin.world_id.clone(),
+                if same {
+                    old.origin.copy_id.clone()
+                } else {
+                    uid()?
+                },
+                Some(old.event.clone()),
             )
         } else {
             (uid()?, uid()?, None)

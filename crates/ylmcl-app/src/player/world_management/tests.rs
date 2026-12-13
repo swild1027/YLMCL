@@ -323,6 +323,16 @@ fn history_roundtrip_after_source_removal() {
         .remove(0);
     assert_eq!(branch.record.origin.world_id, first.record.origin.world_id);
     assert_ne!(branch.record.origin.copy_id, first.record.origin.copy_id);
+    let catalog = store.catalog().unwrap();
+    let count = |scope: ylmcl_history::Scope| {
+        catalog
+            .points
+            .iter()
+            .filter(|p| scope.includes(&first.record, &p.record))
+            .count()
+    };
+    assert_eq!(count(ylmcl_history::Scope::World), 3);
+    assert_eq!(count(ylmcl_history::Scope::Copy), 2);
     let mut rejected = branch.record.clone();
     rejected.event = ylmcl_history::uid().unwrap();
     assert!(store
@@ -338,7 +348,10 @@ fn history_roundtrip_after_source_removal() {
     fs::rename(&path, tmp.path().join("offline")).unwrap();
     fs::rename(a.game_dir.parent().unwrap(), tmp.path().join("removed")).unwrap();
     assert!(Store::open(&copy, pw).is_err());
-    let other = Store::open(&copy, second).unwrap();
+    let blank = AppService::new(crate::AppConfig::default()).unwrap();
+    let independent = blank.history_path(&copy, false).unwrap();
+    let (other, browsed) = Store::browse(&independent, second).unwrap();
+    assert_eq!(browsed.points.len(), 3);
     let point = other
         .catalog()
         .unwrap()
@@ -347,7 +360,7 @@ fn history_roundtrip_after_source_removal() {
         .find(|p| p.record.event == first.record.event)
         .unwrap();
     let dest = tmp.path().join("restored");
-    app.extract_history(&other, &point, &dest).unwrap();
+    blank.extract_history(&other, &point, &dest).unwrap();
     assert_eq!(fs::read(dest.join("region/r.0.0.mca")).unwrap(), b"old");
     assert!(app.extract_history(&other, &point, &dest).is_err());
     let restored = app

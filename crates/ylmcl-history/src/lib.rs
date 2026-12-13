@@ -81,6 +81,25 @@ pub struct Point {
     pub record: Record,
     pub packed: u64,
 }
+/// A view over an already loaded catalog. A running instance is never a
+/// prerequisite for resolving world or copy identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    World,
+    Copy,
+}
+impl Scope {
+    pub fn includes(self, reference: &Record, candidate: &Record) -> bool {
+        let a = &reference.origin;
+        let b = &candidate.origin;
+        match self {
+            Self::All => true,
+            Self::World => a.world_id == b.world_id,
+            Self::Copy => a.world_id == b.world_id && a.copy_id == b.copy_id,
+        }
+    }
+}
 pub struct Catalog {
     pub repository: String,
     pub points: Vec<Point>,
@@ -201,6 +220,16 @@ fn records(repo: &Repository<OpenStatus>) -> Result<Vec<(SnapshotFile, Record)>>
 }
 impl Store {
     pub fn open(path: &Path, password: &str) -> Result<Self> {
+        let store = Self::connect(path, password)?;
+        records(&store.repo)?;
+        Ok(store)
+    }
+    pub fn browse(path: &Path, password: &str) -> Result<(Self, Catalog)> {
+        let store = Self::connect(path, password)?;
+        let catalog = store.catalog()?;
+        Ok((store, catalog))
+    }
+    fn connect(path: &Path, password: &str) -> Result<Self> {
         if !path.is_absolute()
             || !plain(path)?.is_dir()
             || !plain(&path.join(MARKER))?.is_file()
@@ -212,7 +241,6 @@ impl Store {
             .map_err(err)?
             .ok_or("仓库正在使用")?;
         let repo = unlock(path, password)?;
-        records(&repo)?;
         Ok(Self {
             path: path.into(),
             repo,
@@ -269,7 +297,10 @@ impl Store {
             .to_indexed()
             .map_err(err)
     }
-    pub fn restore(&self, p: &Point, dst: &Path) -> Result<()> {
+    pub fn confirm(&self, p: &Point) -> Result<()> {
+        self.resolve(p).map(|_| ())
+    }
+    fn resolve(&self, p: &Point) -> Result<SnapshotFile> {
         let Location::Managed {
             repository,
             snapshot,
@@ -287,7 +318,10 @@ impl Store {
         if decode(&snap)? != p.record {
             return Err("历史已变化".into());
         }
-        self.extract(&snap, dst)
+        Ok(snap)
+    }
+    pub fn restore(&self, p: &Point, dst: &Path) -> Result<()> {
+        self.extract(&self.resolve(p)?, dst)
     }
     fn extract(&self, snap: &SnapshotFile, dst: &Path) -> Result<()> {
         if dst.try_exists().map_err(err)? {
