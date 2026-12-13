@@ -1,4 +1,4 @@
-//! Explicit profiles for native entries, except an opt-in preview package.
+//! Double-click uses the per-user profile or an opt-in isolated preview.
 //! Generated game scripts never fall back to GUI startup or preview data.
 use std::{
     ffi::OsString,
@@ -37,10 +37,7 @@ pub struct Startup {
 pub fn startup(args: impl IntoIterator<Item = OsString>, executable: &Path) -> Result<Startup, String> {
     let mut args = args.into_iter().peekable();
     if args.peek().is_none() {
-        let data = preview_path(executable)
-            .map_err(|error| format!("无法使用试用资料：{error}"))?
-            .ok_or("原生启动器必须显式指定绝对资料目录")?;
-        return Ok(Startup { data, mode: Mode::Player, preview: true });
+        return double_click(executable, std::env::var_os("LOCALAPPDATA"));
     }
 
     let (data, mode) = parse(args)?;
@@ -65,6 +62,17 @@ pub fn startup(args: impl IntoIterator<Item = OsString>, executable: &Path) -> R
             })
     };
     Ok(Startup { data, mode, preview })
+}
+
+fn double_click(executable: &Path, local: Option<OsString>) -> Result<Startup, String> {
+    if let Some(data) = preview_path(executable)
+        .map_err(|error| format!("无法使用试用资料：{error}"))?
+    {
+        return Ok(Startup { data, mode: Mode::Player, preview: true });
+    }
+    let base = local.map(PathBuf::from).filter(|p| p.is_absolute())
+        .ok_or("缺少当前用户的本地应用资料目录，请显式指定 --data-dir。")?;
+    Ok(Startup { data: base.join("YLMCL"), mode: Mode::Player, preview: false })
 }
 
 fn preview_path(executable: &Path) -> io::Result<Option<PathBuf>> {
@@ -251,10 +259,17 @@ mod tests {
     }
 
     #[test]
-    fn double_click_only_uses_a_marked_adjacent_preview_profile() {
+    fn double_click_uses_a_stable_user_profile_unless_marked_preview() {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("ylmcl-gpui.exe");
-        assert!(startup([], &executable).is_err());
+        let local = root.path().join("用户资料");
+        let fresh = double_click(&executable, Some(local.clone().into())).unwrap();
+        assert_eq!(fresh.data, local.join("YLMCL"));
+        assert!(!fresh.preview && !fresh.data.exists());
+        assert_eq!(fresh.mode, Mode::Player);
+        assert_eq!(double_click(&root.path().join("v2/ylmcl-gpui.exe"), Some(local.into())).unwrap().data, fresh.data);
+        assert!(double_click(&executable, None).is_err());
+        assert!(double_click(&executable, Some("relative".into())).is_err());
         std::fs::write(root.path().join(PREVIEW_MARKER), PREVIEW_TOKEN).unwrap();
         let opened = startup([], &executable).unwrap();
         assert_eq!(opened.mode, Mode::Player);

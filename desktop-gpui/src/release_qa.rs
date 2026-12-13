@@ -13,12 +13,15 @@ pub fn run() -> Result<(), String> {
     let service =
         Arc::new(AppService::new(entry::profile_app_config(&data)).map_err(|e| e.message)?);
     let actual = env!("CARGO_PKG_VERSION");
-    let current = if action == "candidate" || action == "suite" {
+    let current = if matches!(action.as_str(), "candidate" | "suite" | "local") {
         actual
     } else {
         "0.1.0"
     };
-    if matches!(action.as_str(), "boot" | "candidate" | "busy") {
+    if matches!(
+        action.as_str(),
+        "boot" | "candidate" | "busy" | "fallback" | "local" | "local-old"
+    ) {
         let _busy = if action == "busy" {
             ylmcl_storage::FileLease::try_acquire(&data.join("native-desktop/activity.lease"), true)
                 .unwrap()
@@ -39,6 +42,20 @@ pub fn run() -> Result<(), String> {
         let Startup::Local(mut session) = startup else {
             return Ok(());
         };
+        if matches!(action.as_str(), "local" | "local-old") {
+            return ylmcl_desktop_host::suite_install::install(&data, &data.join("local.zip"))
+                .map(drop);
+        }
+        if action == "fallback" {
+            use ylmcl_desktop_host::suite_install;
+            let result = suite_install::installed(&data);
+            assert_eq!(result == Ok(true), suite_install::current(&data).is_ok());
+            let message = result
+                .map(|_| "compatible".to_owned())
+                .unwrap_or_else(|e| e);
+            std::fs::write(data.join("fallback.txt"), message).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
         if action != "candidate" {
             return Err("old launcher retained".into());
         }

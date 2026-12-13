@@ -1,6 +1,8 @@
 use ring::signature::{UnparsedPublicKey, ED25519};
+use semver::Version;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::sync::{Mutex, OnceLock};
 use std::{
     fs,
     io::{Read, Write},
@@ -58,13 +60,91 @@ fn manifest(bytes: &[u8], sig: &[u8]) -> Result<Value, String> {
     }
     Ok(v)
 }
-pub fn current(data: &Path) -> Result<PathBuf, String> {
+// The native process serves exactly one profile and launcher generation.
+// Gate both new and already-running manager requests, without touching the
+// installation pointer or retiring a server on an incompatible fallback.
+struct Host {
+    version: Version,
+    min_suite: Option<Version>,
+    blocked: Option<String>,
+    checked: Mutex<Option<PathBuf>>,
+}
+static HOST: OnceLock<Host> = OnceLock::new();
+
+pub(crate) fn configure(version: Version, min_suite: Option<Version>, blocked: Option<String>) {
+    let _ = HOST.set(Host {
+        version,
+        min_suite,
+        blocked,
+        checked: Mutex::new(None),
+    });
+}
+
+fn pointer(data: &Path) -> Result<PathBuf, String> {
     let dir = base(data);
     let id = fs::read_to_string(dir.join("current")).map_err(|e| e.to_string())?;
     if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("套件安装记录损坏".into());
     }
     Ok(dir.join(id))
+}
+fn signed_identity(dir: &Path) -> Result<Value, String> {
+    let bytes = fs::read(dir.join("release.json")).map_err(|e| e.to_string())?;
+    let sig = fs::read(dir.join("release.sig")).map_err(|e| e.to_string())?;
+    let signed = manifest(&bytes, &sig)?;
+    let id = hex::encode(Sha256::digest(&bytes));
+    if dir.file_name().and_then(|v| v.to_str()) != Some(&id) {
+        return Err("套件安装记录与签名不符".into());
+    }
+    Ok(signed)
+}
+
+fn minimum(signed: &Value) -> Result<Option<Version>, String> {
+    signed
+        .get("min_launcher")
+        .map(|v| {
+            Version::parse(v.as_str().ok_or("套件最低启动器版本无效")?)
+                .map_err(|_| "套件最低启动器版本无效".to_owned())
+        })
+        .transpose()
+}
+
+impl Host {
+    fn accepts(&self, signed: &Value, required: Option<&Version>) -> Result<(), String> {
+        if let Some(reason) = &self.blocked {
+            return Err(reason.clone());
+        }
+        if let Some(min) = required.filter(|v| self.version < **v) {
+            return Err(format!(
+                "此套件要求启动器 {min} 或更高版本，当前为 {}。服务器和资料保持原状。",
+                self.version
+            ));
+        }
+        if let Some(min) = &self.min_suite {
+            let v = Version::parse(signed["version"].as_str().unwrap())
+                .map_err(|_| "无法核对套件版本")?;
+            if &v < min {
+                return Err(format!("当前启动器需要服主套件 {min} 或更高版本。"));
+            }
+        }
+        Ok(())
+    }
+}
+pub fn current(data: &Path) -> Result<PathBuf, String> {
+    let dir = pointer(data)?;
+    if let Some(host) = HOST.get() {
+        let mut cached = host.checked.lock().map_err(|_| "无法核对套件状态")?;
+        if cached.as_ref() != Some(&dir) {
+            let signed = signed_identity(&dir)?;
+            let required = match minimum(&signed)? {
+                Some(v) => Some(v),
+                None => crate::distribution::legacy_minimum(data, &dir)?,
+            };
+            host.accepts(&signed, required.as_ref())?;
+            *cached = Some(dir.clone());
+        }
+    }
+    Ok(dir)
 }
 pub fn asset(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
     if !FILES.contains(&name) && !matches!(name, "command_block.png" | "YlmclPermissions.jar") {
@@ -91,17 +171,16 @@ pub fn asset(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
     Ok(content)
 }
 pub(crate) fn identity(data: &Path) -> Result<Option<(String, String)>, String> {
-    if !installed(data)? {
+    if !base(data)
+        .join("current")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
         return Ok(None);
     }
-    let dir = current(data)?;
-    let bytes = fs::read(dir.join("release.json")).map_err(|e| e.to_string())?;
-    let sig = fs::read(dir.join("release.sig")).map_err(|e| e.to_string())?;
-    let signed = manifest(&bytes, &sig)?;
-    let id = hex::encode(Sha256::digest(&bytes));
-    if dir != base(data).join(&id) {
-        return Err("套件安装记录与签名不符".into());
-    }
+    let dir = pointer(data)?;
+    let signed = signed_identity(&dir)?;
+    let id = dir.file_name().unwrap().to_string_lossy().into_owned();
     Ok(Some((id, signed["version"].as_str().unwrap().to_owned())))
 }
 
@@ -112,16 +191,16 @@ pub fn install(data: &Path, package: &Path) -> Result<String, String> {
 pub(crate) fn install_release(
     data: &Path,
     package: &Path,
-    version: &str,
+    proof: &crate::distribution::SuiteProof,
     previous: Option<&str>,
 ) -> Result<String, String> {
-    install_checked(data, package, Some((version, previous)))
+    install_checked(data, package, Some((proof, previous)))
 }
 
 fn install_checked(
     data: &Path,
     package: &Path,
-    expected: Option<(&str, Option<&str>)>,
+    expected: Option<(&crate::distribution::SuiteProof, Option<&str>)>,
 ) -> Result<String, String> {
     let dir = base(data);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -171,26 +250,44 @@ fn install_checked(
     }
     let id = hex::encode(Sha256::digest(&bytes));
     let _lease = switch_lease(data)?;
-    if let Some((version, previous)) = expected {
-        if signed["version"] != version
+    let declared = minimum(&signed)?;
+    if let Some((proof, previous)) = expected {
+        if signed["version"] != proof.version
+            || declared.as_ref().is_some_and(|v| v != &proof.minimum)
+            || id != proof.id
             || identity(data)?.as_ref().map(|v| v.0.as_str()) != previous
         {
             return Err("套件版本或已安装状态与确认时不符。".into());
         }
     }
     let target = dir.join(&id);
+    let required = match (declared.as_ref(), expected) {
+        (Some(v), _) => Some(v.clone()),
+        (None, Some((proof, _))) => Some(proof.minimum.clone()),
+        (None, None) => crate::distribution::legacy_minimum(data, &target)?,
+    };
+    if let Some(host) = HOST.get() {
+        host.accepts(&signed, required.as_ref())?;
+    }
     if target.exists() {
+        // Reused files must belong to the selected signed manifest as well.
+        signed_identity(&target)?;
         for name in files {
             asset(&target, name)?;
         }
     } else {
-        fs::rename(tmp.path(), target).map_err(|e| e.to_string())?;
+        fs::rename(tmp.path(), &target).map_err(|e| e.to_string())?;
     }
     if dir.join("current").exists() {
-        let installed = current(data)?;
+        let installed = pointer(data)?;
         if installed.file_name().and_then(|s| s.to_str()) != Some(id.as_str()) {
             retire(data, &installed)?;
         }
+    }
+    // Stage a proof only for historical archives which lacked a signed floor.
+    // The atomic current pointer selects both the files and their requirement.
+    if let Some((proof, _)) = expected.filter(|_| declared.is_none()) {
+        proof.persist(&target)?;
     }
     let mut ptr = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
     ptr.write_all(id.as_bytes())
@@ -198,6 +295,9 @@ fn install_checked(
         .map_err(|e| e.to_string())?;
     ptr.persist(dir.join("current"))
         .map_err(|e| e.to_string())?;
+    if let Some(host) = HOST.get() {
+        *host.checked.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
     Ok(id)
 }
 
@@ -266,5 +366,32 @@ Write-Output $file
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn fallback_uses_the_selected_suite_floor_even_at_the_same_version() {
+        let host = Host {
+            version: Version::new(1, 2, 0),
+            min_suite: None,
+            blocked: None,
+            checked: Mutex::new(None),
+        };
+        for (floor, allowed) in [("1.0.0", true), ("1.2.0", true), ("1.2.1", false)] {
+            let suite = json!({"version":"3.4.0","min_launcher":floor});
+            let min = minimum(&suite).unwrap();
+            assert_eq!(host.accepts(&suite, min.as_ref()).is_ok(), allowed);
+        }
+        let legacy = json!({"version":"0.1.0"});
+        assert!(host
+            .accepts(&legacy, minimum(&legacy).unwrap().as_ref())
+            .is_ok());
+        assert!(minimum(&json!({"min_launcher":null})).is_err());
+        assert!(minimum(&json!({"min_launcher":"invalid"})).is_err());
     }
 }

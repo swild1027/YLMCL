@@ -146,6 +146,11 @@ pub fn retire_manager(data: &Path, exe: &Path) -> Result<(), String> {
                 return Err("管理器退出回执过长".into());
             }
             response.extend_from_slice(&buffer[..read]);
+            // A live manager can decline retirement and keep serving. The
+            // newline terminates the reply independently of pipe teardown.
+            if response.last() == Some(&b'\n') {
+                break;
+            }
             continue;
         }
         if ok != 0 {

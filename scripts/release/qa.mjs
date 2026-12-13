@@ -44,7 +44,7 @@ const run = async (action,dir,ok=true) => {
     await promisify(execFile)(join(out,exe),['--qa-release',action,dir],{windowsHide:true,timeout:90000});
   } catch(e){
     if(ok || e.killed || !e.code) throw e;
-    return;
+    return e.stderr;
   }
   assert.ok(ok,action+' should fail');
 };
@@ -63,16 +63,17 @@ try{
   };
   const launcher=asset('launcher.zip',version,pair);
   const index='ylmcl-release.json';
-  function publish(n,broken=false) {
+  function publish(n,broken=false,minimum=n>=3?version:'0.1.0',legacy=false) {
     const versionSuite='0.1.'+n;
     const parts={[manager]:bytes(manager),'console.js':'','index.html':'QA','console.css':''};
     const inner=Buffer.from(JSON.stringify({id:'ylmcl.server-suite',protocol:1,platform:'windows-x64',version:versionSuite,
+      ...(legacy ? {} : {min_launcher:minimum}),
       files:Object.fromEntries(Object.entries(parts).map(([name,b])=>[name,{size:b.length,sha256:sha(b)}]))}));
     const jar=zip({...parts,'release.json':inner,'release.sig':sign(null,inner,broken?release.privateKey:suite.privateKey)});
     const payload=JSON.stringify({schema:1,product:'1.0.'+n,platform:'windows-x64',protocol:1,notes:'QA '+n,
       expires:Math.floor(Date.now()/1000)+3600,launcher,suite:asset('suite.zip',versionSuite,jar),
       launcher_sha256:sha(bytes(exe)),supervisor_sha256:sha(bytes(supervisor)),
-      min_launcher:n>=3?version:'0.1.0',min_suite:versionSuite});
+      min_launcher:minimum,min_suite:versionSuite});
     const signature=sign(null,Buffer.from(payload),release.privateKey);
     if(n===1){
       const spec=JSON.parse(payload);
@@ -90,6 +91,10 @@ try{
       files.set(index,fs.readFileSync(seal));
     }else files.set(index,Buffer.from(JSON.stringify({payload,signature:signature.toString('hex')})));
   }
+  if(process.argv.includes('--fallback-only')){
+    const {fallback}=await import('./fallback.mjs');
+    await fallback({root,profile,publish,files,index,current,receipt,run,manager,version});
+  }else{
   publish(1);
   const player=profile('player'), operator=profile('operator'), recovery=profile('recovery');
   await run('launcher',player);
@@ -167,4 +172,5 @@ try{
   await run('suite',recovery,false);
   assert.equal(fs.readFileSync(join(recovery,'qa-only'),'utf8'),'unchanged');
   console.log('PASS invalid suite signature rollback, stale and modified index rejected');
+  }
 } finally {server.close()}

@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {verify,createPublicKey} from 'node:crypto';
 import assert from 'node:assert/strict';
+import {validateVersions} from './versions.mjs';
 
 function key(raw){
   assert.match(raw??'',/^[0-9a-f]{64}$/i);
@@ -15,6 +16,7 @@ const [command,input,output,signatureFile]=process.argv.slice(2);
 assert.ok(input&&output&&['prepare','seal'].includes(command),
   'Usage: node scripts/release/manifest.mjs prepare|seal spec.json new-output [signature.bin]');
 const spec=JSON.parse(readFileSync(input));
+validateVersions(spec);
 const paths=[spec.launcher,spec.suite].map(a=>resolve(dirname(input),a.file));
 const [pair,suite]=JSON.parse(execFileSync(process.env.YLMCL_FIXTURE_PYTHON||'python',
   [fileURLToPath(new URL('inspect.py',import.meta.url)),...paths]));
@@ -25,9 +27,7 @@ assert.ok(verify(null,Buffer.from(suite.payload,'base64'),suiteKey,Buffer.from(s
 assert.equal(suite.version,spec.suite.version);
 assert.ok(Number.isSafeInteger(spec.expires)&&spec.expires>Date.now()/1000);
 assert.ok(typeof spec.notes==='string' && spec.notes.trim() && [...spec.notes].length<=2000);
-for(const v of [spec.product,spec.launcher.version,spec.suite.version,spec.min_launcher,spec.min_suite]){
-  assert.match(v,/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/);
-}
+validateVersions(spec,JSON.parse(Buffer.from(suite.payload,'base64')));
 function asset({version,url},{size,sha256}){
   assert.match(url,/^https:\/\/github\.com\/swild1027\/YLMCL\/releases\/download\/[\w.+-]+\/[\w.+-]+\.zip$/);
   assert.equal(new URL(url).href,url);

@@ -55,6 +55,8 @@ try {
       version,
       platform: "windows-x64",
       protocol: 1,
+      // Keep protocol-1 compatibility unless a real breaking change requires a floor.
+      min_launcher: process.env.YLMCL_SUITE_MIN_LAUNCHER ?? "0.0.0",
       files,
     }),
   );

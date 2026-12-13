@@ -14,7 +14,7 @@ export function checksFor(scope, packageName) {
   const repository = [
     task('node', ['scripts/git-doctor.mjs', '--check']),
     task('node', ['scripts/check-context.mjs']),
-    task('node', ['--test', 'scripts/git-doctor.test.mjs', 'scripts/check.test.mjs', 'scripts/workspace-hygiene.test.mjs', 'scripts/check-context.test.mjs', 'scripts/brief.test.mjs', 'scripts/prepare-test-fixtures.test.mjs']),
+    task('node', ['--test', 'scripts/git-doctor.test.mjs', 'scripts/check.test.mjs', 'scripts/workspace-hygiene.test.mjs', 'scripts/check-context.test.mjs', 'scripts/brief.test.mjs', 'scripts/prepare-test-fixtures.test.mjs', 'scripts/release/versions.test.mjs']),
     ...(process.platform === 'win32'
       ? [task(windowsShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/stage-native.test.ps1'])] : []),
   ];

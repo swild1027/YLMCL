@@ -37,6 +37,7 @@ pub struct Panel {
     busy: bool,
     downloaded: bool,
     message: String,
+    startup_note: Option<String>,
     win: AnyWindowHandle,
 }
 impl Panel {
@@ -61,6 +62,7 @@ impl Panel {
             busy: false,
             downloaded: false,
             message: String::new(),
+            startup_note: None,
         };
         if target == Target::Launcher {
             panel.busy = true;
@@ -81,7 +83,7 @@ impl Panel {
                     match prefs {
                         Ok((p, msg)) => {
                             s.prefs = p;
-                            s.message = msg.unwrap_or_default()
+                            s.startup_note = msg
                         }
                         Err(e) => {
                             s.prefs.automatic = false;
@@ -211,6 +213,9 @@ impl Panel {
                 s.busy = false;
                 match result {
                     Ok(msg) => {
+                        if confirm {
+                            s.startup_note = None;
+                        }
                         s.message = msg;
                         s.downloaded = !confirm;
                         if confirm {
@@ -247,6 +252,9 @@ impl Render for Panel {
                 } else {
                     "官方服主套件".to_owned()
                 }));
+        if let Some(note) = &self.startup_note {
+            body = body.child(div().text_sm().child(note.clone()));
+        }
         if !distribution::configured() {
             body = body.child(
                 div()

@@ -289,6 +289,55 @@ pub async fn check(
         plan,
     })
 }
+/// Link the signed ZIP digest to the identity used by the suite pointer.
+/// This is also the recovery witness if the process dies between publications.
+pub(crate) struct SuiteProof {
+    pub(crate) version: String,
+    pub(crate) minimum: Version,
+    pub(crate) id: String,
+    signed: Envelope,
+}
+impl SuiteProof {
+    fn from_package(data: &Path, r: &Release, signed: &Envelope) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        r.suite.verify(data)?;
+        let file = fs::File::open(r.suite.file(data)).map_err(err)?;
+        let mut zip = zip::ZipArchive::new(file).map_err(err)?;
+        let mut bytes = Vec::new();
+        zip.by_name("release.json")
+            .map_err(err)?
+            .take(16385)
+            .read_to_end(&mut bytes)
+            .map_err(err)?;
+        if bytes.len() > 16384 {
+            return Err("套件清单过大".into());
+        }
+        Ok(Self {
+            version: r.suite.version.to_string(),
+            minimum: r.min_launcher.clone(),
+            id: hex::encode(Sha256::digest(bytes)),
+            signed: signed.clone(),
+        })
+    }
+    pub(crate) fn persist(&self, dir: &Path) -> Result<()> {
+        write_json_atomic_blocking(dir.join("origin.json"), &self.signed).map_err(err)
+    }
+}
+pub(crate) fn legacy_minimum(data: &Path, dir: &Path) -> Result<Option<Version>> {
+    let path = dir.join("origin.json");
+    // A local protocol-1 package predating the floor has no external contract.
+    if !path.try_exists().map_err(err)? {
+        return Ok(None);
+    }
+    let signed: Envelope =
+        read(&path).map_err(|_| "旧套件的发行记录无法读取，请重新核对签名包。")?;
+    let r = signed.verify(&public_key()?, false)?;
+    let proof = SuiteProof::from_package(data, &r, &signed)?;
+    if dir.file_name().and_then(|n| n.to_str()) != Some(&proof.id) {
+        return Err("套件来源记录与当前签名身份不一致，服主管理暂不可用。".into());
+    }
+    Ok(Some(proof.minimum))
+}
 impl Asset {
     fn file(&self, data: &Path) -> PathBuf {
         directory(data).join(format!("{}.zip", self.sha256))
@@ -332,8 +381,10 @@ pub fn confirm(service: &AppService, data: &Path, offer: &Offer) -> Result<Strin
     if installed(data)?.map(|v| v.0) != offer.plan.previous_suite {
         return Err("本地套件已变化，请重新检查。".into());
     }
-    for a in offer.assets() {
-        a.verify(data)?
+    if offer.launcher() {
+        for a in offer.assets() {
+            a.verify(data)?
+        }
     }
     let pending = directory(data).join("pending.json");
     if pending.try_exists().map_err(err)? {
@@ -354,7 +405,7 @@ pub fn confirm(service: &AppService, data: &Path, offer: &Offer) -> Result<Strin
         suite_install::install_release(
             data,
             &r.suite.file(data),
-            &r.suite.version.to_string(),
+            &SuiteProof::from_package(data, &r, &offer.signed)?,
             offer.plan.previous_suite.as_deref(),
         )?;
         Ok(format!("服主套件 {} 已安装。", r.suite.version))

@@ -4,6 +4,8 @@ YLMCL 是 Windows 上的 **Minecraft: Java Edition 启动器**，面向普通玩
 
 桌面入口使用 Rust 与 GPUI，CLI 共用 Rust 业务服务。原 Tauri／React 桌面线路已经退役，不是构建、发布或兼容性验收基线；部分素材和历史源码仍保留在树中。
 
+正式包完整解压后双击 `ylmcl-gpui.exe`，资料默认保存在当前用户的 `%LOCALAPPDATA%\YLMCL`。服主套件按需安装，两端可跨版本使用。详见[首启与版本兼容](docs/RELEASE.md)。
+
 ## 当前已有
 
 - **玩家端：**实例与版本管理、离线和在线账号入口、Java 发现与管理、游戏下载和整合包导入。游戏、加载器、Java 与整合包的兼容性以[验证矩阵](docs/COMPATIBILITY.md)为准，不以能启动 JVM 代替进入世界的证据。

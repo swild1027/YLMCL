@@ -32,8 +32,12 @@ fn recover(data: &Path) -> Result<()> {
         } else if active.try_exists().map_err(err)? {
             fs::remove_file(active).map_err(err)?
         }
-    } else if current.is_some_and(|(_, v)| v == target.suite.version) {
-        target.verify_pair(&target.slot(data))?;
+    } else if current.is_some_and(|(id, v)| {
+        v == target.suite.version
+            && SuiteProof::from_package(data, &target, &tx.next).is_ok_and(|proof| proof.id == id)
+    }) {
+        // The suite was published. Preserve that fact even when the launcher
+        // subsequently needs to fall back to the original entry.
         write_json_atomic_blocking(active, &tx.next).map_err(err)?;
     } else {
         return Err("套件在恢复期间已变化，已保留原文件。".into());
@@ -65,7 +69,9 @@ fn note(data: &Path, message: &str) {
     let _ = write_json_atomic_blocking(receipt(data, "status.json"), message);
 }
 pub fn status(data: &Path) -> Option<String> {
-    read(&receipt(data, "status.json")).ok()
+    read::<String>(&receipt(data, "status.json"))
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 fn forward(
     path: &Path,
@@ -87,7 +93,7 @@ fn forward(
                 break;
             }
             if child.try_wait().map_err(err)?.is_some() {
-                return Err("新版未完成启动，保留原版。".into());
+                return Err(status(data).unwrap_or_else(|| "新版未完成启动，保留原版。".into()));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -108,9 +114,20 @@ pub fn start(
     if receipt(data, "transition.json").try_exists().map_err(err)? {
         let _exclusive = activity(data, false)?;
         let _lease = lock(data)?;
-        recover(data)?;
+        if let Err(e) = recover(data) {
+            let reason = format!("更新恢复待核对，暂时只打开玩家端。{e}");
+            note(data, &reason);
+            suite_install::configure(version, None, Some(reason));
+            _exclusive.downgrade().map_err(err)?;
+            return Ok(Startup::Local(Session {
+                data: data.into(),
+                activity: _exclusive,
+                trial: None,
+            }));
+        }
     }
-    if interactive && pending.try_exists().map_err(err)? {
+    let pending_attempt = interactive && pending.try_exists().map_err(err)?;
+    if pending_attempt {
         if let Ok(exclusive) = activity(data, false) {
             let attempt = || -> Result<(Pending, PathBuf, Version)> {
                 let p: Pending = read(&pending)?;
@@ -138,6 +155,8 @@ pub fn start(
                     if version != v {
                         return Err("启动器内置版本与发行记录不符。".into());
                     }
+                    let release = p.signed.verify(&public_key()?, true)?;
+                    suite_install::configure(version, Some(release.min_suite), None);
                     return Ok(Startup::Local(Session {
                         data: data.into(),
                         activity: exclusive,
@@ -146,6 +165,8 @@ pub fn start(
                 }
                 Ok((p, target, v)) if version < v => {
                     drop(exclusive);
+                    // Only this attempt may contribute an error to the parent.
+                    note(data, "");
                     match forward(&target, &args, false, Some((data, &p.signed.signature))) {
                         Ok(code) => return Ok(Startup::Forwarded(code)),
                         Err(e) => {
@@ -166,11 +187,16 @@ pub fn start(
         }
     }
     let shared = activity(data, true)?;
+    let mut min_suite = None;
     if active.try_exists().map_err(err)? {
-        let launch = || -> Result<Option<i32>> {
+        let mut launch = || -> Result<Option<i32>> {
             let signed: Envelope = read(&active)?;
             let r = signed.verify(&public_key()?, false)?;
             let slot = r.slot(data);
+            if same_file(&exe, &slot.join(LAUNCHER)) && version == r.launcher.version {
+                min_suite = Some(r.min_suite);
+                return Ok(None);
+            }
             if version >= r.launcher.version || same_file(&exe, &slot.join(LAUNCHER)) {
                 return Ok(None);
             }
@@ -179,19 +205,15 @@ pub fn start(
         };
         match launch() {
             Ok(Some(code)) => return Ok(Startup::Forwarded(code)),
-            Err(e) => {
-                note(data, &format!("新版不可用，使用原入口。{e}"));
-                // Do not run an old host with a suite requiring the lost generation.
-                if suite_install::installed(data)? {
-                    let signed: Envelope = read(&active)?;
-                    let r = signed.verify(&public_key()?, false)?;
-                    if version < r.min_launcher {
-                        return Err("已安装的套件需要新版启动器，请重新解压已签名的启动器与监控器。原数据已保留。".into());
-                    }
-                }
-            }
+            Err(e) if !pending_attempt => note(data, &format!("新版不可用，使用原入口。{e}")),
             _ => {}
         }
+    }
+    // The active launcher record describes a release, not necessarily the
+    // currently installed optional suite. Gate only that suite's actual uses.
+    suite_install::configure(version, min_suite, None);
+    if let Err(reason) = suite_install::installed(data) {
+        note(data, &format!("服主管理暂不可用。{reason}"))
     }
     Ok(Startup::Local(Session {
         data: data.into(),
@@ -210,6 +232,11 @@ impl Session {
         let data = &self.data;
         let _lease = lock(data)?;
         let r = p.signed.verify(&public_key()?, true)?;
+        let proof = p
+            .plan
+            .suite
+            .then(|| SuiteProof::from_package(data, &r, &p.signed))
+            .transpose()?;
         let active = receipt(data, "active.json");
         let pending = receipt(data, "pending.json");
         // Write the complete candidate before the suite pointer changes.
@@ -232,15 +259,15 @@ impl Session {
             .map_err(err)?;
         }
         write_json_atomic_blocking(&active, &p.signed).map_err(err)?;
-        if p.plan.suite {
+        if let Some(proof) = proof {
             if let Err(e) = suite_install::install_release(
                 data,
                 &r.suite.file(data),
-                &r.suite.version.to_string(),
+                &proof,
                 p.plan.previous_suite.as_deref(),
             ) {
                 recover(data)?;
-                note(data, &e);
+                note(data, &format!("本次更新未生效，保留原版。{e}"));
                 return Err(e);
             }
             fs::remove_file(journal).map_err(err)?;
