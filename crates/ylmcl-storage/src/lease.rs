@@ -40,6 +40,12 @@ impl FileLease {
         options
     }
 
+    /// Keep the handle open while switching from startup exclusion to normal use.
+    pub fn downgrade(&self) -> io::Result<()> {
+        self._file.unlock()?;
+        self._file.lock_shared()
+    }
+
     /// Serialize short read/modify/publish operations across processes.
     pub fn acquire_exclusive(path: &Path) -> io::Result<Self> {
         let file = Self::open(path)?;

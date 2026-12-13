@@ -117,9 +117,8 @@ jobs:
           fallback: none
       - name: Enforce dependency source policy
         run: cargo deny --locked --config deny.toml --manifest-path "$AUDIT_MANIFEST" check bans sources
-      - name: Report RustSec advisories
+      - name: Enforce RustSec advisories and report maintenance warnings
         if: ${{ !cancelled() && steps.deny.outcome == 'success' }}
-        continue-on-error: true
-        run: cargo deny --locked --config deny.toml --manifest-path "$AUDIT_MANIFEST" check advisories
+        run: cargo deny --locked --config deny.toml --manifest-path "$AUDIT_MANIFEST" check advisories -W unmaintained
 
 # UI/title/world evidence remains a separate manual Windows acceptance.

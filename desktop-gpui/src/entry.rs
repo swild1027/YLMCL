@@ -51,7 +51,9 @@ pub fn startup(args: impl IntoIterator<Item = OsString>, executable: &Path) -> R
     {
         false
     } else {
-        preview_path(executable)
+        let origin = data.parent().map(|p|p.join("ylmcl-gpui.exe"));
+        let updated = executable.starts_with(data.join("native-desktop/releases"));
+        preview_path(if updated {origin.as_deref().unwrap_or(executable)}else{executable})
             .ok()
             .flatten()
             .is_some_and(|preview| {

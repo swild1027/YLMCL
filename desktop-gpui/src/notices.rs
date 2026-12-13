@@ -44,6 +44,7 @@ impl Drop for Request {
 }
 
 pub(crate) struct Panel {
+    pub(crate) official: Option<Entity<crate::releases::Panel>>,
     data: PathBuf,
     service: Arc<AppService>,
     runtime: Handle,
@@ -75,6 +76,7 @@ impl Panel {
             service,
             runtime,
             files,
+            official:None,
             prefs: None,
             field: None,
             report: None,

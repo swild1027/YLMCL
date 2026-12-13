@@ -21,6 +21,8 @@ pub use file_work::FileWorkQueue;
 pub mod gc;
 pub mod health;
 mod link;
+mod transport;
+pub use transport::secure_redirect;
 pub mod lock;
 pub mod manager;
 pub mod materials;

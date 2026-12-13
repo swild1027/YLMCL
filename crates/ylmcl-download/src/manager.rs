@@ -734,9 +734,10 @@ impl DownloadManager {
         received_bytes: &mut u64,
     ) -> Result<Vec<u8>, DownloadError> {
         let url = Url::parse(source).map_err(|error| DownloadError::InvalidSource {
-            url: source.to_string(),
+            url: "<invalid URL>".into(),
             reason: error.to_string(),
         })?;
+        let url = crate::transport::automatic(url)?;
         let diagnostic = diagnostic_url(&url);
         loop {
             tokio::select! {
@@ -907,6 +908,7 @@ impl DownloadManager {
                 checksum: Some(spec.checksum.normalized()?),
                 size: spec.size,
                 link: options.require_file_response,
+                manual: false,
                 resume_for,
             },
             destination,
@@ -936,6 +938,7 @@ impl DownloadManager {
                     checksum: checksum.map(|hash| hash.normalized()).transpose()?,
                     size,
                     link: true,
+                    manual: true,
                     resume_for: None,
                 },
                 destination,
@@ -1098,6 +1101,7 @@ impl DownloadManager {
             size: spec.size,
             expected: spec.checksum,
             link: spec.link,
+            manual: spec.manual,
             options,
             max_bytes,
             network_bytes: donor_traffic.bytes,
@@ -1520,14 +1524,10 @@ impl DownloadManager {
                 .get(LOCATION)
                 .and_then(|header| header.to_str().ok())
                 .and_then(|location| url.join(location).ok())
-                .filter(|target| {
-                    matches!(target.scheme(), "http" | "https")
-                        && target.username().is_empty()
-                        && target.password().is_none()
-                })
+                .filter(|target| crate::secure_redirect(&url, target))
                 .ok_or_else(|| DownloadError::Redirect {
                     url: diagnostic_url,
-                    reason: "invalid HTTP(S) destination",
+                    reason: "invalid destination or HTTPS downgrade",
                 })?;
         }
     }
@@ -1541,6 +1541,11 @@ impl DownloadManager {
         alternatives: &[(usize, String)],
     ) -> Result<SourceAttempt, DownloadError> {
         let url = Url::parse(source).expect("validated source");
+        let url = if state.manual {
+            url
+        } else {
+            crate::transport::automatic(url)?
+        };
         let diagnostic = diagnostic_url(&url);
         if let Some(token) = &state.options.cancel {
             if !token.ready().await {
@@ -1910,6 +1915,7 @@ struct TransferSpec {
     checksum: Option<FileHash>,
     size: Option<u64>,
     link: bool,
+    manual: bool,
 }
 
 enum BodyEnd {
@@ -2033,6 +2039,7 @@ struct PartState {
     size: Option<u64>,
     expected: Option<FileHash>,
     link: bool,
+    manual: bool,
     network_bytes: u64,
     options: DownloadOptions,
     max_bytes: Option<u64>,

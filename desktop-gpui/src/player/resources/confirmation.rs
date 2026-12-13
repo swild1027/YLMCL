@@ -154,6 +154,15 @@ impl Resources {
                 }
             }
         }
+        let embedded = f.dependencies.iter().filter(|d| d.kind == DependencyKind::Embedded).count();
+        if pack || embedded > 0 {
+            let notice = if embedded > 0 {
+                format!("来源标明内嵌 {embedded} 项依赖，会随文件一同安装。仅安装你信任的内容，Mod 可读写本机文件。")
+            } else {
+                "整合包可能包含会以你的权限运行的安装器和 Mod，请先核对来源。".to_owned()
+            };
+            d = d.child(div().text_sm().child(notice));
+        }
         for dep in &f.dependencies {
             if dep.kind != DependencyKind::Embedded {
                 d = d.child(format!(

@@ -28,15 +28,15 @@ try{
     # An uninstalled extension is not a navigation destination. Load through
     # the actual module drawer before checking the mode pair in the title bar.
     if($ui::FromHandle($app.MainWindowHandle).FindFirst($scope,[Windows.Automation.PropertyCondition]::new($ui::NameProperty,'服主端模式'))){throw 'Uninstalled workspace leaked a mode tab'}
-    Invoke-Control '扩展与模块';[void](Control '载入此模块')
+    Invoke-Control '服主套件';[void](Control '载入本地签名包')
     if($SuiteZip){
-        Choose-Path '载入此模块' (Resolve-Path -LiteralPath $SuiteZip).Path
+        Choose-Path '载入本地签名包' (Resolve-Path -LiteralPath $SuiteZip).Path
         [void](Control '管理服务器');if($Capture){& $Capture $app (Join-Path $dir 'operator-day.png')}
         Invoke-Control '客户端模式';[void](Control '定位资料目录')
         $top=(Control '服主端模式').Current.BoundingRectangle;$peer=(Control '客户端模式').Current.BoundingRectangle
         if([Math]::Abs($top.Y-$peer.Y) -gt 3 -or $top.X -le $peer.X){throw 'Workspace modes are not adjacent in the title bar'}
         Invoke-Control '服主端模式';[void](Control '管理服务器');Invoke-Control '客户端模式';[void](Control '定位资料目录')
-    }else{Focus-TestControl '载入此模块';Send-TestKeys '{ESC}'}
+    }else{Focus-TestControl '载入本地签名包';Send-TestKeys '{ESC}'}
     Invoke-Control '外观';[void](Control '樱花林')
 }finally{Close-Pilot}
 $app=Start-Pilot

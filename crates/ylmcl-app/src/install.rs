@@ -1028,6 +1028,43 @@ pub(crate) fn download_policy(
 }
 
 impl crate::AppService {
+    /// Bounded reads for signed product metadata. Trust decisions live in the native host.
+    pub async fn distribution_document(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.file_downloader(None)
+            .map_err(|e| e.message)?
+            .fetch_bytes(url, 128 * 1024, &ylmcl_download::CancelToken::default())
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn distribution_file(
+        &self,
+        url: &str,
+        digest: &str,
+        size: u64,
+        path: &Path,
+    ) -> Result<(), String> {
+        let spec = ylmcl_download::DownloadSpec::with_checksum(
+            [url],
+            ylmcl_storage::FileHash::new("sha256", digest).map_err(|e| e.to_string())?,
+            Some(size),
+        );
+        self.file_downloader(None)
+            .map_err(|e| e.message)?
+            .download(
+                &spec,
+                path,
+                ylmcl_download::DownloadOptions {
+                    max_bytes: Some(size),
+                    require_file_response: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub(crate) fn file_downloader(
         &self,
         job: Option<&Job>,

@@ -739,7 +739,7 @@ impl Render for Plan {
             );
             if self.launch.open() {
                 out = out
-                    .child(quiet("只用于本次维护，不改全服默认设置。", cx))
+                    .child(quiet("本次重启会以你的权限运行所选 Java 和服务端程序，请核对来源。", cx))
                     .child(
                         row()
                             .child(

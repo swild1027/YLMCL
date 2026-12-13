@@ -212,6 +212,7 @@ impl Workspace {
             .flex_col()
             .gap_3()
             .child(section("Java 与开服程序", cx))
+            .child(small("只选择可信的 Java 和核心 JAR。开服后它们能以你的权限访问本机文件。", cx))
             .child(
                 div()
                     .flex()

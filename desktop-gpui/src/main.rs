@@ -20,6 +20,9 @@ mod launch_java;
 mod modules;
 mod navigation;
 mod notices;
+mod releases;
+#[cfg(all(windows,debug_assertions,feature="ui-replay"))]
+mod release_qa;
 mod picker;
 mod player;
 mod player_chrome;
@@ -433,6 +436,12 @@ impl Desktop {
         let notices = cx.new(|_| {
             notices::Panel::new(data.clone(), service.clone(), runtime.clone(), files.clone())
         });
+        let update_panel = |target,cx:&mut Context<Self>|cx.new(|cx|releases::Panel::new(
+            data.clone(),service.clone(),runtime.clone(),modules.downgrade(),window.window_handle(),target,cx));
+        let launcher=update_panel(ylmcl_desktop_host::distribution::Target::Launcher,cx);
+        let suite=update_panel(ylmcl_desktop_host::distribution::Target::Suite,cx);
+        notices.update(cx,|p,_|p.official=Some(launcher));
+        modules.update(cx,|m,_|m.official=Some(suite));
         let notice_events = cx.subscribe(&notices, |s: &mut Self, _, notices::Fresh(message), cx| {
             let window = s.window;
             let message = message.clone();
@@ -812,6 +821,7 @@ impl Desktop {
         cx.notify()
     }
     fn open_operator(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel)=self.modules.read(cx).official.clone(){panel.update(cx,|s,cx|s.discover(cx));}
         self.before_page(Page::Operator, cx);
         if self.operator.is_none() {
             let view = cx.new(|cx| {
@@ -1219,6 +1229,10 @@ impl Workbench {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(windows,debug_assertions,feature="ui-replay"))]
+    if option_env!("YLMCL_QA_RELEASE_PORT").is_some() && std::env::args().nth(1).as_deref()==Some("--qa-release") {
+        return release_qa::run().map_err(Into::into)
+    }
     #[cfg(all(windows, feature = "ui-replay"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ui-replay")) {
         replay::run(std::env::args_os().skip(2))?;
@@ -1237,6 +1251,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         std::fs::create_dir_all(&data)?;
     }
+    let args=if std::env::args_os().len()==1 {
+        vec!["--data-dir".into(),data.clone().into_os_string()]
+    }else{std::env::args_os().skip(1).collect()};
+    use ylmcl_desktop_host::distribution::{start,Startup};
+    let session=match start(&data,env!("CARGO_PKG_VERSION"),matches!(mode,entry::Mode::Player|entry::Mode::Operator),
+        matches!(mode,entry::Mode::Instance(_)),args)?{
+        Startup::Forwarded(code)=>std::process::exit(code),
+        Startup::Local(session)=>std::rc::Rc::new(std::cell::RefCell::new(session)),
+    };
+    let activation=session.clone();
     // Gate by profile, not executable name. Scripts remain independent;
     // a supervisor will not create a duplicate interactive workbench.
     #[cfg(windows)]
@@ -1297,6 +1321,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let (_, view) = workbench
                 .open(start_operator, |_| {}, cx)
                 .expect("创建原生工作台");
+            if activation.borrow_mut().ready().is_err() {
+                cx.quit();
+                return;
+            }
             #[cfg(windows)]
             if let Some(wake) = wake {
                 session_window::listen_for_open(cx, wake, view.read(cx).send.clone());

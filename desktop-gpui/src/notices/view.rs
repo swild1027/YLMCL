@@ -72,7 +72,7 @@ impl Render for Panel {
 
 impl Panel {
     fn contents(&self, w: &Window, cx: &Context<Self>) -> Div {
-        let mut content = div().flex().flex_col().gap_3();
+        let mut content = div().flex().flex_col().gap_3().children(self.official.clone());
         if self.reading {
             return content.child(
                 muted("正在读取订阅偏好…", cx)
@@ -101,7 +101,7 @@ impl Panel {
                         .checked(prefs.snapshots).disabled(changing).on_click(cx.listener(|s, checked, _, cx| {
                             s.change(false, |p| p.snapshots = *checked, cx);
                         })))
-                    .child(Checkbox::new("notices-updates").label("启动器新版")
+                    .child(Checkbox::new("notices-updates").label("订阅源的版本消息")
                         .checked(prefs.updates).disabled(changing).on_click(cx.listener(|s, checked, _, cx| {
                             s.change(false, |p| p.updates = *checked, cx);
                         }))))
@@ -116,13 +116,13 @@ impl Panel {
                         }
                     })))
                 .child(div().flex().flex_col().gap_2()
-                    .child(label("发行者通知源"))
+                    .child(label("公告订阅源（仅显示消息，不能安装更新）"))
                     .child(div().flex().flex_wrap().items_center().gap_2()
                         .child(div().w_full().max_w(px(470.)).child(
                             Input::new(&field.input).id("notices-feed").aria_label("发行者通知源").disabled(changing)))
                         .child(Button::new("notices-save").outline().label("保存通知源")
                             .disabled(changing || !dirty).on_click(cx.listener(|s, _, _, cx| s.save_feed(cx)))))
-                    .child(muted("未预置官方发布源。可填发行者提供的 HTTPS 清单；只检查版本与公告，不会安装程序。", cx))
+                    .child(muted("可选填 HTTPS 订阅地址。这里的消息不会改变官方更新来源。", cx))
                     .children(self.address_error.as_ref().map(|e| {
                         div().id("notices-address-error").role(Role::Alert).text_sm()
                             .text_color(cx.theme().danger).child(e.clone())

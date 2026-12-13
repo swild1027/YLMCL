@@ -156,6 +156,9 @@ pub async fn serve(data: PathBuf) -> Result<(), String> {
         }
         let next = listen(&name, false).map_err(|e| e.to_string())?;
         let connected = std::mem::replace(&mut pipe, next);
+        if ylmcl_suite_ipc::verify_client(&connected).is_err() {
+            continue;
+        }
         let svc = service.clone();
         let lifecycle = lifecycle.clone();
         tokio::spawn(async move {

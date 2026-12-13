@@ -18,6 +18,7 @@ pub(crate) enum Destination {
 }
 impl EventEmitter<Destination> for Modules {}
 pub(crate) struct Modules {
+    pub(crate) official:Option<Entity<crate::releases::Panel>>,
     root: PathBuf,
     files: FileWork,
     emblem: Arc<Image>,
@@ -32,6 +33,7 @@ pub(crate) struct Modules {
 impl Modules {
     pub(crate) fn new(root: PathBuf, files: FileWork, cx: &mut Context<Self>) -> Self {
         let mut s = Self {
+            official:None,
             root,
             files,
             emblem: Arc::new(Image::from_bytes(
@@ -84,6 +86,7 @@ impl Modules {
             return;
         }
         view.update(cx, |s, cx| {
+            if let Some(panel)=&s.official{panel.update(cx,|p,cx|p.discover(cx));}
             s.opened = true;
             s.confirm = false;
             s.note = None;
@@ -97,7 +100,7 @@ impl Modules {
             let focus = trigger.clone();
             let busy = v.read(cx).busy.is_some();
             let width = (w.viewport_size().width - px(12.)).min(px(420.));
-            d.title("扩展与模块")
+            d.title("服主套件")
                 .size(width)
                 .overlay_closable(!busy)
                 .resizable(false)
@@ -146,7 +149,7 @@ impl Modules {
                 };
                 let live = v
                     .update(cx, |s, cx| {
-                        s.busy = Some("正在校验并载入模块…");
+                        s.busy = Some("正在校验并载入套件…");
                         cx.notify();
                         s.opened
                     })
@@ -246,11 +249,12 @@ impl Render for Modules {
         if self.ready {
             actions = actions.child(
                 Button::new("activate-suite")
-                    .primary()
+                    .when(self.enabled, |b| b.primary())
+                    .when(!self.enabled, |b| b.outline())
                     .label(if self.enabled {
                         "进入服主端"
                     } else {
-                        "载入此模块"
+                        "载入本地签名包"
                     })
                     .disabled(busy)
                     .on_click(cx.listener(|s, _, w, cx| {
@@ -289,10 +293,11 @@ impl Render for Modules {
                     )
             }
         } else {
-            actions = actions.child("正在检查模块…")
+            actions = actions.child("正在检查套件…")
         }
         let mut body=div().flex().flex_col().gap_3().p(px(16.)).child(div().flex().flex_col().gap_3().border_1().rounded(px(8.)).border_color(cx.theme().border).bg(cx.theme().background).p(px(16.)).child(div().flex().gap_3()
             .child(img(self.emblem.clone()).size(px(40.)).flex_shrink_0()).child(div().flex().flex_col().gap_1().min_w_0().child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("服主端管理套件")).child(div().text_sm().text_color(cx.theme().muted_foreground).child("新建或接入 Minecraft 服务端，管理运行状态、模组插件、配置与备份。")))).child(actions));
+        body=body.children(self.official.clone());
         if self.confirm {
             body = body
                 .child(
@@ -321,7 +326,7 @@ impl Render for Modules {
                         ),
                 )
         }
-        body.children(self.busy.map(|l| div().text_sm().child(l)))
+        body.id("suite-actions").overflow_y_scroll().children(self.busy.map(|l| div().text_sm().child(l)))
             .children(self.note.as_ref().map(|n| {
                 let (text, color) = match n {
                     Ok(s) => (s, cx.theme().muted_foreground),

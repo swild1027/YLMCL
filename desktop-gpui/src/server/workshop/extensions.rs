@@ -383,7 +383,7 @@ impl Render for Extensions {
         d = d
             .child(quiet(
                 format!(
-                    "{} {} · 磁盘中 {} 项。启停与安装先进入维护草稿。",
+                    "{} {} · 磁盘中 {} 项。本地 JAR 先加入草稿。应用后可随服务端运行，请核对来源。",
                     snap.inv.kind,
                     snap.inv.version.as_deref().unwrap_or(""),
                     snap.inv.items.len()

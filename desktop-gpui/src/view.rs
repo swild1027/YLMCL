@@ -534,12 +534,12 @@ impl Render for Desktop {
                                         .child(
                                             Button::new("extensions")
                                                 .ghost()
-                                                .accessibility_label("扩展与模块")
-                                                .tooltip("扩展与模块")
+                                                .accessibility_label("服主套件")
+                                                .tooltip("服主套件")
                                                 .icon(component::Icon::from(
                                                     assets::IconName::Puzzle,
                                                 ))
-                                                .when(width >= 1100., |b| b.label("扩展与模块"))
+                                                .when(width >= 1100., |b| b.label("服主套件"))
                                                 .on_click(cx.listener(|s, _, w, cx| {
                                                     crate::modules::Modules::show(&s.modules, w, cx)
                                                 })),

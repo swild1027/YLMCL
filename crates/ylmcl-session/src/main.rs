@@ -93,6 +93,16 @@ mod supervisor {
         {
             return Err(invalid("invalid session handoff"));
         }
+        // Keep a detached game on the same launcher/supervisor generation.
+        std::fs::create_dir_all(request.data.join("native-desktop"))?;
+        let _activity = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .share_mode(3)
+            .open(request.data.join("native-desktop/activity.lease"))?;
+        _activity.try_lock_shared().map_err(io::Error::other)?;
         let game = Process::confirmed(request.game)?;
         let launcher = Process::confirmed(request.launcher)?;
         let java_lock = request

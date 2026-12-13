@@ -392,7 +392,7 @@ try {
       });
     for (const [name, locator] of [
       ["快速前往", btn(page, "快速前往")],
-      ["扩展与模块", btn(page, "扩展与模块")],
+      ["服主套件", btn(page, "服主套件")],
       ["玩家与账号", btn(page, "账号与启动身份")],
     ])
       await act(name + " → Esc", async () => {

@@ -134,12 +134,7 @@ async fn fetch_metadata(
         })
 }
 
-/// Ordered metadata URLs for one version-list preference.
-///
-/// Only hosts with a known mirror mapping get a second candidate; an unknown
-/// host keeps its single official URL instead of inventing a mirror. Each
-/// candidate is still verified against the manifest's SHA-1, so a fallback
-/// never weakens integrity.
+/// Browsing can use mirrors. Never use this list as an install authority.
 pub(crate) fn metadata_candidates(url: &str, preference: SourcePreference) -> Vec<String> {
     expand_sources(
         &[url.to_string()],
@@ -148,9 +143,16 @@ pub(crate) fn metadata_candidates(url: &str, preference: SourcePreference) -> Ve
     )
 }
 
-/// Fetch one metadata document, trying the preferred source order. A failed
-/// candidate (network, status, parse) is followed by the next one; a
-/// cancellation stops immediately instead of walking the list.
+// Only a digest supplied by an upstream document can authorize a mirror.
+// Root manifests, Fabric profiles and digestless parents stay on the configured source.
+fn install_candidates(url: &str, preference: SourcePreference, sha1: Option<&str>) -> Vec<String> {
+    if sha1.is_some_and(|s| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit())) {
+        metadata_candidates(url, preference)
+    } else {
+        vec![url.to_owned()]
+    }
+}
+
 async fn fetch_json_preferred(
     download: &DownloadManager,
     url: &str,
@@ -172,7 +174,7 @@ async fn fetch_json_verified_preferred(
 ) -> Result<Value, CommandError> {
     check_cancel(cancel, "before fetching version metadata")?;
     let mut last_error = None;
-    for candidate in metadata_candidates(url, preference) {
+    for candidate in install_candidates(url, preference, expected_sha1) {
         let result = fetch_metadata(
             download,
             &candidate,
@@ -200,8 +202,7 @@ async fn fetch_json_verified_preferred(
     }))
 }
 
-/// Fetch the manifest for catalog browsing. Installation uses the task's
-/// download manager, with the same ordering and checksum checks.
+/// Catalog results are for display and selection only.
 pub(crate) async fn fetch_version_manifest(
     client: &reqwest::Client,
     config: &AppConfig,
@@ -221,6 +222,24 @@ pub(crate) async fn fetch_version_manifest(
             "no source served the version manifest",
         )
     }))
+}
+
+/// Resolve execution metadata independently of the browsing cache.
+pub(crate) async fn trusted_version(
+    download: &DownloadManager,
+    config: &AppConfig,
+    game_version: &str,
+    version_source: SourcePreference,
+    cancel: &CancelToken,
+) -> Result<(Value, Value), CommandError> {
+    let manifest =
+        fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
+    let root = crate::metadata::manifest_version(&manifest, game_version)?;
+    check_cancel(cancel, "before fetching the version document")?;
+    let root_json =
+        fetch_json_verified_preferred(download, root.url, root.sha1, version_source, cancel)
+            .await?;
+    Ok((manifest, root_json))
 }
 
 /// The source record for a Fabric loader profile.
@@ -341,13 +360,8 @@ async fn resolve_vanilla(
     version_source: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
-    let manifest =
-        fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
-    let root = crate::metadata::manifest_version(&manifest, game_version)?;
-    check_cancel(cancel, "before fetching the version document")?;
-    let root_json =
-        fetch_json_verified_preferred(download, root.url, root.sha1, version_source, cancel)
-            .await?;
+    let (manifest, root_json) =
+        trusted_version(download, config, game_version, version_source, cancel).await?;
     let documents = fetch_document_chain(
         download,
         &manifest,
@@ -1064,6 +1078,29 @@ mod tests {
             metadata_candidates(official, SourcePreference::OfficialOnly),
             vec![official.to_string()]
         );
+    }
+
+    #[test]
+    fn only_pinned_install_documents_can_use_mirrors() {
+        for url in [
+            crate::metadata::DEFAULT_MANIFEST_URL,
+            "https://meta.fabricmc.net/v2/profile/json",
+            "https://piston-meta.mojang.com/parent.json",
+        ] {
+            for preference in [
+                SourcePreference::MirrorFirst,
+                SourcePreference::OfficialFirst,
+            ] {
+                for digest in [None, Some(""), Some("bad")] {
+                    assert_eq!(install_candidates(url, preference, digest), [url]);
+                }
+                let digest = "a".repeat(40);
+                assert_eq!(
+                    install_candidates(url, preference, Some(&digest)),
+                    metadata_candidates(url, preference)
+                );
+            }
+        }
     }
 
     #[test]

@@ -90,7 +90,39 @@ pub fn asset(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
     }
     Ok(content)
 }
+pub(crate) fn identity(data: &Path) -> Result<Option<(String, String)>, String> {
+    if !installed(data)? {
+        return Ok(None);
+    }
+    let dir = current(data)?;
+    let bytes = fs::read(dir.join("release.json")).map_err(|e| e.to_string())?;
+    let sig = fs::read(dir.join("release.sig")).map_err(|e| e.to_string())?;
+    let signed = manifest(&bytes, &sig)?;
+    let id = hex::encode(Sha256::digest(&bytes));
+    if dir != base(data).join(&id) {
+        return Err("套件安装记录与签名不符".into());
+    }
+    Ok(Some((id, signed["version"].as_str().unwrap().to_owned())))
+}
+
 pub fn install(data: &Path, package: &Path) -> Result<String, String> {
+    install_checked(data, package, None)
+}
+
+pub(crate) fn install_release(
+    data: &Path,
+    package: &Path,
+    version: &str,
+    previous: Option<&str>,
+) -> Result<String, String> {
+    install_checked(data, package, Some((version, previous)))
+}
+
+fn install_checked(
+    data: &Path,
+    package: &Path,
+    expected: Option<(&str, Option<&str>)>,
+) -> Result<String, String> {
     let dir = base(data);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(fs::File::open(package).map_err(|e| e.to_string())?)
@@ -139,6 +171,13 @@ pub fn install(data: &Path, package: &Path) -> Result<String, String> {
     }
     let id = hex::encode(Sha256::digest(&bytes));
     let _lease = switch_lease(data)?;
+    if let Some((version, previous)) = expected {
+        if signed["version"] != version
+            || identity(data)?.as_ref().map(|v| v.0.as_str()) != previous
+        {
+            return Err("套件版本或已安装状态与确认时不符。".into());
+        }
+    }
     let target = dir.join(&id);
     if target.exists() {
         for name in files {

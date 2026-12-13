@@ -612,7 +612,7 @@ impl Render for Workspace {
                     ))
                     .child(small(
                         if !self.installed {
-                            "载入已签名的套件后，可接入现有服务器。"
+                            "从右上角「服主套件」在线安装，或载入本地签名包。"
                         } else {
                             "从左侧选择服务器，或打开「管理服务器」。"
                         },
@@ -622,6 +622,11 @@ impl Render for Workspace {
                         div()
                             .flex()
                             .gap_2()
+                            .child(
+                                Button::new("online-suite").primary().label("获取官方套件")
+                                    .disabled(self.writing)
+                                    .on_click(cx.listener(|s,_,w,cx|crate::modules::Modules::show(&s.modules,w,cx)))
+                            )
                             .child(
                                 Button::new("install-suite")
                                     .outline()
@@ -690,7 +695,7 @@ impl Render for Workspace {
                                         Button::new("suite-package")
                                             .ghost()
                                             .icon(Icon::from(Glyph::Puzzle))
-                                            .label("扩展与模块")
+                                            .label("服主套件")
                                             .disabled(self.writing)
                                             .on_click(cx.listener(|s, _, w, cx| {
                                                 crate::modules::Modules::show(&s.modules, w, cx)

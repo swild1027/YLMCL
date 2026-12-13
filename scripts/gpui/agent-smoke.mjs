@@ -76,7 +76,7 @@ await exercise("player", async (call, session) => {
 await exercise("operator", async (call) => {
   const state = await call({ op: "inspect" });
   assert.equal(state.page, "operator");
-  const trigger = state.elements.find((e) => e.label === "扩展与模块" && e.role === "Button");
+  const trigger = state.elements.find((e) => e.label === "服主套件" && e.role === "Button");
   assert.ok(trigger);
   const motion = await call({
     op: "sample_motion",

@@ -18,6 +18,24 @@ pub(crate) async fn metadata(c: &reqwest::Client, url: &str) -> Result<Value, St
         .await
         .map_err(|e| e.to_string())
 }
+fn vanilla_document(entry: &Value, bytes: &[u8]) -> Result<Value, String> {
+    if entry.get("sha1").is_some()
+        && !ylmcl_storage::sha1_hex(bytes).eq_ignore_ascii_case(str_at(entry, "sha1")?)
+    {
+        return Err("原版服务端版本文档与官方清单不符".into());
+    }
+    serde_json::from_slice(bytes).map_err(|e| e.to_string())
+}
+
+#[test]
+fn vanilla_document_checks_declared_digest_before_use() {
+    let bytes = br#"{"id":"test"}"#;
+    assert!(vanilla_document(&json!({}), bytes).is_ok());
+    let entry = json!({"sha1":ylmcl_storage::sha1_hex(bytes)});
+    assert!(vanilla_document(&entry, bytes).is_ok());
+    assert!(vanilla_document(&entry, b"{}").is_err());
+}
+
 pub(crate) fn segment(version: &str) -> Result<(), String> {
     if version.is_empty()
         || version.len() > 64
@@ -35,6 +53,7 @@ pub(crate) fn segment(version: &str) -> Result<(), String> {
 
 pub(crate) fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .https_only(true)
         .user_agent("YLMCL-server-suite/0.1 (https://github.com/Swild1029/YLMCL)")
         .timeout(Duration::from_secs(300))
         .build()
@@ -74,7 +93,16 @@ pub(crate) async fn core(
                             .as_array()
                             .and_then(|a| a.iter().find(|v| v["id"] == version))
                             .ok_or("未找到此原版版本")?;
-                        let v = metadata(&client, str_at(v, "url")?).await?;
+                        let bytes = client
+                            .get(str_at(v, "url")?)
+                            .send()
+                            .await
+                            .and_then(|r| r.error_for_status())
+                            .map_err(|e| e.to_string())?
+                            .bytes()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let v = vanilla_document(v, &bytes)?;
                         let server = &v["downloads"]["server"];
                         (
                             str_at(server, "url")?.to_string(),

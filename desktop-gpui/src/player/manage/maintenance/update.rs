@@ -508,7 +508,8 @@ impl Update {
                             .as_ref()
                             .map(|game| quiet(format!("候选 · Minecraft {game}"), cx)),
                     )
-                    .child(quiet(review.path.display().to_string(), cx)),
+                    .child(quiet(review.path.display().to_string(), cx))
+                    .child(quiet("新包中的安装器和内嵌 Mod 可能以你的权限运行，请先核对来源。", cx)),
             )
             .when(
                 !preview.same_archive && preview.merge_token.is_some(),

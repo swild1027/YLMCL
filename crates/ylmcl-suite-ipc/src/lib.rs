@@ -1,4 +1,8 @@
 pub mod creation;
+#[cfg(windows)]
+mod peer;
+#[cfg(windows)]
+pub use peer::verify_client;
 use sha2::{Digest, Sha256};
 use std::{io, path::Path};
 
@@ -59,6 +63,7 @@ fn verify_peer(
         }
         process
     };
+    peer::verify_process(&process)?;
     let peer =
         std::path::PathBuf::from(OsString::from_wide(&name[..len as usize])).canonicalize()?;
     if peer != exe.canonicalize()? {

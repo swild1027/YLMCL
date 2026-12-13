@@ -412,6 +412,7 @@ impl Render for Import {
             .flex()
             .flex_col()
             .gap_3()
+            .child(div().text_sm().text_color(mute).child("仅导入你信任的整合包。安装器、内嵌 Mod 和随包 Java 可能以你的权限运行，读写本机文件。"))
             .child("整合包文件")
             .child(
                 div()

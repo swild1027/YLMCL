@@ -286,7 +286,7 @@ impl Workspace {
                     .when(!v.managed && v.launch_jar.is_none(), |d| {
                         d.child(small("可先接入查看资料，再指定启动入口。", cx))
                     })
-                    .child(small("接入只登记这个目录，不启动服务端。", cx))
+                    .child(small("接入只登记目录。开服时核心、插件和 Mod 可用你的权限读写文件，请先核对来源。", cx))
             }))
     }
 }

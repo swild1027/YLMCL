@@ -5,7 +5,7 @@ use ylmcl_contract::{
     ResourceQueryResult, ResourceSource, ServerPackChoice, ServerPackCompanion, ServerPackDownload,
 };
 
-use crate::{metadata, resource_source, AppService};
+use crate::{resource_source, AppService};
 
 impl AppService {
     pub async fn search_server_packs(
@@ -94,20 +94,14 @@ impl AppService {
     ) -> Result<PathBuf, CommandError> {
         let find_local = async {
             let preference = self.version_list_preference()?;
-            let manifest = self
-                .catalog_manifest
-                .load(&self.client, &self.config, preference)
-                .await?;
-            let url = manifest["versions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|v| v["id"] == version)
-                .and_then(|v| v["url"].as_str())
-                .ok_or_else(|| {
-                    CommandError::invalid_argument("官方版本目录中没有此 Minecraft 版本。")
-                })?;
-            let version = metadata::fetch_json(&self.client, url).await?;
+            let (_, version) = crate::source::trusted_version(
+                &self.file_downloader(None)?,
+                &self.config,
+                version,
+                preference,
+                &ylmcl_download::CancelToken::default(),
+            )
+            .await?;
             let major = version["javaVersion"]["majorVersion"]
                 .as_i64()
                 .and_then(|number| i32::try_from(number).ok())

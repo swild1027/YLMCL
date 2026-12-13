@@ -279,6 +279,17 @@ impl AppService {
     pub fn new(config: AppConfig) -> Result<Self, CommandError> {
         let mut builder = reqwest::Client::builder()
             .use_rustls_tls()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 10
+                    || attempt
+                        .previous()
+                        .last()
+                        .is_none_or(|from| !ylmcl_download::secure_redirect(from, attempt.url()))
+                {
+                    return attempt.error("invalid redirect or HTTPS downgrade");
+                }
+                attempt.follow()
+            }))
             .timeout(config.http_timeout);
         if let Some(agent) = config.user_agent.as_deref() {
             builder = builder.user_agent(agent);
