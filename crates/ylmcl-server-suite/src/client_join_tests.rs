@@ -229,3 +229,32 @@ fn an_unwritable_launch_projection_does_not_turn_a_live_jvm_into_a_failed_start(
     );
     assert_eq!(after_invalid.unwrap(), run);
 }
+
+#[test]
+fn managed_java_explicit_auto_survives_reread_and_jar_changes_are_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let root = tmp.path().join("server");
+    fs::create_dir(&data).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("server.properties"), "server-port=25566").unwrap();
+    let installed = tmp.path().join("original/bin/java.exe");
+    fs::write(root.join(".ylmcl-server.json"),json!({"name":"fixture","version":"1.20.1","kind":"Vanilla","java":installed,"target":{"Jar":"fixture.jar"}}).to_string()).unwrap();
+    let svc = Service::new(data);
+    let row = svc.dispatch(json!({"op":"register","root":root})).unwrap();
+    let id = &row["id"];
+    let read = || svc.dispatch(json!({"op":"preferences","id":id})).unwrap();
+    let save = |p: Value| svc.dispatch(json!({"op":"savePreferences","id":id,"preferences":p}));
+    let mut p = read();
+    assert_eq!(p["java"], json!(installed));
+    let manual = tmp.path().join("other/bin/java.exe");
+    p["java"] = json!(manual);
+    save(p.clone()).unwrap();
+    assert_eq!(read()["java"], json!(manual));
+    p["java"] = Value::Null;
+    save(p.clone()).unwrap();
+    assert!(read()["java"].is_null());
+    p["jar"] = "other.jar".into();
+    assert!(save(p).is_err());
+    assert_eq!(read()["jar"], "managed-server");
+}

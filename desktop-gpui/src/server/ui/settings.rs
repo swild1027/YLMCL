@@ -212,7 +212,10 @@ impl Workspace {
             .flex_col()
             .gap_3()
             .child(section("Java 与开服程序", cx))
-            .child(small("只选择可信的 Java 和核心 JAR。开服后它们能以你的权限访问本机文件。", cx))
+            .child(small(
+                "只选择可信的 Java 和核心 JAR。开服后它们能以你的权限访问本机文件。",
+                cx,
+            ))
             .child(
                 div()
                     .flex()
@@ -276,7 +279,11 @@ impl Workspace {
                                     Select::new(&self.jar_picker)
                                         .accessibility_label("开服程序")
                                         .placeholder("选择目录中的 JAR")
-                                        .disabled(info.details.jars.is_empty() || self.writing),
+                                        .disabled(
+                                            info.jar.as_deref() == Some("managed-server")
+                                                || info.details.jars.is_empty()
+                                                || self.writing,
+                                        ),
                                 ),
                             )
                             .child(small(
@@ -288,7 +295,14 @@ impl Workspace {
                                             "选择用来开服的 JAR，而不是模组或插件。".into()
                                         }
                                     },
-                                    |jar| format!("当前启动目标：{jar}"),
+                                    |jar| {
+                                        if jar == "managed-server" {
+                                            "受管整合包使用安装记录中的启动程序，不能单独更换 JAR。"
+                                                .into()
+                                        } else {
+                                            format!("当前启动目标：{jar}")
+                                        }
+                                    },
                                 ),
                                 cx,
                             )),

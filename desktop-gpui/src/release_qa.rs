@@ -13,6 +13,23 @@ pub fn run() -> Result<(), String> {
     let service =
         Arc::new(AppService::new(entry::profile_app_config(&data)).map_err(|e| e.message)?);
     let actual = env!("CARGO_PKG_VERSION");
+    if action == "candidate" {
+        if data.join("fail-before-ready").is_file() {
+            std::fs::write(data.join("attempted"), "yes").unwrap();
+            return Err("QA startup failure".into());
+        }
+        if data.join("slow-start").is_file() {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    }
+    if action == "recover-entry" {
+        let Startup::Local(mut session) = distribution::recover_entry(&data, "0.1.0")? else {
+            return Err("unexpected forward".into());
+        };
+        session.ready()?;
+        std::fs::write(data.join("recovered"), "original").unwrap();
+        return Ok(());
+    }
     if action == "manage" {
         let Startup::Local(_session) = distribution::start(&data, actual, true, false, vec![])?
         else {
@@ -68,6 +85,18 @@ pub fn run() -> Result<(), String> {
         }
         if action != "candidate" {
             return Err("old launcher retained".into());
+        }
+        if data.join("delay-ready").exists() {
+            // Exercise the real parent deadline while the candidate owns
+            // the activity lease. Never leave the fixture running indefinitely.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(85);
+            std::fs::write(data.join("leasing"), "yes").unwrap();
+            while data.join("delay-ready").exists() {
+                if std::time::Instant::now() >= deadline {
+                    return Err("QA candidate release timed out".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
         let workbench = Workbench::new(data.clone(), service, runtime.handle().clone());
         application()

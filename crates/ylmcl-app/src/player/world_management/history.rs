@@ -31,6 +31,10 @@ fn verify(path: &Path, record: &Record) -> Outcome<()> {
             }
         }
     }
+    writable_files(path)
+}
+
+fn writable_files(#[cfg_attr(not(windows), allow(unused_variables))] path: &Path) -> Outcome<()> {
     // Only touch unpublished independent files, never source or repository attributes.
     #[cfg(windows)]
     {
@@ -262,13 +266,9 @@ impl AppService {
             store.restore(point, &world)?;
             verify(&world, &point.record)?;
         } else {
-            // Keep unrelated sidecars outside the environment being published.
-            let temp = tempfile::tempdir_in(stage.path().parent().ok_or("缺少暂存父目录")?)
-                .map_err(|e| e.to_string())?;
-            let payload = temp.path().join("archive");
-            store.restore(point, &payload)?;
-            verify(&payload, &point.record)?;
-            rename_noclobber_blocking(&payload.join(root), &world).map_err(|e| e.to_string())?;
+            store.restore_archive_world(point, &world)?;
+            probe::level(&world)?;
+            writable_files(&world)?;
         }
         if playable {
             publish(stage, &dest).map_err(|e| e.message)?;

@@ -224,7 +224,25 @@ pub fn take(
     let session = session_path(dir, generation)?;
     inspect::plain(&session)?;
     let job = session.join(id);
-    if saved.is_null() {
+    // Both adapters create job/ before atomically moving request to
+    // job/claimed. Observe the mailbox first, then the job, never the reverse.
+    let undelivered = !saved.is_null()
+        && active.as_deref() == Some(generation)
+        && running
+        && !session.join("request").try_exists().map_err(err)?
+        && !job.try_exists().map_err(err)?
+        && !point_file(&vault(dir), id)?.try_exists().map_err(err)?;
+    if undelivered {
+        admission_guard = Some(admission(dir)?);
+        if read_optional(&setting(dir))?.is_null()
+            || receipt(&session, "capable").is_none()
+            || receipt(&session, "protocol").as_deref() != Some("save-v2")
+            || session.join("unavailable").try_exists().map_err(err)?
+        {
+            return Err("上次请求未投递，当前不能重新提交。请停服后核对并放弃任务。".into());
+        }
+    }
+    if saved.is_null() || undelivered {
         let mut tmp = tempfile::NamedTempFile::new_in(&session).map_err(err)?;
         tmp.write_all(id.as_bytes())
             .and_then(|_| tmp.as_file().sync_all())
@@ -234,7 +252,9 @@ pub fn take(
             &json!({"requestId":id,"name":name,"generation":generation}),
         )?;
         if let Err(e) = tmp.persist_noclobber(session.join("request")) {
-            store(&note, &Value::Null)?;
+            if !undelivered {
+                store(&note, &Value::Null)?;
+            }
             return Err(format!("游戏侧请求未提交：{e}"));
         }
     }
@@ -451,6 +471,44 @@ mod tests {
         assert_eq!(fs::read(mods.join("existing.jar")).unwrap(), b"unchanged");
         fs::write(root.join("run.bat"), "java -jar other.jar").unwrap();
         assert!(configure(&dir, &root, true).is_err());
+    }
+
+    #[test]
+    fn interrupted_delivery_resumes_only_the_same_running_generation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("registry");
+        fs::create_dir(&dir).unwrap();
+        let root = tmp.path().join("server");
+        standard(&root);
+        configure(&dir, &root, true).unwrap();
+        let session = session_path(&dir, "17").unwrap();
+        fs::create_dir(&session).unwrap();
+        fs::write(session.join("capable"), "Forge").unwrap();
+        fs::write(session.join("protocol"), "save-v2").unwrap();
+        let id = "abcde000000000000000000000000000";
+        let task = json!({"generation":"17","name":"retry","requestId":id});
+        store(&pending(&dir), &task).unwrap();
+        assert!(take(&dir, &root, &task, Some(18), true).is_err());
+        assert!(!session.join("request").exists());
+        let mailbox = session.clone();
+        let reader = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !mailbox.join("request").exists() {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let job = mailbox.join(id);
+            fs::create_dir(&job).unwrap();
+            fs::rename(mailbox.join("request"), job.join("claimed")).unwrap();
+            assert_eq!(fs::read_to_string(job.join("claimed")).unwrap(), id);
+            fs::write(job.join("failed"), "fixture").unwrap();
+        });
+        assert!(take(&dir, &root, &task, Some(17), true)
+            .unwrap_err()
+            .contains("fixture"));
+        reader.join().unwrap();
+        assert!(read_optional(&pending(&dir)).unwrap().is_null());
+        assert!(!session.join("request").exists());
     }
 
     #[test]

@@ -114,12 +114,44 @@ fn validate_standalone(root: &Path, executable: &Path) -> Result<(), CommandErro
     Ok(())
 }
 
+pub(crate) fn witness(
+    root: &Path,
+    executable: &Path,
+    managed: Option<&str>,
+) -> Result<String, CommandError> {
+    let identity = ylmcl_storage::directory_identity(root)
+        .map_err(java::error)?
+        .ok_or_else(invalid_root)?;
+    let receipt = managed.and_then(|id| java::read_receipt(root, id).ok());
+    let bytes =
+        serde_json::to_vec(&(root, executable, identity, managed, receipt)).map_err(java::error)?;
+    Ok(ylmcl_storage::hash_bytes(
+        &bytes,
+        ylmcl_storage::HashAlgorithm::Sha256,
+    ))
+}
+
 fn describe(
     data: &Path,
     runtime: &ylmcl_contract::JavaRuntime,
 ) -> Result<JavaDeletePreview, CommandError> {
     let root = if let Some(id) = &runtime.managed_id {
-        java::root(data).join("runtimes").join(id)
+        let mut entries = java::receipts(data)?.into_iter().filter(|r| r.id == *id);
+        let entry = entries
+            .next()
+            .ok_or_else(|| CommandError::invalid_argument("未找到受管 Java，请重新扫描。"))?;
+        let executable = entry
+            .receipt
+            .map(|r| entry.dir.join(r.executable))
+            .unwrap_or_else(|_| entry.dir.clone());
+        if entries.next().is_some()
+            || java::literal_key(&executable) != java::literal_key(&runtime.path)
+        {
+            return Err(CommandError::invalid_argument(
+                "受管 Java 位置不唯一或已变化，请核对后重新扫描。",
+            ));
+        }
+        entry.dir
     } else {
         runtime_root(&runtime.path)?
     };
@@ -135,6 +167,7 @@ fn describe(
         }
     }
     Ok(JavaDeletePreview {
+        confirmation: witness(&root, &runtime.path, runtime.managed_id.as_deref())?,
         path: runtime.path.clone(),
         root,
         version: runtime.version.clone(),
@@ -161,19 +194,39 @@ impl AppService {
         path: PathBuf,
         confirmed_root: PathBuf,
     ) -> Result<JavaInventory, CommandError> {
+        self.delete_java_at(path, confirmed_root, None).await
+    }
+
+    pub async fn delete_java_confirmed(
+        &self,
+        preview: JavaDeletePreview,
+    ) -> Result<JavaInventory, CommandError> {
+        self.delete_java_at(preview.path, preview.root, Some(preview.confirmation))
+            .await
+    }
+
+    async fn delete_java_at(
+        &self,
+        path: PathBuf,
+        confirmed_root: PathBuf,
+        expected: Option<String>,
+    ) -> Result<JavaInventory, CommandError> {
         let data = self.require_data_dir()?.to_path_buf();
         let managed = tokio::task::spawn_blocking(move || {
             let _inventory = java::lock(&data)?;
             let runtime = java::known_runtime(&data, &path)?;
             let preview = describe(&data, &runtime)?;
-            if java::literal_key(&confirmed_root) != java::literal_key(&preview.root) {
+            if java::literal_key(&confirmed_root) != java::literal_key(&preview.root)
+                || expected.is_some_and(|value| value != preview.confirmation)
+            {
                 return Err(CommandError::invalid_argument(
                     "Java 安装位置已变化，请重新确认。",
                 ));
             }
             if runtime.managed_id.is_some() {
-                return Ok(runtime.managed_id);
+                return Ok(runtime.managed_id.map(|id| (id, preview)));
             }
+            crate::storage_center::protect_history(&data, &preview.root)?;
             let _runtime = java::external_lease(&data, &runtime.path, false)?;
             #[cfg(windows)]
             if crate::java_process::runtime_in_use(&preview.root).map_err(java::error)? {
@@ -200,8 +253,8 @@ impl AppService {
         })
         .await
         .map_err(java::error)??;
-        if let Some(id) = managed {
-            self.remove_managed_java_inner(id, true).await?;
+        if let Some((id, preview)) = managed {
+            self.remove_managed_java_inner(id, Some(preview)).await?;
         }
         self.java_inventory(false).await
     }

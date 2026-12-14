@@ -255,6 +255,9 @@ impl Tools {
             if active {
                 d = d.child(muted(entry.detail, cx))
             }
+            if !active && entry.area == Some(Area::Cache) {
+                d = d.child(muted("旧缓存仍在原位置。此页的清理只作用于当前缓存。", cx));
+            }
             if let Some(text) = self.usage.get(&i) {
                 d = d.child(text.clone())
             }

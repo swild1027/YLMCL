@@ -191,7 +191,12 @@ impl AppService {
         metric: Metric,
     ) -> Result<BenchmarkReport> {
         let (left, right) = self.trial_pair(a, b)?;
-        let select = |t: &TrialInfo| -> Result<Vec<MetricSample>> {
+        if left.environment_digest != right.environment_digest {
+            return Err(invalid("两个模板的来源环境不同，不能合并比较。"));
+        }
+        let mut runtime = None;
+        let mut select = |t: &TrialInfo| -> Result<Vec<MetricSample>> {
+            let mut within = None;
             let mut selected = Vec::new();
             for sample in list::<MetricSample>(&self.player_dir(&t.id, "metrics")?)? {
                 if sample.scenario == scenario && sample.warm == warm && sample.metric == metric {
@@ -199,6 +204,24 @@ impl AppService {
                         read_json(&item_path(&self.player_dir(&t.id, "runs")?, &sample.run)?)?;
                     if run.inputs_digest != t.prepared_digest {
                         return Err(invalid("运行时输入已不同于准备副本时的条件。"));
+                    }
+                    let actual = run
+                        .runtime_digest
+                        .ok_or_else(|| invalid("缺少实际启动条件，仅保留原始采样。"))?;
+                    let compare = if matches!(
+                        right.spec.change,
+                        Some(
+                            TrialChange::Java { .. }
+                                | TrialChange::Memory { .. }
+                                | TrialChange::GarbageCollector { .. }
+                        )
+                    ) {
+                        &mut within
+                    } else {
+                        &mut runtime
+                    };
+                    if compare.get_or_insert_with(|| actual.clone()) != &actual {
+                        return Err(invalid("采样时的 Java 或启动参数不同，不能混合比较。"));
                     }
                     selected.push(sample);
                 }

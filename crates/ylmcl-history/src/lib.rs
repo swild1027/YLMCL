@@ -345,6 +345,75 @@ impl Store {
     pub fn restore(&self, p: &Point, dst: &Path) -> Result<()> {
         self.extract(&self.resolve(p)?, dst)
     }
+    /// Materialize a single nested world into private staging. Read and
+    /// authenticate every sidecar without publishing it or staging its bytes.
+    /// The complete digest combines those hashes with a reread of the files
+    /// actually written, in the original archive namespace.
+    pub fn restore_archive_world(&self, p: &Point, dst: &Path) -> Result<()> {
+        let Evidence::ArchiveV1(proof) = &p.record.evidence else {
+            return Err("需要完整归档点".into());
+        };
+        let [name] = proof.roots.as_slice() else {
+            return Err("请选择单世界归档".into());
+        };
+        ylmcl_core::SafeRelativePath::parse(name).map_err(err)?;
+        if dst.try_exists().map_err(err)? {
+            return Err("目标已存在".into());
+        }
+        let snap = self.resolve(p)?;
+        let repo = self.indexed()?;
+        let tree = repo
+            .node_from_snapshot_and_path(&snap, "world")
+            .map_err(err)?;
+        let selected = Path::new(name);
+        let mut entries = Map::new();
+        let (mut files, mut bytes) = (0u64, 0u64);
+        let mut world = None;
+        for item in repo
+            .ls(&tree, &LsOptions::default().recursive(true))
+            .map_err(err)?
+        {
+            let (path, node) = item.map_err(err)?;
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            if path == selected {
+                if !node.is_dir() || world.replace(node).is_some() {
+                    return Err("归档世界根目录无效".into());
+                }
+                insert(&mut entries, &path, String::new())?;
+            } else if !path.starts_with(selected) {
+                let hash = if node.is_file() {
+                    let mut h = sha2::Sha256::new();
+                    restore::stream_file(&repo, &node, &mut h)?;
+                    files += 1;
+                    bytes = bytes.checked_add(node.meta.size).ok_or("归档过大")?;
+                    format!("{:x}", h.finalize())
+                } else if node.is_dir() {
+                    String::new()
+                } else {
+                    return Err("不支持的快照节点".into());
+                };
+                insert(&mut entries, &path, hash)?;
+            }
+        }
+        let world = world.ok_or("没有找到归档中的世界目录")?;
+        restore_new_tree(&repo, &world, dst, |_| Ok(()))?;
+        if dst.join("session.lock").try_exists().map_err(err)? {
+            return Err("历史包含不应恢复的世界锁".into());
+        }
+        let (data, count, len) = inventory_map(dst)?;
+        for (path, hash) in data {
+            insert(&mut entries, &selected.join(path), hash)?;
+        }
+        if files.checked_add(count) != Some(p.record.files)
+            || bytes.checked_add(len) != Some(p.record.logical)
+            || digest(&entries)? != p.record.digest
+        {
+            return Err("归档文件清单或 SHA-256 与取点不符".into());
+        }
+        Ok(())
+    }
     fn extract(&self, snap: &SnapshotFile, dst: &Path) -> Result<()> {
         if dst.try_exists().map_err(err)? {
             return Err("目标已存在".into());
@@ -459,6 +528,10 @@ fn digest(map: &Map) -> Result<String> {
     ))
 }
 pub fn inventory(root: &Path) -> Result<(String, u64, u64)> {
+    let (entries, files, bytes) = inventory_map(root)?;
+    Ok((digest(&entries)?, files, bytes))
+}
+fn inventory_map(root: &Path) -> Result<(Map, u64, u64)> {
     if !plain(root)?.is_dir() {
         return Err("需要世界目录".into());
     }
@@ -485,5 +558,5 @@ pub fn inventory(root: &Path) -> Result<(String, u64, u64)> {
             insert(&mut map, path.strip_prefix(root).map_err(err)?, hash)?;
         }
     }
-    Ok((digest(&map)?, files, bytes))
+    Ok((map, files, bytes))
 }

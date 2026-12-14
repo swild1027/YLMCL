@@ -329,13 +329,13 @@ impl AppService {
     }
 
     pub async fn remove_managed_java(&self, id: String) -> Result<(), CommandError> {
-        self.remove_managed_java_inner(id, false).await
+        self.remove_managed_java_inner(id, None).await
     }
 
     pub(crate) async fn remove_managed_java_inner(
         &self,
         id: String,
-        allow_configured: bool,
+        confirmation: Option<ylmcl_contract::JavaDeletePreview>,
     ) -> Result<(), CommandError> {
         validate_id(&id)?;
         let data = self.require_data_dir()?.to_path_buf();
@@ -357,7 +357,8 @@ impl AppService {
                 return Err(error("多个位置包含此 Java，未卸载"));
             }
             let tomb = home.join("staging").join(format!("remove-{id}"));
-            if !home.join("runtimes").join(&id).exists() && tomb.exists() {
+            if confirmation.is_none() && !home.join("runtimes").join(&id).exists() && tomb.exists()
+            {
                 return remove_tomb(&home, &tomb);
             }
             let managed = java::receipts(&data)?
@@ -365,10 +366,24 @@ impl AppService {
                 .find(|r| r.id == id)
                 .ok_or_else(|| CommandError::invalid_argument("未找到该受管 Java。"))?;
             let dir = managed.dir;
+            if let Some(preview) = &confirmation {
+                let executable = managed
+                    .receipt
+                    .map(|r| dir.join(r.executable))
+                    .unwrap_or_else(|_| dir.clone());
+                if crate::java_remove::witness(&dir, &executable, Some(&id))?
+                    != preview.confirmation
+                {
+                    return Err(CommandError::invalid_argument(
+                        "Java 安装位置已变化，请重新确认。",
+                    ));
+                }
+            }
+            crate::storage_center::protect_history(&data, &dir)?;
             for instance in crate::instances::list(&data)?
                 .instances
                 .into_iter()
-                .filter(|_| !allow_configured)
+                .filter(|_| confirmation.is_none())
             {
                 if instance.java.as_ref().is_some_and(|java_path| {
                     java::key(&java_path.path).starts_with(java::key(&dir))

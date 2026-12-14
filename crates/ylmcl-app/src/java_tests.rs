@@ -263,8 +263,57 @@ async fn java_acquisition_publishes_reuses_and_protects_lifecycle() {
     );
     // The one-shot source is gone; a second acquire must use the publication.
     assert!(installed.path.starts_with(&home));
+    let actual = home.join("runtimes").join(&r.id);
+    assert_eq!(
+        service
+            .java_delete_preview(installed.path.clone())
+            .await
+            .unwrap()
+            .root,
+        actual
+    );
+    let instance = service
+        .create_instance(ylmcl_contract::CreateInstanceRequest::new(
+            "linked", "1.20.1",
+        ))
+        .unwrap();
+    let defaults = service
+        .version_settings(&ylmcl_contract::GetVersionSettingsRequest {
+            instance_id: instance.id.clone(),
+        })
+        .unwrap()
+        .settings;
+    let mut draft = defaults.clone();
+    draft.java = ylmcl_contract::JavaSelection::Path {
+        path: installed.path.clone(),
+    };
+    service
+        .set_version_settings(ylmcl_contract::SetVersionSettingsRequest {
+            instance_id: instance.id.clone(),
+            settings: draft,
+        })
+        .unwrap();
     service
         .set_future_storage(crate::storage_center::Area::Java, None)
+        .unwrap();
+    let preview = service
+        .java_delete_preview(installed.path.clone())
+        .await
+        .unwrap();
+    assert_eq!(preview.root, actual);
+    assert_eq!(preview.instances, ["linked"]);
+    assert!(service
+        .delete_java(
+            installed.path.clone(),
+            java::root(data).join("runtimes").join(&r.id)
+        )
+        .await
+        .is_err());
+    service
+        .set_version_settings(ylmcl_contract::SetVersionSettingsRequest {
+            instance_id: instance.id.clone(),
+            settings: defaults,
+        })
         .unwrap();
     let orphan = home.join("staging").join(&r.id).join("interrupted");
     std::fs::create_dir_all(&orphan).unwrap();
@@ -315,7 +364,11 @@ async fn java_acquisition_publishes_reuses_and_protects_lifecycle() {
         .runtimes
         .iter()
         .any(|r| r.source == "manual" && r.available));
-    service.remove_managed_java(r.id.clone()).await.unwrap();
+    assert!(service.delete_java_confirmed(preview).await.is_err());
+    assert!(installed.path.exists());
+    let broken = service.java_delete_preview(actual.clone()).await.unwrap();
+    assert_eq!(broken.root, actual);
+    service.delete_java_confirmed(broken).await.unwrap();
     assert!(!installed.path.exists());
     assert!(java::runtime_lease(Some(data), &installed.path).is_err());
     std::fs::write(&executable, b"invalid replacement executable").unwrap();

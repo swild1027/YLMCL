@@ -177,6 +177,8 @@ pub struct SetLocalModEnabledRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalModRemovePreview {
+    #[serde(default)]
+    pub dependency_warnings: Vec<String>,
     pub disk_path: PathBuf,
     pub size_bytes: u64,
     pub confirmation: String,

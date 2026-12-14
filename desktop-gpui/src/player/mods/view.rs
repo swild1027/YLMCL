@@ -505,6 +505,12 @@ impl ModDesk {
                                         "文件将从当前实例删除。若只是暂时不使用，可以选择停用。",
                                         cx,
                                     ))
+                                    .children(target.dependency_warnings.first().map(|first| {
+                                        div().text_sm().child(format!(
+                                            "依赖提示（共 {} 条）　{first}",
+                                            target.dependency_warnings.len()
+                                        ))
+                                    }))
                                     .child(
                                         div()
                                             .flex()

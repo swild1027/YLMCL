@@ -726,6 +726,20 @@ mod tests {
         );
         assert_eq!(list.instances[0].game_dir, copy.join("game"));
         assert_eq!(list.issues.len(), 1);
+        let previous = old.join(&row.id).join("instance.json");
+        let saved = fs::read(&previous).unwrap();
+        let changed = svc
+            .rename_instance(ylmcl_contract::RenameInstanceRequest {
+                instance_id: row.id.clone(),
+                name: "selected copy".into(),
+            })
+            .unwrap();
+        assert_eq!(changed.game_dir, copy.join("game"));
+        assert_eq!(
+            svc.list_instances().unwrap().instances[0].name,
+            "selected copy"
+        );
+        assert_eq!(fs::read(previous).unwrap(), saved);
         fs::rename(&current, temp.path().join("unplugged")).unwrap();
         let list = svc.list_instances().unwrap();
         assert_eq!(list.instances[0].game_dir, row.game_dir);

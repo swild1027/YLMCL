@@ -1014,7 +1014,11 @@ impl Service {
             "preferences" => {
                 let mut prefs = Preferences::load(&dir)?;
                 if let Some(launch) = modpacks::launch(&root)? {
-                    prefs.java = prefs.java.or(Some(launch.java));
+                    // A saved managed target with null Java is an explicit
+                    // automatic choice. Older untouched profiles have no target.
+                    if prefs.jar != modpacks::MANAGED_TARGET && prefs.java.is_none() {
+                        prefs.java = Some(launch.java);
+                    }
                     prefs.jar = modpacks::MANAGED_TARGET.into();
                 }
                 // Editor-only projection: generic reads must round-trip the
@@ -1094,6 +1098,12 @@ impl Service {
                 }
                 let mut p: Preferences = serde_json::from_value(req["preferences"].clone())
                     .map_err(|e| e.to_string())?;
+                if modpacks::launch(&root)?.is_some() {
+                    if !p.jar.is_empty() && p.jar != modpacks::MANAGED_TARGET {
+                        return Err("受管整合包按安装记录启动，不能单独更换 JAR。".into());
+                    }
+                    p.jar = modpacks::MANAGED_TARGET.into();
+                }
                 p.save(&dir)?;
                 return Ok(Value::Null);
             }

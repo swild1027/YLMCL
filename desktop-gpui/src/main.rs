@@ -1276,8 +1276,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // A marked preview can only open the isolated directory beside its exe.
     // Nothing falls back to the user's existing launcher profile.
+    let recovery = std::env::args_os().nth(1).is_some_and(|arg| arg == "--recover-launcher");
     let entry::Startup { data, mode, preview } =
-        entry::startup(std::env::args_os().skip(1), &std::env::current_exe()?)?;
+        entry::startup(std::env::args_os().skip(if recovery {2} else {1}), &std::env::current_exe()?)?;
+    if recovery && mode != entry::Mode::Player {
+        return Err("恢复入口仅适用于玩家工作台。".into());
+    }
     if matches!(mode, entry::Mode::Instance(_)) {
         let metadata = std::fs::metadata(&data)
             .map_err(|e| format!("无法读取脚本引用的资料目录 {}：{e}", data.display()))?;
@@ -1291,8 +1295,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         vec!["--data-dir".into(),data.clone().into_os_string()]
     }else{std::env::args_os().skip(1).collect()};
     use ylmcl_desktop_host::distribution::{start,Startup};
-    let session=match start(&data,env!("CARGO_PKG_VERSION"),matches!(mode,entry::Mode::Player|entry::Mode::Operator),
-        matches!(mode,entry::Mode::Instance(_)),args)?{
+    let startup = if recovery {
+        ylmcl_desktop_host::distribution::recover_entry(&data,env!("CARGO_PKG_VERSION"))?
+    } else {
+        start(&data,env!("CARGO_PKG_VERSION"),matches!(mode,entry::Mode::Player|entry::Mode::Operator),
+            matches!(mode,entry::Mode::Instance(_)),args)?
+    };
+    let session=match startup {
         Startup::Forwarded(code)=>std::process::exit(code),
         Startup::Local(session)=>std::rc::Rc::new(std::cell::RefCell::new(session)),
     };

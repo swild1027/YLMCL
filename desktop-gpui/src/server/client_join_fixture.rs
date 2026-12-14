@@ -83,8 +83,20 @@ fn prepare_local_client_join_fixture() {
         let mut draft = base.clone();
         draft.java = JavaSelection::Path { path: java.clone() };
         draft.auto_join_server = Some("normal-play.invalid:25565".into());
-        app.save_instance_launch_options(&id, &base, &draft)
-            .unwrap();
+        app.set_version_settings(ylmcl_contract::SetVersionSettingsRequest {
+            instance_id: id.clone(),
+            settings: draft.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            app.version_settings(&GetVersionSettingsRequest {
+                instance_id: id.clone()
+            })
+            .unwrap()
+            .settings
+            .java,
+            draft.java
+        );
         println!(
             "CLIENT_CASE={} {} {}",
             item.game_version().unwrap(),
@@ -155,6 +167,45 @@ async fn local_client_join_goes_through_the_real_workspace_and_launch_observer(
     )
     .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
+    // The manager can authorize only one loopback endpoint. Literal
+    // metadata, quick-play entries and appended options may not supersede it.
+    let doc = matched.game_dir.join("versions/1.20.1/1.20.1.json");
+    let original = fs::read(&doc).unwrap();
+    let launch = || {
+        let mut req = ylmcl_contract::LaunchRequest::for_instance(matched.id.clone());
+        req.local_server_port = Some(configured_port as u16);
+        runtime.block_on(app.launch(req))
+    };
+    for fixed in [
+        json!(["--server", "other.invalid", "--port", "25565"]),
+        json!(["--quickPlayMultiplayer", "other.invalid:25565"]),
+    ] {
+        let mut meta: Value = serde_json::from_slice(&original).unwrap();
+        meta["arguments"]["game"] = fixed;
+        fs::write(&doc, meta.to_string()).unwrap();
+        assert!(launch().unwrap_err().message.contains("直连目标"));
+    }
+    let mut meta: Value = serde_json::from_slice(&original).unwrap();
+    meta["arguments"]["game"] = json!([
+        "--gameDir",
+        "${game_directory}",
+        "--quickPlayMultiplayer",
+        "${quickPlayMultiplayer}"
+    ]);
+    fs::write(&doc, meta.to_string()).unwrap();
+    let mut conflict = settings_before.clone();
+    conflict.game_arguments = Some(vec!["--server=other.invalid".into()]);
+    app.save_instance_launch_options(&matched.id, &settings_before, &conflict)
+        .unwrap();
+    assert!(launch().unwrap_err().message.contains("直连目标"));
+    app.save_instance_launch_options(&matched.id, &conflict, &settings_before)
+        .unwrap();
+    assert!(
+        app.list_instance_sessions(&matched.id)
+            .unwrap()
+            .sessions
+            .is_empty()
+    );
     let handle = runtime.handle().clone();
     let (settings, preferences) = crate::preferences::Panel::load(data.clone(), handle.clone());
     cx.executor().allow_parking();

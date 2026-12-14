@@ -512,6 +512,16 @@ impl Render for Panel {
             } else if matches!(a, Action::Restore | Action::Play) {
                 if let (Some(p), Some((_, _, Some(i)))) = (self.current(), &self.world) {
                     d=d.child(format!("恢复「{}」· {} → {}",p.record.origin.title,date(p),i.name)).child(muted("只恢复世界。请核对游戏、加载器及 Mod，版本不匹配可能导致丢失物品。不会覆盖现有世界。",cx));
+                    if matches!(&p.record.evidence,history::Evidence::ArchiveV1(v) if v.roots.len()==1 && !v.roots[0].is_empty())
+                    {
+                        d = d.child(muted(
+                            format!(
+                                "会读取并核对完整归档（共 {}），仅将世界文件写入恢复目录。",
+                                bytes(p.record.logical)
+                            ),
+                            cx,
+                        ));
+                    }
                     if a == Action::Play {
                         d = d.child(muted(
                             "新建普通实例，使用目标当前运行材料和离线身份，不保证还原原始整合包。",

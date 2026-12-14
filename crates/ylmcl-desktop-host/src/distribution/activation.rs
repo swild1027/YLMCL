@@ -84,6 +84,7 @@ fn forward(
         return Ok(child.wait().map_err(err)?.code().unwrap_or(1));
     }
     if let Some((data, signature)) = trial {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         // Do not kill a slow child. The parent has no GUI or task runtime.
         loop {
             if read::<Envelope>(&receipt(data, "active.json"))
@@ -95,11 +96,46 @@ fn forward(
             if child.try_wait().map_err(err)?.is_some() {
                 return Err(status(data).unwrap_or_else(|| "新版未完成启动，保留原版。".into()));
             }
+            if std::time::Instant::now() >= deadline {
+                // No rollback while the child may still activate. Retain the
+                // candidate and let its own ready() settle the switch.
+                note(data,"新版启动尚未确认，未停止它。若持续无法打开，请在退出后从原入口使用 --recover-launcher。");
+                return Ok(1);
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
     Ok(0)
 }
+/// Explicit one-session escape through the retained original entry.
+/// No alternate executable, pointer rewrite, floor change or script mode.
+pub fn recover_entry(data: &Path, current: &str) -> Result<Startup> {
+    let activity = activity(data, false)?;
+    let _lease = lock(data)?;
+    recover(data)?;
+    let exe = std::env::current_exe()
+        .map_err(err)?
+        .canonicalize()
+        .map_err(err)?;
+    if exe.starts_with(directory(data).canonicalize().map_err(err)?) {
+        return Err("请从原解压目录启动恢复入口。".into());
+    }
+    if !receipt(data, "active.json").try_exists().map_err(err)?
+        && !receipt(data, "pending.json").try_exists().map_err(err)?
+    {
+        return Err("当前没有待处理或已激活的启动器更新。".into());
+    }
+    suite_install::configure(Version::parse(current).map_err(err)?, None);
+    let reason = suite_install::installed(data).err().unwrap_or_default();
+    note(data, &format!("本次使用原启动器入口，未切换更新。{reason}"));
+    activity.downgrade().map_err(err)?;
+    Ok(Startup::Local(Session {
+        data: data.into(),
+        activity,
+        trial: None,
+    }))
+}
+
 pub fn start(
     data: &Path,
     current: &str,

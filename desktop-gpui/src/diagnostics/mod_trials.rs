@@ -33,6 +33,16 @@ impl Runs {
         environment: String,
         run: TrialRun,
     ) -> Result<(), String> {
+        let environment = if run.session_id.is_some() {
+            let digest = run
+                .runtime_digest
+                .as_deref()
+                .ok_or("缺少这次试跑的实际启动条件，不能合并比较。请开始新一轮。")?;
+            format!("{environment}/{digest}")
+        } else {
+            self.entries.insert(group, run);
+            return Ok(());
+        };
         // The plan token covers grouping inputs. The finished template also
         // includes runtime files that need not be hashed just to plan a group.
         if self
@@ -247,6 +257,9 @@ impl Panel {
                 else {
                     return Err("没有收到运行观察记录。".into());
                 };
+                if run.inputs_digest != trial.prepared_digest {
+                    return Err("运行副本与模板不同，请重新准备分组。".into());
+                }
                 Ok((trial.environment_digest, run))
             },
             move |s, (environment, run)| {
@@ -325,6 +338,9 @@ async fn read_runs(
                 return Err("没有收到副本运行记录。".into());
             };
             if let Some(run) = runs.pop() {
+                if run.inputs_digest != trial.prepared_digest {
+                    return Err("运行副本与模板不同，请重新准备分组。".into());
+                }
                 result.insert(group, trial.environment_digest, run)?;
             }
         }
@@ -340,7 +356,7 @@ fn outcome(run: &TrialRun) -> String {
         "starting" => "尚未收到启动结果".into(),
         "process_started" => "已观察到启动，暂无退出回执；不代表通过".into(),
         "launch_failed" => match &run.error_code {
-            Some(code) => format!("副本启动准备失败（{code}）"),
+            Some(code) => format!("副本启动准备失败（{code}），请检查 Java 和启动前命令"),
             None => "副本启动准备失败".into(),
         },
         "ended_without_exit_code" => "进程已结束，未取得退出码".into(),
@@ -368,7 +384,7 @@ impl Render for Panel {
         let busy = self.work.is_some();
         let mut body = div().flex().flex_col().gap_3().pb_3()
             .child(caption(
-                "只复制游戏环境，不带原世界。先在完整副本里复现，再运行保留必需前置的分组。两组单独正常但原组合失败，只能提示可能有交互冲突。",
+                "复制已识别的整合包内容，不带原世界或未识别目录。先用全部 Mod 复现，再运行保留必需前置的分组。两组单独正常但原组合失败，只能提示可能有交互冲突。",
                 cx,
             ))
             .child(caption(
@@ -437,7 +453,7 @@ impl Render for Panel {
             body = body.child(
                 caption(
                     format!(
-                        "本轮只细分 {} 个候选；基线仍保留完整环境。",
+                        "本轮只细分 {} 个候选；基线仍保留全部 Mod。",
                         r.candidates.len()
                     ),
                     cx,
@@ -447,7 +463,7 @@ impl Render for Panel {
             );
         } else if r.planned.plan.groups.is_empty() {
             body = body.child(caption(
-                "未发现可分组的已启用 Mod；仍可运行完整环境作为基线。",
+                "未发现可分组的已启用 Mod；仍可使用全部 Mod 作为基线。",
                 cx,
             ));
         }
@@ -460,7 +476,7 @@ impl Render for Panel {
                 .child(
                     Button::new("trial-run-baseline")
                         .primary()
-                        .label("运行完整基线副本")
+                        .label("运行全部 Mod 基线")
                         .disabled(busy)
                         .on_click(cx.listener(|s, _, _, cx| s.run(None, cx))),
                 )

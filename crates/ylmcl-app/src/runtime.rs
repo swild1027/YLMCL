@@ -769,7 +769,136 @@ fn ensure_session_is_settled(
     }
 }
 
+// Check the fully expanded game argv, including pack literals and user
+// extras, before Java preparation or scripts. Never rewrite saved options.
+fn validate_game_target(
+    args: &[String],
+    port: Option<u16>,
+    game: Option<&Path>,
+) -> Result<(), CommandError> {
+    if game.is_none() && port.is_none() {
+        return Ok(());
+    }
+    let conflict = || {
+        CommandError::invalid_argument(
+            "启动参数与本次直连目标冲突，请检查版本和自定义连接参数，或普通启动后手动连接。",
+        )
+    };
+    let directory = || {
+        CommandError::invalid_argument(
+            "游戏目录参数与当前实例不一致，请检查版本及自定义 --gameDir。未启动游戏。",
+        )
+    };
+    let mut dirs = 0;
+    let (mut hosts, mut ports, mut quick) = (0, 0, 0);
+    for (index, arg) in args.iter().enumerate() {
+        if arg == "--" {
+            return Err(if port.is_some() {
+                conflict()
+            } else {
+                directory()
+            });
+        }
+        let Some(flag) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+            continue;
+        };
+        let (name, inline) = flag
+            .split_once('=')
+            .map_or((flag, None), |(k, v)| (k, Some(v)));
+        let value = inline
+            .or_else(|| args.get(index + 1).map(String::as_str))
+            .unwrap_or_default();
+        if let Some(root) = game {
+            if name == "gameDir" {
+                dirs += 1;
+                let p = Path::new(value);
+                // Java starts with current_dir(root). A literal "." is
+                // equivalent even before the writable directory is created.
+                let same = p == Path::new(".")
+                    || p == root
+                    || p == ylmcl_core::jvm::argument_path(root)
+                    || (p.is_absolute()
+                        && matches!((p.canonicalize(),root.canonicalize()), (Ok(a),Ok(b)) if a==b));
+                if !same {
+                    return Err(directory());
+                }
+            }
+        }
+        if let Some(expected) = port {
+            match name {
+                "server" if value == "127.0.0.1" => hosts += 1,
+                "port" if value == expected.to_string() => ports += 1,
+                "quickPlayMultiplayer" if value == format!("127.0.0.1:{expected}") => quick += 1,
+                "server"
+                | "port"
+                | "quickPlayMultiplayer"
+                | "quickPlaySingleplayer"
+                | "quickPlayRealms" => return Err(conflict()),
+                _ => {}
+            }
+        }
+    }
+    if game.is_some() && dirs != 1 {
+        return Err(directory());
+    }
+    if port.is_some() && !matches!((hosts, ports, quick), (1, 1, 0) | (0, 0, 1)) {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+#[test]
+fn bound_game_arguments_reject_conflicting_final_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.to_str().unwrap();
+    let check = |args: &[&str], port| {
+        validate_game_target(
+            &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            port,
+            Some(root),
+        )
+    };
+    let good = [
+        "--gameDir",
+        path,
+        "--server",
+        "127.0.0.1",
+        "--port",
+        "25566",
+    ];
+    check(&good, Some(25566)).unwrap();
+    check(&["--gameDir", "."], None).unwrap();
+    check(
+        &[
+            "--gameDir",
+            path,
+            "--quickPlayMultiplayer",
+            "127.0.0.1:25566",
+        ],
+        Some(25566),
+    )
+    .unwrap();
+    for extra in [
+        "--server=B",
+        "--port=1",
+        "--quickPlayMultiplayer=other",
+        "--quickPlaySingleplayer",
+        "--quickPlayRealms",
+        "-server",
+        "--",
+        "--gameDir",
+    ] {
+        assert!(check(&[good.as_slice(), &[extra]].concat(), Some(25566)).is_err());
+    }
+    for wrong in ["", "relative", "--other"] {
+        assert!(check(&["--gameDir", wrong], None).is_err());
+    }
+    check(&["--gameDir", path, "--server", "legacy"], None).unwrap();
+}
+
 struct LaunchTarget {
+    local_port: Option<u16>,
     global_action: Option<String>,
     global_wait: bool,
     scope: SessionScope,
@@ -804,6 +933,20 @@ fn resolve_target(
         let instance_id = instance.id();
         let defaults = crate::instances::launch_defaults(instance.data_dir())?;
         let mut settings = defaults.effective(&instance.document.settings);
+        if instance.id().starts_with("trial-")
+            && instance.dir.join("trial.json").is_file()
+            && [
+                defaults.pre_launch_command.as_ref(),
+                settings.pre_launch_command.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|s| !s.trim().is_empty())
+        {
+            return Err(CommandError::invalid_argument(
+                "诊断副本不能执行启动前命令，请先检查全局与实例设置。",
+            ));
+        }
         if settings.window == Some(ylmcl_contract::GameWindow::LauncherSize) {
             settings.window =
                 request
@@ -889,6 +1032,7 @@ fn resolve_target(
             .or_else(|| settings.java.path().map(Path::to_path_buf));
         let scope = SessionScope::for_instance(&instance);
         Ok(LaunchTarget {
+            local_port: request.local_server_port,
             global_action: defaults.pre_launch_command,
             global_wait: defaults.pre_launch_wait.unwrap_or(true),
             scope,
@@ -936,6 +1080,7 @@ fn resolve_target(
             std::path::absolute(&request.game_dir).unwrap_or_else(|_| request.game_dir.clone());
         let scope = SessionScope::for_game_dir(&game_dir);
         Ok(LaunchTarget {
+            local_port: request.local_server_port,
             global_action: None,
             global_wait: true,
             scope,
@@ -977,6 +1122,11 @@ pub(crate) async fn launch(
     observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     attempt: Option<&mut crate::launch_attempt::Attempt>,
 ) -> Result<LaunchReport, CommandError> {
+    if request.local_server_port.is_some() && instance.is_none() {
+        return Err(CommandError::invalid_argument(
+            "本机直连需要指定已安装的实例。",
+        ));
+    }
     if let Some(timeout) = request.timeout_ms {
         if Instant::now()
             .checked_add(std::time::Duration::from_millis(timeout))
@@ -1095,9 +1245,19 @@ async fn launch_owned(
     }
     let prepared_config = config.clone();
     let prepared_spec = target.spec.clone();
-    let plan = tokio::task::spawn_blocking(move || launch::plan(&prepared_config, &prepared_spec))
-        .await
-        .map_err(crate::java::error)??;
+    let check_directory = target.instance.as_ref().is_some_and(|i| !i.is_local());
+    let port = target.local_port;
+    let plan = tokio::task::spawn_blocking(move || {
+        let plan = launch::plan(&prepared_config, &prepared_spec)?;
+        validate_game_target(
+            &plan.game_args,
+            port,
+            check_directory.then_some(plan.game_dir.as_path()),
+        )?;
+        Ok::<_, CommandError>(plan)
+    })
+    .await
+    .map_err(crate::java::error)??;
     if let Some(a) = attempt.as_deref_mut() {
         a.observe(LaunchStage::SelectingJava);
     }
@@ -1227,6 +1387,39 @@ async fn launch_owned(
     .await
     .map_err(crate::java::error)??;
     if let Some(a) = attempt.as_deref_mut() {
+        if target
+            .instance
+            .as_ref()
+            .is_some_and(|game| game.id().starts_with("trial-"))
+        {
+            // Only a digest of effective options, never raw JVM flags, secrets
+            // or account arguments. Each replica has a different private root.
+            let root = ylmcl_core::jvm::argument_path(&target.spec.game_dir).to_string_lossy();
+            let java = ylmcl_core::jvm::argument_path(&prepared.java)
+                .to_string_lossy()
+                .replace(root.as_ref(), "<replica>");
+            let args = prepared
+                .args
+                .iter()
+                .take_while(|v| *v != &prepared.main_class)
+                .map(|v| v.replace(root.as_ref(), "<replica>"))
+                .collect::<Vec<_>>();
+            let env = ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"]
+                .map(|v| std::env::var(v).ok());
+            let facts = serde_json::to_vec(&(
+                java,
+                prepared.java_major,
+                &target.spec.settings,
+                target.spec.memory_mb,
+                args,
+                env,
+            ))
+            .expect("trial settings");
+            a.environment(
+                "试跑启动条件",
+                ylmcl_storage::hash_bytes(&facts, ylmcl_storage::HashAlgorithm::Sha256),
+            );
+        }
         a.environment("Java 主版本", prepared.java_major.to_string());
         a.environment("Java 来源", prepared.java_source.clone());
         #[cfg(windows)]

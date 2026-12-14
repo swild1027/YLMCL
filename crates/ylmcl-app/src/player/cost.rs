@@ -97,7 +97,7 @@ impl AppService {
         request: ylmcl_contract::StartInstallRequest,
         components: Vec<ylmcl_contract::InstanceComponent>,
     ) -> Result<InstallCost> {
-        let (mut plan, cache, has_processors, orchestrator) =
+        let (mut plan, cache, has_processors, orchestrator, preview) =
             crate::install::quote_plan(self, request, components).await?;
         let mut unresolved = Vec::new();
         if let Some(index) = plan.asset_index.clone() {
@@ -122,7 +122,9 @@ impl AppService {
                         sha,
                         index.file.size,
                     );
-                    let download = self.file_downloader(None)?.with_metadata_priority();
+                    let download = self
+                        .file_downloader(Some(&preview))?
+                        .with_metadata_priority();
                     if download
                         .download_bounded(&spec, &destination, Default::default(), 16 << 20)
                         .await
@@ -147,6 +149,7 @@ impl AppService {
         let service = self.clone();
         tokio::task::spawn_blocking(move || {
             let mut q = Quote::new(&service, Some(cache))?;
+            q.result.preview_network_bytes = Some(preview.transferred_network_bytes());
             q.result.unresolved = unresolved;
             for file in plan.download_files() {
                 if file.role == ylmcl_core::FileRole::AssetObject {
@@ -263,6 +266,7 @@ impl AppService {
         // player's retained archive or the separately leased cache blob.
         let container = tempfile::TempPath::try_from_path(&archive).map_err(error)?;
         let mut quote = self.pack_cost(&archive).await?;
+        quote.preview_network_bytes = Some(job.transferred_network_bytes());
         quote.unresolved.push(format!(
             "为核对成员清单已取得发行包（{} 字节）；不重复计入剩余下载量。",
             std::fs::metadata(&container).map_err(error)?.len()

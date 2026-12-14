@@ -402,6 +402,13 @@ async fn dependency_groups_test_the_combination_and_leave_the_original_alone() {
         .iter()
         .all(|r| r.result.as_ref().unwrap().is_empty()));
     app.set_local_mods_enabled(&id, None, &keys, true).unwrap();
+    fs::create_dir_all(root.join("global_packs")).unwrap();
+    fs::write(root.join("global_packs/required.json"), "fixture").unwrap();
+    let remove = || app.local_mod_remove_preview(&id, &keys[0]).unwrap();
+    assert!(remove()
+        .dependency_warnings
+        .iter()
+        .any(|m| m.contains("support")));
     let candidates = json!(["a.jar", "b.jar"]);
     let plan = tool(
         &app,
@@ -438,6 +445,15 @@ async fn dependency_groups_test_the_combination_and_leave_the_original_alone() {
     fs::copy(root.join("mods/a.jar"), root.join("mods/new.jar")).unwrap();
     let stale=serde_json::from_value(json!({"op":"create_trial","spec":{"instance_id":id,"request_id":"stale","change":{"action":"mod_group","candidates":candidates,"token":plan["token"],"group":0}}})).unwrap();
     assert!(app.player_tool(stale).await.is_err());
+    let preview = remove();
+    let removed = app
+        .remove_local_mod(ylmcl_contract::RemoveLocalModRequest {
+            instance_id: id.clone(),
+            row_id: keys[0].clone(),
+            confirmation: preview.confirmation,
+        })
+        .unwrap();
+    assert_eq!(preview.dependency_warnings, removed.dependency_warnings);
 }
 
 #[tokio::test]

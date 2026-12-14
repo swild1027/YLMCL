@@ -55,7 +55,7 @@ impl ConfirmRemoval {
         let owner = self.owner.clone();
         let job = self
             .rt
-            .spawn(async move { svc.delete_java(p.path, p.root).await });
+            .spawn(async move { svc.delete_java_confirmed(p).await });
         cx.spawn(async move |v, cx| {
             let r = job
                 .await
@@ -105,7 +105,7 @@ impl Render for ConfirmRemoval {
             .flex()
             .flex_col()
             .gap_3()
-            .child("将删除此安装目录。")
+            .child("将删除此安装目录。这里只检查可读取实例中明确指定的路径，未检查全局默认值和其他软件。")
             .child(
                 div()
                     .id("remove-root")

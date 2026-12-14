@@ -14,11 +14,11 @@ mod detach_fixture;
 mod library;
 mod observation;
 mod panels;
+#[cfg(all(test, windows, feature = "headless-ui"))]
+mod parked_config_fixture;
 pub(super) mod workbench;
 #[cfg(all(test, windows, feature = "headless-ui"))]
 mod workbench_fixture;
-#[cfg(all(test, windows, feature = "headless-ui"))]
-mod parked_config_fixture;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -255,8 +255,11 @@ impl Workspace {
         }
     }
     pub(crate) fn can_release_tail(&self) -> bool {
-        !self.active && self.follow && !self.journal.filtered()
-            && !self.journal.lines.is_empty() && self.journal.warning.is_none()
+        !self.active
+            && self.follow
+            && !self.journal.filtered()
+            && !self.journal.lines.is_empty()
+            && self.journal.warning.is_none()
     }
 
     pub(crate) fn release_tail(&mut self) {
@@ -653,12 +656,19 @@ impl Workspace {
         let data = self.data.clone();
         let task = self.runtime.spawn_blocking(move || {
             let mut prefs: Value = rpc(&data, &id, "preferences")?;
+            let automatic = key == "java" && value.is_null();
             prefs[key] = value;
             request(
                 &data,
                 json!({"op":"savePreferences","id":id,"preferences":prefs}),
-            )
-            .map(drop)
+            )?;
+            if automatic {
+                let saved: Prefs = rpc(&data, &id, "preferences")?;
+                if saved.java.is_some() {
+                    return Err("套件读回的启动设置仍指定了 Java。请刷新设置，旧套件需更新后再切换自动选择。".into());
+                }
+            }
+            Ok(())
         });
         cx.spawn(async move |view, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);

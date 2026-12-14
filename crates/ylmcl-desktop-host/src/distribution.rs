@@ -3,7 +3,7 @@ mod activation;
 #[cfg(test)]
 mod tests;
 use crate::suite_install;
-pub use activation::{start, status, Startup};
+pub use activation::{recover_entry, start, status, Startup};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use semver::Version;
 use serde::{Deserialize, Serialize};

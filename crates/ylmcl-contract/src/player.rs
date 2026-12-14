@@ -183,6 +183,10 @@ pub enum PlayerResult {
 
 #[derive(Debug, Default, Serialize)]
 pub struct InstallCost {
+    /// File-transfer bytes observed while preparing the estimate (e.g. an
+    /// installer or index). Excludes metadata requests and protocol overhead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_network_bytes: Option<u64>,
     pub materials: usize,
     pub installed_bytes: u64,
     pub cache_bytes: u64,
@@ -373,6 +377,9 @@ pub struct TrialRun {
     pub exit_code: Option<i32>,
     pub pid: Option<u32>,
     pub inputs_digest: String,
+    /// Resolved JVM and settings at launch. Older observations lack this evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_digest: Option<String>,
     pub error_code: Option<String>,
 }
 #[derive(Debug, Serialize)]

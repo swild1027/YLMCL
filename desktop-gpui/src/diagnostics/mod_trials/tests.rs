@@ -53,6 +53,8 @@ async fn player_mod_trials_compare_real_exit_receipts_and_leave_original_intact(
         b"private original world",
     )
     .unwrap();
+    fs::create_dir_all(game.join("global_packs")).unwrap();
+    fs::write(game.join("global_packs/fixture.txt"), b"required").unwrap();
     let source = temp.path().join("TrialProbe.java");
     fs::write(
         &source,
@@ -61,7 +63,10 @@ public class TrialProbe {
     public static void main(String[] args) throws Exception {
         if (Files.exists(Path.of("saves/untouched/level.dat"))) System.exit(99);
         if (!Files.exists(Path.of("mods/z-library.jar"))) System.exit(98);
-        Files.writeString(Path.of("trial-witness.txt"), "ran in private writable directory");
+        Path actual = Path.of(args[java.util.List.of(args).indexOf("--gameDir")+1]);
+        if (!Files.isSameFile(actual, Path.of("."))) System.exit(96);
+        if (!Files.exists(actual.resolve("global_packs/fixture.txt"))) System.exit(95);
+        Files.writeString(actual.resolve("trial-witness.txt"), "ran in private writable directory");
         if (Files.exists(Path.of("config/hold-observation"))) {
             long deadline = System.nanoTime() + 10_000_000_000L;
             while (!Files.exists(Path.of("release-observation"))) {
@@ -261,6 +266,7 @@ public class TrialProbe {
     assert_eq!(trials[0].spec.change, trials[2].spec.change);
     assert_ne!(trials[0].spec.request_id, trials[2].spec.request_id);
     let current = trials[2].id.clone();
+    let trials_id = current.clone();
     for trial in trials {
         let variant = matches!(
             trial.spec.change,
@@ -356,7 +362,7 @@ public class TrialProbe {
     let Reply::Trial(template) = call(Request::CreateTrial {
         spec: TrialSpec {
             request_id: "observe-natural-exit".into(),
-            instance_id: target,
+            instance_id: target.clone(),
             environment_id: None,
             extra_inputs: vec![],
             world: None,
@@ -371,6 +377,7 @@ public class TrialProbe {
     }) else {
         panic!("expected a running observation");
     };
+    assert!(observed.runtime_digest.is_some());
     let release = data
         .join("instances")
         .join(&observed.run_instance_id)
@@ -393,5 +400,90 @@ public class TrialProbe {
         }
         assert!(std::time::Instant::now() < deadline, "missing natural exit");
         std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let base = app.launch_defaults().unwrap();
+    let mut changed = base.clone();
+    changed.jvm_arguments = Some(vec!["-Dylmcl.trial=changed".into()]);
+    app.save_launch_defaults(changed.clone(), base.clone())
+        .unwrap();
+    let repeat = || {
+        let Reply::Run(r) = call(Request::RunTrial {
+            trial_id: trials_id.clone(),
+            timeout_ms: 5000,
+        }) else {
+            panic!()
+        };
+        r
+    };
+    let changed_run = repeat();
+    assert_eq!(changed_run.exit_code, Some(17));
+    assert_ne!(retried[0].runtime_digest, changed_run.runtime_digest);
+    let mut compare = super::Runs::default();
+    compare
+        .insert(None, "same".into(), retried[0].clone())
+        .unwrap();
+    assert!(compare.insert(Some(0), "same".into(), changed_run).is_err());
+    let mut blocked = changed.clone();
+    blocked.pre_launch_command = Some("exit 1".into());
+    app.save_launch_defaults(blocked.clone(), changed).unwrap();
+    let rejected = repeat();
+    assert_eq!(rejected.observation, "launch_failed");
+    assert!(rejected.pid.is_none());
+    app.save_launch_defaults(base, blocked).unwrap();
+    let bad = data
+        .join("instances")
+        .join(&trials_id)
+        .join("game/versions/probe/probe.json");
+    let mut metadata: serde_json::Value = serde_json::from_slice(&fs::read(&bad).unwrap()).unwrap();
+    metadata["minecraftArguments"] = json!(format!("--gameDir \"{}\"", game.display()));
+    fs::write(&bad, metadata.to_string()).unwrap();
+    let refused = repeat();
+    assert_eq!(refused.observation, "launch_failed");
+    assert!(refused.pid.is_none() && !game.join("trial-witness.txt").exists());
+    // A minimal real bundled runtime must reach both the template and its replica.
+    if jdk.join("jlink.exe").is_file() {
+        fs::remove_file(game.join("config/hold-observation")).unwrap();
+        check(
+            java_tool(&jdk, "jlink")
+                .args([
+                    "--add-modules",
+                    "java.base",
+                    "--no-header-files",
+                    "--no-man-pages",
+                    "--output",
+                ])
+                .arg(version.join("runtime")),
+        );
+        let mut settings = app.instance_presentation(&target).unwrap().0.settings;
+        settings.java = JavaSelection::Bundled;
+        app.set_version_settings(SetVersionSettingsRequest {
+            instance_id: target.clone(),
+            settings,
+        })
+        .unwrap();
+        let Reply::Trial(bundled) = call(Request::CreateTrial {
+            spec: TrialSpec {
+                request_id: "bundled".into(),
+                instance_id: target,
+                environment_id: None,
+                extra_inputs: vec![],
+                world: None,
+                change: None,
+            },
+        }) else {
+            panic!()
+        };
+        fs::rename(version.join("runtime"), version.join("offline")).unwrap();
+        let Reply::Run(run) = call(Request::RunTrial {
+            trial_id: bundled.id,
+            timeout_ms: 5000,
+        }) else {
+            panic!()
+        };
+        assert_eq!(run.exit_code, Some(17), "{run:?}");
+        let copy = app.instance(&run.run_instance_id).unwrap().game_dir;
+        assert!(copy.join("versions/probe/runtime/bin/java.exe").is_file());
+        assert!(copy.join("trial-witness.txt").is_file());
     }
 }

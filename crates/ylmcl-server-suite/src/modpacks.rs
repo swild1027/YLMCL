@@ -371,15 +371,9 @@ async fn client_materials(
         .filter(|(name, _, _)| name.starts_with("mods/") && ylmcl_core::pack_repair::eligible(name))
         .filter_map(|(_, spec, _)| spec.checksum.normalized().ok())
         .collect();
-    tokio::task::spawn_blocking(move || {
-        let wanted = wanted
-            .into_iter()
-            .filter(|k| {
-                !cache
-                    .as_ref()
-                    .is_some_and(|dir| dir.join(format!("{}.blob", k.value)).is_file())
-            })
-            .collect::<std::collections::BTreeSet<_>>();
+    // The cache reader decides whether a blob is usable. An existing
+    // filename alone must not suppress a verified client fallback.
+    let lookup = move || {
         if wanted.is_empty() {
             return InstalledArtifacts::default();
         }
@@ -403,12 +397,16 @@ async fn client_materials(
             });
             (!hints.is_empty()).then(|| (dir.join("game"), hints))
         }))
-    })
-    .await
-    .unwrap_or_else(|e| {
-        ylmcl_storage::diagnostic!("client receipts unavailable: {e}");
-        Default::default()
-    })
+    };
+    if cache.is_some() {
+        return InstalledArtifacts::deferred(lookup);
+    }
+    tokio::task::spawn_blocking(lookup)
+        .await
+        .unwrap_or_else(|e| {
+            ylmcl_storage::diagnostic!("client receipts unavailable: {e}");
+            Default::default()
+        })
 }
 
 pub async fn install(
@@ -1121,6 +1119,14 @@ mod tests {
             spec.clone(),
             payload.len() as u64,
         )];
+        if !actual_pack {
+            fs::create_dir_all(j.cache()).unwrap();
+            fs::write(
+                j.cache().join(format!("{sha}.blob")),
+                vec![0u8; payload.len()],
+            )
+            .unwrap();
+        }
         let donors = client_materials(roots.clone(), &files, build.cache()).await;
         assert!(donors.has_candidate(&spec.checksum));
         let at = std::time::Instant::now();
@@ -1155,7 +1161,16 @@ mod tests {
         }
         println!("verified {} bytes in {:?}", payload.len(), at.elapsed());
         assert_eq!(ylmcl_storage::sha1_file_blocking(&target).unwrap(), sha);
-        assert!(!j.cache().join(format!("{sha}.blob")).exists());
+        let blob = j.cache().join(format!("{sha}.blob"));
+        if actual_pack {
+            assert!(!blob.exists());
+        } else if blob.exists() {
+            assert_eq!(
+                fs::read(blob).unwrap(),
+                vec![0u8; payload.len()],
+                "the donor must not publish a second cache copy"
+            );
+        }
         fs::write(&target, "edited on server").unwrap();
         assert_eq!(ylmcl_storage::sha1_file_blocking(&client).unwrap(), sha);
         // A stale index or an external change is not an authorization to publish.

@@ -656,6 +656,23 @@ struct ModRemoval {
     _file: CheckedFile,
 }
 
+fn local_removal_warnings(
+    data: &Path,
+    id: &str,
+    row: &str,
+    root: &Path,
+    writable: &Path,
+) -> Result<Vec<String>, CommandError> {
+    let instance = crate::instances::load(data, id)?;
+    let disk = collect_disk_rows(&writable.join("mods"))?.0;
+    Ok(
+        batch::LocalDependencies::observe(&instance, &relative_mods_prefix(root, writable), &disk)
+            .warnings(&[row].into_iter().collect())
+            .remove(row)
+            .unwrap_or_default(),
+    )
+}
+
 fn inspect_mod_removal(
     data: &Path,
     instance_id: &str,
@@ -664,6 +681,7 @@ fn inspect_mod_removal(
 ) -> Result<ModRemoval, CommandError> {
     let row = resolve_row(&dirs.root, &dirs.writable, row_id)?;
     let relative_path = relative_path(&dirs.root, &dirs.writable, &row.base);
+    let enabled = row.disk.active.is_some();
     let path = match (row.disk.active, row.disk.disabled) {
         (Some(path), None) | (None, Some(path)) => path,
         _ => return Err(invalid_argument("启用与停用位置存在冲突，未确认删除对象。")),
@@ -689,6 +707,11 @@ fn inspect_mod_removal(
         .map_err(|e| storage_error(&path, "verify", e))?;
     let receipt =
         mod_receipts(data, instance_id, &dirs.root).remove(&relative_path.to_ascii_lowercase());
+    let dependency_warnings = if enabled {
+        local_removal_warnings(data, instance_id, row_id, &dirs.root, &dirs.writable)?
+    } else {
+        vec![]
+    };
     let subject = serde_json::to_vec(&(
         "mod-removal-v1",
         instance_id,
@@ -704,6 +727,7 @@ fn inspect_mod_removal(
     .map_err(|e| invalid_argument(e.to_string()))?;
     Ok(ModRemoval {
         preview: LocalModRemovePreview {
+            dependency_warnings,
             disk_path: path,
             size_bytes: state.len,
             confirmation: hash_bytes(&subject, HashAlgorithm::Sha256),
@@ -856,16 +880,13 @@ impl AppService {
         let observed = resource_install::observe_resource_slot(&active, &disabled)?
             .ok_or_else(|| invalid_argument("Mod 文件已缺失，请刷新列表。"))?;
         let mut local = if observed && !request.enabled {
-            let instance = crate::instances::load(data_dir, &request.instance_id)?;
-            let disk = collect_disk_rows(&mods)?.0;
-            batch::LocalDependencies::observe(
-                &instance,
-                &relative_mods_prefix(&root, &writable),
-                &disk,
-            )
-            .warnings(&[request.row_id.as_str()].into_iter().collect())
-            .remove(&request.row_id)
-            .unwrap_or_default()
+            local_removal_warnings(
+                data_dir,
+                &request.instance_id,
+                &request.row_id,
+                &root,
+                &writable,
+            )?
         } else {
             Vec::new()
         };
@@ -967,7 +988,7 @@ impl AppService {
             &observed.relative_path,
             crate::modpack::pack_intent::Choice::Removed,
         )?;
-        let dependency_warnings = if let Some(receipt) = observed.receipt {
+        let mut dependency_warnings = if let Some(receipt) = observed.receipt {
             self.remove_resource_locked(
                 &ResourceHandleRequest {
                     instance_id: request.instance_id.clone(),
@@ -981,6 +1002,9 @@ impl AppService {
             fs::remove_file(path).map_err(|error| storage_error(path, "remove", error))?;
             Vec::new()
         };
+        dependency_warnings.extend(observed.preview.dependency_warnings);
+        dependency_warnings.sort();
+        dependency_warnings.dedup();
         if let Some(choice) = choice {
             choice.settle()?;
         }

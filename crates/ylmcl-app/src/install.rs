@@ -680,7 +680,16 @@ pub(crate) async fn quote_plan(
     service: &AppService,
     request: StartInstallRequest,
     components: Vec<InstanceComponent>,
-) -> Result<(ylmcl_core::InstallPlan, PathBuf, bool, InstallOrchestrator), CommandError> {
+) -> Result<
+    (
+        ylmcl_core::InstallPlan,
+        PathBuf,
+        bool,
+        InstallOrchestrator,
+        Job,
+    ),
+    CommandError,
+> {
     let instance = match &request.target {
         ylmcl_contract::InstallDestination::Instance { instance_id } => Some(
             crate::instances::load(service.require_data_dir()?, instance_id)?,
@@ -714,6 +723,7 @@ pub(crate) async fn quote_plan(
         cache,
         ready.installer.is_some(),
         ready.orchestrator,
+        job,
     ))
 }
 

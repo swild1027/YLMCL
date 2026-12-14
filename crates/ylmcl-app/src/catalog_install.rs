@@ -295,6 +295,39 @@ async fn archive(
     Ok(())
 }
 
+fn catalog_scratch(data: &std::path::Path) -> Result<tempfile::TempDir, CommandError> {
+    let transport = crate::storage_center::active(data, crate::storage_center::Area::Transport)?;
+    std::fs::create_dir_all(&transport).map_err(failed)?;
+    // Kept alive through import and cleanup. No file chooser or unowned destination.
+    tempfile::Builder::new()
+        .prefix(".catalog-pack-")
+        .tempdir_in(transport)
+        .map_err(failed)
+}
+
+#[test]
+fn catalog_container_uses_transport_and_does_not_recreate_a_replaced_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("profile");
+    let svc = AppService::new(crate::AppConfig {
+        data_dir: Some(data.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let base = svc
+        .set_future_storage(crate::storage_center::Area::Transport, Some(tmp.path()))
+        .unwrap();
+    let dir = catalog_scratch(&data).unwrap();
+    assert!(dir.path().starts_with(&base));
+    std::fs::write(dir.path().join("pack.zip"), b"body").unwrap();
+    drop(dir);
+    assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+    std::fs::rename(&base, tmp.path().join("old")).unwrap();
+    std::fs::create_dir(&base).unwrap();
+    assert!(catalog_scratch(&data).is_err());
+    assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+}
+
 pub(crate) async fn prepare(
     service: &AppService,
     job: &Job,
@@ -302,11 +335,7 @@ pub(crate) async fn prepare(
 ) -> Result<ImportModpackResponse, CommandError> {
     validate(&request.release)?;
     let data = service.require_data_dir()?;
-    // Kept alive through import and cleanup. No file chooser or unowned destination.
-    let scratch = tempfile::Builder::new()
-        .prefix(".catalog-pack-")
-        .tempdir_in(data)
-        .map_err(failed)?;
+    let scratch = catalog_scratch(data)?;
     job.set_phase("resolving_source");
     let path = match &request.release {
         CatalogPackRelease::Gtnh { version, java } => {
@@ -596,7 +625,7 @@ mod tests {
         .unwrap();
         let mut request = ylmcl_contract::StartInstallRequest::new("1.10.2", data.join("game"));
         request.source_mode = Some(ylmcl_contract::SourceMode::Official);
-        let (_, _, runs_installer, _) = crate::install::quote_plan(
+        let (_, _, runs_installer, _, _) = crate::install::quote_plan(
             &service,
             request,
             vec![ylmcl_contract::InstanceComponent {

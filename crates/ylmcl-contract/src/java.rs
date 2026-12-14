@@ -24,6 +24,8 @@ pub struct JavaInventory {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JavaDeletePreview {
+    #[serde(default)]
+    pub confirmation: String,
     pub path: PathBuf,
     pub root: PathBuf,
     pub version: Option<String>,

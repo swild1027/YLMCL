@@ -286,6 +286,9 @@ async fn game_quote_uses_the_real_asset_index_without_creating_a_game_or_install
         quote.estimated_network_bytes,
         (CLIENT.len() + OBJECT.len() + LIBRARY.len() + index_document().len()) as u64
     );
+    assert!(quote
+        .preview_network_bytes
+        .is_some_and(|n| n >= index_document().len() as u64));
     assert!(quote.unresolved.is_empty());
     assert!(!game.exists());
 

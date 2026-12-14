@@ -92,7 +92,52 @@ try{
       files.set(index,fs.readFileSync(seal));
     }else files.set(index,Buffer.from(JSON.stringify({payload,signature:signature.toString('hex')})));
   }
-  if(process.argv.includes('--floor-only')){
+  if(process.argv.includes('--recovery-only')){
+    publish(1);
+    const data=profile('rescue');
+    await run('launcher',data);
+    const pending=receipt(data,'pending.json'), active=receipt(data,'active.json');
+    const original=fs.readFileSync(pending);
+    await run('recover-entry',data);
+    assert.deepEqual(fs.readFileSync(pending),original);
+    assert.ok(!fs.existsSync(active));
+    fs.writeFileSync(join(data,'slow-start'),'yes');
+    await run('boot',data);
+    assert.equal(fs.readFileSync(join(data,'ready'),'utf8'),version);
+    assert.ok(!fs.existsSync(pending));
+    const proof=fs.readFileSync(active);
+    fs.unlinkSync(join(data,'recovered'));
+    fs.writeFileSync(join(data,'fail-before-ready'),'yes');
+    await run('boot',data);
+    for(let n=0;n<100 && !fs.existsSync(join(data,'attempted'));++n) await new Promise(r=>setTimeout(r,100));
+    assert.ok(fs.existsSync(join(data,'attempted')));
+    await run('recover-entry',data);
+    assert.equal(fs.readFileSync(join(data,'recovered'),'utf8'),'original');
+    assert.deepEqual(fs.readFileSync(active),proof);
+    assert.equal(fs.readFileSync(join(data,'qa-only'),'utf8'),'unchanged');
+    console.log('PASS pending preserved, slow candidate ready, activated startup failure, original entry rescue');
+    const delayed=profile('delayed');
+    await run('launcher',delayed);
+    fs.writeFileSync(join(delayed,'delay-ready'),'yes');
+    try {
+      // execFile waits for inherited output streams. Observe the parent
+      // exit itself so a live child cannot keep the test waiting for EOF.
+      const {spawn}=await import('node:child_process');
+      const proc=spawn(join(out,exe),['--qa-release','boot',delayed],{windowsHide:true,stdio:'ignore'});
+      await new Promise((ok,fail)=>{proc.once('error',fail);proc.once('exit',code=>code===0?ok():fail(Error('parent failed')))});
+      assert.ok(fs.existsSync(join(delayed,'leasing')));
+      assert.ok(fs.existsSync(receipt(delayed,'pending.json')));
+      assert.ok(!fs.existsSync(receipt(delayed,'active.json')));
+      assert.match(JSON.parse(fs.readFileSync(receipt(delayed,'status.json'))),/尚未确认/);
+      await run('recover-entry',delayed,false);
+    } finally {
+      fs.unlinkSync(join(delayed,'delay-ready'));
+    }
+    for(let n=0;n<200 && !fs.existsSync(join(delayed,'ready'));++n) await new Promise(r=>setTimeout(r,100));
+    assert.equal(fs.readFileSync(join(delayed,'ready'),'utf8'),version);
+    assert.ok(!fs.existsSync(receipt(delayed,'pending.json')));
+    console.log('PASS candidate survived timeout, rescue refused while busy, later ready accepted');
+  }else if(process.argv.includes('--floor-only')){
     const data=profile('direct');
     publish(1);
     const first=files.get(index);

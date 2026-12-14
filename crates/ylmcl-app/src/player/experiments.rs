@@ -5,17 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use ylmcl_contract::{LaunchRequest, ListLocalModsRequest, SessionReport, SessionState};
 
-const PLAY_DIRS: &[&str] = &[
-    "mods",
-    "config",
-    "defaultconfigs",
-    "kubejs",
-    "scripts",
-    "resourcepacks",
-    "shaderpacks",
-    "options.txt",
-    "optionsshaders.txt",
-];
+fn play_dirs() -> impl Iterator<Item = &'static str> {
+    super::world_management::CONTENT
+        .iter()
+        .copied()
+        .chain(["options.txt", "optionsshaders.txt"])
+}
 
 // Bind only the non-Mod inputs for grouping. Runtime assets are not
 // rehashed at planning time. Creation checks the copied bytes below.
@@ -23,7 +18,7 @@ pub(crate) fn group_inputs(service: &AppService, id: &str) -> Result<String> {
     let data = service.require_data_dir()?;
     let dirs = resource_root(data, id)?;
     let mut facts = BTreeMap::new();
-    for &name in PLAY_DIRS {
+    for name in play_dirs() {
         if name == "mods" {
             continue;
         }
@@ -411,7 +406,25 @@ impl AppService {
         let dirs = resource_root(data, environment.id())?;
         let mut facts = BTreeMap::new();
         let folder = copy_runtime(&environment, &dst, &mut facts)?;
-        let mut inputs: BTreeSet<&str> = PLAY_DIRS.iter().copied().collect();
+        let java = match &spec.change {
+            Some(TrialChange::Java { selection }) => selection,
+            _ => &environment.document.settings.java,
+        };
+        if *java == ylmcl_contract::JavaSelection::Bundled {
+            let rel = Path::new("versions").join(&folder).join("runtime");
+            copy_if(&src, &dst, &rel, &mut facts)?;
+            if !dst
+                .join(&rel)
+                .join("bin")
+                .join(crate::java::exe())
+                .is_file()
+            {
+                return Err(invalid(
+                    "试跑需要随包 Java，未找到版本目录中的 runtime/bin，请先补全。",
+                ));
+            }
+        }
+        let mut inputs: BTreeSet<&str> = play_dirs().collect();
         if spec.extra_inputs.len() > 64 {
             return Err(invalid("额外的整合包输入目录过多。"));
         }
@@ -492,9 +505,7 @@ impl AppService {
                 .iter()
                 .filter(|(path, _)| {
                     path.as_path() == Path::new("trial-runtime-settings")
-                        || PLAY_DIRS
-                            .iter()
-                            .any(|dir| *dir != "mods" && path.starts_with(dir))
+                        || play_dirs().any(|dir| dir != "mods" && path.starts_with(dir))
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
@@ -633,6 +644,22 @@ impl AppService {
             }
             _ => {}
         }
+        // Base the automatic budget on the complete environment, never
+        // the reduced set after disabling this group's JARs.
+        if matches!(spec.change, Some(TrialChange::ModGroup { .. })) {
+            let effective =
+                instances::launch_defaults(data)?.effective(&environment.document.settings);
+            if effective.memory == Some(ylmcl_contract::MemorySetting::Auto) {
+                let megabytes = crate::launch_settings::memory_mb(
+                    None,
+                    effective.memory,
+                    Some(&environment),
+                    effective.smart_tuning == Some(true),
+                )?;
+                staged.document.settings.memory =
+                    Some(ylmcl_contract::MemorySetting::Fixed { megabytes });
+            }
+        }
         staged.document.settings.validate()?;
         save(&temp.path().join("instance.json"), &staged.document)?;
         facts.insert(
@@ -699,6 +726,7 @@ impl AppService {
             exit_code: None,
             pid: None,
             inputs_digest: replica.prepared_digest,
+            runtime_digest: None,
             error_code: None,
         };
         let path = item_path(&dir, &attempt)?;
@@ -712,6 +740,12 @@ impl AppService {
                 run.observation = "launch_failed".into();
             }
             Ok(report) => {
+                run.runtime_digest = self.launch_attempts(&replica.id).ok().and_then(|records| {
+                    records
+                        .into_iter()
+                        .find(|r| r.id == attempt)
+                        .and_then(|r| r.environment.get("试跑启动条件").cloned())
+                });
                 run.pid = Some(report.pid);
                 run.session_id = report.session_id;
                 run.observation = "process_started".into();
@@ -800,16 +834,38 @@ impl AppService {
                 TrialChange::DisableMod { row_id } => format!("停用 {row_id}"),
                 TrialChange::ReplaceMod { row_id, .. } => format!("更换 {row_id}"),
                 TrialChange::ModGroup { group, .. } => {
-                    group.map_or_else(|| "完整基线环境".into(), |i| format!("依赖分组 {}", i + 1))
+                    group.map_or_else(|| "全部 Mod 基线".into(), |i| format!("依赖分组 {}", i + 1))
                 }
                 TrialChange::Java { .. } => "切换 Java".into(),
                 TrialChange::Memory { .. } => "调整内存".into(),
                 TrialChange::GarbageCollector { .. } => "切换垃圾回收器".into(),
             })
         };
-        let valid = baseline
-            .iter()
-            .all(|s| s.inputs_digest == l.prepared_digest)
+        let comparable = |runs: &[TrialRun]| {
+            runs.first().is_none_or(|first| {
+                first.runtime_digest.is_some()
+                    && runs
+                        .iter()
+                        .all(|run| run.runtime_digest == first.runtime_digest)
+            })
+        };
+        let same_runtime = !matches!(
+            r.spec.change,
+            Some(
+                TrialChange::ModGroup { .. }
+                    | TrialChange::EnableMod { .. }
+                    | TrialChange::DisableMod { .. }
+                    | TrialChange::ReplaceMod { .. }
+            )
+        ) || baseline.first().and_then(|v| v.runtime_digest.as_ref())
+            == variant.first().and_then(|v| v.runtime_digest.as_ref());
+        let valid = l.environment_digest == r.environment_digest
+            && comparable(&baseline)
+            && comparable(&variant)
+            && same_runtime
+            && baseline
+                .iter()
+                .all(|s| s.inputs_digest == l.prepared_digest)
             && variant.iter().all(|s| s.inputs_digest == r.prepared_digest);
         let conclusion = if !valid {
             "运行时配置发生漂移，仅列原始观察"

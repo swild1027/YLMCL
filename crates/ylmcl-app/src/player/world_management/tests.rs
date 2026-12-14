@@ -540,6 +540,9 @@ fn received_world_retains_sidecars_without_injecting_them_into_playable_copy() {
     let original = tmp.path().join("backup");
     fs::create_dir_all(original.join("world")).unwrap();
     fs::write(original.join("world/level.dat"), LEVEL).unwrap();
+    fs::create_dir_all(original.join("world/region/empty")).unwrap();
+    fs::create_dir_all(original.join("world-extra")).unwrap();
+    fs::write(original.join("world-extra/notes"), "other").unwrap();
     fs::write(original.join("sidecar.txt"), b"outside").unwrap();
     let pw = "isolated test password";
     let vault = tmp.path().join("history");
@@ -555,6 +558,15 @@ fn received_world_retains_sidecars_without_injecting_them_into_playable_copy() {
         .recover_history(&store, &point, &b.id, "received", false)
         .unwrap();
     assert_eq!(fs::read(saved.path.join("level.dat")).unwrap(), LEVEL);
+    assert!(saved.path.join("region/empty").is_dir());
+    assert!(!saved.path.join("world-extra").exists());
+    assert!(store.restore_archive_world(&point, &saved.path).is_err());
+    let mut wrong = point.clone();
+    wrong.record.logical += 1;
+    assert!(app
+        .recover_history(&store, &wrong, &b.id, "invalid", false)
+        .is_err());
+    assert!(!b.game_dir.join("saves/invalid").exists());
     let game = app
         .recover_history(&store, &point, &b.id, "received copy", true)
         .unwrap();
