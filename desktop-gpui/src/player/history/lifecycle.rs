@@ -165,7 +165,7 @@ impl Panel {
                 d = d.child(muted(
                     format!(
                         "{} · {} · {} · {}",
-                        date(p),
+                        retention_date(p),
                         p.record.origin.title,
                         p.record.note,
                         p.record.event
@@ -261,7 +261,7 @@ impl Panel {
                     "{} · {} · {}{pinned}",
                     pt.record.origin.title,
                     pt.record.note,
-                    date(pt)
+                    retention_date(pt)
                 );
                 d = d
                     .child(
@@ -319,4 +319,13 @@ impl Panel {
         d.child(muted("勾选后只整理所选点。按来源时间保留，缺失时用收录时间。固定点、分支父点、手动点、多世界包和未登记来源不会移除。每次最多列出 12 个候选。",cx))
          .child(row().child(button("cycle-three","预览保留最近 3 份",Preview(3))).child(button("cycle-ten","预览保留最近 10 份",Preview(10))).child(button("cycle-only","仅回收无引用空间",Preview(usize::MAX))))
     }
+}
+
+fn retention_date(p: &Point) -> String {
+    if let history::Evidence::ArchiveV1(a) = &p.record.evidence
+        && let Some(ms) = a.reported_ms
+    {
+        return format!("按产生时间 {} · 收录于 {}", history_time(ms), date(p));
+    }
+    format!("按收录时间 {}", date(p))
 }

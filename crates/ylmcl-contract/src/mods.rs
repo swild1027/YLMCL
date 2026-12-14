@@ -328,6 +328,9 @@ pub struct ExportVersionLaunchScriptResponse {
 /// transaction itself belongs to the target-owner slice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModUpdateApplyRequest {
+    /// Installed file ID and SHA-1 at confirmation. Absent on legacy task records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_from: Option<(String, String)>,
     pub instance_id: String,
     pub row_id: String,
     pub source_id: String,
@@ -393,6 +396,7 @@ mod tests {
     #[test]
     fn an_apply_request_binds_the_row_source_file_and_checksum() {
         let mut request = ModUpdateApplyRequest {
+            confirmed_from: None,
             instance_id: "i-1".into(),
             row_id: "row-1".into(),
             source_id: "modrinth-v2".into(),

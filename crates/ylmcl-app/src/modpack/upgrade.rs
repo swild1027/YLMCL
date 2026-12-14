@@ -21,6 +21,21 @@ const ROOTS: &[&str] = &[
     "resourcepacks",
     "shaderpacks",
 ];
+// Release evidence and three-way comparison only. No implicit copy,
+// deletion, repair or redistribution of scripts and pack-specific data.
+const REVIEW_ROOTS: &[&str] = &[
+    "kubejs",
+    "scripts",
+    "configdefaults",
+    "crafttweaker",
+    "datapacks",
+    "global_packs",
+    "openloader",
+    "patchouli_books",
+];
+pub(crate) fn review_only(path: &str) -> bool {
+    REVIEW_ROOTS.contains(&path.split('/').next().unwrap_or_default())
+}
 const MAX_FILES: usize = 100_000;
 fn error(e: impl std::fmt::Display) -> CommandError {
     CommandError::invalid_argument(e.to_string())
@@ -30,11 +45,17 @@ pub(super) fn tracked(name: &str) -> bool {
     let Some((dir, rest)) = name.split_once('/') else {
         return false;
     };
-    ROOTS.contains(&dir) && !rest.is_empty() && SafeRelativePath::parse(name).is_ok()
+    (ROOTS.contains(&dir) || review_only(name))
+        && !rest.is_empty()
+        && SafeRelativePath::parse(name).is_ok()
 }
 fn scan(root: &Path) -> Result<EnvironmentSnapshot, CommandError> {
     let mut out = EnvironmentSnapshot::default();
-    let mut todo: Vec<String> = ROOTS.iter().map(|r| r.to_string()).collect();
+    let mut todo: Vec<String> = ROOTS
+        .iter()
+        .chain(REVIEW_ROOTS)
+        .map(|r| r.to_string())
+        .collect();
     while let Some(rel) = todo.pop() {
         let Ok(path) = reserve::checked(root, &rel) else {
             out.files.insert(rel, None);
@@ -315,6 +336,13 @@ fn coordinate(
             deferred.insert(d.path, "大小写别名或文件与目录重叠");
         } else if observation_missing {
             deferred.insert(d.path, "未能读取本机文件或目录，不视为已删除");
+        } else if review_only(&d.path) {
+            if player(d.action) || unsafe_difference(d.action) {
+                deferred.insert(
+                    d.path,
+                    "脚本与整合包数据仅比较，保留新版，请手动核对旧版改动",
+                );
+            }
         } else if core(&d.path) && hold_core.is_some() {
             continue;
         } else if unsafe_difference(d.action) {

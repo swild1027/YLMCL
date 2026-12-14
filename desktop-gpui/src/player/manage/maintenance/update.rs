@@ -502,6 +502,7 @@ impl Update {
                             .child(verdict),
                     )
                     .child(quiet(detail, cx))
+                    .child(quiet("比较 Mod、配置、资源包、光影及已支持的脚本和整合包数据。脚本与整合包数据仅比较，存档和其他目录不参与。", cx))
                     .children(
                         preview
                             .game

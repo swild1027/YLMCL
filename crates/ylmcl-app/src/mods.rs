@@ -847,6 +847,20 @@ impl AppService {
             .unwrap_or_else(|| mods.join(format!("{}.disabled", resolved.base)));
         let observed = resource_install::observe_resource_slot(&active, &disabled)?
             .ok_or_else(|| invalid_argument("Mod 文件已缺失，请刷新列表。"))?;
+        let mut local = if observed && !request.enabled {
+            let instance = crate::instances::load(data_dir, &request.instance_id)?;
+            let disk = collect_disk_rows(&mods)?.0;
+            batch::LocalDependencies::observe(
+                &instance,
+                &relative_mods_prefix(&root, &writable),
+                &disk,
+            )
+            .warnings(&[request.row_id.as_str()].into_iter().collect())
+            .remove(&request.row_id)
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let receipt = mod_receipts(data_dir, &request.instance_id, &root)
             .remove(&relative.to_ascii_lowercase());
         let choice = crate::modpack::pack_intent::prepare(
@@ -883,6 +897,7 @@ impl AppService {
             }
             let mut row = describe_resolved_row(data_dir, &relative, found, receipt);
             row.dependency_warnings = updated.dependency_warnings;
+            row.dependency_warnings.append(&mut local);
             if let Some(choice) = choice {
                 choice.settle()?;
             }
@@ -893,14 +908,16 @@ impl AppService {
         if let Some(choice) = choice {
             choice.settle()?;
         }
-        Ok(describe_row(
+        let mut row = describe_row(
             data_dir,
             relative,
             resolved.base,
             if request.enabled { &active } else { &disabled },
             request.enabled,
             None,
-        ))
+        );
+        row.dependency_warnings = local;
+        Ok(row)
     }
 
     /// Read only the selected JAR, not all Mod contents.
@@ -1037,6 +1054,17 @@ impl AppService {
         drop(input);
         let staged = staged.into_temp_path();
         let relative_path = relative_path(&root, &writable, &file_name);
+        let choice = if !enabled && !disabled {
+            crate::modpack::pack_intent::reinstall(
+                data_dir,
+                &request.instance_id,
+                &root,
+                &relative_path,
+                &staged,
+            )?
+        } else {
+            None
+        };
         if request.overwrite {
             if enabled || disabled {
                 crate::managed_sharing::remember_local_replacement(
@@ -1052,6 +1080,9 @@ impl AppService {
             staged
                 .persist_noclobber(&destination)
                 .map_err(|error| storage_error(&destination, "publish", error))?;
+        }
+        if let Some(choice) = choice {
+            choice.settle()?;
         }
         current_row(data_dir, &request.instance_id, &relative_path)
     }
@@ -1152,6 +1183,22 @@ impl AppService {
         self.download_result(&task.task_id).await
     }
 
+    pub(crate) fn bind_mod_update(
+        &self,
+        request: &mut ModUpdateApplyRequest,
+    ) -> Result<(), CommandError> {
+        if request.confirmed_from.is_none() {
+            let data = self.require_data_dir()?;
+            let dirs = resource_install::resource_root(data, &request.instance_id)?;
+            let row = resolve_row(&dirs.root, &dirs.writable, &request.row_id)?;
+            let relative = relative_path(&dirs.root, &dirs.writable, &row.base);
+            let receipt = mod_receipts(data, &request.instance_id, &dirs.root)
+                .remove(&relative.to_ascii_lowercase())
+                .ok_or_else(|| invalid_argument("缺少安装记录，请重新检查更新"))?;
+            request.confirmed_from = Some((receipt.file_id, receipt.sha1));
+        }
+        Ok(())
+    }
     pub(crate) async fn run_mod_update(
         &self,
         job: &crate::job::Job,
@@ -1210,6 +1257,15 @@ impl AppService {
                 previous_sha1: None,
                 previous_file_id: None,
             });
+        }
+        if !request
+            .confirmed_from
+            .as_ref()
+            .is_some_and(|(id, hash)| id == &old.file_id && hash.eq_ignore_ascii_case(&old.sha1))
+        {
+            return Err(invalid_argument(
+                "原安装记录已变化或旧任务缺少原版本凭据，请重新检查并确认更新。",
+            ));
         }
         let source = match old.source_id.as_str() {
             "modrinth-v2" => ResourceSource::Modrinth,

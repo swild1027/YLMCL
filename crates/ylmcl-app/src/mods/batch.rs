@@ -515,6 +515,72 @@ impl Batch<'_> {
     }
 }
 
+/// Descriptor IDs are not platform project identities. These observations
+/// only explain newly lost providers, never authorize or veto a write.
+#[derive(Default)]
+pub(super) struct LocalDependencies {
+    providers: HashMap<String, Vec<(String, String)>>,
+    required: Vec<(String, String, Vec<String>)>,
+}
+impl LocalDependencies {
+    pub(super) fn observe(
+        instance: &instances::LoadedInstance,
+        prefix: &str,
+        disk: &[(String, DiskRow)],
+    ) -> Self {
+        let mut facts = Self::default();
+        let profile = crate::environment::profile(instance);
+        let ids = profile.components.iter().map(|(id, _)| id.as_str());
+        let platform = ylmcl_core::environment::platform_mod_ids(ids.clone());
+        let loader = ids
+            .clone()
+            .find(|id| matches!(*id, "fabric" | "quilt" | "forge" | "neoforge"));
+        for (name, row) in disk {
+            let Some(path) = &row.active else { continue };
+            let Ok(Some(unit)) =
+                ylmcl_orchestrator::mod_dependencies::mod_unit(path, name, "client", loader)
+            else {
+                continue;
+            };
+            let key = row_id(&format!("{prefix}{name}"));
+            for id in unit.provides {
+                if !platform.contains(&id) {
+                    facts
+                        .providers
+                        .entry(id)
+                        .or_default()
+                        .push((key.clone(), name.clone()));
+                }
+            }
+            if let Some(required) = unit.requires {
+                facts.required.push((key, name.clone(), required));
+            }
+        }
+        facts
+    }
+    pub(super) fn warnings(self, disabled: &HashSet<&str>) -> HashMap<String, Vec<String>> {
+        let mut out = HashMap::<String, Vec<String>>::new();
+        for (key, name, deps) in self.required {
+            if disabled.contains(key.as_str()) {
+                continue;
+            }
+            for dep in deps {
+                let Some(owners) = self.providers.get(&dep) else {
+                    continue;
+                };
+                if owners
+                    .iter()
+                    .all(|(key, _)| disabled.contains(key.as_str()))
+                {
+                    let (id, file) = &owners[0];
+                    out.entry(id.clone()).or_default().push(format!("JAR 声明：停用 {file} 后，{name} 仍启用，未找到其他可识别的必需前置 {dep}。"));
+                }
+            }
+        }
+        out
+    }
+}
+
 impl AppService {
     /// Set the selected rows in the currently authorized Mod directory. The
     /// desktop passes the directory its user was actually viewing.
@@ -578,6 +644,7 @@ impl AppService {
         }
         let (disk, _) = collect_disk_rows(&mods)?;
         let prefix = relative_mods_prefix(&dirs.root, &dirs.writable);
+        let local = (!enabled).then(|| LocalDependencies::observe(&instance, &prefix, &disk));
         let mut results: HashMap<_, _> = chosen
             .iter()
             .map(|&key| {
@@ -640,7 +707,7 @@ impl AppService {
             }
         }
         let relations = Relations::build(&receipts, &selected);
-        Batch {
+        let mut report = Batch {
             data,
             instance: &instance,
             dirs,
@@ -654,6 +721,21 @@ impl AppService {
             relations,
             evidence: BodyEvidence::default(),
         }
-        .execute(&chosen, results)
+        .execute(&chosen, results)?;
+        if let Some(local) = local {
+            let disabled = report
+                .outcomes
+                .iter()
+                .filter(|r| r.result.is_ok())
+                .map(|r| r.row_id.as_str())
+                .collect();
+            let mut warnings = local.warnings(&disabled);
+            for row in &mut report.outcomes {
+                if let (Ok(notes), Some(extra)) = (&mut row.result, warnings.remove(&row.row_id)) {
+                    notes.extend(extra);
+                }
+            }
+        }
+        Ok(report)
     }
 }

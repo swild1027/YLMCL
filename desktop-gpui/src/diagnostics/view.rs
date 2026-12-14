@@ -479,7 +479,14 @@ impl Render for Diagnostics {
             );
         if let Some(owner) = self.owner.upgrade() {
             let desk = owner.read(cx);
-            if desk.last_launch == self.target && !desk.launch_message.is_empty() {
+            if desk.last_launch == self.target
+                && desk.last_attempt.as_ref()
+                    == self
+                        .record
+                        .as_ref()
+                        .or_else(|| self.selected().map(|r| &r.id))
+                && !desk.launch_message.is_empty()
+            {
                 d = d.child(small(desk.launch_message.clone(), cx));
                 if desk.missing_java.is_some() {
                     d = d.child(

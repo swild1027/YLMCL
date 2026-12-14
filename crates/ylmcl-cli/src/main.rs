@@ -2065,6 +2065,7 @@ async fn run_mods(raw: &[String]) -> i32 {
             }),
         ModsAction::ApplyUpdate => service
             .apply_local_mod_update(ModUpdateApplyRequest {
+                confirmed_from: None,
                 instance_id: args.instance.clone(),
                 row_id: args.row.clone().unwrap_or_default(),
                 source_id: args.source.clone().unwrap_or_default(),

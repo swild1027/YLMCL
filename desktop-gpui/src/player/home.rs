@@ -538,7 +538,7 @@ impl Desktop {
                                     .ghost()
                                     .label("查看运行与诊断")
                                     .on_click(cx.listener(move |s, _, w, cx| {
-                                        s.open_diagnostics(id.clone(), w, cx)
+                                        s.open_launch_diagnostics(id.clone(), w, cx)
                                     })),
                             ),
                     )

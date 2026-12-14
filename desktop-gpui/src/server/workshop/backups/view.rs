@@ -179,6 +179,7 @@ impl Archive {
     fn detail(&self, b: &Backup, w: &Window, cx: &Context<Self>) -> Div {
         let locked = self.writing || self.loading;
         let id = b.id.clone();
+        let full = b.full();
         let restore = b.clone();
         let linked = b.id.clone();
         let mut d = div()
@@ -203,9 +204,10 @@ impl Archive {
             )
             .child(quiet(
                 format!(
-                    "{} · {} 个文件 · 完整快照",
+                    "{} · {} 个文件 · {}",
                     trigger(b.trigger.as_deref()),
-                    b.count
+                    b.count,
+                    b.scope()
                 ),
                 cx,
             ))
@@ -218,9 +220,9 @@ impl Archive {
                             s.b.handoff(json!({"kind":"backup","id":linked}), w, cx)
                         })),
                 ),
-            )
-            .child(title("整份备份"))
-            .child(
+            );
+        if full {
+            d = d.child(title("整份备份")).child(
                 self.trials
                     .button("show-trials", "建立独立测试副本…", w, cx)
                     .on_click(cx.listener(|s, _, _, cx| {
@@ -231,7 +233,13 @@ impl Archive {
                         cx.notify()
                     })),
             );
-        if self.trials.open() {
+        } else {
+            d = d.child(quiet(
+                "仅含恢复前被替换的配置与 Mod，不含世界和整服环境。",
+                cx,
+            ));
+        }
+        if full && self.trials.open() {
             d=d.child(quiet("建立一台已停止的独立测试服，不启动或覆盖原服。开副本前仍须核对数据库与外部连接。",cx)).child(row().child(div().min_w_0().flex_1().child("副本的新目录").child(Input::new(&self.copy_root).aria_label("副本的新目录"))).child(div().w(px(150.)).child("测试服端口").child(Input::new(&self.copy_port).aria_label("测试服端口")))).child(row().child(Button::new("create-trial").outline().label("准备停止的副本").disabled(locked).on_click(cx.listener(|s,_,w,cx|s.make_copy(w,cx)))));
             if let Some(r) = &self.copies {
                 match r {
@@ -286,7 +294,16 @@ impl Archive {
         }
         d = d.child(
             self.extract
-                .button("extract-full", "完整提取到新目录…", w, cx)
+                .button(
+                    "extract-full",
+                    if full {
+                        "完整提取到新目录…"
+                    } else {
+                        "提取留底文件…"
+                    },
+                    w,
+                    cx,
+                )
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.extract.toggle(cx.reduce_motion());
                     cx.notify()
@@ -294,8 +311,8 @@ impl Archive {
         );
         if self.extract.open() {
             d = d
-                .child(quiet("另存完整文件以便迁移，不会覆盖或启动服务器。", cx))
-                .child(Input::new(&self.destination).aria_label("完整提取的新目录"))
+                .child(quiet("另存本份备份中的文件，不会覆盖或启动服务器。", cx))
+                .child(Input::new(&self.destination).aria_label("提取的新目录"))
                 .child(
                     row().child(
                         Button::new("extract-backup")
@@ -312,7 +329,7 @@ impl Archive {
                                 s.mutate(
                                     "restore",
                                     json!({"backupId":id,"destination":dest,"requestId":intent()}),
-                                    "已完整提取到新目录。原服未改动。",
+                                    "已提取所选备份中的文件。原服未改动。",
                                     w,
                                     cx,
                                 )
@@ -428,7 +445,12 @@ impl Render for Archive {
                             .items_start()
                             .child(moment(b.created_at))
                             .child(quiet(
-                                format!("{} · {} 个文件", trigger(b.trigger.as_deref()), b.count),
+                                format!(
+                                    "{} · {} · {} 个文件",
+                                    b.scope(),
+                                    trigger(b.trigger.as_deref()),
+                                    b.count
+                                ),
                                 cx,
                             )),
                     )

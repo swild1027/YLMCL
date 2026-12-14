@@ -292,6 +292,25 @@ pub(crate) fn prepare(
     path: &str,
     after: Choice,
 ) -> Result<Option<Change>, CommandError> {
+    prepare_change(data, id, root, path, after, None)
+}
+pub(crate) fn reinstall(
+    data: &Path,
+    id: &str,
+    root: &Path,
+    path: &str,
+    staged: &Path,
+) -> Result<Option<Change>, CommandError> {
+    prepare_change(data, id, root, path, Choice::Keep, Some(staged))
+}
+fn prepare_change(
+    data: &Path,
+    id: &str,
+    root: &Path,
+    path: &str,
+    after: Choice,
+    reinstall: Option<&Path>,
+) -> Result<Option<Change>, CommandError> {
     if !path.starts_with("mods/") || !ylmcl_core::pack_repair::eligible(path) {
         return Ok(None);
     }
@@ -320,7 +339,17 @@ pub(crate) fn prepare(
         // The selected bytes do not prove this is the pack's member.
         return Ok(None);
     };
-    if before == Choice::Removed {
+    if let Some(file) = reinstall {
+        if before != Choice::Removed
+            || !index
+                .choices
+                .get(path)
+                .is_some_and(|c| c.action == Choice::Removed && c.sha1 == sha1)
+            || ylmcl_storage::sha1_file_blocking(file).map_err(error)? != sha1
+        {
+            return Ok(None);
+        }
+    } else if before == Choice::Removed {
         return Ok(None);
     }
     index.pending = Some(PendingChanges::One(Pending {
@@ -373,6 +402,12 @@ pub(in crate::modpack) fn project_choices(
     let mut retained = Vec::new();
     let mut placements = Vec::new();
     for (previous, choice) in choices {
+        if choice.action == Choice::Removed
+            && (observed.files.contains_key(previous)
+                || observed.files.contains_key(&format!("{previous}.disabled")))
+        {
+            return Err(error(format!("{previous} 在删除后重新出现，需手动核对")));
+        }
         let same = next.files.get(previous);
         let matching: Vec<_> = identities
             .iter()

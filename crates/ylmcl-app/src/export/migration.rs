@@ -544,6 +544,27 @@ mod tests {
     }
 
     #[test]
+    fn nested_logs_are_player_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let (app, id, game) = instance(&temp);
+        let names = ["saves/Logs/level.dat", "config/Sample/logs/a.toml"];
+        for path in names {
+            fs::create_dir_all(game.join(path).parent().unwrap()).unwrap();
+            fs::write(game.join(path), path).unwrap();
+        }
+        let target = temp.path().join("out.zip");
+        app.export_game_data(&id, &target).unwrap();
+        let dest = temp.path().join("recovered");
+        selection::Restore::inspect(&target)
+            .unwrap()
+            .extract(&dest)
+            .unwrap();
+        for path in names {
+            assert_eq!(fs::read_to_string(dest.join(path)).unwrap(), path);
+        }
+    }
+
+    #[test]
     fn migration_includes_only_explicit_custom_directories_without_allowing_managed_or_missing_roots(
     ) {
         let temp = tempfile::tempdir().unwrap();

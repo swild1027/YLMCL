@@ -48,6 +48,7 @@ pub(crate) use reserve::{donor_hints, export_members};
 pub(crate) use reserve::{sharing_member, sharing_release};
 mod solder;
 mod upgrade;
+pub(crate) use upgrade::review_only;
 
 enum PackFormat {
     Modrinth(Option<ylmcl_contract::PlatformPackOrigin>),
@@ -66,6 +67,81 @@ struct LocalPack {
     plan: ModpackPlan,
     overrides: OverridesDir,
     name: Option<String>,
+}
+
+// This optional sidecar is untrusted display data, never an install plan.
+fn manual_notice(pack: &mut PackArchive) -> Option<String> {
+    const BAD: &str = "无法核对包内 ylmcl-manual.json，请手动检查补件说明。";
+    let bytes = match pack.read_optional("ylmcl-manual.json", 1024 * 1024) {
+        Ok(bytes) => bytes?,
+        Err(_) => return Some(BAD.into()),
+    };
+    #[derive(serde::Deserialize)]
+    struct Note {
+        manual: Vec<Entry>,
+        unreadable: u64,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        mod_id: Option<String>,
+        sha1: Option<String>,
+    }
+    let Ok(note) = serde_json::from_slice::<Note>(&bytes) else {
+        return Some(BAD.into());
+    };
+    if note.manual.len() > 4096 {
+        return Some(BAD.into());
+    }
+    let mut details = vec![];
+    let mut count = 0;
+    for entry in note.manual {
+        let id = entry.mod_id.filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        });
+        let hash = entry
+            .sha1
+            .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if id.is_none() && hash.is_none() {
+            continue;
+        }
+        count += 1;
+        if details.len() < 3 {
+            details.push(
+                format!("{} {}", id.unwrap_or_default(), hash.unwrap_or_default())
+                    .trim()
+                    .to_owned(),
+            );
+        }
+    }
+    if count == 0 && note.unreadable == 0 {
+        return Some(BAD.into());
+    }
+    let mut text = format!(
+        "发送方提示：需手动取得 {count} 项，未能核验 {} 项。",
+        note.unreadable
+    );
+    if !details.is_empty() {
+        text.push_str(&details.join("、"));
+    }
+    if count > details.len() {
+        text.push_str("… 全部条目见包内 ylmcl-manual.json");
+    }
+    Some(text)
+}
+impl AppService {
+    pub fn pack_manual_notice(path: &Path) -> Option<String> {
+        let mut pack = PackArchive::open(path).ok()?;
+        if !pack
+            .names()
+            .any(|name| name == ylmcl_core::MODRINTH_INDEX_ENTRY)
+        {
+            return None;
+        }
+        manual_notice(&mut pack)
+    }
 }
 
 pub(crate) async fn import_local(
@@ -114,7 +190,11 @@ pub(crate) async fn import_local(
             .map_err(|error| CommandError::invalid_argument(format!("无法读取整合包：{error}")))
     };
     if let Some(index) = metadata(&mut archive, MODRINTH_INDEX_ENTRY)? {
-        return import_modrinth_index(service, job, data_dir, request, archive, &index, None).await;
+        let notice = manual_notice(&mut archive);
+        let mut result =
+            import_modrinth_index(service, job, data_dir, request, archive, &index, None).await?;
+        result.manual_notice = notice;
+        return Ok(result);
     }
     let (format, pack) = if let Some(manifest) = metadata(&mut archive, "mcbbs.packmeta")? {
         (
@@ -801,6 +881,7 @@ pub(crate) fn pack_response(
 ) -> ImportModpackResponse {
     ImportModpackResponse {
         instance: instance.summary(false),
+        manual_notice: None,
         managed_files: files,
         overrides,
         loader: instance
@@ -2224,6 +2305,17 @@ mod tests {
             assert!(repair.missing.is_empty());
             prev = next;
         }
+        let local = data.path().join("remove.jar");
+        std::fs::write(&local, b"remove me").unwrap();
+        app.install_local_mod(ylmcl_contract::InstallLocalModRequest {
+            instance_id: prev.id.clone(),
+            path: local,
+            overwrite: false,
+        })
+        .unwrap();
+        std::fs::remove_file(prev.game_dir.join("mods/remove.jar")).unwrap();
+        let repair = app.pack_repair_preview(&prev.id).await.unwrap().unwrap();
+        assert!(repair.missing.iter().any(|p| p == "mods/remove.jar"));
     }
 
     #[tokio::test]
@@ -2242,6 +2334,8 @@ mod tests {
             zip(&[
                 (MODRINTH_INDEX_ENTRY, index.as_bytes()),
                 ("overrides/mods/core.jar", core),
+                ("overrides/kubejs/server_scripts/test.js", core),
+                ("overrides/scripts/test.zs", conf),
                 ("overrides/config/settings.txt", conf),
             ])
         };
@@ -2257,6 +2351,20 @@ mod tests {
         let previous = app.import_modpack(req(&old, None)).await.unwrap().instance;
         let root = &previous.game_dir;
         std::fs::write(root.join("config/settings.txt"), b"local").unwrap();
+        let catalog = app
+            .export_catalog(&previous.id, &Default::default())
+            .unwrap();
+        let script = catalog
+            .items
+            .iter()
+            .find(|i| i.path == "kubejs/server_scripts/test.js")
+            .unwrap();
+        assert_eq!(script.origin, crate::export_selection::Origin::Publisher);
+        let plan =
+            crate::export_selection::Plan::new(&catalog, crate::export_selection::Preset::Share);
+        assert!(!plan.files.contains(&script.path));
+        std::fs::write(root.join("kubejs/server_scripts/test.js"), b"local").unwrap();
+        std::fs::write(root.join("scripts/test.zs"), b"local").unwrap();
         std::fs::write(root.join("mods/mine.jar"), b"mine").unwrap();
         std::fs::create_dir_all(root.join("saves/w")).unwrap();
         std::fs::write(root.join("saves/w/level.dat"), b"world").unwrap();
@@ -2272,6 +2380,16 @@ mod tests {
             .differences
             .iter()
             .any(|d| d.path == "config/settings.txt" && d.action == FileAction::PlayerChanged));
+        assert!(
+            plan.differences
+                .iter()
+                .any(|d| d.path == "kubejs/server_scripts/test.js"
+                    && d.action == FileAction::Conflict)
+        );
+        assert!(plan
+            .differences
+            .iter()
+            .any(|d| d.path == "scripts/test.zs" && d.action == FileAction::PlayerChanged));
         let mut binding = plan.binding;
         binding.merge_token = Some(plan.merge_token.unwrap());
         std::fs::write(root.join("mods/mine.jar"), b"other bytes").unwrap();
@@ -2299,6 +2417,14 @@ mod tests {
         assert_eq!(
             std::fs::read(upgraded.game_dir.join("config/settings.txt")).unwrap(),
             b"local"
+        );
+        assert_eq!(
+            std::fs::read(upgraded.game_dir.join("scripts/test.zs")).unwrap(),
+            b"base"
+        );
+        assert_eq!(
+            std::fs::read(upgraded.game_dir.join("kubejs/server_scripts/test.js")).unwrap(),
+            b"new jar"
         );
         assert!(!upgraded.game_dir.join("saves/w/level.dat").exists());
         assert_eq!(

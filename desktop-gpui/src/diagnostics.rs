@@ -122,6 +122,20 @@ fn result_text(record: &LaunchAttempt, sessions: &[SessionReport]) -> String {
     "已收到启动请求，还没有记录到游戏进程。".into()
 }
 impl Desktop {
+    pub(crate) fn open_launch_diagnostics(
+        &mut self,
+        id: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_diagnostics(id.clone(), w, cx);
+        if id == self.last_launch
+            && let (Some(id), Some(attempt), Some(panel)) =
+                (id, self.last_attempt.clone(), &self.diagnostics)
+        {
+            panel.update(cx, |s, cx| s.follow_attempt(&id, attempt, cx));
+        }
+    }
     pub(crate) fn open_diagnostics(
         &mut self,
         id: Option<String>,
@@ -213,6 +227,17 @@ impl Diagnostics {
     }
     pub(crate) fn has_target(&self, id: &str) -> bool {
         self.target.as_deref() == Some(id)
+    }
+    pub(crate) fn continue_attempt(
+        &mut self,
+        id: &str,
+        prior: &str,
+        next: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.record.as_deref() == Some(prior) {
+            self.follow_attempt(id, next, cx);
+        }
     }
     fn follow_attempt(&mut self, id: &str, attempt: String, cx: &mut Context<Self>) {
         if !self.has_target(id) {

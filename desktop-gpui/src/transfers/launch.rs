@@ -229,7 +229,7 @@ impl Render for LaunchPanel {
                                 w.close_dialog(cx);
                                 let _ = s
                                     .desktop
-                                    .update(cx, |d, cx| d.open_diagnostics(Some(id), w, cx));
+                                    .update(cx, |d, cx| d.open_launch_diagnostics(Some(id), w, cx));
                             })),
                     )
                     .when(missing, |d| {

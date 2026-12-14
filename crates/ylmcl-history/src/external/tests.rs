@@ -681,3 +681,102 @@ fn reused_world_name_does_not_retire_the_only_surviving_copy() {
         );
     }
 }
+
+#[test]
+fn duplicate_archive_retention_is_scoped_to_subscription() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("backups");
+    fs::create_dir(&dir).unwrap();
+    let vault = tmp.path().join("history");
+    let password = uid().unwrap();
+    create(&vault, &password).unwrap();
+    let store = Store::open(&vault, &password).unwrap();
+    let prefs = tmp.path().join("prefs");
+    let mut cycle = lifecycle::Cycle::open(&store, &prefs).unwrap();
+    cycle.subscribe(&store, &dir, false).unwrap();
+    let mut index = Vec::new();
+    let mut produce = |name: &str, time: u64, data: &[u8]| {
+        let path = dir.join(name);
+        zipfile(&path, &[("world/region/r.0.0.mca", data)]);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - std::time::Duration::from_secs(600 - time))
+            .unwrap();
+        index.push(serde_json::json!({"file":name,"time":time,"world_name":"Demo","size":file.metadata().unwrap().len(),"success":true,"archival_plugin":"ftbbackups3:zip"}));
+        fs::write(
+            dir.join("backups.json"),
+            serde_json::to_vec(&index).unwrap(),
+        )
+        .unwrap();
+    };
+    produce("a.zip", 1, b"original A");
+
+    let view = Reference::archive(&dir.join("a.zip"))
+        .unwrap()
+        .inspect("")
+        .unwrap();
+    store.ingest(&view, None).unwrap();
+    assert!(store.ingest(&view, None).is_err());
+    produce("new.zip", 2, b"new");
+    cycle.turn(&store).unwrap();
+    let ids = store
+        .catalog()
+        .unwrap()
+        .points
+        .iter()
+        .filter(|p| cycle.retention_feed(p).is_some())
+        .map(|p| p.record.event.clone())
+        .collect();
+    let other = tmp.path().join("second");
+    fs::create_dir(&other).unwrap();
+    for name in ["a.zip", "backups.json"] {
+        fs::copy(dir.join(name), other.join(name)).unwrap();
+    }
+    fs::File::options()
+        .write(true)
+        .open(other.join("a.zip"))
+        .unwrap()
+        .set_modified(SystemTime::now() - std::time::Duration::from_secs(600))
+        .unwrap();
+    cycle.subscribe(&store, &other, false).unwrap();
+    cycle.turn(&store).unwrap();
+    let catalog = store.catalog().unwrap();
+    assert_eq!(catalog.points.len(), 4, "{}", cycle.report);
+    fs::rename(&other, tmp.path().join("rotated")).unwrap();
+    let review = cycle.preview_lineage(&catalog, 1, &ids).unwrap();
+    assert_eq!(review.points.len(), 1);
+    assert_eq!(review.points[0].record.note, "a.zip");
+    cycle.apply(&store, &review).unwrap();
+    cycle.turn(&store).unwrap();
+    let kept = store.catalog().unwrap();
+    assert_eq!(kept.points.len(), 3);
+    let point = kept
+        .points
+        .iter()
+        .find(|p| p.record.note == "a.zip" && cycle.retention_feed(p).is_some())
+        .unwrap();
+    let out = tmp.path().join("out");
+    store.restore(point, &out).unwrap();
+    assert_eq!(inventory(&out).unwrap().0, view.hash);
+    let a = point.clone();
+    drop(store);
+    if let Some(restic) = std::env::var_os("YLMCL_TEST_RESTIC") {
+        let Location::Managed { snapshot, .. } = a.location else {
+            panic!()
+        };
+        let external = tmp.path().join("independent");
+        assert!(std::process::Command::new(restic)
+            .arg("--no-cache")
+            .arg("-r")
+            .arg(&vault)
+            .args(["restore", &snapshot, "--target"])
+            .arg(&external)
+            .env("RESTIC_PASSWORD", &password)
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(
+            inventory(&external.join("world")).unwrap().0,
+            a.record.digest
+        );
+    }
+}

@@ -199,6 +199,10 @@ fn inspect_files(
 }
 impl AppService {
     pub fn worlds(&self, id: &str) -> Result<Vec<World>> {
+        self.world_listing(id).map(|(worlds, _)| worlds)
+    }
+    /// Keep the ownership decision from the same directory resolution as the list.
+    pub fn world_listing(&self, id: &str) -> Result<(Vec<World>, bool)> {
         let dirs = resource_install::resource_root(self.require_data_dir()?, id)?;
         normal(&dirs.root)?;
         checked_under(
@@ -207,7 +211,7 @@ impl AppService {
         )?;
         let saves = checked_under(&dirs.writable, Path::new("saves"))?;
         if !saves.try_exists().map_err(error)? {
-            return Ok(vec![]);
+            return Ok((vec![], dirs.shared));
         }
         let mut rows = Vec::new();
         for entry in fs::read_dir(saves).map_err(error)? {
@@ -236,7 +240,7 @@ impl AppService {
                 .cmp(&a.level.as_ref().ok().and_then(|v| v.last_played))
                 .then(a.folder.cmp(&b.folder))
         });
-        Ok(rows)
+        Ok((rows, dirs.shared))
     }
     pub fn world_extras(&self, id: &str) -> Result<Vec<String>> {
         let root = export_selection::source_root(self, id)?.writable;

@@ -169,13 +169,18 @@ fn row() -> Div {
     div().flex().items_center().flex_wrap().gap_2()
 }
 fn date(p: &Point) -> String {
-    chrono::DateTime::from_timestamp_millis(p.record.captured_ms as i64)
+    history_time(p.record.captured_ms)
+}
+fn history_time(ms: u64) -> String {
+    i64::try_from(ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|v| {
             v.with_timezone(&chrono::Local)
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string()
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|| format!("{ms} ms"))
 }
 impl Panel {
     fn current(&self) -> Option<&Point> {

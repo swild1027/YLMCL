@@ -1088,6 +1088,7 @@ impl Service {
             }
             "previewRollback" => {
                 return crate::rollback::preview(
+                    &root,
                     &vault,
                     field(&req, "backupId")?,
                     serde_json::from_value(req["scope"].clone()).map_err(|e| e.to_string())?,

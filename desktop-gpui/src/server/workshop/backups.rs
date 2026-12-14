@@ -12,6 +12,19 @@ struct Backup {
     created_at: u64,
     count: u64,
     trigger: Option<String>,
+    format: Option<String>,
+}
+impl Backup {
+    fn full(&self) -> bool {
+        !self.id.ends_with("-config") && matches!(self.format.as_deref(), None | Some("full-v1"))
+    }
+    fn scope(&self) -> &'static str {
+        if self.full() {
+            "完整快照"
+        } else {
+            "局部留底"
+        }
+    }
 }
 #[derive(Deserialize)]
 struct Member {
@@ -601,7 +614,7 @@ impl Render for Restore {
                 Checkbox::new("restore-world")
                     .label("仅恢复地图")
                     .checked(self.world)
-                    .disabled(self.working)
+                    .disabled(self.working || !self.backup.full())
                     .on_click(cx.listener(|s, v, _, cx| {
                         s.world = *v;
                         s.preview(cx)

@@ -211,6 +211,7 @@ fn receive(s: &Store, f: &Feed, p: &mut Policy) -> Result<String> {
         .points
         .iter()
         .filter_map(receipt)
+        .filter(|r| r.feed == f.id)
         .map(|r| r.stamp.clone())
         .collect();
     let mut files = Vec::new();
@@ -240,10 +241,11 @@ fn receive(s: &Store, f: &Feed, p: &mut Policy) -> Result<String> {
             continue;
         };
         total = total.saturating_add(n);
-        if known.contains(&k) || p.retired.contains(&k) {
+        // Unscoped legacy marks may be explicit retirements.
+        let observed_key = format!("{}:{k}", f.id);
+        if known.contains(&k) || p.retired.contains(&k) || p.retired.contains(&observed_key) {
             continue;
         }
-        let observed_key = format!("{}:{k}", f.id);
         let since = p.observed.get(&observed_key).copied().unwrap_or(now);
         if f.generic {
             observed.insert(observed_key, since);
@@ -282,7 +284,7 @@ fn receive(s: &Store, f: &Feed, p: &mut Policy) -> Result<String> {
             continue;
         }
         budget -= 1;
-        let attempt = || -> Result<bool> {
+        let attempt = || -> Result<()> {
             let item = Reference::archive(&path)?;
             if !item.can_ingest() {
                 return Err("未完成或链片段".into());
@@ -297,12 +299,6 @@ fn receive(s: &Store, f: &Feed, p: &mut Policy) -> Result<String> {
             if !v.can_ingest() || stamp(&path)?.2 != k || v.proof.index_hash != meta.index {
                 return Err("没有世界或来源变化".into());
             }
-            if c.points.iter().any(|pt| {
-                matches!(&pt.record.evidence, Evidence::ArchiveV1(a) if a.source_hash==v.proof.source_hash)
-            }) {
-                p.retired.insert(k);
-                return Ok(false)
-            }
             free(s.path(), v.bytes)?;
             v.proof.automatic = Some(Receipt {
                 feed: f.id.clone(),
@@ -310,11 +306,10 @@ fn receive(s: &Store, f: &Feed, p: &mut Policy) -> Result<String> {
                 bytes: n,
             });
             c = s.ingest(&v, None)?;
-            Ok(true)
+            Ok(())
         };
         match attempt() {
-            Ok(true) => added += 1,
-            Ok(false) => skipped += 1,
+            Ok(()) => added += 1,
             Err(e) => {
                 *cursor += 1;
                 skipped += 1;
@@ -470,9 +465,8 @@ impl Cycle {
         let mut ids = vec![];
         for pt in &review.points {
             ids.push(s.resolve(pt)?.id);
-            policy
-                .retired
-                .insert(receipt(pt).ok_or("仅能整理自动记录")?.stamp.clone());
+            let r = receipt(pt).ok_or("仅能整理自动记录")?;
+            policy.retired.insert(format!("{}:{}", r.feed, r.stamp));
         }
         exclusive()?;
         self.save(s, policy)?;

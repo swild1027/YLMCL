@@ -196,10 +196,6 @@ impl AppService {
                     None,
                 )?;
             }
-            q.result.unresolved.push(format!(
-                "仅估算整合包成员；Minecraft {}、Java 与加载器另计。",
-                plan.minecraft
-            ));
             Ok(q.result)
         })
         .await

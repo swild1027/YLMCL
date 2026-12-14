@@ -762,6 +762,18 @@ struct LaunchTarget {
     spec: LaunchSpec,
 }
 
+#[cfg(test)]
+pub(crate) fn resolved_player(
+    instance: LoadedInstance,
+    identity: Option<&LaunchIdentity>,
+) -> (String, Option<String>) {
+    let request = LaunchRequest::for_instance(instance.id());
+    let spec = resolve_target(&request, identity, Some(instance))
+        .unwrap()
+        .spec;
+    (spec.player_name, spec.uuid)
+}
+
 fn resolve_target(
     request: &LaunchRequest,
     identity: Option<&LaunchIdentity>,

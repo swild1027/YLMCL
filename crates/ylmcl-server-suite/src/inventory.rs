@@ -13,7 +13,7 @@ use std::{
 
 #[derive(Deserialize)]
 pub(crate) struct Manifest {
-    info: Value,
+    pub(crate) info: Value,
     pub(crate) files: BTreeMap<String, String>,
 }
 fn manifest(dir: &Path, id: &str) -> Result<(PathBuf, Manifest), String> {

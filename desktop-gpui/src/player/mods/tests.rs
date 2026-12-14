@@ -327,7 +327,7 @@ fn update_confirmation_freezes_the_exact_known_source_and_checked_checksum() {
         disk_path: PathBuf::from("mods/current.jar"),
         enabled: true,
         size_bytes: 20,
-        sha1: None,
+        sha1: Some("b".repeat(40)),
         metadata: LocalModMetadata::from_file_name("Current"),
         managed: true,
         receipt_id: Some("receipt".into()),
@@ -360,6 +360,10 @@ fn update_confirmation_freezes_the_exact_known_source_and_checked_checksum() {
         message: None,
     };
     let req = update_request("id", &row, &update).expect("verified selection");
+    assert_eq!(
+        req.confirmed_from,
+        Some(("installed-file".into(), "b".repeat(40)))
+    );
     assert_eq!(req.version_id, "candidate-release");
     assert_eq!(req.file_id, "candidate-file");
     assert_eq!(req.expected_sha1, "a".repeat(40));

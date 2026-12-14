@@ -17,6 +17,33 @@ const PLAY_DIRS: &[&str] = &[
     "optionsshaders.txt",
 ];
 
+// Bind only the non-Mod inputs for grouping. Runtime assets are not
+// rehashed at planning time. Creation checks the copied bytes below.
+pub(crate) fn group_inputs(service: &AppService, id: &str) -> Result<String> {
+    let data = service.require_data_dir()?;
+    let dirs = resource_root(data, id)?;
+    let mut facts = BTreeMap::new();
+    for &name in PLAY_DIRS {
+        if name == "mods" {
+            continue;
+        }
+        let rel = Path::new(name);
+        let path = checked_under(&dirs.writable, rel)?;
+        if path.try_exists().map_err(error)? {
+            tree(&path, None, rel, &mut facts)?;
+        }
+    }
+    let settings = instances::load(data, id)?.document.settings;
+    facts.insert(
+        "trial-runtime-settings".into(),
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&settings).map_err(error)?)
+        ),
+    );
+    stamp(&facts)
+}
+
 fn observe_run(run: &mut TrialRun, session: &SessionReport) -> bool {
     run.exit_code = session.exit_code;
     run.pid = Some(session.pid);
@@ -452,7 +479,17 @@ impl AppService {
                 environment.id(),
                 crate::environment::Projection::Trials,
             )?;
-            let proposed = environment_view.trial_plan(candidates)?;
+            let group_facts = facts
+                .iter()
+                .filter(|(path, _)| {
+                    path.as_path() == Path::new("trial-runtime-settings")
+                        || PLAY_DIRS
+                            .iter()
+                            .any(|dir| *dir != "mods" && path.starts_with(dir))
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let proposed = environment_view.trial_plan(candidates, &stamp(&group_facts)?)?;
             if &proposed.token != token || !proposed.plan.unresolved.is_empty() {
                 return Err(invalid("候选环境或依赖已经改变，请重新准备分组。"));
             }

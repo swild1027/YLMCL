@@ -226,6 +226,13 @@ async fn failed_java_download_keeps_recovery_bound_to_the_original_instance(
     .await;
     let attempts = service.launch_attempts(&target).unwrap();
     assert_eq!(attempts.len(), 2);
+    let success = attempts.iter().find(|a| a.session_id.is_some()).unwrap();
+    cx.update_window(window.into(), |_, _, cx| {
+        let d = desktop.read(cx);
+        assert_eq!(d.last_attempt.as_ref(), Some(&success.id));
+        let panel = d.diagnostics.as_ref().unwrap().read(cx);
+        assert_eq!(panel.location(), (Some(target.clone()), Some(success.id.clone())));
+    }).unwrap();
     assert!(
         attempts
             .iter()

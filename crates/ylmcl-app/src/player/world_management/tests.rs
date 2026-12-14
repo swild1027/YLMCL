@@ -108,6 +108,26 @@ async fn persistent_candidate_is_independent_selected_and_launchable() {
     assert!(app.apply_world_copy(&p, false).await.is_err());
     let result = app.apply_world_copy(&p, true).await.unwrap();
     assert!(app.instance(&result.instance_id).unwrap().installed);
+    let accounts = app.create_offline_account("OtherPlayer").unwrap();
+    let other = &accounts.accounts[0];
+    let copy = || instances::load(app.require_data_dir().unwrap(), &result.instance_id).unwrap();
+    let login = copy().document.settings.login;
+    assert!(login.is_none());
+    for selected in [Some(other.account_id.as_str()), None] {
+        let who = app
+            .require_auth()
+            .unwrap()
+            .launch_identity(selected, login.as_ref())
+            .await
+            .unwrap();
+        let actual = crate::runtime::resolved_player(copy(), who.as_ref());
+        let expected = if selected.is_some() {
+            (other.player_name.clone(), Some(other.player_uuid.clone()))
+        } else {
+            (a.identity.name.clone(), Some(a.identity.uuid.clone()))
+        };
+        assert_eq!(actual, expected);
+    }
     assert!(!result.path.parent().unwrap().join("trial.json").exists());
     for (name, v) in [
         ("options.txt", "old"),

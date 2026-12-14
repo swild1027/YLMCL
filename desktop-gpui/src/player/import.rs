@@ -68,6 +68,7 @@ struct Import {
     name: Entity<InputState>,
     keep: bool,
     revision: u64,
+    manual: Option<String>,
     reserve: Option<String>,
     cost: Option<String>,
     estimating: bool,
@@ -219,7 +220,7 @@ impl Import {
                 s.path_changed(cx)
             }
         });
-        Self {
+        let mut panel = Self {
             service,
             runtime,
             path,
@@ -228,6 +229,7 @@ impl Import {
             window: w.window_handle(),
             keep: false,
             revision: 0,
+            manual: None,
             reserve: None,
             cost: None,
             estimating: false,
@@ -236,7 +238,9 @@ impl Import {
             error: None,
             timer: None,
             _sub: sub,
-        }
+        };
+        panel.path_changed(cx);
+        panel
     }
     fn path(&self, cx: &App) -> PathBuf {
         PathBuf::from(self.path.read(cx).value().trim())
@@ -249,6 +253,35 @@ impl Import {
         self.estimating = false;
         self.error = None;
         self.timer = None;
+        self.manual = None;
+        let path = self.path(cx);
+        let rev = self.revision;
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mrpack") || e.eq_ignore_ascii_case("zip"))
+        {
+            let rt = self.runtime.clone();
+            cx.spawn(async move |v, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                if !v.read_with(cx, |s, _| s.revision == rev).unwrap_or(false) {
+                    return;
+                }
+                let notice = rt
+                    .spawn_blocking(move || AppService::pack_manual_notice(&path))
+                    .await
+                    .ok()
+                    .flatten();
+                let _ = v.update(cx, |s, cx| {
+                    if s.revision == rev {
+                        s.manual = notice;
+                        cx.notify()
+                    }
+                });
+            })
+            .detach();
+        }
         cx.notify()
     }
 
@@ -433,6 +466,7 @@ impl Render for Import {
                             .on_click(cx.listener(|s, _, _, cx| s.choose(cx))),
                     ),
             )
+            .children(self.manual.clone().map(|text|div().text_sm().child(text)))
             .child("版本名称（可选）")
             .child(
                 Input::new(&self.name)

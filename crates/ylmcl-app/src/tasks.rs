@@ -1942,6 +1942,10 @@ impl AppService {
         &self,
         mut recipe: DownloadRecipe,
     ) -> Result<DownloadTaskSnapshot, CommandError> {
+        // Bind legacy callers once at submission. Retry must never rebind.
+        if let DownloadRecipe::ModUpdate(request) = &mut recipe {
+            self.bind_mod_update(request)?;
+        }
         // The next process may have another working directory. Freeze the
         // user's local source before the durable intent becomes observable.
         let local = match &mut recipe {

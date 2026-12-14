@@ -150,9 +150,15 @@ fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
     let bytes = fs::read(manifest).map_err(|e| e.to_string())?;
     #[derive(Deserialize)]
     struct Snapshot {
+        info: Value,
         files: Manifest,
     }
-    let Snapshot { files } = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let Snapshot { info, files } = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if info["id"] != id
+        || (scope.world && (id.ends_with("-config") || info["format"] == "config-v1"))
+    {
+        return Err("备份身份或恢复范围不匹配，请重新选择".into());
+    }
     let source = directory.join("files");
     plain(&source)?;
     let worlds = files
@@ -195,8 +201,30 @@ fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
     })
 }
 
-pub(crate) fn preview(vault: &Path, id: &str, scope: Scope) -> Result<Value, String> {
+fn validate_mods(
+    root: &Path,
+    source: &Path,
+    units: &BTreeMap<PathBuf, Manifest>,
+) -> Result<(), String> {
+    let mut incoming = BTreeSet::new();
+    for path in units.keys() {
+        if let ["mods", name] = components(path)?.as_slice() {
+            // Never follow a redirected backup subtree while inspecting descriptors.
+            item(source, path)?.ok_or("备份模组缺失")?;
+            if !incoming.insert(name.to_string()) {
+                return Err("备份模组路径重复".into());
+            }
+        }
+    }
+    if !incoming.is_empty() {
+        crate::mod_draft::check_restore(root, source, &incoming)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn preview(root: &Path, vault: &Path, id: &str, scope: Scope) -> Result<Value, String> {
     let plan = plan(vault, id, scope)?;
+    validate_mods(root, &plan.source, &plan.units)?;
     Ok(
         json!({"token":plan.token,"targets":plan.units.keys().take(80).collect::<Vec<_>>(),
                "count":plan.units.len(),"preservesPlayerLedgers":true}),
@@ -377,6 +405,7 @@ pub(crate) fn apply(
     token: &str,
 ) -> Result<Value, String> {
     let plan = plan(vault, id, scope)?;
+    validate_mods(root, &plan.source, &plan.units)?;
     if plan.token != token || plan.units.is_empty() {
         return Err("恢复计划已变更或没有可恢复内容，请重新预览".into());
     }
@@ -602,7 +631,7 @@ mod tests {
             world: false,
             config: true,
         };
-        let p = preview(&vault, &id, scope).unwrap();
+        let p = preview(&root, &vault, &id, scope).unwrap();
         apply(
             &root,
             &data,
@@ -943,6 +972,16 @@ mod tests {
             b"motd=new"
         );
         assert!(!safety_config.join("files/world").exists());
+        let config_id = result["safetyBackupId"].as_str().unwrap();
+        let invalid = safety_config
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("invalid-trial");
+        assert!(backup::restore(&vault, config_id, &invalid, Some(25566)).is_err());
+        assert!(!invalid.exists());
+        assert!(preview(&root, &vault, config_id, world).is_err());
         assert!(!safety_config
             .join("files/plugins/foo/playerdata.yml")
             .exists());

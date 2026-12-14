@@ -175,6 +175,54 @@ pub(crate) struct Inventory {
     owners: std::collections::BTreeMap<String, Vec<String>>,
 }
 
+/// Restoring overwrites only the named active paths. Other providers survive.
+pub(crate) fn check_restore(
+    root: &Path,
+    source: &Path,
+    names: &BTreeSet<String>,
+) -> Result<(), String> {
+    let kind = inspect::inspect(root)?["kind"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let loader = match kind.as_str() {
+        "forge" | "neoforge" | "fabric" => kind.as_str(),
+        _ => "inventory",
+    };
+    let current = Inventory::scan(root, loader, false)?;
+    let replacing: BTreeSet<_> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
+    if replacing.len() != names.len() {
+        return Err("备份中存在仅大小写不同的模组文件".into());
+    }
+    let mut pending = std::collections::BTreeMap::new();
+    for name in names {
+        let key = name.to_ascii_lowercase();
+        let inactive = root.join("mods").join(format!("{name}.disabled"));
+        if inactive.try_exists().map_err(err)?
+            || current
+                .files
+                .get(&key)
+                .is_some_and(|(actual, _)| actual != name)
+        {
+            return Err(format!(
+                "恢复 mods/{name} 与现有停用文件或大小写不同的同名文件冲突，请先整理"
+            ));
+        }
+        // Legacy JARs without readable metadata can still be restored.
+        if let Ok(Some(d)) = descriptor(&source.join("mods").join(name), loader) {
+            for id in d.ids {
+                current
+                    .check_enable(name, &id, &replacing)
+                    .map_err(|e| format!("无法恢复 {name}：{e}"))?;
+                if let Some(other) = pending.insert(id.clone(), name) {
+                    return Err(format!("恢复后 {name} 和 {other} 同时提供 {id}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Inventory {
     pub(crate) fn scan(root: &Path, loader: &str, install: bool) -> Result<Self, String> {
         let dir = root.join("mods");
@@ -621,6 +669,11 @@ mod tests {
                     &[("fabric.mod.json", r#"{"id":"same"}"#)],
                 );
             }
+            let vault = t.path().join("vault");
+            let snap = crate::backup::backup(&root, &vault).unwrap();
+            let id = snap["id"].as_str().unwrap();
+            let scope = serde_json::from_value(json!({"world":false,"config":true})).unwrap();
+            let before = crate::rollback::preview(&root, &vault, id, scope).unwrap();
             let mut rows = [("mods/first.jar", false), ("mods/second.jar", true)];
             if reverse {
                 rows.reverse();
@@ -639,6 +692,21 @@ mod tests {
             .unwrap();
             assert!(root.join("mods/first.jar.disabled").is_file());
             assert!(root.join("mods/second.jar").is_file());
+            assert!(crate::rollback::preview(&root, &vault, id, scope).is_err());
+            std::fs::rename(root.join("mods/first.jar.disabled"), t.path().join("away")).unwrap();
+            let error = crate::rollback::preview(&root, &vault, id, scope).unwrap_err();
+            assert!(error.contains("second.jar"), "{error}");
+            assert!(crate::rollback::apply(
+                &root,
+                &store,
+                &vault,
+                id,
+                scope,
+                before["token"].as_str().unwrap()
+            )
+            .is_err());
+            assert!(!root.join("mods/first.jar").exists());
+            assert!(root.join("mods/second.jar").exists());
         }
     }
     #[test]

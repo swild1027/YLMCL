@@ -150,7 +150,7 @@ fn measure_snapshots() {
         if round == 3 {
             let scope = serde_json::from_value(json!({"world":false,"config":true})).unwrap();
             let id = row["id"].as_str().unwrap();
-            let p = crate::rollback::preview(&store, id, scope).unwrap();
+            let p = crate::rollback::preview(&root, &store, id, scope).unwrap();
             assert_eq!(p["count"], 600);
             let start = Instant::now();
             crate::rollback::apply(&root, &dir, &store, id, scope, p["token"].as_str().unwrap())

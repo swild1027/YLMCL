@@ -715,6 +715,7 @@ fn update_request(
         return None;
     }
     let request = ModUpdateApplyRequest {
+        confirmed_from: Some((row.file_id.clone()?, row.sha1.clone()?)),
         instance_id: id.into(),
         row_id: row.row_id.clone(),
         source_id: update.source_id.clone()?,

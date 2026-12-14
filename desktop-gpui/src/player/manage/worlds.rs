@@ -17,6 +17,7 @@ use ylmcl_app::{
 use ylmcl_contract::InstanceSummary;
 
 struct List {
+    shared: bool,
     worlds: Vec<World>,
     targets: Vec<InstanceSummary>,
     extras: Vec<String>,
@@ -228,8 +229,8 @@ impl Panel {
         let id = self.id.clone();
         let svc = self.service.clone();
         let task = self.files.run(move || {
-            let worlds = svc.worlds(&id)?;
-            let extras = svc.world_extras(&id).unwrap_or_default();
+            let (worlds, shared) = svc.world_listing(&id)?;
+            let extras = if shared { vec![] } else { svc.world_extras(&id).unwrap_or_default() };
             let targets = svc
                 .list_instances()?
                 .instances
@@ -237,6 +238,7 @@ impl Panel {
                 .filter(|i| !i.id.starts_with("trial-"))
                 .collect();
             Ok::<_, ylmcl_contract::CommandError>(Done::List(List {
+                shared,
                 worlds,
                 targets,
                 extras,
@@ -441,7 +443,7 @@ impl Render for Panel {
                 Button::new(id)
                     .outline()
                     .label(label)
-                    .disabled(frozen)
+                    .disabled(frozen || self.list.as_ref().is_some_and(|l| l.shared))
                     .on_click(cx.listener(move |s, _, _, cx| s.import(folder, cx))),
             );
         }
@@ -485,16 +487,77 @@ impl Render for Panel {
                     .label("定位结果")
                     .on_click(move |_, _, cx| cx.reveal_path(&path)),
             );
+            let mut identity = None;
+            if result.created
+                && let Some(copy) = self
+                    .list
+                    .as_ref()
+                    .and_then(|l| l.targets.iter().find(|i| i.id == id))
+            {
+                let offline = &copy.identity.name;
+                let accounts = self
+                    .owner
+                    .upgrade()
+                    .and_then(|d| d.read(cx).shelf.as_ref()?.accounts.as_ref().ok());
+                let selected = accounts.and_then(|a| {
+                    a.accounts
+                        .iter()
+                        .find(|ac| Some(&ac.account_id) == a.selected_account_id.as_ref())
+                });
+                identity = Some(match (accounts, selected) {
+                    (_, Some(ac)) => format!(
+                        "副本离线身份：{offline} · 当前账号：{}（{}）",
+                        ac.player_name,
+                        crate::accounts::kind(&ac.account_id)
+                    ),
+                    (Some(a), None) if a.selected_account_id.is_none() => {
+                        format!("本次使用副本离线身份：{offline}")
+                    }
+                    _ => "无法确认当前账号，请刷新账号状态。".into(),
+                });
+                if selected.is_some() {
+                    let copy_id = id.clone();
+                    done = done.child(
+                        Button::new("launch-copy-offline")
+                            .outline()
+                            .label("仅本次用副本离线身份")
+                            .disabled(busy)
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                let started = s
+                                    .owner
+                                    .update(cx, |d, cx| {
+                                        let ok = d
+                                            .dispatch_prepared_launch(
+                                                copy_id.clone(),
+                                                cx.global::<crate::preferences::Preferences>()
+                                                    .launch_window,
+                                                None,
+                                                None,
+                                                w,
+                                            )
+                                            .is_some();
+                                        cx.notify();
+                                        ok
+                                    })
+                                    .unwrap_or(false);
+                                if !started {
+                                    s.error = Some("启动未受理，请检查已有任务。".into());
+                                    cx.notify()
+                                }
+                            })),
+                    );
+                }
+            }
             if !id.is_empty() && (result.created || id != self.id) {
                 done = done.child(
                     Button::new("launch-new-copy")
                         .primary()
                         .label(if result.created {
-                            "启动新副本"
+                            "按当前设置启动副本"
                         } else {
                             "启动目标实例"
                         })
-                        .disabled(busy)
+                        .disabled(busy || result.created && identity.is_none())
                         .on_click(cx.listener(move |s, _, w, cx| {
                             let started = s
                                 .owner
@@ -520,6 +583,7 @@ impl Render for Panel {
             }
             d = d.child(
                 section(cx)
+                    .children(identity.map(|text| muted(text, cx)))
                     .child(done)
                     .child(muted(result.path.display().to_string(), cx)),
             );
@@ -577,7 +641,7 @@ impl Render for Panel {
                             "确认复制世界"
                         }
                         Destination::Playable { name, extras } => {
-                            let detail = "复制候选版本、库、资源、Mod、配置、脚本、资源包和光影。沿用来源离线身份，不搬其他世界、账号、实例启动命令和自定义参数。缺失依赖仍需补齐。";
+                            let detail = "复制候选版本、库、资源、Mod、配置、脚本、资源包和光影。保存来源离线身份，启动时可选当前账号，不搬其他世界、账号、实例启动命令和自定义参数。缺失依赖仍需补齐。";
                             let included = if extras.is_empty() {
                                 "无".into()
                             } else {
@@ -658,12 +722,15 @@ impl Render for Panel {
                             Button::new("export-world")
                                 .outline()
                                 .label("导出世界…")
-                                .disabled(busy)
+                                .disabled(busy || list.shared)
                                 .on_click(cx.listener(|s, _, _, cx| s.preview("export", cx))),
                         ),
                 );
-        } else if list.worlds.is_empty() {
+        } else if list.worlds.is_empty() && !list.shared {
             card = card.child(muted("尚未发现单人世界，可导入世界目录或 ZIP。", cx));
+        }
+        if list.shared {
+            return d.child(card.child(muted("多个版本共用这个游戏目录。这里可以查看和定位世界，不能按单个版本导入、导出、复制或收录。退出所有使用该目录的游戏后，可打开世界目录，另存整个文件夹。",cx)));
         }
         d = d.child(card);
         picker::sync(

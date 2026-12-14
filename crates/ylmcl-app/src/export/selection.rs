@@ -74,6 +74,7 @@ impl Item {
                 Preset::Share => {
                     !matches!(self.group, "游戏设置" | "额外资料")
                         && self.section != "禁用 Mod"
+                        && !crate::modpack::review_only(&self.path)
                         && self.origin == Origin::Publisher
                 }
                 Preset::Private => true,
@@ -264,9 +265,10 @@ const EXTRA_KNOWN: &[&str] = &[
     "xaero",
     "ftbchunks",
 ];
-fn protected(name: &str) -> bool {
+fn protected(name: &str, top: bool) -> bool {
     let n = name.to_ascii_lowercase();
-    n.starts_with(".ylmcl")
+    (top && n == "logs")
+        || n.starts_with(".ylmcl")
         || matches!(
             n.as_str(),
             ".git"
@@ -282,7 +284,6 @@ fn protected(name: &str) -> bool {
                 | "access_tokens.json"
                 | "credentials.json"
                 | "tokens.json"
-                | "logs"
                 | "crash-reports"
                 | "webcache"
         )
@@ -421,7 +422,7 @@ impl AppService {
                 let mut blocked = None;
                 if !valid(&path) || !seen.insert(path.to_lowercase()) {
                     blocked = Some("文件名无效或大小写冲突")
-                } else if protected(&name)
+                } else if protected(&name, top)
                     || crate::managed_sharing::is_deployment_stage(&name)
                     || (top && (MANAGED_ROOTS.contains(&lower.as_str()) || name.starts_with('.')))
                 {

@@ -138,6 +138,7 @@ impl Desktop {
     }
     pub(super) fn start_intent(&mut self, intent: Intent, mode: Mode) {
         self.missing_java = None;
+        self.last_attempt = Some(intent.attempt.clone());
         self.last_launch = Some(intent.instance.clone());
         self.launching = true;
         self.launch_message = "正在准备启动…".into();
@@ -184,6 +185,13 @@ impl Prompt {
                         .is_some_and(|p| p.intent.attempt == prior)
                 {
                     d.launch_message = "正在准备 Java 并启动游戏…".into();
+                    if intent.attempt != prior
+                        && let Some(panel) = &d.diagnostics
+                    {
+                        panel.update(cx, |s, cx| {
+                            s.continue_attempt(&intent.instance, &prior, intent.attempt.clone(), cx)
+                        });
+                    }
                     d.start_intent(intent, mode);
                     cx.notify()
                 }

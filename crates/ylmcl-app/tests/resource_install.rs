@@ -911,6 +911,7 @@ impl ModUpdateFixture {
             game_dir: instance.game_dir,
             receipt: installed.receipt,
             update: ModUpdateApplyRequest {
+                confirmed_from: None,
                 instance_id: instance.id,
                 row_id: row.row_id,
                 source_id: "modrinth-v2".into(),
@@ -1059,6 +1060,17 @@ async fn an_update_preserves_the_disabled_slot_and_reuses_its_receipt() {
         enabled,
     };
     fixture.app.set_resource_enabled(toggle(false)).unwrap();
+    let disabled = fixture.current_receipt();
+    let mut stale = fixture.update.clone();
+    stale.confirmed_from = Some(("earlier".into(), fixture.receipt.sha1.clone()));
+    let saved = serde_json::to_vec(&stale).unwrap();
+    let err = fixture
+        .app
+        .apply_local_mod_update(serde_json::from_slice(&saved).unwrap())
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("重新检查"), "{}", err.message);
+    assert_eq!(fixture.current_receipt(), disabled);
     let result = fixture
         .app
         .apply_local_mod_update(fixture.update.clone())

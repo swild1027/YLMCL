@@ -806,6 +806,18 @@ impl Render for Transfers {
                             ),
                     )
             }
+            if let Some(imported) = detail
+                .result
+                .as_ref()
+                .map(|v| v.get("imported").unwrap_or(v))
+                && let Some(note) = imported["manual_notice"].as_str()
+            {
+                body = body.child(format!(
+                    "包内已交付 {} 个受管文件。{}",
+                    imported["managed_files"].as_u64().unwrap_or_default(),
+                    note
+                ));
+            }
             if detail.kind == "url"
                 && let Some(result) = detail.result.as_ref().and_then(|v| {
                     serde_json::from_value::<ylmcl_contract::UrlDownloadResult>(v.clone()).ok()

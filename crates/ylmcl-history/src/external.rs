@@ -396,7 +396,9 @@ impl Store {
         }
         let current = self.catalog()?;
         if current.points.iter().any(|p| {
-            matches!(&p.record.evidence, Evidence::ArchiveV1(v) if v.source_hash == view.proof.source_hash)
+            matches!(&p.record.evidence, Evidence::ArchiveV1(v) if v.source_hash == view.proof.source_hash
+                // Snapshots own retention independently. Restic deduplicates the data.
+                && v.automatic == view.proof.automatic)
                 && p.record.digest == view.hash
         }) {
             return Err("该归档已独立收录，无需重复写入".into());

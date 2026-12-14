@@ -370,6 +370,38 @@ async fn dependency_groups_test_the_combination_and_leave_the_original_alone() {
         .unwrap();
         jar.finish().unwrap();
     }
+    let rows = app
+        .list_local_mods(ylmcl_contract::ListLocalModsRequest {
+            instance_id: id.clone(),
+        })
+        .unwrap()
+        .rows;
+    let keys: Vec<_> = ["support.jar", "a.jar"]
+        .iter()
+        .map(|name| {
+            rows.iter()
+                .find(|r| r.file_name == *name)
+                .unwrap()
+                .row_id
+                .clone()
+        })
+        .collect();
+    let result = app
+        .set_local_mods_enabled(&id, None, &keys[..1], false)
+        .unwrap();
+    assert!(result.outcomes[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .iter()
+        .any(|m| m.contains("a.jar") && m.contains("support")));
+    app.set_local_mods_enabled(&id, None, &keys, true).unwrap();
+    let result = app.set_local_mods_enabled(&id, None, &keys, false).unwrap();
+    assert!(result
+        .outcomes
+        .iter()
+        .all(|r| r.result.as_ref().unwrap().is_empty()));
+    app.set_local_mods_enabled(&id, None, &keys, true).unwrap();
     let candidates = json!(["a.jar", "b.jar"]);
     let plan = tool(
         &app,
@@ -394,6 +426,15 @@ async fn dependency_groups_test_the_combination_and_leave_the_original_alone() {
         assert_eq!(r["exit_code"], code, "{r}");
     }
     assert!(root.join("mods/b.jar").is_file());
+    fs::create_dir_all(root.join("config")).unwrap();
+    fs::write(root.join("config/drift.toml"), "changed=true").unwrap();
+    let updated = tool(
+        &app,
+        json!({"op":"plan_mod_trials","instance_id":id,"candidates":candidates}),
+    )
+    .await;
+    assert_ne!(updated["token"], plan["token"]);
+    fs::remove_file(root.join("config/drift.toml")).unwrap();
     fs::copy(root.join("mods/a.jar"), root.join("mods/new.jar")).unwrap();
     let stale=serde_json::from_value(json!({"op":"create_trial","spec":{"instance_id":id,"request_id":"stale","change":{"action":"mod_group","candidates":candidates,"token":plan["token"],"group":0}}})).unwrap();
     assert!(app.player_tool(stale).await.is_err());
@@ -411,6 +452,26 @@ async fn an_unattributed_mod_is_never_bundled_or_turned_into_a_guessed_download(
         .unwrap();
     let mut zip = zip::ZipArchive::new(fs::File::open(&file).unwrap()).unwrap();
     assert_eq!(zip.len(), 2);
+    let notice = AppService::pack_manual_notice(&file).unwrap();
+    assert!(notice.contains("手动取得 1"));
+    let receiver = tempfile::tempdir().unwrap();
+    let second = AppService::new(AppConfig {
+        data_dir: Some(receiver.path().into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let imported = second
+        .import_modpack(ylmcl_contract::ImportModpackRequest {
+            path: file.clone(),
+            name: None,
+            java: None,
+            keep_repair_materials: Some(false),
+            update_from: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(imported.manual_notice.as_ref(), Some(&notice));
+    assert_eq!(imported.managed_files, 0);
     let index: Value =
         serde_json::from_reader(zip.by_name("modrinth.index.json").unwrap()).unwrap();
     assert!(ylmcl_core::parse_index(&index).unwrap().files.is_empty());

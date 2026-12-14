@@ -80,7 +80,10 @@ impl Restore {
             };
             if !allowed
                 || !valid(name)
-                || name.split('/').any(protected)
+                || name
+                    .split('/')
+                    .enumerate()
+                    .any(|(i, n)| protected(n, i == 0))
                 || !seen.insert(name.to_lowercase())
                 || seen.len() >= MAX_ENTRIES
             {

@@ -201,6 +201,11 @@ pub fn restore(
         return Err("恢复目标不可位于备份目录内".into());
     }
     let m = crate::inventory::manifest_at(&src, id)?;
+    if clone_port.is_some()
+        && (id.ends_with("-config") || !matches!(m.info["format"].as_str(), None | Some("full-v1")))
+    {
+        return Err("这不是整服备份，不能建立测试服。可单独提取文件。".into());
+    }
     let tmp = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
     let mut files = Default::default();
     let source = src.join("files");

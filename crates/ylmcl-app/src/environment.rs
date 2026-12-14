@@ -163,6 +163,7 @@ impl ResolvedEnvironment {
     pub fn trial_plan(
         &self,
         candidates: &[String],
+        inputs: &str,
     ) -> Result<ylmcl_contract::player::ModTrialPlan, CommandError> {
         let mut groups =
             ylmcl_core::environment::plan_groups(&self.units, candidates, &self.platform);
@@ -173,8 +174,14 @@ impl ResolvedEnvironment {
                 .push("有未能读取的 Mod 记录，不能自动准备分组。".into());
         }
         let token = ylmcl_storage::sha1_hex(
-            &serde_json::to_vec(&(&self.snapshot, &self.units, &self.platform, candidates))
-                .map_err(|e| CommandError::invalid_argument(e.to_string()))?,
+            &serde_json::to_vec(&(
+                &self.snapshot,
+                &self.units,
+                &self.platform,
+                candidates,
+                inputs,
+            ))
+            .map_err(|e| CommandError::invalid_argument(e.to_string()))?,
         );
         Ok(ylmcl_contract::player::ModTrialPlan {
             token,
@@ -192,6 +199,7 @@ impl AppService {
         if candidates.len() > 10000 {
             return Err(CommandError::invalid_argument("候选条目超过上限"));
         }
-        ResolvedEnvironment::capture(self, id, Projection::Trials)?.trial_plan(candidates)
+        ResolvedEnvironment::capture(self, id, Projection::Trials)?
+            .trial_plan(candidates, &crate::player::group_inputs(self, id)?)
     }
 }
