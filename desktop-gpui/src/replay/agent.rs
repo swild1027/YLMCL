@@ -40,6 +40,7 @@ enum Action {
     },
     Screenshot,
     PreviewBackgroundNotice,
+    PreviewInventoryMotion { enabled:bool },
     PreviewMemoryPressure,
     PreviewCataloguePark,
     PreviewServerLaunchChoice,
@@ -369,6 +370,7 @@ fn describe() -> Value {
         "protocol":1, "backend":"gpui", "scope":"hidden fixture window only; not an OS sandbox",
         "workflow":"inspect current controls or take a screenshot, pick an action, then inspect or wait for the result",
         "actions":[
+            {"op":"preview_inventory_motion","required":["enabled"],"purpose":"Use window-local mouse events to drive the hidden avatar, observing the system motion setting"},
             {"op":"preview_memory_pressure","purpose":"Apply one low-memory sample to the fixture only"},
             {"op":"inspect","optional":["query","limit"],"purpose":"Discover current visible controls by label, role or ID"},
             {"op":"move","required":["target"]},
@@ -573,6 +575,12 @@ impl Driver {
                 self.desktop.update(cx, |s, cx| s.apply_capacity(false, Some((16384, 512)), cx));
                 Ok(json!({}))
             }),
+            Action::PreviewInventoryMotion { enabled }=>self.update(cx, |w,cx| {
+                if w.is_window_active() {return Err(issue("Only a hidden replay accepts simulated hover").into())}
+                cx.set_global(crate::portrait::ReplayPointer(enabled));
+                w.refresh();
+                Ok(json!({"reduced":cx.reduce_motion()}))
+            }),
             Action::PreviewBackgroundNotice => self.update(cx, |w, cx| {
                 crate::session_window::notify_background_work(w, cx);
                 Ok(json!({}))
@@ -686,6 +694,13 @@ impl Driver {
                         let desktop = self.desktop.read(cx);
                         let mut value = inspection(w, desktop.page, input, query, limit)?;
                         value["notifications"] = json!(notifications);
+                        if value["query"].as_str()==Some("player-stage"){
+                            value["portrait"]=desktop.portrait.read(cx).inventory_probe();
+                            value["busy"]=json!(desktop.player_busy || desktop.starting_install || desktop.launching);
+                            let prefs=cx.global::<crate::preferences::Preferences>();
+                            value["effects"]=json!({"preference":prefs.effects,"rich":prefs.effects.rich(prefs.resources),"reduced":cx.reduce_motion()});
+                            value["selected"]=json!(desktop.shelf.as_ref().and_then(|s|s.current()).map(|r| r.instance.id.clone()));
+                        }
                         if value["query"].as_str() == Some("resource-lifecycle") {
                             value["resources"] = json!({
                                 "mode": crate::resource_policy::Mode::selected(cx),

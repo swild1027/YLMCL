@@ -9,6 +9,7 @@ use crate::{
     file_work::FileWork,
     picker::{self, Choice, Confirm, Field, Picker},
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, WindowExt,
@@ -225,10 +226,6 @@ fn sample_card(art: impl IntoElement, sample: &Sample, cx: &App) -> Div {
         )
 }
 
-pub(crate) fn hero_height(window_width: f32) -> Pixels {
-    px((window_width * 0.17).clamp(140., 254.))
-}
-
 pub(crate) struct HomeScene {
     data: PathBuf,
     files: FileWork,
@@ -241,6 +238,7 @@ pub(crate) struct HomeScene {
     at_home: bool,
     pending_visit: bool,
     valley: Option<Arc<Image>>,
+    classic: bool,
     sample: Sample,
 }
 
@@ -312,6 +310,7 @@ impl HomeScene {
             at_home: false,
             pending_visit: false,
             valley: None,
+            classic: false,
             sample: Sample::default(),
         }
     }
@@ -462,7 +461,7 @@ impl HomeScene {
                     }
                     Err(e) => {
                         if s.config.is_none() {
-                            s.prepare_valley();
+                            s.prepare_valley(cx);
                         }
                         s.notice = Some(Err(e));
                     }
@@ -501,20 +500,31 @@ impl HomeScene {
         if mode == Mode::Off || self.active.is_some() {
             self.retire_valley(cx);
         } else {
-            self.prepare_valley();
+            self.prepare_valley(cx);
         }
         self.config = Some(config);
         self.notice = notice;
         cx.notify();
     }
 
-    fn prepare_valley(&mut self) {
+    fn prepare_valley(&mut self, cx: &App) {
+        self.classic = cx.try_global::<crate::preferences::Preferences>().is_some_and(|p| p.classic_valley);
         self.valley.get_or_insert_with(|| {
-            Arc::new(Image::from_bytes(
-                ImageFormat::Webp,
-                include_bytes!("../../frontend/src/assets/taiga-valley.webp").to_vec(),
-            ))
+            let bytes: &[u8] = if self.classic {
+                include_bytes!("../../frontend/src/assets/taiga-valley.webp")
+            } else {
+                include_bytes!("../assets/daybreak.webp")
+            };
+            Arc::new(Image::from_bytes(ImageFormat::Webp, bytes.to_vec()))
         });
+    }
+
+    pub(crate) fn refresh_default(&mut self, cx: &mut Context<Self>) {
+        if self.valley.is_some() && self.classic != cx.global::<crate::preferences::Preferences>().classic_valley {
+            self.retire_valley(cx);
+            self.prepare_valley(cx);
+            cx.notify();
+        }
     }
 
     fn retire_valley(&mut self, cx: &mut Context<Self>) {
@@ -578,7 +588,6 @@ impl HomeScene {
                         .size_full()
                         .object_fit(ObjectFit::Cover),
                 )
-                .child(div().absolute().inset_0().bg(black().opacity(0.24)))
                 .into_any_element()
         })
     }
@@ -1146,6 +1155,18 @@ impl Render for HomeScene {
                     .child("首页画面"),
             )
             .child(display)
+            .when(mode == Some(Mode::Default), |panel| {
+                panel.children(cx.try_global::<crate::preferences::PreferenceOwner>().map(|p| {
+                    let prefs = p.0.clone();
+                    RadioGroup::horizontal("default-scene")
+                        .children(["晨曦瞭望塔", "松林夕照"].map(Radio::from))
+                        .selected_index(Some(usize::from(self.classic)))
+                        .disabled(busy || prefs.read(cx).busy)
+                        .on_change(move |i, _, cx| {
+                            prefs.update(cx, |s, cx| s.save(crate::preferences::Change::ClassicValley(*i == 1), cx))
+                        })
+                }))
+            })
             .children(
                 self.backdrop(px(124.))
                     .map(|art| sample_card(art, &self.sample, cx)),
@@ -1153,7 +1174,7 @@ impl Render for HomeScene {
             .children(mode.map(|mode| {
                 let text = match (mode, name) {
                     (Mode::Off, _) => "首页不显示大图；图片库和取景设置会保留。".into(),
-                    (Mode::Default, _) => "显示默认山谷。".into(),
+                    (Mode::Default, _) => "切换山谷不会清除你的图库和取景。".into(),
                     (Mode::Custom, Some(name)) if rotating => format!("当前轮换图片：{name}"),
                     (Mode::Custom, Some(name)) => format!("已选图片：{name}"),
                     (Mode::Custom, None) => "选一张图片开始取景。选定前仍显示默认山谷。".into(),

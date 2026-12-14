@@ -79,8 +79,8 @@ impl Desktop {
             .iter()
             .any(|i| i.code == VersionIssueCode::UnsupportedLoader);
         let can_play = game.installed && record.can_launch();
-        let action = if can_play { "启动" } else { "继续安装" };
-        let title = game.name.clone();
+        let action = if can_play { "启动游戏" } else if game.installed { "修复游戏" } else { "安装游戏" };
+        let title = row.display_name();
         let manage = id.clone();
         let mut line = div()
             .id(format!("library-row:{id}"))

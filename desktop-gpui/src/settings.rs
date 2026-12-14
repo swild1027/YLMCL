@@ -260,6 +260,8 @@ impl Workspace {
             );
         }
         let owner = self.prefs.clone();
+        let visual_owner = self.prefs.clone();
+        use preferences::Effects;
         let info = div()
             .flex()
             .flex_col()
@@ -281,6 +283,19 @@ impl Workspace {
                     .child("生物群系配色"),
             )
             .child(cards)
+            .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("界面特效"))
+            .child(gpui_kit::component::radio::RadioGroup::new("visual-effects")
+                .children(Effects::ALL.map(Effects::label))
+                .selected_index(Effects::ALL.iter().position(|e| *e == p.effects))
+                .disabled(busy)
+                .on_change(move |i, _, cx| {
+                    visual_owner.update(cx, |s,cx| s.save(Change::Effects(Effects::ALL[*i]),cx))
+                }))
+            .child(muted(if p.effects.rich(p.resources) {
+                "完整效果保留光影与过渡。切换特效不改变缓存、下载或游戏画质。"
+            } else {
+                "轻量效果保留图片与状态反馈，减少光影并关闭过渡。"
+            },cx))
             .child(
                 div()
                     .mt_2()
@@ -297,7 +312,7 @@ impl Workspace {
                             }),
                     ),
             )
-            .child(muted("系统已减少动态效果时，启动器也会遵循系统设置。", cx))
+            .child(muted("只想保留静态光影时可勾选。系统关闭动画时始终减少动效。", cx))
             .children(
                 self.prefs
                     .read(cx)

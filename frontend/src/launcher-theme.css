@@ -1,15 +1,15 @@
 :root {
   color-scheme: dark;
-  --bg: #191c1a;
-  --surface: #222723;
-  --surface-hover: #2d342e;
-  --raised: #303430;
-  --border: #3a423b;
-  --text: #f0f1ed;
-  --muted: #aeb5ab;
+  --bg: #101718;
+  --surface: #1a2325;
+  --surface-hover: #273435;
+  --raised: #243032;
+  --border: #334143;
+  --text: #f4f7f5;
+  --muted: #a6b7b8;
   --faint: #969f93;
-  --accent: #c2df9e;
-  --accent-ink: #26341b;
+  --accent: #b6ed84;
+  --accent-ink: #162b16;
   --danger: #f39790;
   --radius: 10px;
   --shell-rail: 216px;
@@ -30,7 +30,7 @@
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f5f6f2;
+  --bg: #f4f7f5;
   --surface: #ffffff;
   --surface-hover: #e9ece5;
   --raised: #e1e6da;
@@ -38,7 +38,7 @@
   --text: #242b22;
   --muted: #586551;
   --faint: #626f5b;
-  --accent: #496c32;
+  --accent: #32663c;
   --accent-ink: #ffffff;
   --danger: #a52f2a;
 }
@@ -168,10 +168,10 @@
 /* Identical tokens on the native titlebar and the signed console document.
    Operator identity follows day/night, not the player's landscape palette. */
 .suite-shell, :root[data-workspace="server"] {
-  --bg: #141c25; --surface: #1b2632; --surface-hover: #283644; --raised: #32404e;
-  --border: #354350; --text: #edf1f5; --muted: #afbdc9; --faint: #92a3b1;
-  --accent: #f1bc74; --accent-ink: #322411; --danger: #f5a39a;
-  --rail-bg: #101820; --panel-ink: #16202b; --rule: #485764;
+  --bg: #10151d; --surface: #1a222e; --surface-hover: #253244; --raised: #32404e;
+  --border: #323e50; --text: #edf1f5; --muted: #afbdc9; --faint: #92a3b1;
+  --accent: #ffbd7a; --accent-ink: #322411; --danger: #f5a39a;
+  --rail-bg: #0c1017; --panel-ink: #16202b; --rule: #485764;
 }
 :root[data-theme="light"] .suite-shell, :root[data-theme="light"][data-workspace="server"] {
   --bg: #eef1f3; --surface: #fcfdfe; --surface-hover: #e1e8ed; --raised: #d4dfe7;

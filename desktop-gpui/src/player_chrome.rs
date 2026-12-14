@@ -115,7 +115,7 @@ impl Panel {
             .as_ref()
             .map(|form| form.title.read(cx).value().to_string())
             .unwrap_or_else(|| self.draft.title.clone());
-        let title = cx.new(|cx| InputState::new(w, cx).placeholder("使用当前页面名称"));
+        let title = cx.new(|cx| InputState::new(w, cx).placeholder("可选，如「我的冒险」"));
         title.update(cx, |i, cx| i.set_value(draft_title, w, cx));
         let choices = picker::new(w, cx);
         let subscriptions = [

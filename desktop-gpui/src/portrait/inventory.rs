@@ -19,6 +19,8 @@ pub struct Surface {
     image: Option<Arc<RenderImage>>,
     depth: Vec<f32>,
     changed_at: Option<std::time::Instant>,
+    #[cfg(all(windows, feature = "ui-replay"))]
+    rendered: u64,
 }
 impl Surface {
     /// Coast only while the cursor is moving. The foreground poll wakes a
@@ -27,6 +29,20 @@ impl Surface {
     pub fn moving(&self) -> bool {
         self.changed_at
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(40))
+    }
+    #[cfg(all(windows, feature = "ui-replay"))]
+    pub(super) fn probe(&self) -> serde_json::Value {
+        let Some(FrameSpec {
+            camera: Camera::Inventory(p),
+            width,
+            height,
+            ..
+        }) = self.spec
+        else {
+            return serde_json::Value::Null;
+        };
+        serde_json::json!({"body":p.body,"head":p.head,"nod":p.nod,"pitch":p.pitch,
+            "width":width,"height":height,"renders":self.rendered})
     }
     pub fn current(&self) -> Option<Arc<RenderImage>> {
         self.image.clone()
@@ -62,6 +78,10 @@ impl Surface {
             .expect("one BGRA sample per pixel");
         self.changed_at = Some(std::time::Instant::now());
         self.spec = Some(spec);
+        #[cfg(all(windows, feature = "ui-replay"))]
+        {
+            self.rendered += 1;
+        }
         self.skin = Some(skin.clone());
         Ok(self
             .image

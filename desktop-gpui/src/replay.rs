@@ -350,10 +350,14 @@ impl Driver {
         self.click(cx, "back-to-tasks")?;
         self.visible(cx, &task).await?;
         self.checkpoint(cx, "06-tasks-restored")?;
+        self.click(cx, "game-tools")?;
+        self.visible(cx, "java").await?;
         self.click(cx, "java")?;
         self.page(cx, Page::Java, "Java environment").await?;
         self.visible(cx, "add-java").await?;
         self.checkpoint(cx, "07-java")?;
+        self.click(cx, "game-tools")?;
+        self.visible(cx, "diagnostics").await?;
         self.click(cx, "diagnostics")?;
         self.page(cx, Page::Diagnostics, "diagnostics").await?;
         self.checkpoint(cx, "08-diagnostics")?;
@@ -452,7 +456,7 @@ fn run_session(args: Args) -> Result<()> {
         .enable_all()
         .build()?;
     let fixture_started = Instant::now();
-    let fixture = fixture::Fixture::start(&runtime, data.path())?;
+    let fixture = fixture::Fixture::start(&runtime, data.path(), matches!(args.scene, Scene::AgentPlayer))?;
     let fixture_ms = fixture_started.elapsed().as_millis();
     let (scene, capture) = (args.scene, args.capture);
     let agent_output = args.output.clone();

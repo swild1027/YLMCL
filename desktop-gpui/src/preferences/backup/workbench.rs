@@ -132,7 +132,7 @@ fn describe_layout(value: &Layout) -> String {
     let names: Vec<_> = value
         .shelves(true, true)
         .map(|s| match s {
-            crate::home_layout::Shelf::Library => "我的实例",
+            crate::home_layout::Shelf::Library => "我的游戏",
             crate::home_layout::Shelf::Resources => "探索资源",
         })
         .collect();
@@ -172,7 +172,7 @@ fn describe_scene(value: &scene::Config) -> String {
 
 fn describe_chrome(value: &chrome::Config) -> String {
     let title = if value.title.is_empty() {
-        "当前页面名"
+        "无自定义标题"
     } else {
         &value.title
     };

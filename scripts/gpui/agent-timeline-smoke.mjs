@@ -30,14 +30,14 @@ async function run(profile, work) {
 await run("player", async (call) => {
   await call({ op: "resize", width: 980, height: 680 });
   await call({ op: "wait_for", target: id("extensions"), timeout_ms: 3000 });
-  const screen = await call({ op: "inspect", query: "扩展", limit: 4 });
+  const screen = await call({ op: "inspect", query: "extensions", limit: 4 });
   const trigger = screen.elements.find((el) => el.id === "extensions").bounds;
   const tooltip = { by: "point", x: (trigger.x + trigger.width / 2) / screen.viewport.width,
     y: (trigger.y + trigger.height + 26) / screen.viewport.height };
   const empty = { by: "point", x: 0.47, y: 0.78 };
   const result = await call({ op: "timeline", lateness_ms: 30, events: [
     at(0, "move", { target: empty }), at(16, "paint", { target: tooltip }),
-    at(25, "move", { target: id("instance-library") }), at(63, "move", { target: id("java") }),
+    at(25, "move", { target: id("instance-library") }), at(63, "move", { target: id("game-tools") }),
     at(100, "move", { target: id("extensions") }), at(245, "paint", { target: tooltip }),
     at(260, "move", { target: empty }), at(640, "paint", { target: tooltip }),
     at(700, "move", { target: id("extensions") }), at(1050, "paint", { target: tooltip }),

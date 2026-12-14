@@ -484,7 +484,7 @@ impl Panel {
             if let Some(im) = d.sidebar_poster.take() {
                 crate::portrait::retire_image(im, cx)
             }
-            let show = d.page != crate::Page::Operator;
+            let show = d.page == crate::Page::Player;
             d.portrait.update(cx, |p, cx| p.set_visible(show, cx));
             cx.notify()
         });

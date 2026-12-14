@@ -81,6 +81,8 @@ pub(super) fn preview(svc: &AppService, dir: &Path, group: ResetGroup) -> Result
             shell.color = defaults.color;
             shell.biome = defaults.biome;
             shell.reduce_motion = defaults.reduce_motion;
+            shell.effects = defaults.effects;
+            shell.classic_valley = defaults.classic_valley;
         }
         ResetGroup::MusicWindowNav => {
             shell.launch_window = defaults.launch_window;
@@ -171,6 +173,8 @@ mod tests {
             color: ColorMode::Light,
             biome: Biome::Cherry,
             reduce_motion: true,
+            effects: crate::preferences::Effects::Rich,
+            classic_valley: true,
             launch_window: LaunchWindow::KeepOpen,
             catalog: CatalogSource::CurseForge,
             naming: Naming::Suffix,
@@ -265,6 +269,8 @@ mod tests {
         assert_eq!(scene::read(root).unwrap().active.as_deref(), Some(picture));
         let p = appearance.apply(&svc, root).unwrap();
         assert_eq!(p.color, ColorMode::Dark);
+        assert_eq!(p.effects, crate::preferences::Effects::Automatic);
+        assert!(!p.classic_valley);
         assert_eq!(p.catalog, custom.catalog);
         assert_eq!(p.launch_window, custom.launch_window);
         assert_eq!(layout::load(root).unwrap(), layout::Config::default());

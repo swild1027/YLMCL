@@ -19,8 +19,8 @@ pub(crate) enum Nav {
 
 impl Nav {
     pub(crate) const ALL: [(Nav, &str); 5] = [
-        (Self::Instances, "游戏实例"),
-        (Self::Download, "下载中心"),
+        (Self::Instances, "游戏库"),
+        (Self::Download, "发现"),
         (Self::Java, "Java 环境"),
         (Self::Diagnostics, "运行与诊断"),
         (Self::Settings, "设置"),

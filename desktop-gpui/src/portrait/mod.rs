@@ -13,6 +13,13 @@ mod preferences;
 mod skin;
 mod wardrobe;
 
+/// Opt-in fixture input in an inactive window. Never relax the foreground
+/// requirement for the OS pointer or the outside-window sampler.
+#[cfg(all(windows,feature="ui-replay"))]
+pub(crate) struct ReplayPointer(pub bool);
+#[cfg(all(windows,feature="ui-replay"))]
+impl gpui_kit::Global for ReplayPointer {}
+
 use gpu::{FrameSpec, Renderer};
 use gpui_kit::component::{
     ActiveTheme,
@@ -405,7 +412,7 @@ impl Portrait {
                     window.on_mouse_event::<MouseMoveEvent>(move |_, phase, w, cx| {
                         if phase == DispatchPhase::Capture
                             && w.is_window_active()
-                            && !cx.reduce_motion()
+                            && crate::preferences::follow_pointer(cx)
                         {
                             if view
                                 .read_with(cx, |s, _| s.outside_task.is_some())
@@ -423,10 +430,18 @@ impl Portrait {
             .size_full(),
         )
     }
+    #[cfg(all(windows,feature="ui-replay"))]
+    pub(crate) fn inventory_probe(&self)->serde_json::Value {
+        self.inventory.borrow().probe()
+    }
+
     fn spec(bounds: Bounds<Pixels>, point: Point<Pixels>, window: &Window, cx: &App) -> FrameSpec {
         let width = f32::from(bounds.size.width);
         let height = f32::from(bounds.size.height);
-        let pose = if !cx.reduce_motion() && window.is_window_active() && height > 0. {
+        let active=window.is_window_active();
+        #[cfg(all(windows,feature="ui-replay"))]
+        let active=active||cx.try_global::<ReplayPointer>().is_some_and(|m| m.0);
+        let pose = if crate::preferences::follow_pointer(cx) && active && height > 0. {
             Pose::follow(
                 width,
                 height,

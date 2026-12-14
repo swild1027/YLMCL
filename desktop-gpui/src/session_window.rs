@@ -26,7 +26,7 @@ pub fn options(bounds: WindowBounds) -> WindowOptions {
     options.window_bounds = Some(bounds);
     options.window_min_size = Some(size(px(900.), px(620.)));
     if let Some(bar) = &mut options.titlebar {
-        bar.title = Some("YLMCL · 原生工作台".into());
+        bar.title = Some("YLMCL · Minecraft 启动器".into());
     }
     options
 }
@@ -210,7 +210,7 @@ fn open_saved_window(cx: &mut App) {
             }
             v.portrait.update(cx, |p, cx| {
                 p.bind_window(window, cx);
-                p.set_visible(show, cx)
+                p.set_visible(v.page == super::Page::Player, cx)
             });
         });
         view

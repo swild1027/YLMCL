@@ -25,7 +25,7 @@ impl Drop for Fixture {
 }
 
 impl Fixture {
-    pub fn start(runtime: &Runtime, data: &Path) -> Result<Self> {
+    pub fn start(runtime: &Runtime, data: &Path, agent: bool) -> Result<Self> {
         let (endpoint, metadata) = runtime.block_on(async {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let endpoint = format!("http://{}", listener.local_addr()?);
@@ -58,13 +58,67 @@ impl Fixture {
         service
             .version_scan_bootstrap()
             .map_err(|e| io::Error::other(e.message))?;
-        for (name, version) in [
-            ("林间生存 · 回放样本", "1.21.1"),
-            ("岛屿建筑 · 回放样本", "1.20.1"),
-        ] {
-            service
+        let variant = if agent {
+            std::env::var("YLMCL_REPLAY_LIBRARY").unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let games: &[(&str, &str)] = match variant.as_str() {
+            "empty" => &[],
+            "installed" => &[
+                ("云杉溪谷", "1.21.1"),
+                ("日落群岛", "1.20.1"),
+                ("极地列车", "1.21.1"),
+            ],
+            "twins" => &[
+                ("云杉溪谷", "1.21.1"),
+                ("云杉溪谷", "1.21.1"),
+                (
+                    "山巅驿站 · 多人协作生存与创造共同存档 · 冬季扩展整合包 2026.12 · Long name and customizations",
+                    "1.20.1",
+                ),
+            ],
+            "one" => &[("云杉溪谷", "1.21.1")],
+            _ => &[
+                ("林间生存 · 回放样本", "1.21.1"),
+                ("岛屿建筑 · 回放样本", "1.20.1"),
+            ],
+        };
+        let mut selected = None;
+        for &(name, version) in games {
+            let item = service
                 .create_instance(CreateInstanceRequest::new(name, version))
                 .map_err(|e| io::Error::other(e.message))?;
+            if selected.is_none() && matches!(variant.as_str(), "installed" | "twins" | "one") {
+                // Full installer and task registry, loopback files, no game classes.
+                let _runtime = runtime.enter();
+                let job = service
+                    .start_instance_install(&item.id)
+                    .map_err(|e| io::Error::other(e.message))?;
+                let result = runtime
+                    .block_on(service.wait_download(&job.job_id))
+                    .map_err(|e| io::Error::other(e.message))?;
+                if result.state != DownloadTaskState::Succeeded {
+                    return Err(io::Error::other(format!(
+                        "Loopback install failed: {:?}",
+                        result.state
+                    ))
+                    .into());
+                }
+                selected = Some(item.id);
+            }
+        }
+        if let Some(instance_id) = selected {
+            service
+                .select_instance(ylmcl_contract::SelectInstanceRequest { instance_id })
+                .map_err(|e| io::Error::other(e.message))?;
+        }
+        if matches!(variant.as_str(), "empty" | "installed" | "twins" | "one") {
+            return Ok(Self {
+                service,
+                task: String::new(),
+                _metadata: metadata,
+            });
         }
         let path = data.join("回放样本-损坏的整合包.mrpack");
         std::fs::write(&path, b"QA: intentionally invalid local archive")?;
@@ -100,6 +154,10 @@ impl Fixture {
     }
 }
 
+// Intentionally inert client payload. This tests the real installation receipt
+// and subsequent UI choice, never successful JVM startup or world entry.
+const CLIENT: &str = "YLMCL UI replay fixture, no executable content";
+const INDEX: &str = r#"{"objects":{}}"#;
 async fn respond(mut stream: TcpStream) -> io::Result<()> {
     let mut request = Vec::new();
     let mut chunk = [0; 1024];
@@ -116,6 +174,7 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
         .and_then(|line| line.strip_prefix("GET "))
         .and_then(|line| line.split_ascii_whitespace().next())
         .unwrap_or_default();
+    let endpoint = format!("http://{}", stream.local_addr()?);
     let fixture_page;
     let (status, body) = match route.split('?').next().unwrap_or_default() {
         "/search" => {
@@ -165,10 +224,27 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
             .to_string();
             ("200 OK", fixture_page.as_str())
         }
-        "/manifest" => (
-            "200 OK",
-            r#"{"latest":{"release":"1.21.1","snapshot":"25w01a"},"versions":[{"id":"1.21.1","type":"release","releaseTime":"2024-08-08T12:00:00Z"},{"id":"1.20.1","type":"release","releaseTime":"2023-06-12T12:00:00Z"},{"id":"25w01a","type":"snapshot","releaseTime":"2025-01-01T12:00:00Z"}]}"#,
-        ),
+        "/manifest" => {
+            let versions = [
+                ("1.21.1", "release", "2024-08-08"),
+                ("1.20.1", "release", "2023-06-12"),
+                ("25w01a", "snapshot", "2025-01-01"),
+            ].map(|(id,kind,date)| json!({"id":id,"type":kind,"releaseTime":format!("{date}T12:00:00Z"),"time":format!("{date}T12:00:00Z"),"url":format!("{endpoint}/{id}.json")}));
+            fixture_page =
+                json!({"latest":{"release":"1.21.1","snapshot":"25w01a"},"versions":versions})
+                    .to_string();
+            ("200 OK", fixture_page.as_str())
+        }
+        path @ ("/1.21.1.json" | "/1.20.1.json" | "/25w01a.json") => {
+            let version = path.trim_start_matches('/').trim_end_matches(".json");
+            fixture_page=json!({"id":version,"type":"release","mainClass":"fixture.NoGame",
+                "assetIndex":{"id":"fixture","url":format!("{endpoint}/index"),"sha1":ylmcl_storage::sha1_hex(INDEX.as_bytes()),"size":INDEX.len()},
+                "downloads":{"client":{"url":format!("{endpoint}/client"),"sha1":ylmcl_storage::sha1_hex(CLIENT.as_bytes()),"size":CLIENT.len()}},
+                "libraries":[]}).to_string();
+            ("200 OK", fixture_page.as_str())
+        }
+        "/client" => ("200 OK", CLIENT),
+        "/index" => ("200 OK", INDEX),
         "/v3/info/available_releases" | "/info/available_releases" => (
             "200 OK",
             r#"{"available_lts_releases":[8,17,21],"available_releases":[8,17,21],"most_recent_feature_release":21,"most_recent_feature_version":21,"most_recent_lts":21,"tip_version":22}"#,

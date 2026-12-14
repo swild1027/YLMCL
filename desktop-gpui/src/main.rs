@@ -96,6 +96,7 @@ struct Desktop {
     browse_scroll: Point<Pixels>,
     scroll: ScrollHandle,
     shelf: Option<player::Shelf>,
+    selected_at: Option<std::time::Instant>,
     accounts_epoch: u64,
     registry_epoch: u64,
     account_overlay: bool,
@@ -220,6 +221,12 @@ impl Desktop {
                                                 resources.update(cx, |r, cx| {
                                                     r.refresh_browse_context(&shelf, cx)
                                                 });
+                                            }
+                                            if this.page == Page::Player && !cx.reduce_motion()
+                                                && let Some((old,new)) = this.shelf.as_ref().and_then(player::Shelf::current).zip(shelf.current())
+                                                && old.instance.id != new.instance.id
+                                            {
+                                                this.selected_at = Some(std::time::Instant::now());
                                             }
                                             this.shelf = Some(shelf);
                                             this.library_rows.invalidate()
@@ -371,6 +378,7 @@ impl Desktop {
             });
         let theme_events = cx.observe_global::<preferences::Preferences>(|s, cx| {
             view::install_theme(s.page, cx);
+            s.home_scene.update(cx, |scene, cx| scene.refresh_default(cx));
             s.manage_resources(false, cx);
             let pref = cx.global::<preferences::Preferences>().catalog;
             if pref != s.source_pref {
@@ -479,6 +487,7 @@ impl Desktop {
             browse_scroll: point(px(0.), px(0.)),
             scroll: ScrollHandle::new(),
             shelf: None,
+            selected_at: None,
             accounts_epoch: 0,
             registry_epoch: 0,
             account_overlay: false,
@@ -648,6 +657,8 @@ impl Desktop {
                 _ => {}
             }
             self.page = next;
+            self.selected_at = None;
+            self.portrait.update(cx, |p,cx| p.set_visible(next==Page::Player && !self.account_overlay,cx));
             self.manage_resources(false, cx);
             self.pack_drop_hint = None;
             self.home_scene.update(cx, |s, cx| s.set_home_visible(next == Page::Player, cx));
@@ -879,7 +890,7 @@ impl Desktop {
                     if s.shelf.is_none() {
                         s.refresh_player(None)
                     }
-                    s.portrait.update(cx, |p, cx| p.set_visible(true, cx));
+                    s.portrait.update(cx, |p, cx| p.set_visible(s.page==Page::Player, cx));
                     view::install_theme(s.page, cx);
                     cx.notify();
                 },
@@ -911,7 +922,6 @@ impl Desktop {
             self.operator_return_scroll = self.scroll.offset();
         }
         self.set_page(Page::Operator, cx);
-        self.portrait.update(cx, |p, cx| p.set_visible(false, cx));
         view::install_theme(self.page, cx);
         self.operator
             .as_ref()

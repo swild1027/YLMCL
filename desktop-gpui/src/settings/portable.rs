@@ -596,7 +596,9 @@ fn appearance(p: Preferences) -> String {
     };
     let biome = BIOMES[p.biome as usize].1;
     format!(
-        "{theme} · {biome}{}",
+        "{theme} · {biome} · {} · 特效{}{}",
+        if p.classic_valley { "松林夕照" } else { "晨曦瞭望塔" },
+        p.effects.label(),
         if p.reduce_motion {
             " · 减少动效"
         } else {

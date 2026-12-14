@@ -1,4 +1,11 @@
 {
+  "desktop-gpui/assets/amethyst.webp": "8a7986998da34b11717294796660736610ba8546",
+  "desktop-gpui/assets/blossom.webp": "7d345ceb67fd5234dd2058e1e0efaeea31eb6ff1",
+  "desktop-gpui/assets/daybreak.webp": "6322f15d6d86269f35bfa690be23d8d9428a0d1e",
+  "desktop-gpui/assets/forge.webp": "a9928bdd9d0978003fc3fede110b34b44c48c37a",
+  "desktop-gpui/assets/glacier.webp": "9a69a99f2744bcd0f6a573c130a2c2263a99e2f8",
+  "desktop-gpui/assets/grove.webp": "c27df734c2dad57d81ea49c286676d11988b520b",
+  "desktop-gpui/assets/mesa.webp": "a6bc79fe1b2e04fafb27e1fd58543e4bedc29c39",
   "desktop-gpui/src/portrait/native_mesh.ps.cso": "0d009606f47a9b9d74ad54c4607c5a30fab67082",
   "desktop-gpui/src/portrait/native_mesh.vs.cso": "f5b839671a68c2ada3180f14f690cba775da36e8",
   "desktop-gpui/vendor/gpui-pre/examples/image/exif-orientation-rotate-180.jpg": "270b62c78a2086ef6f032ce299a23251d8e7716a",

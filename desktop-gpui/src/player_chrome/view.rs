@@ -55,7 +55,7 @@ impl Render for Panel {
                         .placeholder("不显示").search_placeholder("搜索图库").disabled(self.busy)))
                 .children(self.art_error.then(|| muted("当前标题图片已不可用；可从图库重选或不显示。", cx)))
                 .child(div().border_t_1().border_color(cx.theme().border).pt_3().flex().flex_col().gap_2()
-                    .child(label("左侧导航显示"))
+                    .child(label("顶部导航和游戏工具"))
                     .child(nav)
                     .child(muted("隐藏入口不禁用功能。F12 临时显示全部；Ctrl+, 和「快速前往」仍可打开设置。", cx)))
                 .children(invalid.as_ref().map(|error| div().id("chrome-draft-error").role(Role::Alert)

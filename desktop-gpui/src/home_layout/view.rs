@@ -81,7 +81,7 @@ impl Render for Panel {
                             .gap_4()
                             .child(
                                 Checkbox::new("home-layout-library")
-                                    .label("我的实例")
+                                    .label("我的游戏")
                                     .checked(draft.library)
                                     .disabled(busy)
                                     .on_click(cx.listener(|s, value, _, cx| {
@@ -108,7 +108,7 @@ impl Render for Panel {
                             .child(label("优先显示"))
                             .child(
                                 RadioGroup::horizontal("home-layout-order")
-                                    .children(["我的实例", "探索资源"])
+                                    .children(["我的游戏", "探索资源"])
                                     .selected_index(
                                         ORDERS.iter().position(|order| *order == draft.order),
                                     )

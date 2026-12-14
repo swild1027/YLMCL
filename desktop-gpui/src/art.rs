@@ -57,16 +57,28 @@ impl AssetSource for Art {
     }
 }
 
-pub fn rail_heading(label: &'static str, cx: &gpui_kit::App) -> gpui_kit::Div {
-    use gpui_kit::{component::ActiveTheme, *};
-    div()
-        .pl(px(12.))
-        .mb(px(3.))
-        .text_size(px(13.))
-        .line_height(px(18.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(cx.theme().muted_foreground)
-        .child(label)
+/// Small, original landscape illustrations for games without an explicit
+/// cover. The deterministic choice is decorative. Never use it as identity,
+/// or infer a world, biome, installed loader or server from it.
+pub(crate) fn landmark(instance_id: &str) -> std::sync::Arc<gpui_kit::Image> {
+    use gpui_kit::{Image, ImageFormat};
+    use std::sync::{Arc, OnceLock};
+    static IMAGES: [OnceLock<Arc<Image>>; 6] = [const { OnceLock::new() }; 6];
+    let scenes: [&[u8]; 6] = [
+        include_bytes!("../assets/grove.webp"),
+        include_bytes!("../assets/glacier.webp"),
+        include_bytes!("../assets/blossom.webp"),
+        include_bytes!("../assets/mesa.webp"),
+        include_bytes!("../assets/forge.webp"),
+        include_bytes!("../assets/amethyst.webp"),
+    ];
+    let code = instance_id.bytes().fold(0_u32, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(u32::from(byte))
+    });
+    let i = code as usize % scenes.len();
+    IMAGES[i]
+        .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Webp, scenes[i].to_vec())))
+        .clone()
 }
 
 pub fn rail_item(

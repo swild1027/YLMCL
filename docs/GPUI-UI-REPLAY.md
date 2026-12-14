@@ -77,6 +77,12 @@ node scripts/gpui/agent-client.mjs --reply $out 4
 
 `node scripts/gpui/catalog-scroll-replay.mjs <开发版 exe> <新输出目录> [compact]` 使用回环项目目录与固定续页延迟，连续输入期间不截图。检查提前取页、未完成页尾、详情返回位置/焦点、Page Up/Down，最后保留画面和轨迹。脚本对子进程禁用真实 CurseForge 凭据。它验证玩家路径，不证明签名服主套件、公开源延迟或 Windows 呈现帧率。
 
+## 首页和角色
+
+运行 `node scripts/gpui/player-stage-replay.mjs <回放程序> <新目录>`。回放通过进程级 `YLMCL_REPLAY_LIBRARY` 选择空库、已安装和同名三组隔离资料。可选值 `empty`、`one`、`installed`、`twins` 只用于 agent-player。测试安装通过真实服务从回环源取得不含游戏类的内容，确认安装收据与下一步的 UI 后停止，不会启动这些样本。
+
+`preview_inventory_motion {enabled:true}` 允许隐藏的玩家窗在窗口内接收模拟鼠标并应用原有物品栏摄像机。需要静态画面时设为 false。`inspect {query:"player-stage"}` 可检查当前选择、忙碌、效果偏好、实际绘制姿态与当前表面重画计数。系统或用户的减少动效仍然优先。它不会激活桌面、伪造系统前台或开启窗外指针采样。物理鼠标、桌面焦点和帧时间仍须独立验证。
+
 ## 整窗回放
 
 整窗工具不是另一个前端。它和正常入口共用 `Workbench::open`，挂载真实 GPUI 工作区；只在 Windows 开发构建显式启用 `ui-replay` 时接收测试命令。它不替换旧 Tauri 的 Playwright 用例。

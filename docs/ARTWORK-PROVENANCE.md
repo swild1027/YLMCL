@@ -1,5 +1,14 @@
 # 首发素材：识别用途和再分发权分开判断
 
+## 第六阶段新增素材与现有文件
+
+- [晨曦瞭望塔](../desktop-gpui/assets/daybreak.webp) 使用内置图像生成工具按文字构图生成。没有提供游戏截图、第三方贴图、人物、商标或参照图。原图 2172 × 724，按原尺寸转换为 WebP，质量参数 90。作为本项目的首页背景随源码提供，文件指纹纳入[素材清单](../scripts/public-assets/reviewed-media.json)。它描绘虚构场景，不是游戏实录。
+- [六种群系小景](../desktop-gpui/assets/) 与大图同样以纯文字生成，不使用游戏贴图或现有角色。透明图集按等分格打包，单图为 192 × 192 WebP，名称为 `grove`、`glacier`、`blossom`、`mesa`、`forge` 和 `amethyst`。它们为原版实例提供默认封面，不表示世界内容、种子或所在群系。自选图片、整合包图片与加载器专用封面的优先级不变。
+- 旧封面目录里的 `SOURCES.md` 和 `scripts/public-assets/generated.json` 记录的是历史替代方案。例如 `crafting_table.png` 的替代图 Git 对象以 `c035c2` 开头，5F 实际文件以 `5a66db` 开头。默认人物纹理及字形也存在类似情况。按文件比对[主线原有材料](../scripts/public-assets/first-public-media.json)和实际构建引用，再针对具体发布方式确认第三方使用条件。不能将两个清单合并视作授权。
+- 原生玩家工作区延续用户自己的封面、皮肤、照片、已有预设和 YLMCL 左上角图标。新画面和操作没有从游戏资源包或别的启动器抽取图片。沿用 [Minecraft EULA](https://www.minecraft.net/en-us/eula) 与 [Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines) 的独立工具与品牌边界，参见[项目声明](../THIRD-PARTY.md)。开发分支不会替发布者确认旧图的独立再分发权。
+
+## 早期候选对照
+
 本页记录公开历史准备期间比较过的替代方案。当前 GitHub 基线 `f48b823` 恢复了原视觉，不能把下文关于替代素材的结论当作对现存原图的授权；见[第三方声明](../THIRD-PARTY.md)。
 
 以 [Minecraft EULA](https://www.minecraft.net/en-us/eula) 与 [Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines) 为起点。**写明兼容 Minecraft、在界面上标明加载器或呈现社区资源条目，不等于复制 Mojang 的位图、字形或品牌图。** 少量识别图标也要看具体来源和条款；不会只因它具有 Minecraft 视觉辨识度就删除，也不会只因其他启动器用了就视为授权。

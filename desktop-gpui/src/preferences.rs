@@ -85,12 +85,43 @@ impl Naming {
         })
     }
 }
+/// Surface treatment and motion are independent of how long we retain data.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Effects {
+    #[default]
+    Automatic,
+    Simple,
+    Rich,
+}
+impl Effects {
+    pub(crate) const ALL: [Self; 3] = [Self::Automatic, Self::Simple, Self::Rich];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "跟随资源档位",
+            Self::Simple => "轻量",
+            Self::Rich => "完整",
+        }
+    }
+
+    pub(crate) fn rich(self, resources: Mode) -> bool {
+        match self {
+            Self::Automatic => resources != Mode::Economy,
+            Self::Simple => false,
+            Self::Rich => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Preferences {
     pub launch_window: LaunchWindow,
     pub(crate) resources: Mode,
     pub reduce_motion: bool,
+    pub(crate) effects: Effects,
+    pub(crate) classic_valley: bool,
     pub color: ColorMode,
     pub biome: Biome,
     pub catalog: CatalogSource,
@@ -114,6 +145,8 @@ pub(crate) enum Change {
     Biome(Biome),
     Window(LaunchWindow),
     Motion(bool),
+    Effects(Effects),
+    ClassicValley(bool),
     Resources(Mode),
 }
 fn read(dir: &Path) -> Result<Preferences, String> {
@@ -136,6 +169,8 @@ fn persist(dir: &Path, change: Change) -> Result<Preferences, String> {
         Change::Biome(b) => next.biome = b,
         Change::Window(p) => next.launch_window = p,
         Change::Motion(v) => next.reduce_motion = v,
+        Change::Effects(v) => next.effects = v,
+        Change::ClassicValley(v) => next.classic_valley = v,
         Change::Resources(v) => next.resources = v,
     }
     write_preferences(dir, next)?;
@@ -149,12 +184,23 @@ fn write_preferences(dir: &Path, next: Preferences) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())
 }
+// A mouse-directed pose isn't an entrance animation. Keep direct in-window
+// manipulation available in the light preset unless the user or OS opted out.
+struct DirectMotion(bool);
+impl Global for DirectMotion {}
+pub(crate) fn follow_pointer(cx:&App)->bool{
+    !cx.reduce_motion() || cx.try_global::<DirectMotion>().is_some_and(|m|m.0)
+}
+
 pub fn apply_motion(cx: &mut App) {
     #[cfg(windows)]
     let system = ylmcl_desktop_host::pointer::reduced_motion();
     #[cfg(not(windows))]
     let system = false;
-    cx.set_reduce_motion(system || cx.global::<Preferences>().reduce_motion);
+    let p = *cx.global::<Preferences>();
+    let light=!p.effects.rich(p.resources);
+    cx.set_global(DirectMotion(light && !system && !p.reduce_motion));
+    cx.set_reduce_motion(system || p.reduce_motion || light);
 }
 pub struct Panel {
     dir: PathBuf,
@@ -312,6 +358,18 @@ impl Render for Panel {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn visual_budget_follows_resources_only_when_requested() {
+        for mode in super::Mode::ALL {
+            assert!(super::Effects::Rich.rich(mode));
+            assert!(!super::Effects::Simple.rich(mode));
+            assert_eq!(super::Effects::default().rich(mode), mode != super::Mode::Economy);
+        }
+        let old: super::Preferences = serde_json::from_str(r#"{"resources":"economy","reduce_motion":true}"#).unwrap();
+        assert_eq!(old.effects, super::Effects::Automatic);
+        assert!(old.reduce_motion);
+    }
+
     use super::{Change, LaunchWindow, Preferences, fs, persist, read};
     use crate::catalog_selection::{Choice, ProviderSet, Scope};
     use ylmcl_app::catalog_provider::CatalogProvider as Provider;

@@ -19,6 +19,10 @@ struct Appearance {
     biome: Biome,
     #[serde(rename = "reduceMotion")]
     reduce_motion: bool,
+    #[serde(default)]
+    effects: Option<Effects>,
+    #[serde(default, rename = "classicValley")]
+    classic_valley: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,6 +139,8 @@ pub(crate) fn preview(svc: &AppService, dir: &Path, source: PathBuf) -> Result<P
         color: backup.appearance.theme,
         biome: backup.appearance.biome,
         reduce_motion: backup.appearance.reduce_motion,
+        effects: backup.appearance.effects.unwrap_or(old_shell.effects),
+        classic_valley: backup.appearance.classic_valley.unwrap_or(old_shell.classic_valley),
         launch_window: backup.window_policy,
         resources: community.resources.unwrap_or(old_shell.resources),
         catalog: community.catalog.map_or(old_shell.catalog, |v| match v {
@@ -348,6 +354,8 @@ pub(crate) fn export(svc: &AppService, dir: &Path, target: &Path) -> Result<(), 
             theme: p.color,
             biome: p.biome,
             reduce_motion: p.reduce_motion,
+            effects: Some(p.effects),
+            classic_valley: Some(p.classic_valley),
         },
         window_policy: p.launch_window,
         workspace,
@@ -375,6 +383,7 @@ pub(crate) fn export(svc: &AppService, dir: &Path, target: &Path) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
+    use super::Effects;
     use super::{FORMAT, Mode, export, preview};
     use crate::preferences::{Change, ColorMode, Preferences, persist, read};
     use serde_json::json;
@@ -420,8 +429,11 @@ mod tests {
         assert_eq!(svc.launch_defaults().unwrap(), initial);
 
         persist(dir, Change::Resources(Mode::Performance)).unwrap();
+        persist(dir, Change::Effects(Effects::Simple)).unwrap();
+        persist(dir, Change::ClassicValley(true)).unwrap();
         let applied = preview(&svc, dir, path).unwrap().apply(&svc, dir).unwrap();
         assert_eq!(applied.resources, Mode::Performance);
+        assert_eq!(applied.effects, Effects::Simple);
         assert_eq!(applied.color, ColorMode::Light);
         assert_eq!(read(dir).unwrap(), applied);
         let saved = svc.launch_defaults().unwrap();
@@ -449,6 +461,8 @@ mod tests {
             .apply(&other, fresh.path())
             .unwrap();
         assert_eq!(imported.sources, with_sources.sources);
+        assert_eq!(imported.effects, Effects::Simple);
+        assert!(imported.classic_valley);
         let launch = other.launch_defaults().unwrap();
         assert!(launch.jvm_policy.smart);
         assert!(launch.pre_launch_command.is_none());

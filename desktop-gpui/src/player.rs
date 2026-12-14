@@ -1,7 +1,7 @@
 pub(crate) mod archive;
 mod checklist;
-mod home;
 pub(crate) mod history;
+mod home;
 pub mod import;
 pub(crate) mod library;
 pub mod manage;
@@ -22,6 +22,7 @@ use ylmcl_contract::{
 pub struct Row {
     pub instance: InstanceSummary,
     pub art: Arc<Image>,
+    pub(crate) namesake: Option<usize>,
     automatic_category: VersionCategory,
     category_override: Option<VersionCategory>,
     favorite: bool,
@@ -33,6 +34,14 @@ impl Row {
             VersionCategory::Broken
         } else {
             self.category_override.unwrap_or(self.automatic_category)
+        }
+    }
+
+    /// A visible qualifier only. Actions always capture the exact instance id.
+    pub(crate) fn display_name(&self) -> String {
+        match self.namesake {
+            Some(n) => format!("{} · 同名 {n}", self.instance.name),
+            None => self.instance.name.clone(),
         }
     }
 
@@ -49,6 +58,7 @@ impl Row {
                 Self {
                     instance,
                     art,
+                    namesake: None,
                     automatic_category: card.automatic_category,
                     category_override: card.category_override,
                     favorite: card.favorite,
@@ -60,6 +70,7 @@ impl Row {
                 Self {
                     art: fallback(&instance, true),
                     instance,
+                    namesake: None,
                     automatic_category: VersionCategory::Broken,
                     category_override: None,
                     favorite: false,
@@ -112,7 +123,8 @@ pub async fn shelf(
         if let Err(e) = &accounts {
             issues.push(format!("启动身份：{e}"));
         }
-        let rows: Vec<Row> = rows;
+        let mut rows: Vec<Row> = rows;
+        distinguish_names(&mut rows);
         let selected = list
             .selected_instance_id
             .as_ref()
@@ -138,6 +150,27 @@ pub async fn shelf(
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+fn distinguish_names(rows: &mut [Row]) {
+    // Do not renumber the visible matches when the library filter changes.
+    let mut names = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        names
+            .entry(row.instance.name.trim())
+            .or_insert_with(Vec::new)
+            .push(i);
+    }
+    let duplicates = names
+        .into_values()
+        .filter(|v| v.len() > 1)
+        .collect::<Vec<_>>();
+    for mut copies in duplicates {
+        copies.sort_unstable_by_key(|&i| &rows[i].instance.id);
+        for (index, i) in copies.into_iter().enumerate() {
+            rows[i].namesake = Some(index + 1);
+        }
+    }
 }
 
 /// Share only after the ordinary per-instance read and format validation.
@@ -203,6 +236,9 @@ fn fallback(row: &InstanceSummary, broken: bool) -> Arc<Image> {
         .iter()
         .find(|c| c.id != "game")
         .map(|c| c.id.as_str());
+    if !broken && loader.is_none() {
+        return crate::art::landmark(&row.id);
+    }
     let index = match (broken, loader) {
         (true, _) => 5,
         (_, Some("fabric")) => 1,

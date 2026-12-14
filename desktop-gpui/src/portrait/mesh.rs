@@ -230,7 +230,9 @@ pub fn vertices(slim: bool, layers: bool, camera: Camera, aspect: f32) -> Vec<Ve
                         / (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt()
                 };
                 let (l, r) = if matches!(camera, Camera::Inventory(_)) {
-                    ([0.2, 1., -1.], [-0.2, 1., 0.])
+                    // Model normals above have already crossed into view
+                    // space. Put the key light in front of the player (+Z).
+                    ([0.45, 0.85, 1.3], [-0.6, 1., 0.18])
                 } else {
                     ([0.2, 1., -0.7], [-0.2, 1., 0.7])
                 };
@@ -282,6 +284,27 @@ mod tests {
             camera.append_label(90., 1.5, &mut mesh);
             assert_eq!(start, mesh.as_ptr());
             assert_eq!(mesh.len(), if layers { 450 } else { 234 });
+        }
+    }
+
+    #[test]
+    fn inventory_follows_pose_and_scale_on_both_sides_of_the_new_scene() {
+        for h in [132., 156., 198.] {
+            let w=h*0.71;
+            let at=|x,y| Pose::follow(w,h,w*x,h*y);
+            assert_eq!(at(0.5,0.5),Pose::REST);
+            let above_left=at(-2.,-1.);
+            let below_right=at(3.,2.);
+            assert!(above_left.body < 0. && above_left.pitch > 0.);
+            assert!(below_right.body > 0. && below_right.pitch < 0.);
+            assert!((above_left.head+below_right.head).abs()<0.0001);
+            assert_eq!(above_left.body,above_left.head);
+            assert_eq!(above_left.nod,-above_left.pitch);
+            assert_eq!(above_left,Pose::follow(2.*w,2.*h,-4.*w,-2.*h));
+            for slim in [false,true] {
+                let lit=vertices(slim,true,Camera::Inventory(Pose::REST),0.71);
+                assert!(lit[0].tint[0]>0.82,"key light should reach the front face");
+            }
         }
     }
 

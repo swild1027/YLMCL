@@ -108,8 +108,14 @@ pub(crate) fn install(page: Page, cx: &mut App) {
         t.danger = rgb(p.danger).into();
         t.button_primary = t.primary;
         t.button_primary_foreground = t.primary_foreground;
-        t.button_primary_hover = rgb(mix(p.accent, 0xffffff, 0.14)).into();
-        t.button_primary_active = rgb(mix(p.accent, 0, 0.09)).into();
+        t.button_primary_hover = rgb(mix(
+            p.accent,
+            if current.light { 0 } else { 0xffffff },
+            0.14,
+        ))
+        .into();
+        t.button_primary_active =
+            rgb(mix(p.accent, 0, if current.light { 0.22 } else { 0.10 })).into();
         t.button = t.secondary;
         t.button_hover = rgb(p.hover).into();
         t.button_active = t.accent;
@@ -123,7 +129,7 @@ pub(crate) fn install(page: Page, cx: &mut App) {
         // GPUI scales controls and text_sm from rem. This keeps regular control
         // labels near 14 logical pixels without enlarging page headings or hit boxes.
         t.font_size = px(15.5);
-        t.radius = px(7.);
+        t.radius = px(8.);
         t.title_bar = if current.operator {
             t.sidebar
         } else {
