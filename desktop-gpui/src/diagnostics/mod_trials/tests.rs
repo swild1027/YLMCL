@@ -237,6 +237,16 @@ public class TrialProbe {
             panic!("expected recorded JVM run");
         };
         assert_eq!(runs.len(), 1);
+        let mut round = super::Runs::default();
+        round
+            .insert(None, trial.environment_digest.clone(), runs[0].clone())
+            .unwrap();
+        assert!(
+            round
+                .insert(Some(0), "changed".into(), runs[0].clone())
+                .is_err()
+        );
+        assert!(!round.entries.contains_key(&Some(0)));
         let run = &runs[0];
         assert_ne!(run.run_instance_id, trial.id);
         assert_eq!(run.exit_code, Some(if variant { 23 } else { 17 }));

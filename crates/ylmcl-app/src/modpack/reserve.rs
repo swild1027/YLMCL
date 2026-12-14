@@ -73,6 +73,9 @@ struct Member {
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Reserve {
+    /// Earlier indexes only included explicit downloads under review-only roots.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) review_roots_v1: bool,
     #[serde(default)]
     base_components: Option<Vec<(String, String)>>,
     owner: String,
@@ -180,6 +183,7 @@ pub(super) async fn retain(
 ) -> Result<Reserve, CommandError> {
     let dir = checked(&instance.dir, "pack-materials")?;
     let mut index = Reserve {
+        review_roots_v1: true,
         base_components: Some(crate::environment::profile(instance).components),
         owner: instance.id().into(),
         source_sha1: input.sha.into(),

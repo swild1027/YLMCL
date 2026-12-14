@@ -247,6 +247,15 @@ fn coordinate(
             _ => {}
         }
     }
+    // An absent entry in an old index does not prove the publisher omitted it.
+    // Keep known external members, and mark gaps only where the sides differ.
+    if !prior.review_roots_v1 {
+        for path in local.files.keys().chain(next.files.keys()) {
+            if review_only(path) && local.files.get(path) != next.files.get(path) {
+                base.files.entry(path.clone()).or_insert(None);
+            }
+        }
+    }
     let mut aliases = BTreeSet::new();
     let mut spellings = BTreeMap::new();
     for path in base
@@ -336,6 +345,11 @@ fn coordinate(
             deferred.insert(d.path, "大小写别名或文件与目录重叠");
         } else if observation_missing {
             deferred.insert(d.path, "未能读取本机文件或目录，不视为已删除");
+        } else if review_only(&d.path)
+            && !prior.review_roots_v1
+            && !upstream.files.contains_key(&d.path)
+        {
+            deferred.insert(d.path, "旧发行清单未覆盖此路径，无法确定来源，请手动核对");
         } else if review_only(&d.path) {
             if player(d.action) || unsafe_difference(d.action) {
                 deferred.insert(

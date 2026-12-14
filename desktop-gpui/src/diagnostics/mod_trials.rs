@@ -20,7 +20,35 @@ use ylmcl_contract::player::{
 mod tests;
 
 // None is the unchanged baseline; Some refers to this plan's group index.
-type Runs = BTreeMap<Option<usize>, TrialRun>;
+#[derive(Default)]
+struct Runs {
+    environment: Option<String>,
+    entries: BTreeMap<Option<usize>, TrialRun>,
+}
+
+impl Runs {
+    fn insert(
+        &mut self,
+        group: Option<usize>,
+        environment: String,
+        run: TrialRun,
+    ) -> Result<(), String> {
+        // The plan token covers grouping inputs. The finished template also
+        // includes runtime files that need not be hashed just to plan a group.
+        if self
+            .environment
+            .as_ref()
+            .is_some_and(|previous| previous != &environment)
+        {
+            return Err(
+                "试跑环境已变化，不能把这些结果放在同一轮比较。请核对模板和运行库。".into(),
+            );
+        }
+        self.environment = Some(environment);
+        self.entries.insert(group, run);
+        Ok(())
+    }
+}
 const OBSERVE_MS: u64 = 15_000;
 
 struct Round {
@@ -113,7 +141,7 @@ impl Panel {
                     Ok(runs) => runs,
                     Err(e) => {
                         s.error = Some(format!("分组已计算，暂时读不到之前的运行记录：{e}"));
-                        Runs::new()
+                        Runs::default()
                     }
                 };
                 s.round = Some(Round {
@@ -195,11 +223,13 @@ impl Panel {
                 else {
                     return Err("没有收到运行观察记录。".into());
                 };
-                Ok(run)
+                Ok((trial.environment_digest, run))
             },
-            move |s, run| {
-                if let Some(r) = &mut s.round {
-                    r.runs.insert(group, run);
+            move |s, (environment, run)| {
+                if let Some(r) = &mut s.round
+                    && let Err(error) = r.runs.insert(group, environment, run)
+                {
+                    s.error = Some(error);
                 }
             },
             cx,
@@ -220,7 +250,7 @@ async fn read_runs(
     let Reply::Trials(trials) = request(service, Request::ListTrials { instance_id }).await? else {
         return Err("没有收到副本列表。".into());
     };
-    let mut result = Runs::new();
+    let mut result = Runs::default();
     for trial in trials {
         if trial.spec.world.is_some()
             || trial.spec.environment_id.is_some()
@@ -242,7 +272,7 @@ async fn read_runs(
                 return Err("没有收到副本运行记录。".into());
             };
             if let Some(run) = runs.pop() {
-                result.insert(group, run);
+                result.insert(group, trial.environment_digest, run)?;
             }
         }
     }
@@ -373,7 +403,7 @@ impl Render for Panel {
                         .on_click(cx.listener(|s, _, _, cx| s.run(None, cx))),
                 )
                 .child(observation(
-                    r.runs.get(&None),
+                    r.runs.entries.get(&None),
                     "trial-baseline-result".into(),
                     cx,
                 )),
@@ -410,7 +440,7 @@ impl Render for Panel {
                                     })),
                             )
                             .child(observation(
-                                r.runs.get(&Some(i)),
+                                r.runs.entries.get(&Some(i)),
                                 ("trial-group-result", i).into(),
                                 cx,
                             )),

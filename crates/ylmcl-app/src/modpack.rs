@@ -2365,6 +2365,26 @@ mod tests {
         assert!(!plan.files.contains(&script.path));
         std::fs::write(root.join("kubejs/server_scripts/test.js"), b"local").unwrap();
         std::fs::write(root.join("scripts/test.zs"), b"local").unwrap();
+        // Emulate a pre-5D receipt in this fixture. No guesses based on the current bytes.
+        let owner = instances::load(data.path(), &previous.id).unwrap();
+        let receipt = owner.dir.join("pack-materials/index.json");
+        let original = std::fs::read(&receipt).unwrap();
+        let mut legacy: Value = serde_json::from_slice(&original).unwrap();
+        legacy.as_object_mut().unwrap().remove("review_roots_v1");
+        legacy["members"]
+            .as_object_mut()
+            .unwrap()
+            .remove("scripts/test.zs");
+        std::fs::write(&receipt, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let legacy_review = app
+            .pack_update_preview(&previous.id, new.clone())
+            .await
+            .unwrap();
+        assert!(legacy_review
+            .differences
+            .iter()
+            .any(|d| d.path == "scripts/test.zs" && d.action == FileAction::Unknown));
+        std::fs::write(&receipt, original).unwrap();
         std::fs::write(root.join("mods/mine.jar"), b"mine").unwrap();
         std::fs::create_dir_all(root.join("saves/w")).unwrap();
         std::fs::write(root.join("saves/w/level.dat"), b"world").unwrap();
