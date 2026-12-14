@@ -110,6 +110,7 @@ impl Workspace {
             });
         }
         self.tab = tab;
+        self.client_settings = false;
         self.load_shortcut_editor(cx);
         self.maybe_load_clients(cx);
         if tab != Tab::Connect {
@@ -502,13 +503,17 @@ impl Render for Workspace {
             ) {
                 content = content.child(self.tabs(cx));
             }
+            if self.tab == Tab::Preferences {
+                content = content.child(self.settings_tabs(cx));
+            }
             content = match self.tab {
                 Tab::Terminal => content.child(self.terminal(cx)),
                 tab => content.child(
                     div()
                         .id(SharedString::from(format!(
-                            "operator-content-{:?}",
-                            self.tab
+                            "operator-content-{:?}-{}",
+                            self.tab,
+                            self.tab == Tab::Preferences && self.client_settings
                         )))
                         .flex_1()
                         .min_h_0()
@@ -532,7 +537,7 @@ impl Render for Workspace {
                             } else if tab == Tab::Preferences {
                                 self.preferences(cx)
                             } else {
-                                self.overview(cx)
+                                self.overview(width >= 1130., cx)
                             },
                         ),
                 ),

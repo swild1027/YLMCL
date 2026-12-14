@@ -1,23 +1,44 @@
 use super::*;
+use crate::ui;
 impl Workspace {
     pub(super) fn terminal(&self, cx: &Context<Self>) -> Div {
         let len = self.journal.visible_len();
         let fg = cx.theme().foreground;
         let warn = cx.theme().primary;
         let evidence = self.evidence.as_ref().map(|(lines, at)| {
-            div()
+            ui::column()
+                .gap_1()
                 .p_2()
                 .rounded(px(7.))
                 .border_1()
                 .border_color(cx.theme().border)
-                .child(small("选中输出的上下文", cx))
-                .children(lines.iter().enumerate().map(|(ix, l)| {
+                .child(
+                    ui::row()
+                        .justify_between()
+                        .child(ui::note("来自概况的输出片段", cx))
+                        .child(
+                            Button::new("clear-evidence")
+                                .ghost()
+                                .label("收起片段")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.evidence = None;
+                                    cx.notify()
+                                })),
+                        ),
+                )
+                .child(
                     div()
-                        .font_family("Consolas")
-                        .text_sm()
-                        .when(ix == *at, |d| d.bg(cx.theme().accent))
-                        .child(l.styled())
-                }))
+                        .id("terminal-evidence")
+                        .max_h(px(90.))
+                        .overflow_y_scroll()
+                        .children(lines.iter().enumerate().map(|(ix, l)| {
+                            div()
+                                .font_family("Consolas")
+                                .text_sm()
+                                .when(ix == *at, |d| d.bg(cx.theme().accent))
+                                .child(l.styled())
+                        })),
+                )
         });
         let list = uniform_list(
             "server-lines",
@@ -97,71 +118,63 @@ impl Workspace {
         .flex_1()
         .min_h_0();
         let can_send = self.can_use_command_input();
-        div()
+        let filters = self.journal.filtered();
+        let count = if filters {
+            format!("{} / {} 行", len, self.journal.lines.len())
+        } else {
+            format!("{len} 行")
+        };
+        let mut channels = ui::row().gap_1();
+        for (key, label, icon) in [
+            (None, "全部日志", Glyph::Terminal),
+            (Some("chat"), "玩家聊天", Glyph::Users),
+            (Some("warning"), "警告与报错", Glyph::TriangleAlert),
+        ] {
+            channels = channels.child(
+                ui::tab(label, label, icon, self.journal.channel == key, cx).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        s.journal
+                            .set_filter(s.filter.read(cx).value().as_ref(), key);
+                        if s.follow {
+                            s.scroll_to_tail()
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        ui::column()
             .flex_1()
             .min_h_0()
-            .flex()
-            .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("服务端终端"),
-                    )
-                    .child({
-                        let paths = self.journal.paths.clone();
-                        Button::new("raw-paths")
-                            .ghost()
-                            .label("原始日志文件")
-                            .disabled(paths.is_empty())
-                            .on_click(move |_, w, cx| {
-                                use gpui_kit::component::WindowExt;
-                                let paths = paths.clone();
-                                w.open_dialog(cx, move |d, _, cx| {
-                                    let mut body = div().flex().flex_col().gap_2();
-                                    for (i, path) in paths.iter().enumerate() {
-                                        let file = PathBuf::from(path);
-                                        body = body.child(small(path.clone(), cx)).child(
-                                            Button::new(("reveal-output", i))
-                                                .outline()
-                                                .label("在文件夹中显示")
-                                                .disabled(!file.is_absolute())
-                                                .on_click(move |_, _, cx| cx.reveal_path(&file)),
-                                        );
-                                    }
-                                    d.centered().w(px(600.)).title("原始日志文件").child(body)
-                                })
-                            })
-                    }),
-            )
+            .child(ui::toolbar().child(channels).child({
+                let paths = self.journal.paths.clone();
+                Button::new("raw-paths")
+                    .ghost()
+                    .icon(ui::icon(Glyph::FolderOpen))
+                    .label("原始日志文件")
+                    .tooltip("查看本次管理会话提供的日志路径。筛选只影响终端中的显示。")
+                    .disabled(paths.is_empty())
+                    .on_click(move |_, w, cx| {
+                        use gpui_kit::component::WindowExt;
+                        let paths = paths.clone();
+                        w.open_dialog(cx, move |d, _, cx| {
+                            let mut body = div().flex().flex_col().gap_2();
+                            for (i, path) in paths.iter().enumerate() {
+                                let file = PathBuf::from(path);
+                                body = body.child(small(path.clone(), cx)).child(
+                                    Button::new(("reveal-output", i))
+                                        .outline()
+                                        .label("在文件夹中显示")
+                                        .disabled(!file.is_absolute())
+                                        .on_click(move |_, _, cx| cx.reveal_path(&file)),
+                                );
+                            }
+                            d.centered().w(px(600.)).title("原始日志文件").child(body)
+                        })
+                    })
+            }))
             .children(evidence)
-            .child({
-                let mut channels = div().flex().items_center().gap_2();
-                for (key, label) in [
-                    (None, "全部日志"),
-                    (Some("chat"), "玩家聊天"),
-                    (Some("warning"), "警告与报错"),
-                ] {
-                    channels = channels.child(
-                        Button::new(label)
-                            .ghost()
-                            .label(label)
-                            .when(self.journal.channel == key, |b| b.bg(cx.theme().accent))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.journal
-                                    .set_filter(s.filter.read(cx).value().as_ref(), key);
-                                cx.notify()
-                            })),
-                    );
-                }
-                channels
-            })
             .child(
                 div()
                     .flex()
@@ -191,15 +204,58 @@ impl Workspace {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .rounded(px(7.))
+                    .rounded(px(11.))
                     .border_1()
                     .border_color(cx.theme().border)
                     .bg(cx.theme().sidebar)
                     .py_2()
-                    .child(list)
-                    .when(len == 0, |d| d.child(small("没有匹配的输出", cx).px_3())),
+                    .when(len > 0, |d| d.child(list))
+                    .when(len == 0, |d| {
+                        d.child(
+                            ui::column()
+                                .size_full()
+                                .gap_2()
+                                .justify_center()
+                                .items_center()
+                                .child(
+                                    Icon::from(Glyph::Terminal)
+                                        .size(px(25.))
+                                        .text_color(cx.theme().muted_foreground),
+                                )
+                                .child(ui::note(
+                                    if filters {
+                                        "没有符合筛选条件的输出"
+                                    } else if self.status.as_ref().is_some_and(Status::stopped) {
+                                        "服务器离线。本次管理会话还没有输出。"
+                                    } else {
+                                        "正在等待服务端输出…"
+                                    },
+                                    cx,
+                                ))
+                                .when(filters, |p| {
+                                    p.child(
+                                        Button::new("reset-log-filter")
+                                            .outline()
+                                            .label("查看全部日志")
+                                            .on_click(cx.listener(|s, _, w, cx| {
+                                                s.filter.update(cx, |i, cx| i.set_value("", w, cx));
+                                                s.journal.set_filter("", None);
+                                                if s.follow {
+                                                    s.scroll_to_tail()
+                                                }
+                                                cx.notify()
+                                            })),
+                                    )
+                                }),
+                        )
+                    }),
             )
-            .children(self.journal.warning.as_ref().map(|v| small(v.clone(), cx)))
+            .children(
+                self.journal
+                    .warning
+                    .as_ref()
+                    .map(|v| ui::message(v.clone(), true, cx)),
+            )
             .child(self.terminal_shortcuts(can_send, cx))
             .child(
                 div()
@@ -222,13 +278,14 @@ impl Workspace {
                         Button::new("send-command")
                             .primary()
                             .label("发送指令")
-                            .disabled(!can_send)
+                            .tooltip("向当前正在运行的服务器发送输入框中的一条指令。")
+                            .disabled(!can_send || self.command.read(cx).value().trim().is_empty())
                             .on_click(cx.listener(|s, _, _, cx| s.send_command(cx))),
                     ),
             )
             .child(small(
                 format!(
-                    "{len} 行　·　{}",
+                    "{count}　·　{}",
                     if can_send {
                         "回车发送到当前服务器 · ↑ ↓ 调出已发送命令"
                     } else {
@@ -240,7 +297,7 @@ impl Workspace {
     }
 
     fn terminal_shortcuts(&self, can_send: bool, cx: &Context<Self>) -> Div {
-        let mut row = div().flex().flex_wrap().items_center().gap_2();
+        let mut row = ui::row().flex_wrap().gap_2();
         if let Some(info) = &self.details {
             for (i, cmd) in info.commands.iter().enumerate() {
                 let line = cmd.clone();
@@ -248,17 +305,31 @@ impl Workspace {
                     Button::new(("terminal-command-shortcut", i))
                         .outline()
                         .accessibility_label(format!("填入命令：{cmd}"))
+                        .tooltip(format!("只填入终端，核对后再发送。\n{cmd}"))
                         .disabled(!can_send)
                         .child(div().max_w(rems(16.)).truncate().child(cmd.clone()))
                         .on_click(cx.listener(move |s, _, w, cx| s.insert_shortcut(&line, w, cx))),
                 );
             }
         }
-        row.child(
-            Button::new("edit-terminal-shortcuts")
-                .ghost()
-                .label("设置快捷命令")
-                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Preferences, cx))),
-        )
+        ui::row()
+            .items_start()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .id("terminal-quick-list")
+                    .flex_1()
+                    .min_w_0()
+                    .max_h(px(76.))
+                    .overflow_y_scroll()
+                    .child(row),
+            )
+            .child(
+                Button::new("edit-terminal-shortcuts")
+                    .ghost()
+                    .icon(ui::icon(Glyph::SlidersHorizontal))
+                    .label("设置快捷命令")
+                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Preferences, cx))),
+            )
     }
 }

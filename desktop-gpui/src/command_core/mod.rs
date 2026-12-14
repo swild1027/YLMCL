@@ -111,8 +111,15 @@ impl Core {
             ],
         ));
     }
+    fn static_art(&self, cx: &App) -> bool {
+        #[cfg(feature = "ui-replay")]
+        if std::env::var_os("YLMCL_REPLAY_STATIC_ART").is_some() {
+            return true;
+        }
+        self.failed || cx.reduce_motion()
+    }
     fn active(&self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.failed || cx.reduce_motion() {
+        if self.static_art(cx) {
             return false;
         }
         let active = w.is_window_active() && w.is_visible();
@@ -230,7 +237,7 @@ impl Core {
                     let edge = (w.viewport_size().height - px(177.))
                         .min(w.viewport_size().width - px(84.))
                         .clamp(px(214.), px(690.));
-                    let label = if cx.reduce_motion() || viewer.read(cx).failed {
+                    let label = if viewer.read(cx).static_art(cx) {
                         "静态展示。装饰灯光与服务器状态无关。"
                     } else {
                         "移动指针改变视角，点击让灯光回应。灯光与服务器状态无关。"
@@ -274,7 +281,7 @@ impl Render for Core {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.observe(w, cx);
         let surface = div().size_full();
-        if self.failed || cx.reduce_motion() {
+        if self.static_art(cx) {
             self.pause();
             #[cfg(windows)]
             {

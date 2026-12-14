@@ -78,6 +78,7 @@ pub struct Workspace {
     pub(super) status: Option<Status>,
     pub(super) journal: Journal,
     pub(super) tab: Tab,
+    pub(super) client_settings: bool,
     pub(super) linked: Option<Value>,
     pub(super) workshop: Option<super::workshop::Workshop>,
     saved_workshops: std::collections::HashMap<String, super::workshop::Workshop>,
@@ -157,12 +158,15 @@ impl Workspace {
             if matches!(e, InputEvent::Change) {
                 s.journal
                     .set_filter(input.read(cx).value().as_ref(), s.journal.channel);
+                if s.follow { s.scroll_to_tail(); }
                 cx.notify()
             }
         });
         let c = cx.subscribe(&command, |s, _, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::PressEnter { .. }) {
-                s.send_command(cx)
+            match e {
+                InputEvent::PressEnter { .. } => s.send_command(cx),
+                InputEvent::Change if s.tab == Tab::Terminal => cx.notify(),
+                _ => {}
             }
         });
         let d = cx.subscribe(&jar_picker, |s, _, e: &Confirm, cx| {
@@ -233,6 +237,7 @@ impl Workspace {
             status: None,
             journal: Default::default(),
             tab: Tab::Overview,
+            client_settings:false,
             command,
             command_history: Default::default(),
             command_shortcuts: None,

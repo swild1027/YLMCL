@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui;
 
 fn client_title(name: &str, version: Option<&str>) -> String {
     if version == Some(name) {
@@ -19,14 +20,11 @@ fn client_label(name: &str, version: Option<&str>, source: &str, info: &ContextI
 
 impl Workspace {
     pub(super) fn client_links_settings(&self, info: &ContextInfo, cx: &Context<Self>) -> Div {
-        let mut out = div()
-            .flex()
-            .flex_col()
+        let mut out = ui::panel(cx)
             .gap_3()
-            .pt_2()
-            .child(section("关联本机客户端", cx))
+            .child(ui::section("选择要关联的游戏"))
             .child(small(
-                "勾选已安装的实例并保存。它们会出现在这台服务器的运行概况里；关联不会修改实例。",
+                "勾选已安装的游戏并保存。它们会出现在这台服务器的运行概况页，游戏设置保持不变。",
                 cx,
             ));
         let Some(server) = self.selected.clone() else {
@@ -224,33 +222,36 @@ impl Workspace {
         status: &Status,
         cx: &Context<Self>,
     ) -> Div {
-        let mut out = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(section("用本机客户端测试", cx));
         let manage = Button::new("manage-client-links")
             .ghost()
-            .label("管理客户端关联")
-            .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Preferences, cx)));
+            .icon(ui::icon(Glyph::SlidersHorizontal))
+            .label("管理关联")
+            .accessibility_label("管理客户端关联")
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.goto(Tab::Preferences, cx);
+                s.client_settings = true;
+                cx.notify()
+            }));
+        let mut out=ui::column().gap_1()
+            .child(ui::toolbar().child(ui::row()
+                .child(ui::section("本机入服"))
+                .child(ui::explain("client-link-help","本机入服","用电脑上已经安装的游戏核对入服条件，在服务器就绪后直接加入。","核对依照服主声明和本机文件。通过后仍需要游戏真正连接，只有本次启动使用这里的地址。",cx)))
+            .child(manage));
         if info.clients.is_empty() {
-            return out
-                .child(small(
-                    "关联一个已安装的实例，就可以从这里直接连接本机服务器。",
-                    cx,
-                ))
-                .child(div().flex().child(manage));
+            return out.child(
+                ui::note("关联已安装的游戏，就能在这里核对入服条件和连接服务器。", cx).pt_2(),
+            );
         }
         let port = status.join_port(&info.details).unwrap_or_default();
         let ready = status.state == "running" && status.generation.is_some() && port > 0;
         out = out.child(small(
             if ready {
-                format!("本次连接 127.0.0.1:{port}，不会更改实例的自动连接设置。")
+                format!("本次连接 127.0.0.1:{port}，保留原有的自动连接设置。")
             } else {
                 if status.state == "running" {
-                    "本次启动的端口待确认，请检查服务器配置。".into()
+                    "本次运行信息不完整，请刷新状态或核对端口。".into()
                 } else {
-                    "停服时也可以核对声明。服务端就绪后可启动客户端连接。".into()
+                    "现在可以核对条件，服务器就绪后可直接加入。".into()
                 }
             },
             cx,
@@ -272,23 +273,34 @@ impl Workspace {
                 let review_id = client.id.clone();
                 let expected = server.clone();
                 let client_id = client.id.clone();
+                let title = client_title(&client.name, client.version.as_deref());
                 out = out.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
+                    ui::row()
+                        .w_full()
                         .gap_2()
                         .py_2()
                         .border_b_1()
                         .border_color(cx.theme().border)
                         .child(
-                            div()
-                                .child(client_title(&client.name, client.version.as_deref()))
+                            img(crate::art::landmark(&client.id))
+                                .size(px(37.))
+                                .flex_shrink_0(),
+                        )
+                        .child(
+                            ui::column()
+                                .gap_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(title.clone()),
+                                )
                                 .children((!compatible).then(|| {
                                     small(
                                         format!(
-                                            "需要服务端版本 {}",
+                                            "需要 {}",
                                             status.join_version(&info.details).unwrap_or_default()
                                         ),
                                         cx,
@@ -306,6 +318,7 @@ impl Workspace {
                                     )))
                                     .ghost()
                                     .label("核对入服")
+                                    .tooltip(format!("核对「{title}」与服务器声明，不启动游戏。"))
                                     .disabled(self.writing)
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         s.connect_client(&review_server, &review_id, true, cx)
@@ -316,8 +329,10 @@ impl Workspace {
                                         "join-client-{}",
                                         client.id
                                     )))
-                                    .outline()
+                                    .when(ready && compatible, |b| b.primary())
+                                    .when(!ready || !compatible, |b| b.outline())
                                     .label("启动并连接")
+                                    .tooltip(format!("用「{title}」启动游戏，本次连接这台服务器。"))
                                     .accessibility_label(format!("启动并连接 · {}", client.name))
                                     .disabled(!ready || !compatible || self.writing)
                                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -338,6 +353,6 @@ impl Workspace {
         } else {
             out = out.child(small("正在读取关联客户端…", cx));
         }
-        out.child(div().flex().child(manage))
+        out
     }
 }

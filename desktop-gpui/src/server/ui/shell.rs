@@ -4,7 +4,7 @@ use super::*;
 use crate::ui;
 use ylmcl_desktop_host::{distribution, suite_install};
 
-fn scene() -> Arc<Image> {
+pub(super) fn scene() -> Arc<Image> {
     use std::sync::OnceLock;
     static NIGHT: OnceLock<Arc<Image>> = OnceLock::new();
     NIGHT
@@ -36,13 +36,20 @@ pub(super) fn panorama(
                 .size_full()
                 .absolute()
                 .inset_0()
+                .rounded(px(17.))
                 .object_fit(ObjectFit::Cover),
         )
-        .child(div().absolute().inset_0().bg(linear_gradient(
-            90.,
-            linear_color_stop(rgb(0x091425).opacity(0.93), 0.),
-            linear_color_stop(rgb(0x091425).opacity(0.), 0.84),
-        )))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(17.))
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(rgb(0x091425).opacity(0.93), 0.),
+                    linear_color_stop(rgb(0x091425).opacity(0.), 0.84),
+                )),
+        )
         .child(
             ui::column()
                 .relative()

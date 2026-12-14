@@ -4,7 +4,7 @@ use super::{
     Cursor, Ink, Line, Tail, decode, rpc,
     workspace::{Tab, Workspace},
 };
-use crate::disclosure::Disclosure;
+use crate::{disclosure::Disclosure, ui};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable,
@@ -274,7 +274,7 @@ impl Players {
             let _ = v.update(cx, |s, cx| {
                 s.staging = false;
                 s.note = Some(match r {
-                    Ok(_) => "已加入这台服的维护草稿；尚未安装或重启。".into(),
+                    Ok(_) => "已加入这台服的维护草稿。尚未安装或重启。".into(),
                     Err(e) => e,
                 });
                 cx.notify()
@@ -288,23 +288,32 @@ impl Render for Players {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
         let muted = t.muted_foreground;
-        let rule = t.border;
         let generation = self.generation(cx);
         let ready = generation.is_some();
         let active = self.roster_generation == generation && ready;
-        let mut list = div().flex().flex_col().gap_2().child(
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("在线玩家"),
-        );
+        let mut list=ui::panel(cx).p_4().gap_2().child(ui::toolbar()
+            .child(ui::row()
+                .child(ui::section("在线玩家"))
+                .child(ui::explain("roster-guide","在线名单","向当前进程发送 list，显示这次收到的名单。","这里只接受可识别的服务端回应。聊天消息、没有回应或重新启动都不能证明在线人数。",cx)))
+            .child(Button::new("online-players").outline()
+                .label(if self.roster_busy{"正在查询…"}else if active && self.roster.is_some(){"刷新名单"}else{"查询在线玩家"})
+                .disabled(!ready || self.roster_busy)
+                .tooltip("向当前运行的服务器请求一次名单")
+                .on_click(cx.listener(|s,_,_,cx|s.roster(cx)))));
         if active && self.roster_busy {
             list = list.child("等待这台服回应…")
         } else if active && self.roster.is_some() {
             list = match self.roster.as_ref().unwrap() {
                 Ok(r) => list
-                    .child(format!("{} / {} 人在线", r.online, r.max))
-                    .child(r.names.clone()),
+                    .child(
+                        ui::row()
+                            .child(ui::tag(
+                                format!("{} / {} 人在线", r.online, r.max),
+                                t.primary,
+                            ))
+                            .child(ui::note("上次查询结果", cx)),
+                    )
+                    .when(!r.names.is_empty(), |d| d.child(r.names.clone())),
                 Err(e) => list.child(e.clone()).child(
                     div().child(
                         Button::new("player-terminal")
@@ -323,15 +332,6 @@ impl Render for Players {
                 "服务器就绪后可查询在线玩家。"
             }))
         }
-        list = list.child(
-            div().flex().child(
-                Button::new("online-players")
-                    .outline()
-                    .label("查询在线玩家")
-                    .disabled(!ready || self.roster_busy)
-                    .on_click(cx.listener(|s, _, _, cx| s.roster(cx))),
-            ),
-        );
         let enabled = !self.waiting
             && [&self.name, &self.world, &self.node]
                 .iter()
@@ -343,10 +343,38 @@ impl Render for Players {
                 .disabled(self.staging)
                 .on_click(cx.listener(|s, _, _, cx| s.stage(cx)))
         };
-        let mut policy=div().pt_4().border_t_1().border_color(rule).flex().flex_col().gap_3().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("查权限依据")).child(div().text_sm().text_color(muted).child("读取权限系统的回答，不授予权限，也不会执行玩家命令。")).child(div().flex().gap_3().when(w.viewport_size().width<px(1000.),|d|d.flex_col()).children([(&self.name,"玩家名或 UUID"),(&self.world,"世界名"),(&self.node,"权限项")].map(|(i,label)|div().min_w_0().flex_1().child(div().text_sm().child(label)).child(Input::new(i).aria_label(label)))))
- .child(self.bridge.button("permission-bridge","准备只读查询插件",w,cx).on_click(cx.listener(|s,_,_,cx|{s.bridge.toggle(cx.reduce_motion());cx.notify()})))
- .when(self.bridge.open(),|d|d.child("适用于 Paper 和 LuckPerms。可先把签名查询插件放进维护草稿，由服主决定何时重启。").child(div().flex().child(stage())))
- .child(div().child(Button::new("query-permission").primary().label("查询这项权限").disabled(!enabled).on_click(cx.listener(|s,_,_,cx|s.permission(cx)))));
+        let fields = ui::row().items_start().gap_3().flex_wrap().children(
+            [
+                (&self.name, "玩家名或 UUID"),
+                (&self.world, "世界名"),
+                (&self.node, "权限项"),
+            ]
+            .map(|(source, label)| {
+                ui::column()
+                    .flex_1()
+                    .min_w(px(172.))
+                    .gap_1()
+                    .child(ui::note(label, cx))
+                    .child(Input::new(source).aria_label(label))
+            }),
+        );
+        let mut policy=ui::column().gap_3()
+            .child(ui::row().child(ui::section("核对权限"))
+                .child(ui::explain("permission-guide","权限依据","只读查询 LuckPerms 对玩家、世界和这一项权限的回答。","失去连接或插件没有回答时，权限为未知。未定义不代表允许。玩家不在目标世界时，部分条件可能与实际游玩不同。",cx)))
+            .child(ui::note("读取当前权限及命中规则。查询不会修改权限或执行玩家指令。",cx))
+            .child(fields)
+            .child(ui::toolbar()
+                .child(Button::new("query-permission").primary()
+                    .label(if self.waiting{"等待回答…"}else{"查询这项权限"})
+                    .disabled(!enabled||!ready)
+                    .on_click(cx.listener(|s,_,_,cx|s.permission(cx))))
+                .child(self.bridge.button("permission-bridge","准备只读查询插件",w,cx)
+                    .on_click(cx.listener(|s,_,_,cx|{s.bridge.toggle(cx.reduce_motion());cx.notify()}))))
+            .when(!ready,|d|d.child(ui::note("可以先填写条件，服务器就绪后再查询。",cx)))
+            .when(self.bridge.open(),|d|d.child(ui::panel(cx).gap_2().p_4()
+                .child(ui::section("Paper 与 LuckPerms"))
+                .child(ui::note("先把签名查询插件放入维护草稿。安装与重启将在维护时另行确认。",cx))
+                .child(div().flex().child(stage()))));
         if self.waiting {
             policy = policy.child("等待这台服务器上的权限插件回答…")
         }
@@ -354,6 +382,13 @@ impl Render for Players {
             match r {
                 Err(e) => policy = policy.child(div().text_color(t.danger).child(e.clone())),
                 Ok(a) => {
+                    if a.generation.is_some() && a.generation != generation {
+                        policy = policy.child(ui::message(
+                            "以下是之前运行时的回答。服务器就绪后请重新查询。",
+                            false,
+                            cx,
+                        ));
+                    }
                     let verdict = match (a.reason.as_deref(), a.decision.as_deref()) {
                         (None, Some("true")) => "允许",
                         (None, Some("false")) => "明确拒绝",
@@ -436,6 +471,7 @@ impl Render for Players {
             .flex()
             .flex_col()
             .gap_5()
+            .pb_4()
             .child(list)
             .child(policy)
             .children(self.note.clone())

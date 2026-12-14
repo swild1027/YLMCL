@@ -1,7 +1,31 @@
 use super::*;
 use crate::server::workspace::workbench::{DEFAULT_OVERVIEW, parse_shortcuts};
+use crate::ui;
 use gpui_kit::component::input::Textarea;
 impl Workspace {
+    pub(super) fn settings_tabs(&self, cx: &Context<Self>) -> Div {
+        let mut tabs = ui::row().flex_shrink_0();
+        for (id, label, icon, is_links) in [
+            (
+                "operator-display",
+                "概况与命令",
+                Glyph::SlidersHorizontal,
+                false,
+            ),
+            ("operator-clients", "本机客户端", Glyph::Gamepad2, true),
+        ] {
+            tabs = tabs.child(
+                ui::tab(id, label, icon, self.client_settings == is_links, cx).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        s.client_settings = is_links;
+                        cx.notify()
+                    }),
+                ),
+            );
+        }
+        tabs
+    }
+
     pub(super) fn preferences(&self, cx: &Context<Self>) -> Div {
         let Some(info) = &self.details else {
             return div()
@@ -18,11 +42,16 @@ impl Workspace {
                 ))
                 .children(self.local_detach_section(cx));
         };
-        let mut result = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(section("概况中显示的内容", cx));
+        if self.client_settings {
+            return self.client_links_settings(info, cx);
+        }
+        let mut result = ui::panel(cx)
+            .p_4()
+            .gap_2()
+            .flex_1()
+            .min_w(px(296.))
+            .child(ui::section("运行概况"))
+            .child(ui::note("选择要显示的项目，调整它们的顺序。", cx));
         for (ix, key) in info.order.iter().enumerate() {
             let (key, label) = match key.as_str() {
                 "showWorlds" => ("showWorlds", "世界"),
@@ -33,7 +62,7 @@ impl Workspace {
             let mut row =
                 div()
                     .w_full()
-                    .max_w(px(450.))
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -75,28 +104,37 @@ impl Workspace {
         }
         let default = info.order.iter().map(String::as_str).eq(DEFAULT_OVERVIEW)
             && info.sections.len() == DEFAULT_OVERVIEW.len();
-        result
+        let display = result.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("restore-default-overview")
+                        .outline()
+                        .label(if default {
+                            "已是默认显示"
+                        } else {
+                            "恢复默认显示"
+                        })
+                        .disabled(self.writing || default)
+                        .on_click(cx.listener(|s, _, _, cx| s.reset_overview_display(cx))),
+                )
+                .child(small("只恢复概况的显示项和顺序。", cx)),
+        );
+        ui::column()
+            .gap_4()
             .child(
                 div()
+                    .w_full()
                     .flex()
+                    .items_start()
+                    .gap_4()
                     .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("restore-default-overview")
-                            .outline()
-                            .label(if default {
-                                "已是默认显示"
-                            } else {
-                                "恢复默认显示"
-                            })
-                            .disabled(self.writing || default)
-                            .on_click(cx.listener(|s, _, _, cx| s.reset_overview_display(cx))),
-                    )
-                    .child(small("只恢复概况的显示项和顺序。", cx)),
+                    .child(display)
+                    .child(self.shortcut_settings(info, cx)),
             )
-            .child(self.shortcut_settings(info, cx))
-            .child(self.client_links_settings(info, cx))
             .children(self.local_detach_section(cx))
     }
 
@@ -138,12 +176,11 @@ impl Workspace {
     }
 
     fn shortcut_settings(&self, info: &ContextInfo, cx: &Context<Self>) -> Div {
-        let card = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .pt_2()
-            .child(section("终端快捷命令", cx));
+        let card = ui::panel(cx)
+            .p_4()
+            .flex_1()
+            .min_w(px(302.))
+            .child(ui::section("终端快捷命令"));
         let Some(editor) = self
             .command_shortcuts
             .as_ref()
