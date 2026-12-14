@@ -1,6 +1,21 @@
 //! JVM option families shared by the client planner and the server launcher.
 //! Do not split argv again: a class path or a quoted property is one value.
 
+/// Only for typed paths passed to Java. Keep the original path for disk
+/// access, identity, locks and transactions. A verbatim Windows drive prefix
+/// breaks class loading even for ordinary canonical directories.
+pub fn argument_path(path: &std::path::Path) -> &std::path::Path {
+    dunce::simplified(path)
+}
+
+pub fn classpath_argument(paths: &[std::path::PathBuf], separator: &str) -> String {
+    paths
+        .iter()
+        .map(|p| argument_path(p).to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
 pub(crate) const FALLBACK_BUDGET: i32 = -1;
 
 /// Resolve only after legacy and instance fragments have joined the argv.

@@ -117,6 +117,13 @@ fn normalize_classpath(plan: &InstallPlan, game: &Path) -> Vec<String> {
         .collect()
 }
 
+// The local fixture uses ordinary Windows drive paths. The filesystem
+// plan retains canonical paths, but Java must get the ordinary spelling.
+fn java_fixture(p: &Path) -> String {
+    let path = slash(p);
+    path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+}
+
 fn normalize_arg(
     arg: &str,
     plan: &InstallPlan,
@@ -130,12 +137,12 @@ fn normalize_arg(
         return "<CLASSPATH>".to_string();
     }
     let arg = arg.replace('\\', "/");
-    let game_dir = slash(game);
-    let libraries_dir = slash(&game.join("libraries"));
-    let home_dir = slash(home);
-    let temp_dir = slash(temp);
-    let assets_dir = slash(&game.join("assets"));
-    if arg == slash(&plan.layout.game_dir) {
+    let game_dir = java_fixture(game);
+    let libraries_dir = java_fixture(&game.join("libraries"));
+    let home_dir = java_fixture(home);
+    let temp_dir = java_fixture(temp);
+    let assets_dir = java_fixture(&game.join("assets"));
+    if arg == java_fixture(&plan.layout.game_dir) {
         return "<GAME>".to_string();
     }
     if arg == assets_dir {
@@ -227,7 +234,7 @@ fn assert_scenario(name: &str) {
         .unwrap_or_else(|| panic!("{name} missing --assetsDir"));
     assert_eq!(
         Path::new(assets_arg),
-        game.join("assets"),
+        Path::new(&java_fixture(&game.join("assets"))),
         "{name} assets root must be the fixture game root"
     );
 

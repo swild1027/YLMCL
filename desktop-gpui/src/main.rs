@@ -678,7 +678,7 @@ impl Desktop {
                                     s.refresh_player(Some(id))
                                 }
                                 Game => s.open_catalog(w, cx),
-                                Import => s.import_pack(w, cx),
+                                Import(path) => s.open_import(path, w, cx),
                                 Manage(id, mods) => s.manage(&id, mods, w, cx),
                                 Diagnostics(id) => s.open_diagnostics(Some(id), w, cx),
                                 Launch(id) => s.launch_from_task(id, w, cx),

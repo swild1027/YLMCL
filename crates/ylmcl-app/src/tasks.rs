@@ -83,6 +83,20 @@ impl<R> TaskFacts<R> {
 
 impl TaskFacts {
     fn into_snapshot(self) -> DownloadTaskSnapshot {
+        // Older receipts also identify how the saved file was verified.
+        // Never substitute bytes received (a cache hit may receive none).
+        let verified_bytes = if self.kind == "url" && self.state == State::Succeeded {
+            self.result.as_deref().and_then(|value| {
+                let result = ylmcl_contract::UrlDownloadResult::deserialize(value).ok()?;
+                use ylmcl_contract::UrlVerification::*;
+                match result.verification {
+                    ProvidedChecksum | SourceChecksum => Some(result.bytes),
+                    LocalFingerprint => None,
+                }
+            })
+        } else {
+            self.verified_bytes
+        };
         DownloadTaskSnapshot {
             execution: self.execution,
             task_id: self.task_id,
@@ -97,7 +111,7 @@ impl TaskFacts {
             phase: self.phase,
             stages: self.stages,
             network_bytes: self.network_bytes,
-            verified_bytes: self.verified_bytes,
+            verified_bytes,
             total_bytes: self.total_bytes,
             total_bytes_complete: self.total_bytes_complete,
             error: self.error,

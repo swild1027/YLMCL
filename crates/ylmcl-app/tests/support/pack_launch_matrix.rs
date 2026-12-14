@@ -130,20 +130,36 @@ async fn all_distribution_adapters_start_a_real_jvm() {
     cfg.data_dir = Some(temp.path().join("data"));
     cfg.modrinth_api_url = server.base.clone();
     let app = AppService::new(cfg).unwrap();
-    for with_icon in [false, true] {
+    for (with_icon, redirected) in [(false, false), (true, false), (true, true)] {
+        let root = if redirected {
+            let parent = temp.path().join("游戏 实例");
+            fs::create_dir(&parent).unwrap();
+            Some(
+                app.set_future_storage(ylmcl_app::storage_center::Area::Instances, Some(&parent))
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
         for (format, ext, bytes) in cases(&profile, &jar, &server, with_icon) {
             let path = temp.path().join(format!("{format}.{ext}"));
             fs::write(&path, bytes).unwrap();
             let imported = app
                 .import_modpack(ImportModpackRequest {
                     path,
-                    name: Some(format!("{format}-{with_icon}")),
+                    name: Some(format!("{format}-{with_icon}-{redirected}")),
                     java: Some(tool("java")),
                     keep_repair_materials: None,
                     update_from: None,
                 })
                 .await
                 .unwrap_or_else(|e| panic!("{format} import: {e}"));
+            if let Some(root) = &root {
+                assert!(
+                    imported.instance.game_dir.starts_with(root),
+                    "{format} location"
+                );
+            }
             assert!(
                 imported
                     .instance
@@ -295,7 +311,7 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 }
                 println!("loopback launch override and the unchanged ordinary endpoint verified by a real JVM");
             }
-            println!("{format} (icon={with_icon}): cover, import, install, JVM arguments, asset index, working directory and natural exit verified");
+            println!("{format} (icon={with_icon}, redirected={redirected}): cover, import, install, JVM arguments, asset index, working directory and natural exit verified");
         }
     }
 }

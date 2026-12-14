@@ -4060,6 +4060,7 @@ dependencies = [
 name = "ylmcl-core"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "fastnbt",
  "flate2",
  "hex",

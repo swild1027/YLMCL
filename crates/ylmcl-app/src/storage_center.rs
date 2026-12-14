@@ -134,21 +134,73 @@ pub(crate) fn active(data: &Path, kind: Area) -> Result<PathBuf> {
     }
 }
 pub(crate) fn roots(data: &Path, kind: Area) -> Result<Vec<PathBuf>> {
+    roots_with_status(data, kind, |_, _| {})
+}
+
+pub(crate) fn roots_with_status(
+    data: &Path,
+    kind: Area,
+    mut unavailable: impl FnMut(Area, &Path),
+) -> Result<Vec<PathBuf>> {
     let layout = load(data)?;
     let mut list: Vec<_> = kind.default_path(data).into_iter().collect();
     for area in [kind]
         .into_iter()
         .chain((kind == Instances).then_some(Trials))
     {
-        list.extend(
-            layout
-                .registered(area)
-                .filter(|l| l.valid(area))
-                .map(|l| l.path.clone()),
-        );
+        for location in layout.registered(area) {
+            if location.valid(area) {
+                list.push(location.path.clone());
+            } else {
+                unavailable(area, &location.path);
+            }
+        }
     }
     Ok(list)
 }
+/// A vault may outlive any instance, trial or runtime. Check previous as
+/// well as current locations, even if a directory was replaced in place.
+pub(crate) fn check_new_history(data: &Path, repo: &Path) -> Result<()> {
+    let layout = load(data)?;
+    let repo = crate::java::literal_key(repo);
+    for area in [Instances, Trials, Java, Transport, Cache, Target] {
+        for location in layout.registered(area) {
+            let root = crate::java::literal_key(&location.path);
+            if repo.starts_with(&root) || root.starts_with(&repo) {
+                return Err(err(format!("请在{}的存储位置之外新建历史库", area.label())));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Legacy vaults can sit next to the game under a managed registration.
+/// Check known locations and the two standard destinations without scanning
+/// the game tree. A stale address must not prevent removal after relocation.
+pub(crate) fn protect_history(data: &Path, directory: &Path) -> Result<()> {
+    let layout = load(data)?;
+    let root = crate::java::literal_key(&directory.canonicalize().map_err(err)?);
+    let known = layout
+        .legacy
+        .get(&History)
+        .into_iter()
+        .flatten()
+        .chain(layout.registered(History).map(|loc| &loc.path));
+    let message = "此目录内有历史库，请先将历史库独立迁出并核对，再删除实例。";
+    for path in known {
+        if crate::java::literal_key(path).starts_with(&root) && path.try_exists().map_err(err)? {
+            return Err(err(message));
+        }
+    }
+    for name in ["YLMCL-History", "YLMCL-Portable"] {
+        let child = directory.join(name);
+        if child.join("keys").is_dir() && child.join("snapshots").is_dir() {
+            return Err(err(message));
+        }
+    }
+    Ok(())
+}
+
 /// A job may use only its original, still registered root. Task JSON
 /// alone never authorizes a filesystem location.
 impl Location {
@@ -638,6 +690,51 @@ mod tests {
             two.logical, two.allocated
         );
     }
+    #[test]
+    fn library_and_actions_resolve_the_same_registration_across_roots() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("profile");
+        let svc = AppService::new(crate::AppConfig {
+            data_dir: Some(data),
+            ..Default::default()
+        })
+        .unwrap();
+        let select = |name| {
+            let base = temp.path().join(name);
+            fs::create_dir(&base).unwrap();
+            svc.set_future_storage(Instances, Some(&base)).unwrap()
+        };
+        let old = select("a");
+        let row = svc
+            .create_instance(ylmcl_contract::CreateInstanceRequest::new("one", "1.20.1"))
+            .unwrap();
+        // A manual copy retains its ID. Lexical order differs from the
+        // storage resolver's order, even when both names are canonical.
+        let current = select("z");
+        let copy = current.join(&row.id);
+        fs::create_dir_all(copy.join("game")).unwrap();
+        fs::copy(
+            old.join(&row.id).join("instance.json"),
+            copy.join("instance.json"),
+        )
+        .unwrap();
+        let list = svc.list_instances().unwrap();
+        assert_eq!(list.instances.len(), 1);
+        assert_eq!(
+            list.instances[0].game_dir,
+            svc.instance(&row.id).unwrap().game_dir
+        );
+        assert_eq!(list.instances[0].game_dir, copy.join("game"));
+        assert_eq!(list.issues.len(), 1);
+        fs::rename(&current, temp.path().join("unplugged")).unwrap();
+        let list = svc.list_instances().unwrap();
+        assert_eq!(list.instances[0].game_dir, row.game_dir);
+        assert!(list
+            .issues
+            .iter()
+            .any(|i| i.path == current && i.message.contains("存储中心")));
+    }
+
     #[test]
     fn new_roots_preserve_old_instances_and_reject_replaced_directories() {
         let temp = tempfile::tempdir().unwrap();

@@ -28,7 +28,9 @@ pub(crate) fn args_array(arguments: Option<&Value>, key: &str) -> Vec<Value> {
 }
 
 pub(crate) fn path_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    crate::jvm::argument_path(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(crate) fn read_json(path: &Path) -> PlanResult<Value> {

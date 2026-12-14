@@ -27,7 +27,7 @@ pub enum TaskNav {
     Launch(String),
     Diagnostics(String),
     Game,
-    Import,
+    Import(String),
 }
 impl EventEmitter<TaskNav> for Transfers {}
 #[derive(Default, PartialEq, Eq)]
@@ -719,14 +719,11 @@ impl Render for Transfers {
                 }
                 body = body.child(facts)
             }
-            body = body.child(format!(
-                "网络接收　{}　　已校验　{}",
-                bytes(detail.network_bytes),
-                detail
-                    .verified_bytes
-                    .map(bytes)
-                    .unwrap_or_else(|| "—".into())
-            ));
+            let mut volume = format!("网络接收　{}", bytes(detail.network_bytes));
+            if let Some(n) = detail.verified_bytes {
+                volume.push_str(&format!("　　已校验　{}", bytes(n)));
+            }
+            body = body.child(volume);
             let pack = matches!(detail.kind.as_str(), "pack" | "pack_import");
             let recovery = pack_recovery(
                 &detail.kind, detail.state, detail.can_retry, detail.instance_id.is_some(),
@@ -880,18 +877,37 @@ impl Render for Transfers {
                 ));
             }
             if detail.kind == "url"
+                && detail.state == State::Succeeded
                 && let Some(result) = detail.result.as_ref().and_then(|v| {
                     serde_json::from_value::<ylmcl_contract::UrlDownloadResult>(v.clone()).ok()
                 })
             {
                 use ylmcl_contract::UrlVerification::*;
                 body = body
-                    .child(format!("已保存：{}", result.path.display()))
+                    .child(format!("下载时保存到　{}", crate::java::path_text(&result.path)))
                     .child(match result.verification {
-                        LocalFingerprint => "只有本地指纹，来源未提供校验值。",
-                        ProvidedChecksum => "与指定的 SHA-1 一致。",
-                        SourceChecksum => "与平台清单的 SHA-1 一致。",
+                        LocalFingerprint => "仅计算了本地指纹，未与外部校验值比对。",
+                        ProvidedChecksum => "下载时与指定的 SHA-1 一致。",
+                        SourceChecksum => "下载时与平台清单的校验值一致。",
                     });
+                if result.path.is_absolute() {
+                    let mut actions = div().flex().gap_2();
+                    if let Ok(path) = crate::player::import::pack_path(&result.path) {
+                        let path = path.to_owned();
+                        actions = actions.child(
+                            Button::new("task-import")
+                                .outline()
+                                .label("按整合包导入…")
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(TaskNav::Import(path.clone())))),
+                        );
+                    }
+                    body = body.child(actions.child(
+                        Button::new("task-reveal")
+                            .outline()
+                            .label("定位下载文件")
+                            .on_click(move |_, _, cx| cx.reveal_path(&result.path)),
+                    ));
+                }
             }
             if !recover_import && let Some(url) = detail
                 .source_page
@@ -903,23 +919,22 @@ impl Render for Transfers {
                         && u.password().is_none()
                 })
             {
-                body = body.child(
-                    div()
-                        .flex()
-                        .gap_2()
+                let mut links = div().flex().gap_2()
                         .child(
                             Button::new("task-source")
                                 .outline()
                                 .label("打开来源")
                                 .on_click(move |_, _, cx| cx.open_url(url.as_str())),
-                        )
-                        .child(
+                        );
+                if matches!(detail.state, State::Failed | State::RequiresResume) {
+                    links = links.child(
                             Button::new("task-import")
                                 .outline()
                                 .label("导入本地整合包")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(TaskNav::Import))),
-                        ),
-                )
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(TaskNav::Import(String::new())))),
+                        );
+                }
+                body = body.child(links)
             }
             if detail.kind == "resource"
                 && let Some(r) = detail

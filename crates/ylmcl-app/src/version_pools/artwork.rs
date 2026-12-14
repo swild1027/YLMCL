@@ -251,16 +251,21 @@ mod artwork_tests {
         );
         let menu = put(&root, "resources/sample/brand.png", PNG);
         let data = tmp.path().join("state");
-        let original = pack_cover(&data, "fixture");
+        let instance = crate::instances::create(
+            &data,
+            ylmcl_contract::CreateInstanceRequest::new("fixture", "1.20.1"),
+        )
+        .unwrap();
+        let original = pack_cover(&data, instance.id());
         fs::create_dir_all(original.parent().unwrap()).unwrap();
         fs::write(&original, PNG).unwrap();
         let mut cover = cover_for(&root, VersionCategory::ModCapable);
         assert_eq!(cover.image_path.as_ref(), Some(&menu));
-        customize_cover(&data, "fixture", &root, &mut cover);
+        customize_cover(&instance, &root, &mut cover);
         assert_eq!(cover.image_path.as_ref(), Some(&original));
         let explicit = put(&root, "PCL/Logo.png", PNG);
         let mut cover = cover_for(&root, VersionCategory::ModCapable);
-        customize_cover(&data, "fixture", &root, &mut cover);
+        customize_cover(&instance, &root, &mut cover);
         assert_eq!(cover.image_path.as_ref(), Some(&explicit));
     }
     #[test]

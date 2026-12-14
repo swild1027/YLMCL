@@ -1,5 +1,6 @@
 // Exercise a real user-triggered successful download entirely against loopback.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -10,14 +11,17 @@ if (!binary || !output || extra.length) {
   process.exit(2);
 }
 const bytes = Buffer.from("completion toast replay\n");
+const pack = await readFile(new URL("../../fixtures/m4/fabulously-optimized-5.4.1.mrpack", import.meta.url));
 const handler = createServer((request, response) => {
+  const archive = request.url.startsWith("/pack?");
+  const content = archive ? pack : bytes;
   response.writeHead(200, {
     "Content-Type": "application/octet-stream",
-    "Content-Disposition": 'attachment; filename="completion-fixture.bin"',
-    "Content-Length": bytes.length,
+    "Content-Disposition": archive ? 'attachment; filename="selected.mrpack"' : 'attachment; filename="completion-fixture.bin"',
+    "Content-Length": content.length,
     Connection: "close",
   });
-  response.end(request.method === "HEAD" ? undefined : bytes);
+  response.end(request.method === "HEAD" ? undefined : content);
 });
 await new Promise((ok) => handler.listen(0, "127.0.0.1", ok));
 let session;
@@ -59,6 +63,32 @@ try {
   // This toolkit exposes the toast visually; the captured frame is also the evidence
   // for the heading and content, separate from the on-disk success assertion above.
   const evidence = await call({op:"screenshot"});
+  await call({op:"wait_for",target:id("task-reveal"),timeout_ms:4000});
+  await call({op:"wait_for",target:id("task-import"),absent:true,timeout_ms:500});
+  // Temporary download links have no public source page. The next action
+  // must use the saved file and still stop at explicit import confirmation.
+  await click(id("from-link"));
+  await click(label("下载地址"));
+  await call({op:"type",text:"http://127.0.0.1:" + handler.address().port + "/pack?temporary=yes"});
+  await click(label("保存文件夹"));
+  await call({op:"type",text:directory});
+  await click(id("link-checksum"));
+  await click(label("来源公布的 SHA-1"));
+  await call({op:"type",text:createHash("sha1").update(pack).digest("hex")});
+  await click(id("link-submit"));
+  await call({op:"wait_for",target:id("task-import"),timeout_ms:5000});
+  await call({op:"wait_for",target:id("task-source"),absent:true,timeout_ms:500});
+  assert.deepEqual(await readFile(join(directory, "selected.mrpack")), pack);
+  await call({op:"screenshot"});
+  await click(id("task-import"));
+  await call({op:"wait_for",target:label("整合包文件　selected.mrpack"),timeout_ms:4000});
+  await call({op:"wait_for",target:id("pack-cost"),timeout_ms:4000});
+  await call({op:"wait_for",target:id("pack-install"),timeout_ms:4000});
+  await call({op:"pause",ms:450}); // let the dialog finish moving before clicking
+  await call({op:"screenshot"});
+  await click(id("pack-cancel"));
+  await call({op:"wait_for",target:id("pack-install"),absent:true,timeout_ms:4000});
+  assert.deepEqual(await readFile(join(directory, "selected.mrpack")), pack);
   console.log(JSON.stringify({downloaded: saved.length, screenshot:evidence}));
 } finally {
   if(session) await session.close();

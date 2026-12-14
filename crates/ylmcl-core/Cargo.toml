@@ -7,6 +7,7 @@ edition = "2021"
 world-read = ["dep:fastnbt", "dep:flate2"]
 
 [dependencies]
+dunce = "1.0.5"
 semver = "1"
 fastnbt = { version = "2.6", optional = true }
 flate2 = { version = "1", optional = true }

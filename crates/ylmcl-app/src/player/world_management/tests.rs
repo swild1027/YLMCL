@@ -304,6 +304,75 @@ fn world_zip_refuses_unreviewed_files_and_ambiguous_archives() {
 }
 
 #[test]
+fn vaults_stay_outside_previous_storage_and_survive_instance_removal() {
+    use crate::storage_center::Area;
+    use ylmcl_contract::{
+        CreateInstanceRequest, DeleteLocalVersionRequest, LocalVersionDeletePreviewRequest,
+    };
+    use ylmcl_history::{create, Store};
+    let (tmp, app, source, _) = fixture();
+    let root = app
+        .set_future_storage(Area::Instances, Some(tmp.path()))
+        .unwrap();
+    let row = app
+        .create_instance(CreateInstanceRequest::new("moved", "1.20.1"))
+        .unwrap();
+    app.set_future_storage(Area::Instances, None).unwrap();
+    let registration = row.game_dir.parent().unwrap();
+    assert!(registration.starts_with(root));
+    let vault = registration.join("YLMCL-History");
+    assert!(app.history_path(&vault, true).is_err());
+    assert!(app
+        .history_path(&registration.join("YLMCL-Portable"), true)
+        .is_err());
+    let request = LocalVersionDeletePreviewRequest {
+        instance_id: row.id.clone(),
+    };
+    let preview = app.local_version_delete_preview(&request).unwrap();
+
+    // Simulate a vault created by a previous build after deletion was reviewed.
+    let pw = "test-only long passphrase";
+    create(&vault, pw).unwrap();
+    let store = Store::open(&app.history_path(&vault, false).unwrap(), pw).unwrap();
+    app.remember_history_location(&store).unwrap();
+    let point = app
+        .capture_history(&store, &source.id, "花园", "", None)
+        .unwrap()
+        .points
+        .remove(0);
+    drop(store);
+    assert!(app
+        .delete_local_version_confirmed(DeleteLocalVersionRequest {
+            instance_id: row.id.clone(),
+            confirmed_path: preview.version_dir,
+            confirmation: preview.confirmation,
+        })
+        .unwrap_err()
+        .message
+        .contains("历史"));
+    assert!(app.local_version_delete_preview(&request).is_err());
+    assert!(app.instance(&row.id).is_ok());
+    let parent = app
+        .set_future_storage(Area::History, Some(tmp.path()))
+        .unwrap();
+    let outside = app
+        .history_path(&parent.join("YLMCL-History"), true)
+        .unwrap();
+    fs::rename(&vault, &outside).unwrap();
+    let preview = app.local_version_delete_preview(&request).unwrap();
+    app.delete_local_version_confirmed(DeleteLocalVersionRequest {
+        instance_id: row.id,
+        confirmed_path: preview.version_dir,
+        confirmation: preview.confirmation,
+    })
+    .unwrap();
+    let store = Store::open(&outside, pw).unwrap();
+    let dest = tmp.path().join("independent");
+    app.extract_history(&store, &point, &dest).unwrap();
+    assert_eq!(fs::read(dest.join("region/r.0.0.mca")).unwrap(), b"old");
+}
+
+#[test]
 fn history_roundtrip_after_source_removal() {
     use ylmcl_history::{create, Store};
     let (tmp, app, a, b) = fixture();

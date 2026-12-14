@@ -4,7 +4,7 @@
 
 | 工作 | 权威入口 |
 | --- | --- |
-| 玩家调用 | [Rust 线契约](../crates/ylmcl-contract/src/lib.rs) · [共享用例](../crates/ylmcl-app/src/lib.rs) · [CLI](../crates/ylmcl-cli/src/main.rs) · [Tauri](../frontend/src-tauri/src/lib.rs) · [GPUI](../desktop-gpui/src/main.rs) |
+| 玩家调用 | [Rust 线契约](../crates/ylmcl-contract/src/lib.rs) · [共享用例](../crates/ylmcl-app/src/lib.rs) · [CLI](../crates/ylmcl-cli/src/main.rs) · [GPUI](../desktop-gpui/src/main.rs) |
 | 下载生命周期 | [任务配方](../crates/ylmcl-contract/src/tasks.rs) · [任务和恢复](../crates/ylmcl-app/src/tasks.rs) · [传输](../crates/ylmcl-download/src/lib.rs) |
 | 实例设置、启动与进程 | [实例契约](../crates/ylmcl-contract/src/instances.rs) · [版本服务](../crates/ylmcl-app/src/version_service.rs) · [进程所有者](../crates/ylmcl-app/src/runtime.rs) |
 
@@ -12,7 +12,7 @@
 
 ## 启动器工作台偏好
 
-参见[工作台说明](PLAYER-WORKBENCH.md)、[Tauri 接线](../frontend/src-tauri/src/workbench.rs)、[GPUI 更新与公告](GPUI-NOTICES.md)和[GPUI 主页内容](GPUI-HOME-LAYOUT.md)。
+参见[工作台说明](PLAYER-WORKBENCH.md)、[桌面设置](../desktop-gpui/src/settings.rs)、[GPUI 更新与公告](GPUI-NOTICES.md)和[GPUI 主页内容](GPUI-HOME-LAYOUT.md)。旧 Tauri 接线只作历史参考。
 
 ## 玩家流程与启动身份
 
@@ -29,6 +29,10 @@
 [安装协调](../crates/ylmcl-app/src/install.rs) · [运行记录](../crates/ylmcl-app/src/runtime.rs) · [受管修订](../crates/ylmcl-storage/src/revision.rs) · [实例用例](../crates/ylmcl-app/src/instance_service.rs)。
 
 ## 应用资源与任务历史
+
+[存储中心](../crates/ylmcl-app/src/storage_center.rs)登记今后放置及历史位置。实例列表与按编号读取使用同一根目录次序。文件操作保留实际路径，传给 Java 的路径由[共享 JVM 参数层](../crates/ylmcl-core/src/jvm.rs)在生成参数时转换。
+
+链接下载完成后，任务详情从 UrlDownloadResult 读取文件位置和校验依据。verified_bytes 仅在指定或平台摘要比对成功时计入文件长度，本地指纹保留空值。source_page 可能为空。回到导入确认时使用保存路径，须由玩家另行确认安装。
 
 [三档策略和验证边界](research/STAGE3-RESOURCES.md)适用于玩家与服主视图。设置备份在 workspace 下可选写入 `resourceMode`。旧备份缺失时保留本机偏好。启动、任务注册和活动观察不触发历史扫描，首次查询历史、查询未命中任务或执行历史控制时初始化索引并协调未完成记录。
 

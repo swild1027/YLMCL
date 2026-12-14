@@ -89,9 +89,14 @@ impl AppService {
         if data.exists() {
             separate(&repo, data)?;
         }
-        for i in self.list_instances().map_err(|e| e.message)?.instances {
-            if i.game_dir.exists() {
-                separate(&repo, &i.game_dir)?;
+        crate::storage_center::check_new_history(data, &repo).map_err(|e| e.message)?;
+        // Visibility is a browsing preference, not a change in ownership.
+        for i in instances::load_registry(data)
+            .map_err(|e| e.message)?
+            .instances
+        {
+            if i.game_dir().exists() {
+                separate(&repo, &i.game_dir())?;
             }
         }
         Ok(repo)

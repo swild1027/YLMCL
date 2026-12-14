@@ -28,8 +28,12 @@ fn dropped_pack(paths: &ExternalPaths) -> Result<&str, &'static str> {
     let [path] = paths.paths() else {
         return Err("一次只能拖入一个整合包文件。");
     };
+    pack_path(path)
+}
+
+pub(crate) fn pack_path(path: &Path) -> Result<&str, &'static str> {
     if !path.is_absolute() || !ordinary_path(path) {
-        return Err("请拖入普通文件，不能使用链接、相对路径或设备路径。");
+        return Err("请选择普通文件的完整路径。");
     }
     if !path
         .extension()
@@ -85,7 +89,7 @@ impl Desktop {
         self.open_import(String::new(), w, cx);
     }
 
-    fn open_import(&self, initial_path: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_import(&self, initial_path: String, w: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
         let s = self.service.clone();
         let rt = self.runtime.clone();
@@ -446,7 +450,13 @@ impl Render for Import {
             .flex_col()
             .gap_3()
             .child(div().text_sm().text_color(mute).child("仅导入你信任的整合包。安装器、内嵌 Mod 和随包 Java 可能以你的权限运行，读写本机文件。"))
-            .child("整合包文件")
+            .child({
+                // A long path input often shows only the directory prefix.
+                let file = path.file_name().and_then(|n| n.to_str())
+                    .map_or_else(|| "整合包文件".to_owned(), |name| format!("整合包文件　{name}"));
+                div().id("pack-file-name").role(Role::Status).test_support()
+                    .aria_label(file.clone()).truncate().child(file)
+            })
             .child(
                 div()
                     .flex()

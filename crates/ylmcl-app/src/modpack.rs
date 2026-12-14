@@ -4132,6 +4132,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_prism_local_library_is_materialized_and_preserved_in_the_install_profile() {
+        prism_library_and_artwork(None).await;
+    }
+
+    #[tokio::test]
+    async fn prism_artwork_follows_the_actual_instance_after_storage_switch() {
+        let external = tempfile::tempdir().unwrap();
+        prism_library_and_artwork(Some(external.path())).await;
+    }
+
+    async fn prism_library_and_artwork(parent: Option<&std::path::Path>) {
         let data = data_dir();
         let path = data.path().join("prism.zip");
         let icon = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
@@ -4165,6 +4175,8 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
+        use crate::storage_center::Area::Instances;
+        let root = parent.map(|p| service.set_future_storage(Instances, Some(p)).unwrap());
         let imported = service
             .import_modpack(ImportModpackRequest {
                 update_from: None,
@@ -4177,6 +4189,13 @@ mod tests {
             .unwrap();
         assert_eq!(imported.instance.name, "Prism Fixture");
         let id = &imported.instance.id;
+        if let Some(root) = root {
+            assert!(imported.instance.game_dir.starts_with(&root));
+            service.set_future_storage(Instances, None).unwrap();
+            let other = root.join("pack-cover.png");
+            std::fs::write(&other, icon).unwrap();
+            assert!(service.read_version_cover(id, &other).is_err());
+        }
         let cover = service.version_cover(id).unwrap();
         assert_eq!(
             service

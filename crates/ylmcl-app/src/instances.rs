@@ -1184,27 +1184,42 @@ pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
     let root = instances_root(data_dir);
     let mut registry = registry_with_selection(data_dir);
     let mut dirs = Vec::new();
-    let folders = crate::storage_center::roots(data_dir, crate::storage_center::Area::Instances)
-        .unwrap_or_else(|e| {
-            registry
-                .issues
-                .push(issue(data_dir.join("storage-locations.json"), e.message));
-            vec![root.clone()]
-        });
+    let folders = crate::storage_center::roots_with_status(
+        data_dir,
+        crate::storage_center::Area::Instances,
+        |area, path| {
+            registry.issues.push(issue(
+                path,
+                format!(
+                    "部分{}目录离线或已被替换，请在存储中心核对原位置。",
+                    area.label()
+                ),
+            ))
+        },
+    )
+    .unwrap_or_else(|e| {
+        registry
+            .issues
+            .push(issue(data_dir.join("storage-locations.json"), e.message));
+        vec![root.clone()]
+    });
     for folder in folders {
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(storage_error(&folder, "read instances", error)),
         };
+        let start = dirs.len();
         dirs.extend(
             entries
                 .flatten()
                 .map(|entry| entry.path())
                 .filter(|path| path.is_dir()),
         );
+        // Cross-root precedence must match storage_center::instance_dir.
+        // A global path sort can show a different copy than load(id) opens.
+        dirs[start..].sort();
     }
-    dirs.sort();
     let mut by_id = HashMap::<String, usize>::new();
     for dir in dirs {
         match load_instance_dir(data_dir, &dir) {
@@ -1220,15 +1235,19 @@ pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
                     }
                 }
                 if let Some(&index) = by_id.get(instance.id()) {
-                    // Prefer the normal location when there are duplicate documents.
-                    if instance.dir == root.join(instance.id()) {
+                    // As in load(), an exact registration precedes a moved one.
+                    let exact = |row: &LoadedInstance| {
+                        row.dir.file_name() == Some(std::ffi::OsStr::new(row.id()))
+                    };
+                    if exact(&instance) && !exact(&registry.instances[index]) {
                         std::mem::swap(&mut registry.instances[index], &mut instance);
                     }
                     registry.issues.push(issue(
                         instance.instance_file(),
                         format!(
-                            "instance id {} appears more than once; ignoring this duplicate document",
-                            instance.id()
+                            "实例编号 {} 重复，未载入 {}，请核对保留的副本。",
+                            instance.id(),
+                            instance.dir.display()
                         ),
                     ));
                 } else {

@@ -298,14 +298,18 @@ fn resolve_arg(
     data_root: &Path,
     output_value: bool,
 ) -> Result<OsString, InstallerRunError> {
+    // Convert only the process arguments. Keep the planned output paths
+    // identical to the staging root for artifact tracking and verification.
+    use ylmcl_core::jvm::argument_path;
     Ok(match arg {
-        PlanArg::Text(text) => OsString::from(text),
-        PlanArg::Maven(coordinate) if output_value => {
-            OsString::from(libraries_path(coordinate, &config.libraries))
-        }
-        PlanArg::Maven(coordinate) => {
-            OsString::from(resolve_coordinate(coordinate, &config.libraries)?)
-        }
+        PlanArg::Text(text) => OsString::from(argument_path(Path::new(text))),
+        PlanArg::Maven(coordinate) if output_value => OsString::from(argument_path(
+            &libraries_path(coordinate, &config.libraries),
+        )),
+        PlanArg::Maven(coordinate) => OsString::from(argument_path(&resolve_coordinate(
+            coordinate,
+            &config.libraries,
+        )?)),
         PlanArg::InstallerEntry(entry) => {
             let path = data_root.join(entry);
             if !path.exists() {
@@ -313,18 +317,14 @@ fn resolve_arg(
                     "installer entry {entry} is missing after extraction"
                 )));
             }
-            OsString::from(path)
+            OsString::from(argument_path(&path))
         }
     })
 }
 
 fn join_classpath(paths: &[PathBuf]) -> String {
     let separator = if cfg!(windows) { ";" } else { ":" };
-    paths
-        .iter()
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(separator)
+    ylmcl_core::jvm::classpath_argument(paths, separator)
 }
 
 fn read_main_class(tool_jar: &Path, tool: &str) -> Result<String, InstallerRunError> {
@@ -983,6 +983,31 @@ mod tests {
             previous_root: None,
             recorded_products: BTreeMap::new(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_paths_are_adapted_for_java_only() {
+        let root = Path::new(r"\\?\C:\游戏 实例");
+        let config = config(root);
+        let output = root.join("out.jar");
+        let step = step_with_output(&output, None);
+        let target = &step.outputs[0].target;
+        assert_eq!(
+            product_relative(target, &config).unwrap(),
+            Path::new("out.jar")
+        );
+        assert_eq!(output_path(target, &config, root), output);
+        assert_eq!(
+            resolve_arg(target, &config, root, true).unwrap(),
+            r"C:\游戏 实例\out.jar"
+        );
+        assert_eq!(
+            join_classpath(&[root.join("tool.jar"), root.join("dep.jar")]),
+            r"C:\游戏 实例\tool.jar;C:\游戏 实例\dep.jar"
+        );
+        let special = Path::new(r"\\?\C:\unusual.\tool.jar");
+        assert_eq!(ylmcl_core::jvm::argument_path(special), special);
     }
 
     fn step_with_output(path: &Path, sha1: Option<String>) -> PlannedStep {

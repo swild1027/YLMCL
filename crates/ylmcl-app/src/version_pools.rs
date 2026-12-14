@@ -675,11 +675,15 @@ pub(crate) fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
     }
 }
 
-fn customize_cover(data_dir: &Path, id: &str, version_dir: &Path, cover: &mut VersionCover) {
+fn customize_cover(
+    instance: &instances::LoadedInstance,
+    version_dir: &Path,
+    cover: &mut VersionCover,
+) {
     if cover.kind == VersionCoverKind::Broken {
         return;
     }
-    let custom = version_settings::cover_file(data_dir, id);
+    let custom = version_settings::cover_file(instance.data_dir(), instance.id());
     if custom.is_file() {
         *cover = VersionCover {
             kind: VersionCoverKind::CustomImage,
@@ -697,11 +701,11 @@ fn customize_cover(data_dir: &Path, id: &str, version_dir: &Path, cover: &mut Ve
     {
         return;
     }
-    let pack = pack_cover(data_dir, id);
+    let pack = instance.dir.join("pack-cover.png");
     let original = if pack.is_file() {
         Some(pack)
     } else if cover.image_path.is_none() {
-        let game = instances::managed_game_dir(data_dir, id);
+        let game = instance.dir.join("game");
         game.is_dir().then(|| local_cover_file(&game)).flatten()
     } else {
         None
@@ -713,26 +717,20 @@ fn customize_cover(data_dir: &Path, id: &str, version_dir: &Path, cover: &mut Ve
             image_path: Some(path),
         }
     } else if cover.image_path.is_none() {
-        cover.platform = instances::load(data_dir, id)
-            .ok()
-            .and_then(|instance| crate::modpack::pack_origin(&instance).ok().flatten());
+        cover.platform = crate::modpack::pack_origin(instance).ok().flatten();
     }
 }
 
-pub(crate) fn personalize(data_dir: &Path, entry: &mut LocalVersionEntry) {
-    let Some(id) = entry.instance_id.as_deref() else {
-        return;
-    };
-    customize_cover(data_dir, id, &entry.version_dir, &mut entry.cover);
-    if let Ok(settings) = version_settings::overrides(data_dir, id) {
-        if let Some(name) = settings.display_name {
-            entry.display_name = name;
-        }
-        entry.description = settings.description;
-        entry.favorite = settings.favorite.unwrap_or(false);
-        if entry.category != VersionCategory::Broken {
-            entry.category = settings.category.unwrap_or(entry.category);
-        }
+pub(crate) fn personalize(instance: &instances::LoadedInstance, entry: &mut LocalVersionEntry) {
+    customize_cover(instance, &entry.version_dir, &mut entry.cover);
+    let settings = &instance.document.settings;
+    if let Some(name) = &settings.display_name {
+        entry.display_name.clone_from(name);
+    }
+    entry.description.clone_from(&settings.description);
+    entry.favorite = settings.favorite.unwrap_or(false);
+    if entry.category != VersionCategory::Broken {
+        entry.category = settings.category.unwrap_or(entry.category);
     }
 }
 
@@ -768,7 +766,7 @@ pub(crate) fn instance_cover(
         }
     });
     let mut cover = cover_for(&dir, category);
-    customize_cover(instance.data_dir(), instance.id(), &dir, &mut cover);
+    customize_cover(instance, &dir, &mut cover);
     Ok((cover, category))
 }
 
@@ -1419,7 +1417,7 @@ pub(crate) fn list_pools(
             None,
         ) {
             Ok(mut pool) => {
-                attach_managed_version(data_dir, instance, &mut pool);
+                attach_managed_version(instance, &mut pool);
                 pools.push(pool);
             }
             Err(issue) => {
@@ -1458,7 +1456,7 @@ pub(crate) fn list_pools(
             registered.last_scan_unix_ms,
         ) {
             Ok(mut pool) => {
-                fill_local_ids(data_dir, &registry, &mut pool);
+                fill_local_ids(&registry, &mut pool);
                 pools.push(pool);
             }
             Err(issue) => {
@@ -1486,7 +1484,7 @@ pub(crate) fn list_pools(
 /// folder, so the read side can fill it without writing an instance document.
 /// Only ids with an existing registration are exposed: a version folder added
 /// after the last scan is listed but must be registered before it can launch.
-fn fill_local_ids(data_dir: &Path, registry: &instances::Registry, pool: &mut VersionPoolSnapshot) {
+fn fill_local_ids(registry: &instances::Registry, pool: &mut VersionPoolSnapshot) {
     for entry in &mut pool.versions {
         if entry.instance_id.is_some() {
             continue;
@@ -1494,15 +1492,14 @@ fn fill_local_ids(data_dir: &Path, registry: &instances::Registry, pool: &mut Ve
         let Ok((_, id)) = instances::local_layout(&pool.pool.root, &entry.version_id) else {
             continue;
         };
-        if registry.find(&id).is_some() {
+        if let Some(instance) = registry.find(&id) {
             entry.instance_id = Some(id);
-            personalize(data_dir, entry);
+            personalize(instance, entry);
         }
     }
 }
 
 pub(crate) fn attach_managed_version(
-    data_dir: &Path,
     instance: &instances::LoadedInstance,
     pool: &mut VersionPoolSnapshot,
 ) {
@@ -1515,7 +1512,7 @@ pub(crate) fn attach_managed_version(
         {
             entry.instance_id = Some(instance.id().to_string());
             entry.display_name = instance.document.name.clone();
-            personalize(data_dir, entry);
+            personalize(instance, entry);
         }
     }
 }

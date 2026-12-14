@@ -319,11 +319,7 @@ impl std::fmt::Debug for InstallPlan {
 
 impl InstallPlan {
     pub fn classpath_string(&self) -> String {
-        self.classpath
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(";")
+        crate::jvm::classpath_argument(&self.classpath, ";")
     }
 
     pub fn download_files(&self) -> impl Iterator<Item = std::borrow::Cow<'_, PlannedFile>> {
@@ -1344,11 +1340,7 @@ fn build_plan(
         &client_path,
         None,
     )?;
-    let classpath_string = classpath
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(";");
+    let classpath_string = crate::jvm::classpath_argument(&classpath, ";");
     let launch = build_launch_profile(request);
     let uuid = offline_uuid(&launch.player_name);
     let log_config = logging.as_ref().map(|l| l.file.path(&layout));

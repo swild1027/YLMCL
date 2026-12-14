@@ -223,7 +223,10 @@ async fn standalone_desktop_style_download_schedules_its_pinned_cache_budget() {
 
 fn result(task: DownloadTaskSnapshot) -> UrlDownloadResult {
     assert_eq!(task.state, State::Succeeded, "{:?}", task.error);
-    serde_json::from_value(task.result.unwrap()).unwrap()
+    let saved: UrlDownloadResult = serde_json::from_value(task.result.unwrap()).unwrap();
+    let verified = !matches!(saved.verification, UrlVerification::LocalFingerprint);
+    assert_eq!(task.verified_bytes, verified.then_some(saved.bytes));
+    saved
 }
 
 #[tokio::test]

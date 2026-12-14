@@ -268,10 +268,11 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
         uuid: spec.uuid.clone(),
         access_token: spec.access_token.clone(),
         account_type: spec.account_type.clone(),
-        authlib_injector_path: spec
-            .authlib_injector
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned()),
+        authlib_injector_path: spec.authlib_injector.as_ref().map(|path| {
+            ylmcl_core::jvm::argument_path(path)
+                .to_string_lossy()
+                .into_owned()
+        }),
         yggdrasil_api_root: spec
             .authlib_injector
             .as_ref()

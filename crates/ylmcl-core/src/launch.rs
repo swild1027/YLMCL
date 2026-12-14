@@ -253,11 +253,7 @@ impl LaunchPlan {
     }
 
     pub fn classpath_string(&self) -> String {
-        self.classpath
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(";")
+        crate::jvm::classpath_argument(&self.classpath, ";")
     }
 }
 
@@ -327,11 +323,7 @@ pub fn resolve_legacy_launch_plan(
         &client_jar,
         None,
     )?;
-    let classpath_string = classpath
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(";");
+    let classpath_string = crate::jvm::classpath_argument(&classpath, ";");
     let uuid = offline_uuid(&options.player_name);
     let profile = LaunchProfile {
         player_name: options.player_name.clone(),

@@ -62,7 +62,7 @@ Tauri 桌面线路已退役，不属于首发构建与测试基线。根测试�
 
 ## 启动兼容回归
 
-设置 `YLMCL_COMPAT_JDK` 为本机 JDK 17，再运行 `node scripts/check.mjs --scope launch`。各受控格式与封面断言以[测试矩阵](../crates/ylmcl-app/tests/support/pack_launch_matrix.rs)为准。夹具使用真实 JVM，不代表进了 Minecraft 世界。
+设置 `YLMCL_COMPAT_JDK` 为本机 JDK 17，再运行 `node scripts/check.mjs --scope launch`。[测试矩阵](../crates/ylmcl-app/tests/support/pack_launch_matrix.rs)对十种格式分别运行默认位置有图、无图和含中文与空格的独立存储位置有图三组。夹具使用真实 JVM，不代表进了 Minecraft 世界。启动参数与文件身份的差异见[联合验收](research/STAGE5F.md)。
 
 真实旧包或加载器回归用同一公开入口和测试副本：
 

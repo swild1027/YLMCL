@@ -63,6 +63,7 @@ impl VersionDeletion {
                 })
             };
             verify_read(&version_dir)?;
+            crate::storage_center::protect_history(instance.data_dir(), &version_dir)?;
             if managed {
                 verify_read(&game_root)?;
             }
@@ -332,7 +333,7 @@ impl AppService {
             let instance = registry.find(id).ok_or_else(|| {
                 CommandError::invalid_argument("managed instance disappeared; refresh and retry")
             })?;
-            version_pools::attach_managed_version(data_dir, instance, &mut classified.snapshot);
+            version_pools::attach_managed_version(instance, &mut classified.snapshot);
             return Ok(classified.snapshot);
         }
         let mut classified = version_pools::register_pool(classified, &|root: &Path,
@@ -344,7 +345,13 @@ impl AppService {
                 .map(|summary| summary.id)
         });
         for entry in &mut classified.snapshot.versions {
-            version_pools::personalize(data_dir, entry);
+            if let Some(instance) = entry
+                .instance_id
+                .as_deref()
+                .and_then(|id| instances::load(data_dir, id).ok())
+            {
+                version_pools::personalize(&instance, entry);
+            }
         }
         Ok(classified.snapshot)
     }
@@ -418,14 +425,15 @@ impl AppService {
         const MAX_BYTES: u64 = 8 * 1024 * 1024;
         let invalid = || CommandError::invalid_argument("此版本封面不可读取或超出允许范围。");
         let data_dir = self.require_data_dir()?;
-        let dirs = self.instance_directories(instance_id)?;
+        let instance = instances::load(data_dir, instance_id)?;
+        let version_dir = instance.version_dir(&instance.runtime_version()?);
         let kind = if image_path == version_settings::cover_file(data_dir, instance_id) {
             VersionCoverKind::CustomImage
         } else {
             VersionCoverKind::PlayerImage
         };
-        let stored_pack = image_path == version_pools::pack_cover(data_dir, instance_id);
-        let managed_game = instances::managed_game_dir(data_dir, instance_id);
+        let stored_pack = image_path == instance.dir.join("pack-cover.png");
+        let managed_game = instance.dir.join("game");
         let managed_art = image_path
             .strip_prefix(&managed_game)
             .ok()
@@ -435,10 +443,18 @@ impl AppService {
                     .any(|name| relative == Path::new(name))
                     || version_pools::local_cover_file(&managed_game).as_deref() == Some(image_path)
             });
-        let root = if kind == VersionCoverKind::CustomImage || stored_pack || managed_art {
+        let root = if kind == VersionCoverKind::CustomImage {
             data_dir
+        } else if stored_pack || managed_art {
+            // Bind to the resolved registration, including prior storage roots.
+            // Keep the instance directory itself inside the canonical path check.
+            if instance.dir.starts_with(data_dir) {
+                data_dir
+            } else {
+                instance.dir.parent().ok_or_else(invalid)?
+            }
         } else {
-            dirs.version_dir.as_path()
+            version_dir.as_path()
         };
         let relative = image_path.strip_prefix(root).map_err(|_| invalid())?;
         if kind == VersionCoverKind::PlayerImage
@@ -447,7 +463,7 @@ impl AppService {
             && !version_pools::COVER_PATHS
                 .iter()
                 .any(|name| relative == Path::new(name))
-            && version_pools::local_cover_file(&dirs.version_dir).as_deref() != Some(image_path)
+            && version_pools::local_cover_file(&version_dir).as_deref() != Some(image_path)
         {
             return Err(invalid());
         }
