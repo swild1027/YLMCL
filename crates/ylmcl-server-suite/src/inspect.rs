@@ -64,7 +64,14 @@ fn port_value(value: Option<&str>) -> u16 {
 
 pub(crate) fn configured_port(root: &Path) -> Result<u16, String> {
     let settings = crate::properties::select(&properties(root)?, &["server-port"])?;
-    Ok(port_value(settings.get("server-port").map(String::as_str)))
+    match settings.get("server-port") {
+        None => Ok(25565),
+        Some(v) => v
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or_else(|| "无法确认连接端口".into()),
+    }
 }
 
 pub fn inspect(root: &Path) -> Result<Value, String> {
@@ -141,6 +148,7 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
         facts["kind"] = json!(launch.kind);
         facts["version"] = json!(launch.version);
         facts["managed"] = json!(true);
+        facts["clientSource"] = json!(launch.client_source);
     } else if identified.is_empty() {
         if let Some(loader) = crate::modpacks::stock_loader(root) {
             facts["kind"] = json!(loader.family);
@@ -179,6 +187,13 @@ fn archive(path: &Path) -> Option<zip::ZipArchive<fs::File>> {
 fn game_version(archive: &mut zip::ZipArchive<fs::File>) -> Option<String> {
     let v: Value = serde_json::from_str(&jar_text(archive, "version.json")?).ok()?;
     Some(v["id"].as_str()?.to_owned())
+}
+
+pub(crate) fn selected_core(path: &Path) -> Value {
+    identify_jar(path).map_or_else(
+        || json!({"version":null,"kind":"Unknown"}),
+        |c| json!({"version":c.version,"kind":c.kind}),
+    )
 }
 
 fn identify_jar(path: &Path) -> Option<Core> {
@@ -373,6 +388,25 @@ mod fabric_tests {
         )
         .unwrap();
         assert!(inspect(root).unwrap()["launchJar"].is_null());
+    }
+    #[test]
+    fn connection_identity_is_the_selected_entry_not_a_directory_guess() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, version) in [("a.jar", "1.20.1"), ("b.jar", "1.21.1")] {
+            jar(
+                &dir.path().join(name),
+                "net.minecraft.server.Main",
+                "",
+                &[("version.json", &format!(r#"{{"id":"{version}"}}"#))],
+            );
+        }
+        assert!(inspect(dir.path()).unwrap()["version"].is_null());
+        let run = crate::modpacks::arguments(dir.path(), "b.jar").unwrap();
+        assert_eq!(run.identity["version"], "1.21.1");
+        fs::write(dir.path().join("server.properties"), "server-port=foo").unwrap();
+        assert!(configured_port(dir.path()).is_err());
+        fs::write(dir.path().join("server.properties"), "server-port=0").unwrap();
+        assert!(configured_port(dir.path()).is_err());
     }
     #[test]
     fn embedded_version_properties_not_jar_filename_determine_capability() {

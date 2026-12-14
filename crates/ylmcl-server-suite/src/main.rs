@@ -9,6 +9,8 @@ mod extension_inventory;
 mod inspect;
 mod inventory;
 mod jvm;
+#[cfg(windows)]
+mod local_join;
 mod maintenance;
 mod mod_draft;
 mod modpacks;

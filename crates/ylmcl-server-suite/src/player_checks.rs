@@ -157,3 +157,35 @@ pub fn save_requirements(id: &str, dir: &Path, req: &Value) -> Result<Value, Str
 pub fn requirements(dir: &Path) -> Result<Value, String> {
     read_optional(&dir.join("server-requirements.json"))
 }
+
+/// Only a validated, explicitly saved declaration may cross to the player.
+/// A trial starts with an independent snapshot, never a live link.
+pub fn saved_rules(id: &str, dir: &Path) -> Result<Option<Value>, String> {
+    let raw = requirements(dir)?;
+    if raw.is_null() {
+        return Ok(None);
+    }
+    if raw["serverId"] != id {
+        return Err("声明所属服务器不一致".into());
+    }
+    let declaration: ylmcl_contract::player::ServerRequirementDeclaration =
+        serde_json::from_value(raw).map_err(|_| "服主声明无法读取")?;
+    declaration.validate().map_err(|e| e.message)?;
+    serde_json::to_value(declaration)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+pub fn client_review(id: &str, dir: &Path) -> Value {
+    let rules = saved_rules(id, dir);
+    let plan = crate::maintenance::pending_plan(&dir.join("maintenance")).ok();
+    let rows = plan.as_ref().and_then(|v| v["changes"].as_array());
+    json!({
+        "declaration":rules.as_ref().ok().and_then(Option::as_ref),
+        "invalid":rules.is_err(),
+        "trial":dir.join("clone.json").is_file(),
+        "changes":rows.map(|r|r.len()),
+        "revision":plan.as_ref().map(|v|&v["revision"]),
+        "connectionEdit":rows.is_some_and(|r|r.iter().any(|c|c["target"]=="server.properties"))
+    })
+}

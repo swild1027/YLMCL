@@ -31,9 +31,28 @@ fn reviewed_trial_promotion_stages_one_file_and_preserves_live_files_and_competi
     let backup = service
         .dispatch(json!({"op":"backup","id":id,"requestId":"01".repeat(16)}))
         .unwrap();
+    service.dispatch(json!({"op":"savePreferences","id":id,"expectedClients":[],"preferences":{"clients":["paired"]}})).unwrap();
+    service.dispatch(json!({"op":"saveServerRequirements","id":id,"requestId":"ea".repeat(16),"requirements":[{"mod_id":"original"}]})).unwrap();
     let clone = service.dispatch(json!({
         "op":"clone", "id":id, "backupId":backup["id"], "destination":trial, "requestId":"02".repeat(16)
     })).unwrap();
+    let review = |server: &Value| {
+        service
+            .dispatch(json!({"op":"clientReview","id":server,"client":"paired"}))
+            .unwrap()
+    };
+    let copy = review(&clone["id"]);
+    assert_eq!(copy["trial"], true);
+    assert_eq!(copy["declaration"]["requirements"][0]["mod_id"], "original");
+    assert!(copy["declaration"].get("serverId").is_none());
+    service.dispatch(json!({"op":"saveServerRequirements","id":clone["id"],"requestId":"eb".repeat(16),"requirements":[{"mod_id":"testonly"}]})).unwrap();
+    assert_eq!(
+        review(&row["id"])["declaration"]["requirements"][0]["mod_id"],
+        "original"
+    );
+    assert!(service
+        .dispatch(json!({"op":"clientReview","id":id,"client":"unrelated"}))
+        .is_err());
     let revision = || {
         service
             .dispatch(json!({"op":"promotionDraft","id":id}))
@@ -77,6 +96,17 @@ fn reviewed_trial_promotion_stages_one_file_and_preserves_live_files_and_competi
 
     let staged = promote(jar, revision(), 8).unwrap();
     assert_eq!(staged.as_array().unwrap().len(), 2);
+    let snapshot = review(&row["id"]);
+    assert_eq!(snapshot["changes"], 2);
+    assert_eq!(
+        snapshot["declaration"]["requirements"][0]["mod_id"],
+        "original"
+    );
+    assert!(!snapshot.to_string().contains("colour"));
+    assert_eq!(
+        review(&clone["id"])["declaration"]["requirements"][0]["mod_id"],
+        "testonly"
+    );
     assert_eq!(staged[0]["after"], "colour: blue\n");
     assert_eq!(staged[1]["version"], "2");
     assert_eq!(fs::read(live.join(jar)).unwrap(), original_jar);

@@ -145,7 +145,11 @@ async fn prepare(
         };
         let mut request = json!({"op":"createPack","pack":pack,"version":pack.version});
         if pack.source == ylmcl_contract::ResourceSource::Modrinth {
-            request["clientPackIds"] = json!(service.server_pack_donor_ids().await);
+            request["clientPackIds"] = json!(
+                service
+                    .server_pack_donors_for(Some(pack.sha1.to_ascii_lowercase()))
+                    .await
+            );
         }
         request
     } else {

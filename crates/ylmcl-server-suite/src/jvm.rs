@@ -6,16 +6,22 @@ use ylmcl_orchestrator::java_tuning::{self, Tuning};
 
 pub struct Plan {
     pub target: Vec<String>,
+    pub identity: serde_json::Value,
     // The first stock_count entries are observed, not emitted a second time.
     pub stock_count: Option<usize>,
     pub options: Vec<String>,
 }
 
 pub fn plan(root: &std::path::Path, jar: &str, prefs: &Preferences) -> Result<Plan, String> {
-    let (target, stock) = crate::modpacks::arguments(root, jar)?;
+    let crate::modpacks::Entry {
+        target,
+        stock,
+        identity,
+    } = crate::modpacks::arguments(root, jar)?;
     let stock_count = stock.as_ref().map(Vec::len);
     let options = compose(stock.unwrap_or_default(), prefs)?;
     Ok(Plan {
+        identity,
         target,
         stock_count,
         options,

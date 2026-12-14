@@ -461,6 +461,15 @@ impl Service {
         )?;
         let mut prefs = Preferences::load(dir)?;
         prefs.save(&clone_dir)?;
+        // Snapshot current operator intent, not a historical property of the backup.
+        let rules = crate::player_checks::saved_rules(id, dir);
+        if let Ok(Some(mut copy)) = rules {
+            copy["serverId"] = json!(clone_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("副本编号无效")?);
+            store(&clone_dir.join("server-requirements.json"), &copy)?;
+        }
         let row = registry::register(&self.data, &dest)?;
         Ok(row)
     }
@@ -683,6 +692,7 @@ impl Service {
                 | "permissions"
                 | "confirmWorldCheck"
                 | "clientJoinTarget"
+                | "clientReview"
         ) {
             Some(registry::guard(&self.data, id, &root)?)
         } else {
@@ -753,12 +763,8 @@ impl Service {
                 return Ok(probe.finish(id));
             }
             "runEvidence" => return crate::duty::run_evidence(&dir),
-            "clientJoinTarget" => {
-                let generation = field(&req, "generation")?;
+            "clientJoinTarget" | "clientReview" => {
                 let client = field(&req, "client")?;
-                if status["state"] != "running" || status["generation"] != generation {
-                    return Err("这次服务端运行已结束或已变化，请重新选择连接。".into());
-                }
                 if !Preferences::load(&dir)?
                     .clients
                     .iter()
@@ -766,7 +772,13 @@ impl Service {
                 {
                     return Err("此客户端已不再关联这台服务器。".into());
                 }
-                let facts = inspect::inspect(&root)?;
+                if op == "clientReview" {
+                    return Ok(crate::player_checks::client_review(id, &dir));
+                }
+                let generation = field(&req, "generation")?;
+                if status["state"] != "running" || status["generation"] != generation {
+                    return Err("这次服务端运行已结束或已变化，请重新选择连接。".into());
+                }
                 let port = status["localPort"]
                     .as_u64()
                     .ok_or("无法确认本次启动的本机端口。")?;
@@ -775,7 +787,16 @@ impl Service {
                         "实际启动端口为 {port}，与刚才看到的端口不同；请先核对服务器设置。"
                     ));
                 }
-                return Ok(json!({"port":port,"version":facts["version"]}));
+                #[cfg(windows)]
+                crate::local_join::confirm(
+                    status["pid"].as_u64().ok_or("缺少本次进程信息")? as u32,
+                    port as u16,
+                )?;
+                let mut endpoint = json!({"port":port,"version":status["runIdentity"]["version"],"generation":generation});
+                if req["review"] == true {
+                    endpoint["review"] = crate::player_checks::client_review(id, &dir);
+                }
+                return Ok(endpoint);
             }
             "trialCopies" => return crate::duty::copies(&self.data, id, field(&req, "backupId")?),
             "linkedTarget" => return crate::notebook::target(&dir, &root, &req["target"]),

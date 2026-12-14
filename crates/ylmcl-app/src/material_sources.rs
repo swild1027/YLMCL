@@ -14,6 +14,10 @@ impl AppService {
     /// Only published, launcher-owned games. The optional manager receives
     /// IDs, never a list of user paths or authority to change an installation.
     pub async fn server_pack_donor_ids(&self) -> Vec<String> {
+        self.server_pack_donors_for(None).await
+    }
+
+    pub async fn server_pack_donors_for(&self, archive: Option<String>) -> Vec<String> {
         let Ok(data) = self.require_data_dir().map(Path::to_owned) else {
             return Vec::new();
         };
@@ -21,9 +25,14 @@ impl AppService {
             let Ok(mut registry) = instances::load_registry(&data) else {
                 return Vec::new();
             };
-            registry
-                .instances
-                .sort_by_key(|i| std::cmp::Reverse(i.document.updated_unix_ms));
+            registry.instances.sort_by_key(|i| {
+                (
+                    archive.as_deref().is_none_or(|sha| {
+                        i.document.source.id.strip_prefix("mrpack-") != Some(sha)
+                    }),
+                    std::cmp::Reverse(i.document.updated_unix_ms),
+                )
+            });
             registry
                 .instances
                 .into_iter()

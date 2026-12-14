@@ -35,6 +35,8 @@ pub struct Launch {
     pub java: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creation_job: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_source: Option<String>,
     target: Target,
 }
 
@@ -70,15 +72,21 @@ fn args_path(loader: &str, coordinate: &str) -> Result<String, String> {
     Ok(format!("libraries/{group}/{coordinate}/win_args.txt"))
 }
 
-pub fn arguments(root: &Path, jar: &str) -> Result<(Vec<String>, Option<Vec<String>>), String> {
+pub struct Entry {
+    pub target: Vec<String>,
+    pub stock: Option<Vec<String>>,
+    pub identity: serde_json::Value,
+}
+pub fn arguments(root: &Path, jar: &str) -> Result<Entry, String> {
     if jar != MANAGED_TARGET && !jar.to_ascii_lowercase().ends_with(".jar") {
         let loader = stock_loader(root)
             .filter(|l| l.entry == jar)
             .ok_or("加载器的标准启动入口已改变，请重新核对。")?;
-        return Ok((
-            vec![format!("@{}", loader.args), "nogui".into()],
-            Some(loader.options),
-        ));
+        return Ok(Entry {
+            target: vec![format!("@{}", loader.args), "nogui".into()],
+            stock: Some(loader.options),
+            identity: serde_json::json!({"version":loader.game,"kind":loader.family}),
+        });
     }
     if jar == MANAGED_TARGET {
         let launch = launch(root)?.ok_or("找不到服务端启动记录")?;
@@ -92,9 +100,17 @@ pub fn arguments(root: &Path, jar: &str) -> Result<(Vec<String>, Option<Vec<Stri
                 Ok(vec![format!("@{path}"), "nogui".into()])
             }
         }?;
-        return Ok((target, None));
+        return Ok(Entry {
+            target,
+            stock: None,
+            identity: serde_json::json!({"version":launch.version,"kind":launch.kind,"clientSource":launch.client_source}),
+        });
     }
-    Ok((jar_arguments(root, jar)?, None))
+    Ok(Entry {
+        target: jar_arguments(root, jar)?,
+        stock: None,
+        identity: inspect::selected_core(&root.join(jar)),
+    })
 }
 
 pub struct StockLoader {
@@ -282,10 +298,42 @@ pub fn client_roots(data: &Path, ids: &serde_json::Value) -> Vec<PathBuf> {
     let Some(profile) = suite.parent() else {
         return Vec::new();
     };
-    let root = profile.join("instances");
-    if !inspect::plain(&root).is_ok_and(|m| m.is_dir()) {
-        return Vec::new();
+    // Manager accepts IDs only. Additional roots must come from the local
+    // placement registry and still identify the originally selected directory.
+    let mut roots = vec![profile.join("instances")];
+    let path = profile.join("storage-locations.json");
+    if inspect::plain(&path).is_ok_and(|m| m.is_file() && m.len() < 1024 * 1024) {
+        if let Some(layout) = fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        {
+            for loc in std::iter::once(&layout["current"]["Instances"]).chain(
+                layout["prior"]["Instances"]
+                    .as_array()
+                    .into_iter()
+                    .flatten(),
+            ) {
+                let Some(path) = loc["path"].as_str().map(PathBuf::from) else {
+                    continue;
+                };
+                let Ok(identity) = serde_json::from_value::<ylmcl_storage::deployment::Identity>(
+                    loc["id"].clone(),
+                ) else {
+                    continue;
+                };
+                if path.is_absolute()
+                    && path
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with("YLMCL-Instances-"))
+                    && path.canonicalize().is_ok_and(|p| p == path)
+                    && ylmcl_storage::directory_identity(&path).ok().flatten() == Some(identity)
+                {
+                    roots.push(path)
+                }
+            }
+        }
     }
+    roots.retain(|root| inspect::plain(root).is_ok_and(|m| m.is_dir()));
     ids.as_array()
         .into_iter()
         .flatten()
@@ -296,8 +344,10 @@ pub fn client_roots(data: &Path, ids: &serde_json::Value) -> Vec<PathBuf> {
             if suffix.len() != 40 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return None;
             }
-            let dir = root.join(id);
-            if !inspect::plain(&dir).ok()?.is_dir()
+            let mut candidates = roots.iter().map(|r| r.join(id)).filter(|p| p.exists());
+            let dir = candidates.next()?;
+            if candidates.next().is_some()
+                || !inspect::plain(&dir).ok()?.is_dir()
                 || !inspect::plain(&dir.join("game")).ok()?.is_dir()
             {
                 return None;
@@ -370,6 +420,14 @@ pub async fn install(
     clients: Vec<PathBuf>,
 ) -> Result<(), String> {
     creation::segment(&pack.version)?;
+    // A companion's release identity is a suggestion only, never a client association.
+    let client_source = match pack.source {
+        ResourceSource::Modrinth => Some(format!("mrpack-{}", pack.sha1.to_ascii_lowercase())),
+        ResourceSource::CurseForge => pack
+            .companion
+            .as_ref()
+            .map(|c| format!("curseforge-{}", c.sha1.to_ascii_lowercase())),
+    };
     let Some(parent) = destination.parent() else {
         return Err("缺少安装位置".into());
     };
@@ -469,6 +527,7 @@ pub async fn install(
         destination,
         Launch {
             creation_job: build.id().map(str::to_owned),
+            client_source,
             name: pack.name,
             version: pack.version,
             kind: kind.into(),
@@ -502,6 +561,7 @@ pub fn plain_launch(
         kind,
         java,
         creation_job: None,
+        client_source: None,
         target: Target::Jar(jar),
     }
 }
@@ -1017,7 +1077,22 @@ mod tests {
         let data = suite.join("data");
         fs::create_dir_all(&data).unwrap();
         let owner = format!("pack-{}", "c".repeat(40));
-        let instance = t.path().join("instances").join(&owner);
+        let area = t.path().join(if actual_pack {
+            "YLMCL-Instances-previous"
+        } else {
+            "instances"
+        });
+        fs::create_dir(&area).unwrap();
+        let area = area.canonicalize().unwrap();
+        let identity = ylmcl_storage::directory_identity(&area).unwrap().unwrap();
+        if actual_pack {
+            fs::write(
+                t.path().join("storage-locations.json"),
+                json!({"prior":{"Instances":[{"path":area,"id":identity}]}}).to_string(),
+            )
+            .unwrap();
+        }
+        let instance = area.join(&owner);
         let client = instance.join("game/mods/client-name.jar");
         fs::create_dir_all(client.parent().unwrap()).unwrap();
         fs::write(&client, payload).unwrap();
@@ -1092,6 +1167,11 @@ mod tests {
             .await
             .unwrap());
         assert!(!next.exists());
+        if actual_pack {
+            fs::rename(&area, t.path().join("offline")).unwrap();
+            fs::create_dir_all(area.join(&owner).join("game")).unwrap();
+            assert!(client_roots(&data, &ids).is_empty());
+        }
     }
     #[tokio::test]
     async fn installed_client_jar_is_only_a_verified_independent_hint() {
@@ -1161,9 +1241,19 @@ mod tests {
         fs::write(j.cache().join(format!("{sha}.blob")), &bytes).unwrap();
         host.enter(Phase::Handoff).await.unwrap();
         let service = std::sync::Arc::new(crate::service::Service::new(data.clone()));
-        let pack = json!({"source":"curseforge-v1","name":"Prepared pack","version":"1.16.5","url":"https://mediafilez.forgecdn.net/files/0/offline-fixture.zip","sha1":sha,"size":bytes.len()});
+        let pack = json!({"source":"curseforge-v1","companion":{"url":"https://mediafilez.forgecdn.net/files/0/client.zip","sha1":"a".repeat(40),"size":4},"name":"Prepared pack","version":"1.16.5","url":"https://mediafilez.forgecdn.net/files/0/offline-fixture.zip","sha1":sha,"size":bytes.len()});
         let row=service.call(json!({"protocol":1,"op":"createPack","pack":pack,"requestId":id,"creationAttempt":1,"acceptEula":true,"java":tmp.path().join("java.exe")})).await.unwrap();
         assert_eq!(j.list().unwrap()[0].status, Status::Done);
+        let installed = Path::new(row["root"].as_str().unwrap());
+        let expected = format!("curseforge-{}", "a".repeat(40));
+        assert_eq!(
+            inspect::inspect(installed).unwrap()["clientSource"],
+            expected
+        );
+        assert_eq!(
+            arguments(installed, MANAGED_TARGET).unwrap().identity["clientSource"],
+            expected
+        );
         assert_eq!(
             fs::read(Path::new(row["root"].as_str().unwrap()).join("server.jar")).unwrap(),
             jar

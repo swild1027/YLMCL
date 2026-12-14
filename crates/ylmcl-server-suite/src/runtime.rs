@@ -34,6 +34,7 @@ pub struct Runtime {
     exit: RunExit,
     stopping: bool,
     baseline: ReadyBaseline,
+    join_identity: Value,
     local_port: Option<u16>,
 }
 
@@ -282,6 +283,7 @@ impl Runtime {
             }
             if state == "running" {
                 result["localPort"] = json!(self.local_port);
+                result["runIdentity"] = self.join_identity.clone();
                 result["telemetry"] = out.performance.snapshot(Instant::now());
             }
             if let Some(cursor) = cursor {
@@ -329,7 +331,7 @@ impl Runtime {
                     "generation": generation.to_string(), "startedAt": run.started_at,
                     "pid": run.pid, "jar": jar, "java": java.to_string_lossy(),
                     "heap": attempt["plannedHeap"], "jvmPolicy": preferences.jvm_policy, "tuning":attempt["tuning"],
-                    "propertiesSha256": run.properties_sha256, "localPort": run.local_port
+                    "propertiesSha256": run.properties_sha256, "localPort": run.local_port, "runIdentity":self.join_identity
                 });
                 // Keep the older on-disk reader working, but this projection
                 // cannot turn a supervised child into a failed start.
@@ -469,6 +471,7 @@ impl Runtime {
         );
         self.child = Some(p);
         self.local_port = port;
+        self.join_identity = plan.identity;
         self.exit = RunExit::Stopped;
         self.stopping = false;
         self.baseline = ReadyBaseline::Pending;

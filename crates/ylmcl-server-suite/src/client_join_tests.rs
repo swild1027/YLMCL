@@ -15,6 +15,9 @@ fn fixture_java(tmp: &Path, root: &Path) -> PathBuf {
         public static void main(String[] args) throws Exception {
             // Timeout bounds test cleanup even if the harness dies abruptly.
             new Thread(() -> { try { Thread.sleep(12000); } catch (Exception e) {} System.exit(0); }).start();
+            var props=new java.util.Properties();
+            try(var in=java.nio.file.Files.newInputStream(java.nio.file.Path.of("server.properties"))){props.load(in);}
+            var socket=new java.net.ServerSocket(Integer.parseInt(props.getProperty("server-port")),4,java.net.InetAddress.getByName("127.0.0.1"));
             System.out.println("[Server thread/INFO]: Done (0.01s)! For help, type help");
             var input = new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
             for (String line; (line = input.readLine()) != null;) if (line.equals("stop")) System.exit(0);
@@ -99,6 +102,16 @@ fn local_client_joins_only_the_ready_associated_run_and_its_startup_port() {
     };
     let result = (|| -> Result<_, String> {
         let observed = observed?;
+        // An unrelated, recognizable JAR added after startup must not become the run's version.
+        let mut extra = zip::ZipWriter::new(fs::File::create(root.join("next.jar")).unwrap());
+        let opt = zip::write::SimpleFileOptions::default();
+        extra.start_file("META-INF/MANIFEST.MF", opt).unwrap();
+        extra
+            .write_all(b"Main-Class: net.minecraft.server.Main\n")
+            .unwrap();
+        extra.start_file("version.json", opt).unwrap();
+        extra.write_all(br#"{"id":"1.21.1"}"#).unwrap();
+        extra.finish().unwrap();
         let run = &observed["generation"];
         fs::write(properties, "server-port=25999\n").map_err(|e| e.to_string())?;
         Ok((
@@ -118,7 +131,10 @@ fn local_client_joins_only_the_ready_associated_run_and_its_startup_port() {
     let (live, good, redirected, unrelated, stale) = result.unwrap();
     assert_eq!(live["state"], "running");
     assert_eq!(live["localPort"], 25566);
-    assert_eq!(good.unwrap()["port"], 25566);
+    let good = good.unwrap();
+    assert_eq!(good["port"], 25566);
+    assert!(good["version"].is_null());
+    assert_eq!(inspect::inspect(&root).unwrap()["version"], "1.21.1");
     assert!(redirected.is_err());
     assert!(unrelated.is_err());
     assert!(stale.is_err());
