@@ -279,13 +279,13 @@ impl Catalog {
         let mut d = div()
             .p(px(18.))
             .min_w_0()
-            .rounded(px(10.))
+            .rounded(px(15.))
             .bg(cx.theme().secondary)
             .border_1()
             .border_color(cx.theme().border)
             .flex()
             .flex_col()
-            .gap(px(13.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
@@ -300,7 +300,7 @@ impl Catalog {
                                 div()
                                     .text_size(px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("安装方案"),
+                                    .child("这次安装"),
                             )
                             .child(
                                 div()
@@ -327,7 +327,7 @@ impl Catalog {
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .pt_3()
-                    .child("实例名称（可选）"),
+                    .child("游戏名称"),
             )
             .child(
                 Input::new(&self.name)
@@ -389,6 +389,8 @@ impl Catalog {
             .child(
                 Button::new("create-install")
                     .primary()
+                    .h(px(42.))
+                    .icon(Icon::from(assets::IconName::Download))
                     .label(if busy {
                         "正在提交…"
                     } else {
@@ -401,6 +403,7 @@ impl Catalog {
                 Button::new("only-create")
                     .ghost()
                     .label("仅创建实例")
+                    .tooltip("只在游戏库保留名称和版本，不开始下载。稍后可从首页安装。")
                     .disabled(busy || self.request(cx).is_none())
                     .on_click(cx.listener(|s, _, _, cx| s.submit(false, cx))),
             );

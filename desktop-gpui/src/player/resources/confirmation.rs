@@ -6,18 +6,16 @@ impl Resources {
         let fields = self.install_fields();
         let t = cx.theme().clone();
         let pack = self.category == Cat::Modpack;
-        let mut d = div()
+        let mut d = ui::column()
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div().font_weight(FontWeight::SEMIBOLD).text_lg().child(
-                    self.project
-                        .as_ref()
-                        .map(|p| p.localized_title.as_ref().unwrap_or(&p.title).clone())
-                        .unwrap_or_default(),
-                ),
-            )
+            .child(ui::section(
+                self.project
+                    .as_ref()
+                    .map(|p| p.localized_title.as_ref().unwrap_or(&p.title).clone())
+                    .unwrap_or_default(),
+            ))
             .child(format!(
                 "{} · Minecraft {}",
                 f.version_name.as_ref().unwrap_or(&f.file_name),
@@ -96,7 +94,10 @@ impl Resources {
                 )
             }
         } else {
-            d = d.child("目标实例").child(
+            d = d.child(ui::row().child(div().font_weight(FontWeight::SEMIBOLD).child("安装到"))
+                .child(ui::explain("install-target-guide","安装目标",
+                    "只有已安装且符合当前版本条件的游戏会出现在这里。",
+                    "选择目标后仍需确认。数据包只写入所选世界，其他资源按游戏目录和隔离设置安装。",cx))).child(
                 div().h(px(36.)).child(
                     Field::new(&fields.destination)
                         .accessibility_label("目标实例")
@@ -105,17 +106,23 @@ impl Resources {
                 ),
             );
             if self.target_id.is_none() {
-                d = d.child("需要已安装且版本适配的实例。").child(
-                    div().child(
-                        Button::new("get-compatible-instance")
-                            .outline()
-                            .label("前往原版游戏")
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                w.close_dialog(cx);
-                                let _ = s.owner.update(cx, |d, cx| d.open_catalog(w, cx));
-                            })),
-                    ),
-                )
+                d = d
+                    .child(ui::message(
+                        "没有匹配的游戏。可以先安装适配的游戏版本，或返回重新选择发行版。",
+                        false,
+                        cx,
+                    ))
+                    .child(
+                        div().child(
+                            Button::new("get-compatible-instance")
+                                .outline()
+                                .label("前往原版游戏")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    w.close_dialog(cx);
+                                    let _ = s.owner.update(cx, |d, cx| d.open_catalog(w, cx));
+                                })),
+                        ),
+                    )
             }
             if self.category == Cat::DataPack {
                 let rows = self.worlds.as_deref().unwrap_or_default();
@@ -154,10 +161,16 @@ impl Resources {
                 }
             }
         }
-        let embedded = f.dependencies.iter().filter(|d| d.kind == DependencyKind::Embedded).count();
+        let embedded = f
+            .dependencies
+            .iter()
+            .filter(|d| d.kind == DependencyKind::Embedded)
+            .count();
         if pack || embedded > 0 {
             let notice = if embedded > 0 {
-                format!("来源标明内嵌 {embedded} 项依赖，会随文件一同安装。仅安装你信任的内容，Mod 可读写本机文件。")
+                format!(
+                    "来源标明内嵌 {embedded} 项依赖，会随文件一同安装。仅安装你信任的内容，Mod 可读写本机文件。"
+                )
             } else {
                 "整合包可能包含会以你的权限运行的安装器和 Mod，请先核对来源。".to_owned()
             };
@@ -212,6 +225,8 @@ impl Resources {
                 .child(
                     Button::new("confirm-file")
                         .primary()
+                        .h(px(37.))
+                        .icon(ui::icon(IconName::Download))
                         .label(if pack {
                             "下载并安装整合包"
                         } else {

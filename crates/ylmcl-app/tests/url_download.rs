@@ -411,6 +411,20 @@ async fn temporary_query_is_not_saved_and_unsigned_pause_never_ranges() {
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(fx.app.control_download(id, DownloadAction::Resume).unwrap());
     let saved = result(fx.wait(id).await);
+    let file = saved.path.file_name().unwrap().to_str().unwrap();
+    let history = fx.app.download_history(0, 10);
+    let title = &history
+        .tasks
+        .iter()
+        .find(|t| t.task_id == *id)
+        .unwrap()
+        .title;
+    assert!(title.contains(file));
+    assert!(!title.contains("synthetic-token"));
+    assert!(!title.contains(&fx.output.to_string_lossy().to_string()));
+    assert!(!std::fs::read_to_string(&record)
+        .unwrap()
+        .contains("synthetic-token"));
     assert_eq!(fx.server.slow_requests.load(Ordering::Relaxed), 2);
     assert_eq!(std::fs::read(saved.path).unwrap(), vec![7_u8; 131072]);
 

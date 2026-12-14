@@ -32,12 +32,9 @@ impl Catalog {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(17.))
-                            .child("模组加载器"),
-                    )
+                    .child(crate::ui::row().child(crate::ui::section("模组加载器"))
+                        .child(crate::ui::tag("可选",t.muted_foreground))
+                        .child(crate::ui::explain("loader-guide","模组加载器","加载器让游戏能使用对应的模组。玩原版可以直接安装。","按模组标注的游戏版本和加载器选择。Forge、NeoForge 与 Fabric 的模组不一定通用。可展开各项查看版本和可用性。",cx)))
                     .when(self.loader.is_some(), |d| {
                         d.child(
                             Button::new("clear-loader")
@@ -53,7 +50,7 @@ impl Catalog {
                     .text_sm()
                     .text_color(t.muted_foreground)
                     .mb(px(10.))
-                    .child("想玩纯原版？无需添加。玩模组时再选对应的加载器。"),
+                    .child("玩原版可以直接安装。需要模组时，请选它支持的加载器。"),
             );
         for (ix, l) in self.lanes.iter().enumerate() {
             let name = if ix == 0 {
@@ -191,11 +188,17 @@ impl Catalog {
                     }
                 }
             }
-            if let Some(err) = &l.error {
+            if let Some(err) = &l.error
+                && (l.fold.open() || selected.is_some())
+            {
                 d = d
-                    .child(div().text_sm().text_color(t.danger).child(err.clone()))
+                    .child(crate::ui::message(
+                        format!("未能读取 {name} 的版本列表。{err}"),
+                        true,
+                        cx,
+                    ))
                     .child(
-                        div().child(
+                        div().flex().child(
                             Button::new(("retry-loader", ix))
                                 .outline()
                                 .label(format!("重试 {name}"))
@@ -265,7 +268,7 @@ impl Render for Catalog {
                     .disabled(self.submitting)
                     .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
             );
-        let compact = w.viewport_size().width < px(995.);
+
         let plan = self.plan(w, cx);
         let lanes = self.components(w, cx);
         div()
@@ -280,20 +283,23 @@ impl Render for Catalog {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_4()
                     .child(header)
                     .child(
                         div()
                             .flex()
                             .items_start()
-                            .gap(px(24.))
-                            .when(compact, |d| d.flex_col())
-                            .child(lanes.when(compact, |d| d.w_full()))
+                            .gap(px(if w.viewport_size().width < px(1080.) {
+                                18.
+                            } else {
+                                28.
+                            }))
+                            .child(lanes)
                             .child(
-                                plan.when(!compact, |d| {
-                                    d.w(relative(0.33)).min_w(px(250.)).max_w(px(345.))
-                                })
-                                .when(compact, |d| d.w_full()),
+                                plan.w(relative(0.34))
+                                    .min_w(px(302.))
+                                    .max_w(px(396.))
+                                    .flex_shrink_0(),
                             ),
                     ),
             )

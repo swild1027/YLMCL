@@ -245,7 +245,7 @@ impl Resources {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(label("Minecraft 版本"))
+                    .child(label("版本"))
                     .child(
                         div().w(px(160.)).h(px(34.)).child(
                             Field::new(&self.catalogue_fields().game)
@@ -274,8 +274,14 @@ impl Resources {
         let providers = self.feed.providers();
         group = group.child(
             crate::catalog_selection::controls(
-                "catalog-source", self.source_choice, providers, providers, Self::choose_sources, cx,
-            ).when(self.category == Cat::Modpack, |row| row.w_full()),
+                "catalog-source",
+                self.source_choice,
+                providers,
+                providers,
+                Self::choose_sources,
+                cx,
+            )
+            .when(self.category == Cat::Modpack, |row| row.w_full()),
         );
         if let Some((name, current)) = &f.context.current {
             let same = f.selected.game() == current.game()
@@ -285,7 +291,9 @@ impl Resources {
                 group = group.child(
                     Button::new("use-active-game")
                         .ghost()
-                        .label("用当前实例筛选")
+                        .label("适配当前游戏")
+                        .accessibility_label("用当前实例筛选")
+                        .icon(crate::ui::icon(assets::IconName::SlidersHorizontal))
                         .tooltip(format!(
                             "使用「{name}」的版本和适用加载器；不会更改安装目标"
                         ))
@@ -317,7 +325,7 @@ impl Resources {
             .flex()
             .flex_col()
             .gap(px(5.))
-            .child(group)
+            .child(group.px_3().py_2().rounded(px(11.)).bg(t.secondary))
             .children(status)
             .when(f.problem.is_some(), |d| {
                 d.child(

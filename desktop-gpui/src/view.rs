@@ -316,17 +316,7 @@ impl Render for Desktop {
                                 b.child(self.download_center(width, cx))
                             })
                             .when(self.page == Page::Transfers, |b| {
-                                b.child(
-                                    div().mb_3().child(
-                                        Button::new("back-to-browse")
-                                            .ghost()
-                                            .label("返回浏览")
-                                            .on_click(cx.listener(|s, _, w, cx| {
-                                                s.return_from_tasks(w, cx)
-                                            })),
-                                    ),
-                                )
-                                .child(self.transfers.as_ref().expect("tasks opened").clone())
+                                b.child(self.transfers.as_ref().expect("tasks opened").clone())
                             }),
                     ),
             );

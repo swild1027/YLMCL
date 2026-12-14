@@ -1,5 +1,5 @@
-//! The rail selects an acquisition workspace; a version is a drill-down, not
-//! the destination of the rail. Keep navigation outside the scrolling pane.
+//! Persistent discovery navigation. The underlying browser owns its own filters,
+//! focus, selected project, and scroll anchor.
 use crate::{Desktop, Page};
 use gpui_kit::{
     component::{
@@ -39,10 +39,10 @@ impl Desktop {
             .flex()
             .items_center()
             .flex_shrink_0()
-            .gap(px(3.))
-            .py(px(7.))
+            .gap(px(if width >= 1100. { 7. } else { 3. }))
+            .pb(px(11.))
             .border_b_1()
-            .border_color(t.border);
+            .border_color(t.border.opacity(0.75));
         for (cat, icon) in [
             (Cat::Game, self.grass.clone()),
             (Cat::Mod, self.resource_art[1].clone()),
@@ -56,11 +56,13 @@ impl Desktop {
                 Button::new(name)
                     .ghost()
                     .accessibility_label(name)
+                    .toggled(active == cat)
                     .flex_1()
                     .min_w_0()
-                    .h(px(38.))
+                    .rounded(px(10.))
+                    .h(px(44.))
                     .px(px(4.))
-                    .when(active == cat, |b| b.bg(t.accent))
+                    .when(active == cat, |b| b.bg(t.accent).text_color(t.primary))
                     .child(
                         div()
                             .flex()
@@ -104,28 +106,7 @@ impl Desktop {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .border_b_1()
-                    .border_color(t.border)
-                    .pb(px(16.))
-                    .child(
-                        div()
-                            .text_size(px(30.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("下载中心"),
-                    )
-                    .child(
-                        div()
-                            .text_color(t.muted_foreground)
-                            .text_size(px(14.))
-                            .child("获取游戏版本，或为已有的游戏添加模组与资源。"),
-                    ),
-            )
+            .gap(px(9.))
             .child(nav)
             .child(
                 div()

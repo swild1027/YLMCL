@@ -4,15 +4,17 @@ mod launch;
 mod link;
 mod log;
 mod progress;
-use progress::{stage_amount, stage_label, task_activity};
+use crate::ui;
+use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, WindowExt,
-        notification::Notification,
         button::{Button, ButtonVariants},
+        notification::Notification,
     },
     *,
 };
+use progress::{stage_amount, stage_label, task_activity};
 use std::{sync::Arc, time::Duration};
 use tokio::runtime::Handle;
 use ylmcl_app::AppService;
@@ -22,6 +24,7 @@ use ylmcl_contract::{
 };
 #[derive(Clone)]
 pub enum TaskNav {
+    Return,
     Home(String),
     Manage(String, bool),
     Launch(String),
@@ -33,18 +36,21 @@ impl EventEmitter<TaskNav> for Transfers {}
 #[derive(Default, PartialEq, Eq)]
 pub(crate) struct Badge {
     pub count: usize,
-    installs: Vec<(String,String,State)>,
+    installs: Vec<(String, String, State)>,
     phase: String,
     pub attention: Option<&'static str>,
 }
 impl Badge {
     pub(crate) fn installation(&self, instance: &str) -> Option<(String, &'static str)> {
-        let (_,task,state)=self.installs.iter().find(|(id,_,_)|id==instance)?;
-        Some((task.clone(), match state {
-            State::Paused => "安装已暂停",
-            State::Cancelling => "正在取消",
-            _ => "查看安装进度",
-        }))
+        let (_, task, state) = self.installs.iter().find(|(id, _, _)| id == instance)?;
+        Some((
+            task.clone(),
+            match state {
+                State::Paused => "安装已暂停",
+                State::Cancelling => "正在取消",
+                _ => "查看安装进度",
+            },
+        ))
     }
     pub fn description(&self, submitting: bool) -> String {
         if self.count > 0 {
@@ -69,22 +75,16 @@ pub(crate) fn observe_badge(
             let Ok((next, sequence, completed)) = files
                 .run(move || {
                     let live = svc.active_downloads();
-                    let (sequence, mut completed) = svc.download_successes_since(success_cursor);
-                    for item in &mut completed {
-                        if item.kind == "url"
-                            && let Some(file_name) = svc.download_status(&item.task_id).ok()
-                                .and_then(|status| status.result)
-                                .and_then(|result| result["path"].as_str().and_then(|path|
-                                    std::path::Path::new(path).file_name().map(|name| name.to_string_lossy().into_owned())))
-                        {
-                            item.title = file_name;
-                        }
-                    }
+                    let (sequence, completed) = svc.download_successes_since(success_cursor);
                     let next = Badge {
                         count: live.tasks.len(),
-                        installs: live.tasks.iter()
-                            .filter(|t| matches!(t.kind.as_str(),"install"|"pack"))
-                            .filter_map(|t|Some((t.instance_id.clone()?,t.task_id.clone(),t.state)))
+                        installs: live
+                            .tasks
+                            .iter()
+                            .filter(|t| matches!(t.kind.as_str(), "install" | "pack"))
+                            .filter_map(|t| {
+                                Some((t.instance_id.clone()?, t.task_id.clone(), t.state))
+                            })
                             .collect(),
                         phase: live
                             .tasks
@@ -133,6 +133,10 @@ fn completion_title(kind: &str) -> &'static str {
     }
 }
 
+// One channel for real completion receipts. Replacing it never dismisses an
+// unrelated error and does not discard tasks from the durable history list.
+struct DownloadNotice;
+
 fn show_download_completions(
     desktop: &crate::Desktop,
     completed: Vec<Summary>,
@@ -143,23 +147,40 @@ fn show_download_completions(
     cx.defer(move |cx| {
         let _ = window.update(cx, |_, w, cx| {
             let newest = completed.last().expect("nonempty completion batch");
-            let title = if completed.len() == 1 { completion_title(&newest.kind) } else { "下载中心 · 任务完成" };
-            let text = if completed.len() == 1 {
-                newest.title.clone()
+            let title = if completed.len() == 1 {
+                completion_title(&newest.kind)
             } else {
-                format!("{} 项任务完成 · {}：{}", completed.len(), completion_title(&newest.kind), newest.title)
+                "下载中心 · 任务完成"
+            };
+            let text = if completed.len() == 1 {
+                format!("{} · 查看任务", newest.title.strip_prefix("链接下载 · ").unwrap_or(&newest.title))
+            } else {
+                format!(
+                    "{} 项任务完成 · {}：{}",
+                    completed.len(),
+                    completion_title(&newest.kind),
+                    newest.title
+                )
             };
             let task_id = (completed.len() == 1).then(|| newest.task_id.clone());
-            w.push_notification(Notification::success(text).title(title).on_click(move |_, w, cx| {
-                let handle = w.window_handle();
-                let owner = owner.clone();
-                let task_id = task_id.clone();
-                cx.defer(move |cx| {
-                    let _ = handle.update(cx, |_, _, cx| owner.update(cx, |d, cx| {
-                        d.open_transfers(task_id, cx);
-                    }));
-                })
-            }), cx);
+            w.push_notification(
+                Notification::success(text)
+                    .id::<DownloadNotice>()
+                    .title(title)
+                    .on_click(move |_, w, cx| {
+                        let handle = w.window_handle();
+                        let owner = owner.clone();
+                        let task_id = task_id.clone();
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, _, cx| {
+                                owner.update(cx, |d, cx| {
+                                    d.open_transfers(task_id, cx);
+                                })
+                            });
+                        })
+                    }),
+                cx,
+            );
         });
     });
 }
@@ -186,6 +207,8 @@ pub struct Transfers {
     runtime: Handle,
     page: Option<SnapshotPage>,
     selected: Option<String>,
+    scroll: ScrollHandle,
+    list_offset: Point<Pixels>,
     pages: usize,
     visible: bool,
     serial: u64,
@@ -206,12 +229,14 @@ pub struct Transfers {
     pub(crate) detail_reads: u64,
 }
 impl Transfers {
-    pub fn new(service: Arc<AppService>, runtime: Handle) -> Self {
+    pub fn new(service: Arc<AppService>, runtime: Handle, scroll: ScrollHandle) -> Self {
         Self {
             service,
             runtime,
             page: None,
             selected: None,
+            scroll,
+            list_offset: point(px(0.), px(0.)),
             pages: 1,
             visible: false,
             serial: 0,
@@ -255,6 +280,8 @@ impl Transfers {
         self.selected.clone()
     }
     pub fn open(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
+        self.list_offset = point(px(0.), px(0.));
+        self.scroll.set_offset(self.list_offset);
         self.selected = selected;
         self.confirm_remove = None;
         self.note = None;
@@ -392,7 +419,19 @@ impl Transfers {
         .detach()
     }
     fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.selected.is_none() && id.is_some() {
+            self.list_offset = self.scroll.offset();
+        }
+        if self.visible {
+            self.scroll.set_offset(if id.is_some() {
+                point(px(0.), px(0.))
+            } else {
+                self.list_offset
+            });
+        }
         self.confirm_remove = None;
+        self.stage_fold = Default::default();
+        self.previous = Default::default();
         self.log = Default::default();
         self.selected = id;
         self.note = None;
@@ -435,7 +474,9 @@ impl Transfers {
         .detach()
     }
     fn confirming(&self, id: &str, execution: &str) -> bool {
-        self.confirm_remove.as_ref().is_some_and(|(task, attempt)| task == id && attempt == execution)
+        self.confirm_remove
+            .as_ref()
+            .is_some_and(|(task, attempt)| task == id && attempt == execution)
     }
 
     fn dismiss(&mut self, id: String, exec: String, cx: &mut Context<Self>) {
@@ -517,7 +558,10 @@ impl Transfers {
 fn task_detail(service: &AppService, id: &str) -> Result<Snapshot, String> {
     let mut detail = service.download_status(id).map_err(|e| e.message)?;
     if matches!(detail.kind.as_str(), "pack" | "pack_import")
-        && matches!(detail.state, State::RequiresResume | State::Failed | State::Cancelled)
+        && matches!(
+            detail.state,
+            State::RequiresResume | State::Failed | State::Cancelled
+        )
         && let Some(target) = &detail.instance_id
         && service.instance(target).is_err()
     {
@@ -526,7 +570,12 @@ fn task_detail(service: &AppService, id: &str) -> Result<Snapshot, String> {
     Ok(detail)
 }
 
-fn pack_recovery(kind: &str, state: State, can_retry: bool, published: bool) -> Option<&'static str> {
+fn pack_recovery(
+    kind: &str,
+    state: State,
+    can_retry: bool,
+    published: bool,
+) -> Option<&'static str> {
     if !can_retry || state != State::RequiresResume {
         return None;
     }
@@ -566,12 +615,21 @@ mod recovery_tests {
     fn publication_and_recovery_are_independent() {
         let interrupted = State::RequiresResume;
         for kind in ["pack", "pack_import"] {
-            assert_eq!(pack_recovery(kind, interrupted, true, false), Some("继续导入"));
+            assert_eq!(
+                pack_recovery(kind, interrupted, true, false),
+                Some("继续导入")
+            );
             assert_eq!(pack_recovery(kind, interrupted, false, false), None);
             assert_eq!(pack_recovery(kind, State::Failed, true, false), None);
         }
-        assert_eq!(pack_recovery("pack", interrupted, true, true), Some("继续安装"));
-        assert_eq!(pack_recovery("install", interrupted, true, true), Some("继续安装"));
+        assert_eq!(
+            pack_recovery("pack", interrupted, true, true),
+            Some("继续安装")
+        );
+        assert_eq!(
+            pack_recovery("install", interrupted, true, true),
+            Some("继续安装")
+        );
         assert_eq!(pack_recovery("install", interrupted, false, true), None);
         assert_eq!(pack_recovery("url", interrupted, true, false), None);
     }
@@ -587,7 +645,8 @@ mod parked_tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let service = Arc::new(AppService::new(Default::default()).unwrap());
         cx.update(|cx| {
-            let view = cx.new(|_| Transfers::new(service, runtime.handle().clone()));
+            let view =
+                cx.new(|_| Transfers::new(service, runtime.handle().clone(), Default::default()));
             view.update(cx, |s, cx| {
                 s.open(Some("fixture".into()), cx);
                 s.leave();
@@ -630,76 +689,148 @@ pub(crate) fn bytes(n: u64) -> String {
         format!("{n} B")
     }
 }
+fn state_color(state: State, cx: &App) -> Hsla {
+    let t = cx.theme();
+    match state {
+        State::Running | State::Succeeded => t.primary,
+        State::Failed => t.danger,
+        State::Paused | State::RequiresResume => {
+            if t.background.l > 0.5 {
+                rgb(0x895215).into()
+            } else {
+                rgb(0xffc984).into()
+            }
+        }
+        State::Cancelled | State::Cancelling => t.muted_foreground,
+    }
+}
+
+fn kind_icon(kind: &str) -> Glyph {
+    match kind {
+        "install" => Glyph::Gamepad2,
+        "pack" | "pack_import" => Glyph::Package,
+        "mod_update" | "resource" => Glyph::Puzzle,
+        "java" => Glyph::Coffee,
+        _ => Glyph::CloudDownload,
+    }
+}
+fn received_time(ms: u64) -> Option<String> {
+    chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?).map(|time| {
+        time.with_timezone(&chrono::Local)
+            .format("%Y/%m/%d   %H:%M")
+            .to_string()
+    })
+}
+
 impl Render for Transfers {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap_3().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::BOLD)
-                                .text_size(px(30.))
-                                .child("下载任务"),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("查看下载到哪一步，以及完成后可以做什么。"),
-                        ),
-                )
-                .child(
-                    Button::new("from-link")
-                        .outline()
-                        .label("从链接下载")
-                        .on_click(cx.listener(|s, _, w, cx| s.link(w, cx))),
-                ),
-        );
+        let t = cx.theme();
+        let back = if self.selected.is_some() {
+            Button::new("back-to-tasks")
+                .ghost()
+                .icon(ui::icon(Glyph::ArrowLeft))
+                .label("返回任务列表")
+                .on_click(cx.listener(|s, _, _, cx| s.select(None, cx)))
+        } else {
+            Button::new("back-to-browse")
+                .ghost()
+                .icon(ui::icon(Glyph::ArrowLeft))
+                .accessibility_label("返回浏览")
+                .tooltip("返回打开下载任务前的页面")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(TaskNav::Return)))
+        };
+        let mut body=ui::column().gap_3().child(ui::row().flex_wrap().gap_4()
+            .child(ui::row().child(back)
+                .when(self.selected.is_none(), |b|b.child(ui::heading("下载任务"))
+                    .child(ui::explain("task-guide","任务与安装","离开这页不会停止后台任务。完成后打开任务可以查看结果。",
+                        "下载文件后仍需选择是否导入。安装游戏不会自动进入世界。历史记录里可核对来源、文件和日志。",cx))))
+            .child(Button::new("from-link").outline().h(px(36.)).label("从链接下载")
+                .icon(ui::icon(Glyph::CloudDownload))
+                .on_click(cx.listener(|s,_,w,cx|s.link(w,cx)))));
         if let Some(note) = &self.note {
-            body = body.child(div().text_color(cx.theme().danger).child(note.clone()))
+            body = body.child(ui::message(note.clone(), false, cx))
         }
         let Some(page) = &self.page else {
             return body.child("正在读取任务…");
         };
         if self.selected.is_some() {
-            body = body.child(
-                div().flex().child(
-                    Button::new("back-to-tasks")
-                        .ghost()
-                        .label("返回任务列表")
-                        .on_click(cx.listener(|s, _, _, cx| s.select(None, cx))),
-                ),
-            );
             let detail = match &page.detail {
                 None => return body.child("正在读取任务详情…"),
                 Some(Err(e)) => return body.child(e.clone()),
                 Some(Ok(s)) => s,
             };
-            body = body
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::BOLD)
-                        .child(detail.title.clone()),
-                )
-                .child(format!(
-                    "{}　·　第 {} 次尝试",
-                    state(detail.state),
-                    detail.attempt
-                ));
+            let file = if detail.kind == "url" && detail.state == State::Succeeded {
+                detail
+                    .result
+                    .as_ref()
+                    .and_then(|v| v.get("path"))
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| std::path::Path::new(s).file_name())
+                    .and_then(|s| s.to_str())
+            } else {
+                None
+            };
+            let ink = state_color(detail.state, cx);
+            let blurb = if detail.state == State::Succeeded {
+                completion_title(&detail.kind)
+            } else {
+                state(detail.state)
+            };
+            let title = file.unwrap_or(&detail.title).to_owned();
+            let mut headline = ui::panel(cx).gap_3().child(
+                ui::row()
+                    .gap_4()
+                    .child(
+                        div()
+                            .size(px(49.))
+                            .flex_shrink_0()
+                            .rounded(px(12.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(ink.opacity(0.11))
+                            .child(
+                                component::Icon::from(kind_icon(&detail.kind))
+                                    .size(px(25.))
+                                    .text_color(ink),
+                            ),
+                    )
+                    .child(
+                        ui::column()
+                            .flex_1()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("task-title")
+                                    .role(Role::Label)
+                                    .aria_label(title.clone())
+                                    .test_support()
+                                    .text_size(px(22.))
+                                    .line_height(px(30.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                ui::row()
+                                    .flex_wrap()
+                                    .child(ui::tag(blurb, ink))
+                                    .children(
+                                        received_time(detail.created_unix_ms)
+                                            .map(|v| ui::note(format!("创建于 {v}"), cx)),
+                                    )
+                                    .child(ui::note(format!("第 {} 次尝试", detail.attempt), cx)),
+                            ),
+                    ),
+            );
             if matches!(detail.state, State::Running | State::Paused) {
                 let label = stage_label(&detail.kind, &detail.phase);
-                let meter = detail.stages.iter().find(|s| s.id == detail.phase).and_then(stage_amount);
+                let meter = detail
+                    .stages
+                    .iter()
+                    .find(|s| s.id == detail.phase)
+                    .and_then(stage_amount);
                 let line = meter.map_or_else(|| label.to_owned(), |n| format!("{label}　{n}"));
-                body = body.child(
+                headline = headline.child(
                     div()
                         .id("task-current-stage")
                         .role(Role::Status)
@@ -732,20 +863,38 @@ impl Render for Transfers {
                             ),
                     )
                 }
-                body = body.child(facts)
+                headline = headline.child(facts)
             }
             let mut volume = format!("网络接收　{}", bytes(detail.network_bytes));
             if let Some(n) = detail.verified_bytes {
                 volume.push_str(&format!("　　已校验　{}", bytes(n)));
             }
-            body = body.child(volume);
+            if detail.network_bytes > 0
+                || detail.verified_bytes.is_some()
+                || detail.state == State::Running
+            {
+                headline = headline.child(ui::note(volume, cx));
+            }
+            body = body.child(headline);
+            if let Some(e) = &detail.error {
+                body = body.child(ui::message(e.message.clone(), true, cx))
+            }
+            if let Some(e) = &detail.persistence_error {
+                body = body.child(ui::message(e.clone(), true, cx))
+            }
+            if let Some(e) = &detail.control_reason {
+                body = body.child(ui::note(e.clone(), cx))
+            }
             let pack = matches!(detail.kind.as_str(), "pack" | "pack_import");
             let recovery = pack_recovery(
-                &detail.kind, detail.state, detail.can_retry, detail.instance_id.is_some(),
+                &detail.kind,
+                detail.state,
+                detail.can_retry,
+                detail.instance_id.is_some(),
             );
             let recover_import = recovery.is_some() && detail.instance_id.is_none();
             let retry_label = recovery.unwrap_or("重试任务");
-            let mut controls = div().flex().gap_2();
+            let mut controls = ui::row().flex_wrap();
             for (allowed, label, action) in [
                 (detail.can_pause, "暂停", Some(DownloadAction::Pause)),
                 (detail.can_resume, "继续", Some(DownloadAction::Resume)),
@@ -769,40 +918,18 @@ impl Render for Transfers {
             // During import the task already owns an ID, but its private
             // candidate is not a destination the player can open yet.
             let importing = matches!(detail.kind.as_str(), "pack" | "pack_import")
-                && matches!(detail.state, State::Running | State::Paused | State::Cancelling)
+                && matches!(
+                    detail.state,
+                    State::Running | State::Paused | State::Cancelling
+                )
                 && !detail.stages.iter().any(|stage| {
                     stage.id == "finalizing_import"
                         && stage.state == ylmcl_contract::DownloadStageState::Done
                 });
-            if let Some(id) = &detail.instance_id && !importing {
-                let id = id.clone();
-                controls = controls.child(
-                    Button::new("task-instance")
-                        .outline()
-                        .label("在首页查看实例")
-                        .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(TaskNav::Home(id.clone()))),
-                        ),
-                )
-            }
             let terminal = !matches!(
                 detail.state,
                 State::Running | State::Paused | State::Cancelling
             );
-            if terminal {
-                let task = detail.task_id.clone();
-                let execution = detail.execution_id.clone();
-                controls = controls.child(
-                    Button::new("remove-record")
-                        .ghost()
-                        .label(if recover_import { "放弃导入" } else { "移除任务记录" })
-                        .disabled(self.action_busy)
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.confirm_remove = Some((task.clone(), execution.clone()));
-                            cx.notify()
-                        })),
-                );
-            }
             if detail.state == State::Succeeded
                 && let Some(id) = detail.instance_id.clone()
             {
@@ -812,6 +939,9 @@ impl Render for Transfers {
                         Button::new("launch-completed-game")
                             .primary()
                             .label("启动游戏")
+                            .h(px(38.))
+                            .icon(ui::icon(Glyph::Play))
+                            .tooltip("启动任务对应的这份游戏，首页选择保持不变")
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(TaskNav::Launch(launch.clone()))
                             })),
@@ -843,42 +973,24 @@ impl Render for Transfers {
                             })),
                     );
             }
-            body = body.child(controls);
-            if terminal && self.confirming(&detail.task_id, &detail.execution_id) {
-                let id = detail.task_id.clone();
-                let exec = detail.execution_id.clone();
-                body = body
-                    .child(if recover_import {
-                        "放弃后将清理本次导入的私有暂存内容，无法再从此任务继续导入。已发布的实例不受影响。"
-                    } else if pack && detail.can_retry && detail.instance_id.is_some() {
-                        "移除记录后无法再从此任务继续。已发布的实例和文件会保留。"
-                    } else {
-                        "只移除这一条任务记录，不删除已安装文件。"
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("keep-task")
-                                    .outline()
-                                    .label("保留记录")
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.confirm_remove = None;
-                                        cx.notify()
-                                    })),
-                            )
-                            .child(
-                                Button::new("confirm-remove-task")
-                                    .danger()
-                                    .label(if recover_import { "确认放弃导入" } else { "确认移除记录" })
-                                    .disabled(self.action_busy)
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.dismiss(id.clone(), exec.clone(), cx)
-                                    })),
-                            ),
-                    )
+            if let Some(id) = &detail.instance_id
+                && !importing
+            {
+                let id = id.clone();
+                controls = controls.child(
+                    Button::new("task-instance")
+                        .outline()
+                        .label("设为首页游戏")
+                        .tooltip("将这份游戏选为首页目标，暂不启动")
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(TaskNav::Home(id.clone()))),
+                        ),
+                )
             }
+            body = body.when(
+                !terminal || detail.can_retry || (detail.instance_id.is_some() && !importing),
+                |d| d.child(controls),
+            );
             if let Some(imported) = detail
                 .result
                 .as_ref()
@@ -899,12 +1011,21 @@ impl Render for Transfers {
             {
                 use ylmcl_contract::UrlVerification::*;
                 body = body
-                    .child(format!("下载时保存到　{}", crate::java::path_text(&result.path)))
+                    .child(ui::note(
+                        format!("保存位置　{}", crate::java::path_text(&result.path)),
+                        cx,
+                    ))
                     .child(match result.verification {
                         LocalFingerprint => "仅计算了本地指纹，未与外部校验值比对。",
                         ProvidedChecksum => "下载时与指定的 SHA-1 一致。",
                         SourceChecksum => "下载时与平台清单的校验值一致。",
                     });
+                if detail.source_page.is_none() {
+                    body = body.child(ui::note(
+                        "未保存可再次打开的来源页面。临时链接不会保留供重用。",
+                        cx,
+                    ))
+                }
                 if result.path.is_absolute() {
                     let mut actions = div().flex().gap_2();
                     if let Ok(path) = crate::player::import::pack_path(&result.path) {
@@ -912,42 +1033,52 @@ impl Render for Transfers {
                         actions = actions.child(
                             Button::new("task-import")
                                 .outline()
+                                .primary()
+                                .icon(ui::icon(Glyph::PackagePlus))
                                 .label("按整合包导入…")
-                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(TaskNav::Import(path.clone())))),
+                                .tooltip("带着这份文件打开确认窗口，由你决定是否安装")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(TaskNav::Import(path.clone()))
+                                })),
                         );
                     }
-                    body = body.child(actions.child(
-                        Button::new("task-reveal")
-                            .outline()
-                            .label("定位下载文件")
-                            .on_click(move |_, _, cx| cx.reveal_path(&result.path)),
-                    ));
+                    body = body.child(
+                        actions.child(
+                            Button::new("task-reveal")
+                                .outline()
+                                .label("定位下载文件")
+                                .icon(ui::icon(Glyph::FolderOpen))
+                                .on_click(move |_, _, cx| cx.reveal_path(&result.path)),
+                        ),
+                    );
                 }
             }
-            if !recover_import && let Some(url) = detail
-                .source_page
-                .as_deref()
-                .and_then(|s| reqwest::Url::parse(s).ok())
-                .filter(|u| {
-                    matches!(u.scheme(), "http" | "https")
-                        && u.username().is_empty()
-                        && u.password().is_none()
-                })
+            if !recover_import
+                && let Some(url) = detail
+                    .source_page
+                    .as_deref()
+                    .and_then(|s| reqwest::Url::parse(s).ok())
+                    .filter(|u| {
+                        matches!(u.scheme(), "http" | "https")
+                            && u.username().is_empty()
+                            && u.password().is_none()
+                    })
             {
-                let mut links = div().flex().gap_2()
-                        .child(
-                            Button::new("task-source")
-                                .outline()
-                                .label("打开来源")
-                                .on_click(move |_, _, cx| cx.open_url(url.as_str())),
-                        );
+                let mut links = div().flex().gap_2().child(
+                    Button::new("task-source")
+                        .outline()
+                        .label("打开来源")
+                        .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                );
                 if matches!(detail.state, State::Failed | State::RequiresResume) {
                     links = links.child(
-                            Button::new("task-import")
-                                .outline()
-                                .label("导入本地整合包")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(TaskNav::Import(String::new())))),
-                        );
+                        Button::new("task-import")
+                            .outline()
+                            .label("导入本地整合包")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(TaskNav::Import(String::new()))),
+                            ),
+                    );
                 }
                 body = body.child(links)
             }
@@ -985,10 +1116,71 @@ impl Render for Transfers {
             if let Some(a) = &detail.execution.activity
                 && !a.current_files.is_empty()
             {
-                body = body.child("当前文件");
+                body = body.child(ui::section("正在处理的文件"));
                 for f in &a.current_files {
                     body = body.child(format!("{} · {}", f.role, f.name))
                 }
+            }
+            if terminal {
+                let task = detail.task_id.clone();
+                let execution = detail.execution_id.clone();
+                body = body.child(
+                    div().flex().justify_end().child(
+                        Button::new("remove-record")
+                            .ghost()
+                            .icon(ui::icon(Glyph::Trash))
+                            .tooltip(if recover_import {
+                                "先查看会清理的暂存范围"
+                            } else {
+                                "只移除这个任务记录，保留已经安装的文件"
+                            })
+                            .label(if recover_import {
+                                "放弃导入"
+                            } else {
+                                "移除任务记录"
+                            })
+                            .disabled(self.action_busy)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.confirm_remove = Some((task.clone(), execution.clone()));
+                                cx.notify()
+                            })),
+                    ),
+                );
+            }
+            if terminal && self.confirming(&detail.task_id, &detail.execution_id) {
+                let id = detail.task_id.clone();
+                let exec = detail.execution_id.clone();
+                body = body
+                    .child(if recover_import {
+                        "放弃后将清理本次导入的私有暂存内容，无法再从此任务继续导入。已发布的实例不受影响。"
+                    } else if pack && detail.can_retry && detail.instance_id.is_some() {
+                        "移除记录后无法再从此任务继续。已发布的实例和文件会保留。"
+                    } else {
+                        "只移除这一条任务记录，不删除已安装文件。"
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("keep-task")
+                                    .outline()
+                                    .label("保留记录")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.confirm_remove = None;
+                                        cx.notify()
+                                    })),
+                            )
+                            .child(
+                                Button::new("confirm-remove-task")
+                                    .danger()
+                                    .label(if recover_import { "确认放弃导入" } else { "确认移除记录" })
+                                    .disabled(self.action_busy)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.dismiss(id.clone(), exec.clone(), cx)
+                                    })),
+                            ),
+                    )
             }
             body = body.child(self.log.panel(w, cx));
             if !detail.previous_attempts.is_empty() {
@@ -1009,16 +1201,6 @@ impl Render for Transfers {
                         ));
                     }
                 }
-            }
-            for msg in [
-                detail.error.as_ref().map(|e| &e.message),
-                detail.persistence_error.as_ref(),
-                detail.control_reason.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                body = body.child(div().text_sm().child(msg.clone()))
             }
             if !detail.execution.failed_files.is_empty() {
                 let files = detail.execution.failed_files.clone();
@@ -1076,14 +1258,25 @@ impl Render for Transfers {
             for stage in detail.stages.iter().filter(|_| self.stage_fold.open()) {
                 use ylmcl_contract::DownloadStageState::*;
                 let (caption, ink) = match stage.state {
-                    Waiting if !matches!(detail.state, State::Running | State::Paused | State::Cancelling) =>
-                        ("未开始", cx.theme().muted_foreground),
+                    Waiting
+                        if !matches!(
+                            detail.state,
+                            State::Running | State::Paused | State::Cancelling
+                        ) =>
+                    {
+                        ("未开始", cx.theme().muted_foreground)
+                    }
                     Waiting => ("等待", cx.theme().muted_foreground),
-                    Active if detail.state != State::Running => (state(detail.state), cx.theme().muted_foreground),
+                    Active if detail.state != State::Running => {
+                        (state(detail.state), cx.theme().muted_foreground)
+                    }
                     Active => ("进行中", cx.theme().primary),
                     Done => ("完成", cx.theme().foreground),
-                    Incomplete if matches!(detail.state, State::Cancelled | State::RequiresResume) =>
-                        ("未完成", cx.theme().muted_foreground),
+                    Incomplete
+                        if matches!(detail.state, State::Cancelled | State::RequiresResume) =>
+                    {
+                        ("未完成", cx.theme().muted_foreground)
+                    }
                     Incomplete => ("未完成", cx.theme().danger),
                 };
                 let progress = stage_amount(stage).unwrap_or_default();
@@ -1099,7 +1292,11 @@ impl Render for Transfers {
                         .id(SharedString::from(format!("task-stage-{}", stage.id)))
                         .role(Role::Label)
                         .test_support()
-                        .aria_label(format!("{label} · {caption} {progress}").trim_end().to_string())
+                        .aria_label(
+                            format!("{label} · {caption} {progress}")
+                                .trim_end()
+                                .to_string(),
+                        )
                         .child(div().flex_1().child(label))
                         .child(
                             div()
@@ -1111,50 +1308,112 @@ impl Render for Transfers {
                 );
             }
         } else {
-            for (label, rows) in [("正在进行", &page.active), ("历史任务", &page.history)] {
-                body = body.child(
-                    div()
-                        .pt_4()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_lg()
-                        .child(format!("{label}　{}", rows.len())),
-                );
+            for (label, rows) in [("进行中", &page.active), ("任务历史", &page.history)] {
                 if rows.is_empty() {
-                    body = body.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("暂无任务")
-                            .child(
-                                Button::new("empty-download-game")
-                                    .outline()
-                                    .label("下载游戏")
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TaskNav::Game))),
-                            ),
-                    )
+                    if page.active.is_empty() && page.history.is_empty() && label == "进行中" {
+                        body = body.child(
+                            ui::panel(cx)
+                                .py_6()
+                                .items_center()
+                                .child(
+                                    ui::icon(Glyph::CloudDownload)
+                                        .size(px(38.))
+                                        .text_color(t.primary),
+                                )
+                                .child(ui::section("还没有下载任务"))
+                                .child(ui::note(
+                                    "开始下载或安装后，你可以在这里查看进度、暂停或继续。",
+                                    cx,
+                                ))
+                                .child(
+                                    ui::row().child(
+                                        Button::new("empty-download-game")
+                                            .primary()
+                                            .label("下载游戏")
+                                            .on_click(
+                                                cx.listener(|_, _, _, cx| cx.emit(TaskNav::Game)),
+                                            ),
+                                    ),
+                                ),
+                        );
+                    } else if label == "进行中" {
+                        body = body.child(
+                            ui::row()
+                                .gap_3()
+                                .child(ui::icon(Glyph::Check).text_color(t.primary))
+                                .child(ui::note("没有进行中的任务", cx))
+                                .child(
+                                    Button::new("empty-download-game")
+                                        .ghost()
+                                        .label("下载游戏")
+                                        .on_click(
+                                            cx.listener(|_, _, _, cx| cx.emit(TaskNav::Game)),
+                                        ),
+                                ),
+                        );
+                    }
+                    continue;
                 }
+                body = body.child(
+                    ui::row()
+                        .pt_3()
+                        .child(ui::section(label))
+                        .child(ui::note(rows.len().to_string(), cx)),
+                );
                 for task in rows {
                     let id = task.task_id.clone();
+                    let ink = state_color(task.state, cx);
+                    let status = task_activity(task.state, &task.kind, &task.phase);
                     body = body.child(
                         Button::new(SharedString::from(format!("task-{id}")))
                             .ghost()
                             .accessibility_label(format!("查看任务：{}", task.title))
+                            .tooltip(format!("{} · {status}", task.title))
                             .w_full()
-                            .h(px(42.))
+                            .h(px(68.))
+                            .rounded(px(12.))
+                            .bg(t.secondary)
                             .child(
-                                div()
+                                ui::row()
                                     .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(task.title.clone())
+                                    .gap_4()
+                                    .px_1()
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(state(task.state)),
+                                            .size(px(40.))
+                                            .flex_shrink_0()
+                                            .rounded(px(10.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .bg(ink.opacity(0.095))
+                                            .child(
+                                                component::Icon::from(kind_icon(&task.kind))
+                                                    .size(px(19.))
+                                                    .text_color(ink),
+                                            ),
+                                    )
+                                    .child(
+                                        ui::column()
+                                            .flex_1()
+                                            .gap(px(2.))
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .truncate()
+                                                    .text_size(px(15.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(task.title.clone()),
+                                            )
+                                            .children(
+                                                received_time(task.created_unix_ms)
+                                                    .map(|v| ui::note(v, cx)),
+                                            ),
+                                    )
+                                    .child(ui::tag(status, ink))
+                                    .child(
+                                        ui::icon(Glyph::ChevronRight)
+                                            .text_color(t.muted_foreground),
                                     ),
                             )
                             .on_click(

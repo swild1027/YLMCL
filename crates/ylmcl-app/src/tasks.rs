@@ -1391,7 +1391,26 @@ impl Job {
                         Arc::new(crate::install_events::outcome_to_json(outcome))
                     }));
             }
-            Some(JobOutcome::Completed(result)) => facts.result = Some(result),
+            Some(JobOutcome::Completed(result)) => {
+                // A saved basename distinguishes completions from the same host
+                // without reopening the payload on every history list or toast.
+                // Derive it from the published file, never from a query string.
+                if facts.kind == "url" && facts.state == State::Succeeded {
+                    if let Some(name) = result
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .and_then(|path| Path::new(path).file_name())
+                        .and_then(|name| name.to_str())
+                    {
+                        let host = facts.title.strip_prefix("链接下载 · ");
+                        facts.title = match host {
+                            Some(source) => format!("链接下载 · {name} · {source}"),
+                            None => format!("链接下载 · {name}"),
+                        };
+                    }
+                }
+                facts.result = Some(result);
+            }
             Some(JobOutcome::Failed(error)) => facts.error = Some(error),
             _ => {}
         }

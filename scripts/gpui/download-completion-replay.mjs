@@ -79,6 +79,8 @@ try {
   await call({op:"wait_for",target:id("task-import"),timeout_ms:5000});
   await call({op:"wait_for",target:id("task-source"),absent:true,timeout_ms:500});
   assert.deepEqual(await readFile(join(directory, "selected.mrpack")), pack);
+  await call({op:"pause",ms:450});
+  assert.equal((await call({op:"inspect",limit:1})).notifications,1,"success messages should share one visible notification");
   await call({op:"screenshot"});
   await click(id("task-import"));
   await call({op:"wait_for",target:label("整合包文件　selected.mrpack"),timeout_ms:4000});
@@ -89,7 +91,19 @@ try {
   await click(id("pack-cancel"));
   await call({op:"wait_for",target:id("pack-install"),absent:true,timeout_ms:4000});
   assert.deepEqual(await readFile(join(directory, "selected.mrpack")), pack);
-  console.log(JSON.stringify({downloaded: saved.length, screenshot:evidence}));
+  await call({op:"wait_for",target:id("task-import"),timeout_ms:4000});
+  await call({op:"wait_for",target:label("selected.mrpack"),timeout_ms:4000});
+  await call({op:"pause",ms:300});
+  await click(id("back-to-tasks"));
+  await call({op:"pause",ms:350});
+  const tasks=(await call({op:"inspect",limit:120})).elements.filter(e=>e.id?.startsWith("task-job-"));
+  assert(tasks.length>=3,"both completions must remain in the list with the prior failure");
+  for (const file of ["completion-fixture.bin", "selected.mrpack"]) {
+    assert.equal(tasks.filter(row=>row.label.includes(file)).length,1,"completed file must be identifiable in history");
+  }
+  assert(tasks.every(row=>!row.label.includes("temporary=yes")));
+  await call({op:"screenshot"});
+  console.log(JSON.stringify({downloaded: saved.length, screenshot:evidence, taskRows:tasks.length}));
 } finally {
   if(session) await session.close();
   await new Promise(ok=>handler.close(ok));

@@ -449,13 +449,16 @@ impl Render for Import {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_sm().text_color(mute).child("仅导入你信任的整合包。安装器、内嵌 Mod 和随包 Java 可能以你的权限运行，读写本机文件。"))
+            .child(crate::ui::note("只导入你信任的整合包。安装器、模组和随包 Java 可能以你的权限读写本机文件。",cx))
             .child({
                 // A long path input often shows only the directory prefix.
                 let file = path.file_name().and_then(|n| n.to_str())
                     .map_or_else(|| "整合包文件".to_owned(), |name| format!("整合包文件　{name}"));
-                div().id("pack-file-name").role(Role::Status).test_support()
-                    .aria_label(file.clone()).truncate().child(file)
+                crate::ui::row().gap_3().p_3().bg(cx.theme().accent).rounded(px(11.))
+                    .child(crate::ui::icon(assets::IconName::Package).text_color(cx.theme().primary))
+                    .child(div().id("pack-file-name").role(Role::Status).test_support()
+                        .aria_label(file.clone()).min_w_0().flex_1().font_weight(FontWeight::SEMIBOLD)
+                        .truncate().child(file.clone()).tooltip(move|w,cx|component::tooltip::Tooltip::new(file.clone()).build(w,cx)))
             })
             .child(
                 div()
@@ -490,6 +493,7 @@ impl Render for Import {
                     } else {
                         d.child(
                             Button::new("pack-cost")
+                                .tooltip("按清单和已有文件估算后续下载量。核对可能联网，不会开始安装。")
                                 .ghost()
                                 .label(if self.estimating {
                                     "正在核对已知文件…"
@@ -503,6 +507,7 @@ impl Render for Import {
                 })
                 .child(
                     Checkbox::new("keep-material")
+                        .tooltip("多占用一部分磁盘，方便以后离线修复。取消勾选仍可正常导入，也不会删除你选中的原文件。")
                         .label("在本机保留原包和可核对的修复材料")
                         .checked(self.keep)
                         .disabled(self.busy)

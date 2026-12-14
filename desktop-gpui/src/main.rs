@@ -677,7 +677,7 @@ impl Desktop {
         self.before_page(Page::Transfers, cx);
         if self.transfers.is_none() {
             let t =
-                cx.new(|_| transfers::Transfers::new(self.service.clone(), self.runtime.clone()));
+                cx.new(|_| transfers::Transfers::new(self.service.clone(), self.runtime.clone(),self.scroll.clone()));
             self.transfers_sub = Some(cx.subscribe(&t, |s, _, e: &transfers::TaskNav, cx| {
                 let e = e.clone();
                 let win = s.window;
@@ -691,6 +691,7 @@ impl Desktop {
                                     s.home(cx);
                                     s.refresh_player(Some(id))
                                 }
+                                Return => if s.page==Page::Transfers {s.return_from_tasks(w,cx)},
                                 Game => s.open_catalog(w, cx),
                                 Import(path) => s.open_import(path, w, cx),
                                 Manage(id, mods) => s.manage(&id, mods, w, cx),

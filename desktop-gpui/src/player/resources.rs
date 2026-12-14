@@ -10,7 +10,7 @@ mod project;
 mod providers;
 mod tools;
 use crate::{
-    Desktop, Page,
+    Desktop, Page, ui,
     picker::{self, Choice, Confirm, Field, Picker},
     player::Row,
 };
@@ -53,13 +53,11 @@ pub fn items() -> [Arc<Image>; 5] {
 impl Desktop {
     pub(crate) fn resource_links(&self, width: f32, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        let rule = t.border.opacity(0.78);
+        let rule = t.border.opacity(0.65);
         let mut strip = div()
             .flex()
             .when(width < 750., |d| d.flex_col())
-            .border_y_1()
-            .border_color(rule)
-            .rounded(px(9.))
+            .rounded(px(13.)).bg(t.secondary.opacity(0.74))
             .overflow_hidden();
         for (i, (category, label, blurb)) in SECTIONS.into_iter().enumerate() {
             let row = Button::new(label)
@@ -76,11 +74,9 @@ impl Desktop {
                         .flex()
                         .items_center()
                         .gap(px(14.))
-                        .child(
-                            img(self.resource_art[i].clone())
-                                .size(px(32.))
-                                .flex_shrink_0(),
-                        )
+                        .child(div().size(px(47.)).rounded(px(11.)).bg(t.background.opacity(0.8))
+                            .flex_shrink_0().flex().items_center().justify_center()
+                            .child(img(self.resource_art[i].clone()).size(px(35.))))
                         .child(
                             div()
                                 .min_w_0()
@@ -89,7 +85,7 @@ impl Desktop {
                                 .flex_col()
                                 .items_start()
                                 .gap(px(3.))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(label))
                                 .child(
                                     div()
                                         .text_size(px(13.))
@@ -768,15 +764,16 @@ impl Resources {
             .flex()
             .items_center()
             .gap_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
+            .h(px(RESULT_STRIDE)).rounded(px(11.)).pr_2()
+            .border_t_1().border_color(cx.theme().border.opacity(0.56))
+            .hover(|d|d.bg(cx.theme().secondary))
             .child(
                 Button::new(SharedString::from(key.clone()))
                     .ghost()
                     .accessibility_label(format!("查看项目：{title}"))
                     .min_w_0()
                     .flex_1()
-                    .h(px(94.))
+                    .h(px(RESULT_STRIDE-1.))
                     .justify_start()
                     .when_some(
                         self.return_row.as_ref().filter(|(k, _)| k == &key),
@@ -793,9 +790,9 @@ impl Resources {
                                     .art
                                     .read(cx)
                                     .image(p.icon_url.as_deref(), &self.fallback))
-                                .size(px(46.))
+                                .size(px(54.)).flex_shrink_0()
                                 .object_fit(ObjectFit::Contain)
-                                .rounded(px(7.)),
+                                .rounded(px(10.)),
                             )
                             .child(
                                 div()
@@ -807,7 +804,7 @@ impl Resources {
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .truncate()
+                                            .truncate().text_size(px(16.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(title)
                                             .children(sub_title.map(|original| {
@@ -841,13 +838,7 @@ impl Resources {
                                                 "{} 次下载",
                                                 crate::catalog::facts::count(p.downloads)
                                             ))
-                                            .child(format!(
-                                                "更新于 {}",
-                                                p.updated_at
-                                                    .as_deref()
-                                                    .and_then(|v| v.get(..10))
-                                                    .unwrap_or("—")
-                                            ))
+                                            .children(p.updated_at.as_deref().and_then(|v|v.get(..10)).map(|v|format!("更新于 {v}")))
                                             .child(
                                                 provider.map_or("未知来源", CatalogProvider::label),
                                             )
@@ -896,7 +887,9 @@ impl Resources {
                         if saved { "取消收藏" } else { "想试试" },
                         save.localized_title.as_ref().unwrap_or(&save.title)
                     ))
-                    .label(if saved { "取消收藏" } else { "想试试" })
+                    .toggled(saved).icon(Icon::from(IconName::Heart).size(px(16.)))
+                    .when(saved,|b|b.text_color(cx.theme().primary))
+                    .tooltip(if saved {"从想试试里移除"}else{"保存到想试试，稍后可在当前分类找到它"})
                     .disabled(self.bookmark_busy)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.bookmark(Some((save.as_ref().clone(), !saved)), cx)
@@ -919,10 +912,12 @@ impl Resources {
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_size(px(21.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(label),
+                        ui::row().gap_3().child(ui::heading(label)).child(
+                            ui::explain("resource-sources-guide","筛选与安装目标",
+                                "按版本、加载器或来源缩小范围，打开项目后再选发行版。",
+                                "筛选不会改动游戏。确认安装时再核对目标游戏。来源标注可能不完整，适配版本也不能保证所有模组能一起运行。",cx))
+                        .when(self.category!=Cat::Modpack,|d|d.children(self.scope.as_ref().map(|s|
+                            ui::note(format!("来自 {} · {}",s.display_name(), super::subtitle(&s.instance)),cx).max_w(px(349.)).truncate()))),
                     )
                     .child({
                         div()
@@ -930,7 +925,7 @@ impl Resources {
                             .gap_1()
                             .child(
                                 Button::new("saved-resources")
-                                    .ghost()
+                                    .ghost().icon(ui::icon(IconName::Heart))
                                     .label("想试试")
                                     .accessibility_label(format!("想试试的{label}"))
                                     .on_click(cx.listener(|s, _, w, cx| {
@@ -959,25 +954,7 @@ impl Resources {
                             )
                     }),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(if self.category == Cat::Modpack {
-                        "选择整合包和来源，查看对应的获取方式。".into()
-                    } else {
-                        self.scope.as_ref().map_or_else(
-                            || "安装时选择目标实例。".into(),
-                            |s| {
-                                format!(
-                                    "从「{}」进入 · {}",
-                                    s.instance.name,
-                                    super::subtitle(&s.instance)
-                                )
-                            },
-                        )
-                    }),
-            );
+            ;
         if let Some(e) = &self.note {
             page = page.child(e.clone());
         }
@@ -999,13 +976,12 @@ impl Resources {
                     )
                     .child(
                         Button::new("search-resources")
-                            .outline()
+                            .primary().h(px(36.)).min_w(px(82.))
                             .label("搜索")
                             .on_click(cx.listener(|s, _, _, cx| s.search(cx))),
                     ),
             )
             .child(self.filter_ui(cx))
-            .children(catalog_feed::search_status(&self.feed, Self::cancel_search, cx))
             .child(
                 div()
                     .flex()
@@ -1027,7 +1003,9 @@ impl Resources {
                             .text_sm()
                             .text_color(muted)
                             .child(format!("Minecraft {v}"))
-                    })),
+                    }))
+                    .child(div().flex_1())
+                    .children(catalog_feed::search_status(&self.feed, Self::cancel_search, cx)),
             );
         for (ix, lane) in self.feed.lanes.iter().enumerate() {
             if !self.feed.selected(ix) {
@@ -1042,7 +1020,7 @@ impl Resources {
                         .child(
                             div()
                                 .text_sm()
-                                .child(format!("{}：{e}", self.feed.providers()[ix].label())),
+                                .min_w_0().flex_1().child(format!("{}：{e}", self.feed.providers()[ix].label())),
                         )
                         .child(
                             Button::new(("retry-source", ix))

@@ -108,10 +108,10 @@ impl Form {
 impl Render for Form {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy;
-        let mut d=div().flex().flex_col().gap_2().child(div().text_sm().text_color(cx.theme().muted_foreground).child("粘贴文件直链，或 Modrinth、CurseForge、Hangar 的具体文件地址。文件将保存到所选文件夹。")).child("下载地址").child(Input::new(&self.url).aria_label("下载地址").disabled(busy)).child("保存文件夹").child(div().flex().gap_2().child(div().flex_1().child(Input::new(&self.dir).aria_label("保存文件夹").disabled(busy))).child(Button::new("link-folder").outline().label("浏览").accessibility_label("选择保存文件夹").disabled(busy).on_click(cx.listener(|_,_,w,cx|{
+        let mut d=crate::ui::column().child(crate::ui::note("支持文件直链和 Modrinth、CurseForge、Hangar 文件页。下载后只保存文件，由你决定是否导入。",cx)).child(div().font_weight(FontWeight::SEMIBOLD).child("下载地址")).child(Input::new(&self.url).aria_label("下载地址").disabled(busy)).child(div().font_weight(FontWeight::SEMIBOLD).child("保存文件夹")).child(div().flex().gap_2().child(div().flex_1().child(Input::new(&self.dir).aria_label("保存文件夹").disabled(busy))).child(Button::new("link-folder").outline().label("浏览").accessibility_label("选择保存文件夹").disabled(busy).on_click(cx.listener(|_,_,w,cx|{
     let win=w.window_handle();let prompt=cx.prompt_for_paths(PathPromptOptions{files:false,directories:true,multiple:false,prompt:Some("选择保存文件夹".into())});cx.spawn(async move|v,cx|{let r=prompt.await.map_err(|e|e.to_string()).and_then(|r|r.map_err(|e|e.to_string()));let _=win.update(cx,|_,w,cx|v.update(cx,|s,cx|{match r{Ok(Some(paths))=>if let Some(p)=paths.first(){s.dir.update(cx,|i,cx|i.set_value(p.to_string_lossy().into_owned(),w,cx))},Ok(None)=>{},Err(e)=>s.error=Some(e)}cx.notify()}));}).detach()
  }))))
- .child(self.extra.button("link-checksum","核对文件完整性（可选）",w,cx).on_click(cx.listener(|s,_,_,cx|{s.extra.toggle(cx.reduce_motion());cx.notify()})));
+ .child(self.extra.button("link-checksum","核对文件完整性（可选）",w,cx).tooltip("用发布者提供的校验值判断下载内容是否一致。校验一致不能保证文件安全。").on_click(cx.listener(|s,_,_,cx|{s.extra.toggle(cx.reduce_motion());cx.notify()})));
         if self.extra.open() {
             d = d.child("来源公布的 SHA-1").child(
                 Input::new(&self.sha)

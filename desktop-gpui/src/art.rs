@@ -86,6 +86,13 @@ impl AssetSource for Art {
 /// cover. The deterministic choice is decorative. Never use it as identity,
 /// or infer a world, biome, installed loader or server from it.
 pub(crate) fn landmark(instance_id: &str) -> std::sync::Arc<gpui_kit::Image> {
+    let code = instance_id.bytes().fold(0_u32, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(u32::from(byte))
+    });
+    island(code as usize)
+}
+
+pub(crate) fn island(index: usize) -> std::sync::Arc<gpui_kit::Image> {
     use gpui_kit::{Image, ImageFormat};
     use std::sync::{Arc, OnceLock};
     static IMAGES: [OnceLock<Arc<Image>>; 6] = [const { OnceLock::new() }; 6];
@@ -97,10 +104,7 @@ pub(crate) fn landmark(instance_id: &str) -> std::sync::Arc<gpui_kit::Image> {
         include_bytes!("../assets/forge.webp"),
         include_bytes!("../assets/amethyst.webp"),
     ];
-    let code = instance_id.bytes().fold(0_u32, |hash, byte| {
-        hash.wrapping_mul(31).wrapping_add(u32::from(byte))
-    });
-    let i = code as usize % scenes.len();
+    let i = index % scenes.len();
     IMAGES[i]
         .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Webp, scenes[i].to_vec())))
         .clone()

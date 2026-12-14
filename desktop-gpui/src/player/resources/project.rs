@@ -6,7 +6,7 @@ impl Resources {
         let t = cx.theme().clone();
         let title = p.localized_title.as_ref().unwrap_or(&p.title).clone();
         let mut d = div().flex().flex_col().gap(px(12.)).child(
-            div().child(
+            div().flex().child(
                 Button::new("resource-back")
                     .ghost()
                     .track_focus(&self.back)
@@ -26,7 +26,7 @@ impl Resources {
             ),
         );
         d = d.children(self.editions_view(p, cx));
-        let mut links = div().flex().gap_2();
+        let mut links = div().flex().flex_wrap().gap_2();
         let official = artwork::site(
             p.project_url.as_deref(),
             &["modrinth.com", "www.curseforge.com", "curseforge.com"],
@@ -69,22 +69,26 @@ impl Resources {
                     Button::new(key)
                         .ghost()
                         .label(label)
+                        .child(ui::icon(IconName::ArrowUpRight))
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
             }
         }
         d =
             d.child(
-                div()
-                    .flex()
-                    .items_center()
+                ui::row()
                     .gap_4()
+                    .p_5()
+                    .rounded(px(14.))
+                    .bg(t.secondary)
                     .child(
                         img(self
                             .art
                             .read(cx)
                             .image(p.icon_url.as_deref(), &self.fallback))
-                        .size(px(72.))
+                        .size(px(82.))
+                        .flex_shrink_0()
+                        .rounded(px(12.))
                         .object_fit(ObjectFit::Contain),
                     )
                     .child(
@@ -194,7 +198,13 @@ impl Resources {
             options.push(Choice::new(&self.loader_id, &self.loader_id, ""))
         }
         let show_loader = uses_loader && options.len() > 1;
-        picker::sync(&self.project_fields().loader, options, Some(&self.loader_id), w, cx);
+        picker::sync(
+            &self.project_fields().loader,
+            options,
+            Some(&self.loader_id),
+            w,
+            cx,
+        );
         d = d.child(
             div()
                 .border_t_1()
@@ -225,10 +235,10 @@ impl Resources {
                         )
                         .when(show_loader, |d| {
                             d.child(
-                                div()
-                                    .w(px(148.))
-                                    .h(px(36.))
-                                    .child(Field::new(&self.project_fields().loader).accessibility_label("加载器")),
+                                div().w(px(148.)).h(px(36.)).child(
+                                    Field::new(&self.project_fields().loader)
+                                        .accessibility_label("加载器"),
+                                ),
                             )
                         }),
                 ),
@@ -287,11 +297,12 @@ impl Resources {
                     Button::new(SharedString::from(format!("file:{}", f.file_id)))
                         .ghost()
                         .w_full()
-                        .h(px(56.))
+                        .h(px(63.))
                         .border_t_1()
                         .rounded(px(0.))
                         .border_color(t.border)
                         .accessibility_label(format!("查看文件 {name}"))
+                        .tooltip(format!("{}\n查看目标和依赖项，确认后再安装", f.file_name))
                         .child(
                             div()
                                 .w_full()
