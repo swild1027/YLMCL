@@ -435,17 +435,21 @@ impl Workspace {
                     })),
             )
             .children(info.filter(|_| !self.tab.is_global()).map(|i| {
+                let run = self.status.as_ref().and_then(|s| s.run_identity.as_ref());
+                let kind = run.map_or(i.details.kind.as_str(), |r| r.kind.as_str());
+                let version = run.map_or(i.details.version.as_deref(), |r| r.version.as_deref());
                 small(
                     format!(
                         "{} · {} {} · 端口 {}　● {}",
                         self.selected_row().map_or("本机", |r| r.name.as_str()),
-                        if i.details.kind == "Unknown" {
+                        if kind == "Unknown" {
                             "核心待确认"
                         } else {
-                            &i.details.kind
+                            kind
                         },
-                        i.details.version.as_deref().unwrap_or(""),
-                        self.status.as_ref().and_then(|s| s.local_port).unwrap_or(i.details.port),
+                        version.unwrap_or(""),
+                        self.status.as_ref().map_or(Some(i.details.port), |s| s.join_port(&i.details))
+                            .map_or_else(|| "待确认".into(), |p| p.to_string()),
                         self.status.as_ref().map_or("读取中", Status::label)
                     ),
                     cx,

@@ -46,6 +46,8 @@
 
 [服主 JVM 字符范围及额度](../crates/ylmcl-contract/src/server_jvm.rs) · [签名套件保存、旧版回退与实际验收](GPUI-SERVER-JVM.md)。
 
+[5E 联动协议与证据](research/STAGE5E.md)。协议 1 的 `status.runIdentity` 只在本次运行就绪时提供。无此对象才使用旧详情提示。新增只读 `clientReview` 要求已保存的关联，返回去除本机字段的声明、维护摘要和副本标志。`clientJoinTarget` 可带 `review: true`，在核对代次与进程端口的同次操作附上最新摘要。缺少新操作的旧管理器保留显式提示的兼容路径。
+
 [本机客户端关联与单次直连](GPUI-OPERATOR-INTAKE.md#关联本机客户端并直连)：`savePreferences.expectedClients` 只在比对成功后修改关联清单，`clientJoinTarget` 核对登记、就绪状态、启动代次及本次端口。玩家引擎仍统一接收单次 `LaunchRequest.local_server_port`。
 
 [工作台显示与终端快捷命令](GPUI-OPERATOR-INTAKE.md#工作台显示与终端快捷命令)：`savePreferences.resetOverviewDisplay` 只恢复显示项和顺序，`savePreferences.expectedCommands` 比对并更新快捷命令。终端填入、历史浏览不发 RPC；显式发送才使用已有的 `command`。

@@ -81,6 +81,7 @@ mod resource_names;
 mod resource_source;
 mod runtime;
 pub use runtime::{DesktopSessionControl, SessionExit};
+pub type BeforeGameSpawn = Box<dyn FnOnce() -> Result<(), String> + Send + Sync>;
 mod server_creation;
 mod session_log;
 mod source;
@@ -666,7 +667,7 @@ impl AppService {
             request,
             mode,
             force_java,
-            settled.map(DesktopSessionControl::observe),
+            settled.map(DesktopSessionControl::observe).map(Into::into),
             observe,
         )
         .await
@@ -680,6 +681,26 @@ impl AppService {
         control: DesktopSessionControl,
         observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     ) -> Result<LaunchReport, CommandError> {
+        self.launch_desktop_session_checked(
+            request,
+            download_java,
+            force_java,
+            control,
+            None,
+            observe,
+        )
+        .await
+    }
+
+    pub async fn launch_desktop_session_checked(
+        &self,
+        request: LaunchRequest,
+        download_java: bool,
+        force_java: Option<PathBuf>,
+        control: DesktopSessionControl,
+        before_spawn: Option<BeforeGameSpawn>,
+        observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
+    ) -> Result<LaunchReport, CommandError> {
         let mode = if force_java.is_some() {
             java_settings::LaunchJavaMode::Force
         } else if download_java {
@@ -687,8 +708,17 @@ impl AppService {
         } else {
             java_settings::LaunchJavaMode::Check
         };
-        self.launch_recorded(request, mode, force_java, Some(control), observe)
-            .await
+        self.launch_recorded(
+            request,
+            mode,
+            force_java,
+            Some(runtime::DesktopStart {
+                control,
+                before_spawn,
+            }),
+            observe,
+        )
+        .await
     }
 
     async fn launch_recorded(
@@ -696,7 +726,7 @@ impl AppService {
         mut request: LaunchRequest,
         mode: java_settings::LaunchJavaMode,
         force_java: Option<PathBuf>,
-        settled: Option<DesktopSessionControl>,
+        settled: Option<runtime::DesktopStart>,
         observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     ) -> Result<LaunchReport, CommandError> {
         let resume = request.resume_missing_java;
@@ -735,7 +765,7 @@ impl AppService {
         &self,
         request: LaunchRequest,
         java_mode: java_settings::LaunchJavaMode,
-        settled: Option<DesktopSessionControl>,
+        settled: Option<runtime::DesktopStart>,
         observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
         mut attempt: Option<&mut launch_attempt::Attempt>,
     ) -> Result<LaunchReport, CommandError> {

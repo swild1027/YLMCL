@@ -1,5 +1,6 @@
 //! A task receipt identifies an instance, not the current homepage selection.
 use crate::{Desktop, preferences::Preferences, server::JoinTarget};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
     component::{
         ActiveTheme, WindowExt,
@@ -14,6 +15,7 @@ use ylmcl_contract::InstanceSummary;
 enum Start {
     Checking,
     Watching,
+    Reviewed,
     Refused(String),
 }
 struct LaunchPanel {
@@ -21,6 +23,9 @@ struct LaunchPanel {
     id: String,
     target: Option<JoinTarget>,
     instance: Option<InstanceSummary>,
+    review: Option<crate::server::ClientReview>,
+    account: Option<String>,
+    copied: bool,
     state: Start,
     closed: bool,
     _status: Subscription,
@@ -52,24 +57,37 @@ impl Desktop {
         }
         let desktop = cx.entity();
         let join = target.is_some();
+        let check_only = target.as_ref().is_some_and(|t| t.check_only);
         let view = cx.new(|cx| LaunchPanel {
             desktop: desktop.downgrade(),
             id: id.clone(),
             target: target.clone(),
             instance: None,
+            review: None,
+            account: None,
+            copied: false,
             state: Start::Checking,
             closed: false,
             _status: cx.observe(&desktop, |_, _, cx| cx.notify()),
         });
         let service = self.service.clone();
         let job = self.runtime.spawn_blocking(move || {
-            let instance = service.instance(&id)?;
-            let account = if join {
+            let instance = if join {
+                service.visible_instance(&id)?
+            } else {
+                service.instance(&id)?
+            };
+            let account = if join && !check_only {
                 service.accounts()?.selected_account_id
             } else {
                 None
             };
-            Ok::<_, ylmcl_contract::CommandError>((instance, account))
+            let review = target
+                .as_ref()
+                .map(|t| t.review(&service, &instance))
+                .transpose()
+                .map_err(ylmcl_contract::CommandError::invalid_argument)?;
+            Ok::<_, ylmcl_contract::CommandError>((instance, account, review))
         });
         let handle = w.window_handle();
         view.update(cx, |_, cx| {
@@ -92,47 +110,20 @@ impl Desktop {
                                 };
                                 s.state = Start::Refused(format!("无法读取{what}：{e}"))
                             }
-                            Ok((instance, account)) => {
-                                s.state = if !instance.installed {
-                                    Start::Refused(
-                                        "这个实例的安装已不可用。可在管理实例中查看或校验。".into(),
-                                    )
-                                } else if let Ok(status) = s.desktop.update(cx, |d, cx| {
-                                    if s.target.is_none()
-                                        && d.last_launch.as_deref() == Some(s.id.as_str())
-                                        && d.launching
-                                    {
-                                        return Start::Watching;
-                                    }
-                                    if d.launching || d.player_busy {
-                                        return Start::Refused(
-                                            "启动器正在处理另一项操作。请稍后再试。".into(),
-                                        );
-                                    }
-                                    let policy = cx.global::<Preferences>().launch_window;
-                                    if let Some(target) = s.target.clone() {
-                                        d.dispatch_prepared_launch(
-                                            s.id.clone(),
-                                            policy,
-                                            account.clone(),
-                                            Some(target),
-                                            w,
-                                        );
-                                    } else {
-                                        d.launch(s.id.clone(), policy, w);
-                                    }
-                                    cx.notify();
-                                    if d.launching {
-                                        Start::Watching
-                                    } else {
-                                        Start::Refused(d.player_note.clone())
-                                    }
-                                }) {
-                                    status
-                                } else {
-                                    Start::Refused("启动窗口已关闭。".into())
-                                };
+                            Ok((instance, account, review)) => {
+                                let wait =
+                                    check_only || review.as_ref().is_some_and(|r| r.attention);
+                                if let (Some(target), Some(review)) = (&mut s.target, &review) {
+                                    target.reviewed = Some(review.token.clone());
+                                }
+                                s.review = review;
+                                s.account = account;
                                 s.instance = Some(instance);
+                                if wait {
+                                    s.state = Start::Reviewed;
+                                } else {
+                                    s.start(w, cx);
+                                }
                             }
                         }
                         cx.notify()
@@ -146,7 +137,9 @@ impl Desktop {
             d.centered()
                 .entrance(DialogEntrance::FadeSlide)
                 .w(px(540.))
-                .title(if join {
+                .title(if check_only {
+                    "核对入服要求"
+                } else if join {
                     "启动本机客户端"
                 } else {
                     "从下载任务启动游戏"
@@ -156,12 +149,60 @@ impl Desktop {
         });
     }
 }
+impl LaunchPanel {
+    fn start(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.closed || self.target.as_ref().is_some_and(|t| t.check_only) {
+            return;
+        }
+        self.state = if !self.instance.as_ref().is_some_and(|i| i.installed) {
+            Start::Refused("这个实例的安装已不可用。可在管理实例中查看或校验。".into())
+        } else if let Ok(status) = self.desktop.update(cx, |d, cx| {
+            if self.target.is_none()
+                && d.last_launch.as_deref() == Some(self.id.as_str())
+                && d.launching
+            {
+                return Start::Watching;
+            }
+            if d.launching || d.player_busy {
+                return Start::Refused("启动器正在处理另一项操作。请稍后再试。".into());
+            }
+            let policy = cx.global::<Preferences>().launch_window;
+            if let Some(target) = self.target.clone() {
+                d.dispatch_prepared_launch(
+                    self.id.clone(),
+                    policy,
+                    self.account.clone(),
+                    Some(target),
+                    w,
+                );
+            } else {
+                d.launch(self.id.clone(), policy, w);
+            }
+            cx.notify();
+            if d.launching {
+                Start::Watching
+            } else {
+                Start::Refused(d.player_note.clone())
+            }
+        }) {
+            status
+        } else {
+            Start::Refused("启动窗口已关闭。".into())
+        };
+        cx.notify();
+    }
+}
+
 impl Render for LaunchPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let desktop = self.desktop.upgrade().map(|d| d.read(cx));
         let launch = desktop.filter(|d| d.last_launch.as_deref() == Some(self.id.as_str()));
         let status = match &self.state {
             Start::Checking if self.target.is_some() => "正在核对关联的实例与启动身份。",
+            Start::Reviewed if self.target.as_ref().is_some_and(|t| t.check_only) => {
+                "仅核对当前实例，不会启动游戏或修改 Mod。"
+            }
+            Start::Reviewed => "请先查看差异。可以关闭处理，也可以仅本次继续尝试。",
             Start::Checking => "正在核对任务关联的实例。",
             Start::Watching => launch.map_or("此启动记录已不在当前窗口。", |d| {
                 d.launch_message.as_str()
@@ -184,17 +225,63 @@ impl Render for LaunchPanel {
                     .child(r.name.clone())
             }))
             .children(self.target.as_ref().map(|target| {
+                div().text_sm().text_color(t.muted_foreground).child({
+                    let scope = if target.trial {
+                        "测试副本"
+                    } else {
+                        "本机服"
+                    };
+                    if target.check_only {
+                        format!("{scope} · {}", target.caption)
+                    } else {
+                        format!(
+                            "{scope} · {} · 127.0.0.1:{} · 仅本次",
+                            target.caption, target.port
+                        )
+                    }
+                })
+            }))
+            .children(self.review.as_ref().map(|r| {
+                let notes = r.notes.clone();
+                let count = notes.len();
                 div()
-                    .text_sm()
-                    .text_color(t.muted_foreground)
-                    .child(format!(
-                        "连接「{}」 · 127.0.0.1:{} · 仅本次",
-                        target.caption, target.port
-                    ))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("local-review-summary")
+                            .test_support()
+                            .role(Role::Status)
+                            .aria_label(r.summary.clone())
+                            .child(r.summary.clone()),
+                    )
+                    .child(
+                        uniform_list("local-review-lines", count, move |range, _, _| {
+                            range
+                                .map(|i| {
+                                    div()
+                                        .h(px(25.))
+                                        .text_sm()
+                                        .truncate()
+                                        .child(notes[i].clone())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .w_full()
+                        .h(px((count as f32 * 25.).min(150.))),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.muted_foreground)
+                            .child("按已保存声明核对，不保证兼容或已进入世界。"),
+                    )
             }))
             .child(
                 div()
                     .id("task-launch-state")
+                    .test_support()
                     .role(Role::Status)
                     .aria_label(status.to_owned())
                     .text_color(if matches!(self.state, Start::Refused(_)) {
@@ -213,25 +300,69 @@ impl Render for LaunchPanel {
                     .child(
                         Button::new("close-task-launch")
                             .ghost()
-                            .label("关闭状态")
+                            .label(if matches!(self.state, Start::Reviewed) {
+                                "关闭"
+                            } else {
+                                "关闭状态"
+                            })
                             .on_click(cx.listener(|s, _, w, cx| {
                                 s.closed = true;
                                 w.close_dialog(cx)
                             })),
                     )
-                    .child(
-                        Button::new("task-launch-diagnostics")
-                            .outline()
-                            .label("查看运行诊断")
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                s.closed = true;
-                                let id = s.id.clone();
-                                w.close_dialog(cx);
-                                let _ = s
-                                    .desktop
-                                    .update(cx, |d, cx| d.open_launch_diagnostics(Some(id), w, cx));
-                            })),
+                    .when_some(
+                        self.review.as_ref().and_then(|r| r.share.as_ref()),
+                        |buttons, text| {
+                            let text = text.clone();
+                            buttons.child(
+                                Button::new("share-join-rules")
+                                    .outline()
+                                    .label(if self.copied {
+                                        "已复制声明"
+                                    } else {
+                                        "复制声明给好友"
+                                    })
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            text.to_string(),
+                                        ));
+                                        s.copied = true;
+                                        cx.notify()
+                                    })),
+                            )
+                        },
                     )
+                    .when(
+                        matches!(self.state, Start::Reviewed)
+                            && self.target.as_ref().is_some_and(|t| !t.check_only),
+                        |buttons| {
+                            buttons.child(
+                                Button::new("join-despite-difference")
+                                    .primary()
+                                    .label("仍尝试连接")
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        if matches!(s.state, Start::Reviewed) {
+                                            s.start(w, cx)
+                                        }
+                                    })),
+                            )
+                        },
+                    )
+                    .when(!matches!(self.state, Start::Reviewed), |buttons| {
+                        buttons.child(
+                            Button::new("task-launch-diagnostics")
+                                .outline()
+                                .label("查看运行诊断")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.closed = true;
+                                    let id = s.id.clone();
+                                    w.close_dialog(cx);
+                                    let _ = s.desktop.update(cx, |d, cx| {
+                                        d.open_launch_diagnostics(Some(id), w, cx)
+                                    });
+                                })),
+                        )
+                    })
                     .when(missing, |d| {
                         d.child(
                             Button::new("task-launch-java")

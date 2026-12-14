@@ -57,6 +57,7 @@ struct Schedule {
 }
 struct Snapshot {
     plan: Pending,
+    linked: usize,
     java: String,
     jar: String,
     templates: Result<Vec<String>, String>,
@@ -253,6 +254,7 @@ impl Plan {
             let details: super::super::Details = b.call("details", json!({}))?;
             Ok::<_, String>(Snapshot {
                 plan,
+                linked: prefs.clients.len(),
                 java: prefs
                     .java
                     .map(|p| p.display().to_string())
@@ -508,11 +510,13 @@ impl Plan {
             a.p.heap.as_deref().unwrap_or("由 Java 决定")
         );
         let changes: Vec<_> = a.p.changes.iter().map(|f| f.target.clone()).collect();
+        let linked = self.snap.as_ref().map_or(0, |s| s.linked);
         let due = a.input.at;
         let owner = cx.weak_entity();
         w.open_dialog(cx,move|d,_,cx|{let bind=owner.clone();let expected=rid.clone();
             d.centered().w(px(580.)).title(preview_title.clone()).child(div().flex().flex_col().gap_3().child(quiet(options.clone(),cx))
             .child(if let Some(t)=due{format!("将在 {} 停服、备份、写入并启动。",moment(t as u64))}else{"确认后，在线服会先正常停服，再做整服备份、写入改动并启动。原本已停服也会启动。".into()})
+            .children((linked>0).then(||quiet(format!("本次重启会结束原连接。请提醒 {linked} 个关联客户端的使用者，维护后按新一轮运行信息重新连接。"),cx)))
             .child(div().id("plan-files").max_h(px(195.)).overflow_y_scroll().children(changes.iter().map(|c|div().text_sm().child(c.clone()))))
             .child(row().justify_end().child(Button::new("cancel-plan-preview").outline().label("取消预览").on_click(|_,w,cx|w.close_dialog(cx))).child(Button::new("confirm-plan").primary().label(if due.is_some(){"确认预约维护"}else{"确认执行维护"}).on_click(move|_,w,cx|{
                 let _=bind.update(cx,|s,cx|if s.is_current(cx)&&s.approval.as_ref().is_some_and(|a|a.request_id==expected){s.apply(w,cx)});w.close_dialog(cx);
@@ -634,6 +638,23 @@ impl Render for Plan {
                 cx,
             )
         });
+        if snap.linked > 0 && !plan.changes.is_empty() {
+            let mut note = format!(
+                "关联 {} 个客户端。维护不会替玩家修改文件或更新入服声明。",
+                snap.linked
+            );
+            if plan.changes.iter().any(|c| c.target == "server.properties") {
+                note.push_str("本次包含服务器配置，重启后请确认监听端口。");
+            }
+            out = out.child(quiet(note, cx)).child(
+                row().child(
+                    Button::new("plan-client-check")
+                        .outline()
+                        .label("去概况核对关联客户端")
+                        .on_click(cx.listener(|s, _, _, cx| route(&s.owner, Tab::Overview, cx))),
+                ),
+            );
+        }
         for (ix, c) in plan.changes.iter().enumerate() {
             let target = c.target.clone();
             let rev = revision.clone();

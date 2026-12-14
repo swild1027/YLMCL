@@ -20,7 +20,7 @@ mod ui;
 mod workshop;
 use terminal::{Ink, Line};
 pub mod workspace;
-pub(crate) use clients::{JoinClient, JoinTarget};
+pub(crate) use clients::{ClientReview, JoinClient, JoinTarget};
 
 fn rpc<T: DeserializeOwned>(data: &Path, id: &str, op: &str) -> Result<T, String> {
     decode(request(data, json!({"op":op,"id":id}))?, op)
@@ -57,6 +57,7 @@ pub struct Details {
     pub worlds: Vec<String>,
     pub jars: Vec<String>,
     pub launch_jar: Option<String>,
+    pub client_source: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,6 +153,8 @@ pub struct Status {
     pub telemetry: Option<Telemetry>,
     #[serde(rename = "localPort")]
     local_port: Option<u16>,
+    #[serde(rename = "runIdentity")]
+    run_identity: Option<RunIdentity>,
     #[serde(skip)]
     trial_evidence: Option<Result<Option<TrialRun>, String>>,
 }
@@ -187,7 +190,25 @@ fn decode_trial_status(mut reply: Value) -> Result<Status, String> {
     Ok(status)
 }
 
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct RunIdentity {
+    version: Option<String>,
+    kind: String,
+    client_source: Option<String>,
+}
 impl Status {
+    fn join_port(&self, details: &Details) -> Option<u16> {
+        self.local_port
+            .or_else(|| self.run_identity.is_none().then_some(details.port))
+            .filter(|p| *p != 0)
+    }
+    fn join_version<'a>(&'a self, details: &'a Details) -> Option<&'a str> {
+        match self.run_identity.as_ref() {
+            Some(run) => run.version.as_deref(),
+            None => details.version.as_deref(),
+        }
+    }
     pub fn stopped(&self) -> bool {
         matches!(self.state.as_str(), "stopped" | "failed")
     }

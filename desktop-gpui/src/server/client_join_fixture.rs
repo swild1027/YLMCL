@@ -220,6 +220,8 @@ async fn local_client_join_goes_through_the_real_workspace_and_launch_observer(
     })
     .await;
     let linked = request(&data, json!({"op":"preferences","id":id})).unwrap();
+    let rules = json!([{"mod_id":"qa_required","version":"3","sha1":null}]);
+    request(&data,json!({"op":"saveServerRequirements","id":id,"requestId":"a1".repeat(16),"requirements":rules,"expected":[]})).unwrap();
     assert_eq!(linked["clients"], json!([matched.id, wrong.id]));
     cx.update_window(window.into(), |_, w, cx| w.click("overview", cx))
         .unwrap();
@@ -233,9 +235,48 @@ async fn local_client_join_goes_through_the_real_workspace_and_launch_observer(
             w.try_find("close-task-launch").is_none(),
             "offline button must not open the launch flow"
         );
-        w.click("power", cx);
+        w.click(
+            gpui_kit::SharedString::from(format!("check-client-{}", matched.id)),
+            cx,
+        );
     })
     .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("share-join-rules").is_some()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| {
+        assert!(
+            w.find("local-review-summary")
+                .label()
+                .unwrap()
+                .contains("需要变更 1")
+        );
+        assert!(w.try_find("join-despite-difference").is_none());
+        w.click("share-join-rules", cx);
+        w.click("close-task-launch", cx);
+    })
+    .unwrap();
+    let portable = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(!portable.contains(&id));
+    assert_eq!(
+        serde_json::from_str::<Value>(&portable).unwrap(),
+        json!({"format":1,"source":"operator_declaration","requirements":rules})
+    );
+    assert_eq!(
+        app.check_server_declaration(&matched.id, &portable)
+            .unwrap()
+            .required_changes
+            .len(),
+        1
+    );
+    assert!(!witness.exists() && finished());
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("close-task-launch").is_none()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| w.click("power", cx))
+        .unwrap();
     cx.wait_for(window.into(), wait, |_, cx| {
         desktop.read(cx).operator.as_ref().is_some_and(|s| {
             s.read(cx)
@@ -251,7 +292,39 @@ async fn local_client_join_goes_through_the_real_workspace_and_launch_observer(
             w.try_find("close-task-launch").is_none(),
             "mismatched client must not open the launch flow"
         );
-        w.click(okay_id, cx);
+        w.click(okay_id.clone(), cx);
+    })
+    .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("join-despite-difference").is_some()
+    })
+    .await;
+    assert!(!witness.exists());
+    request(&data,json!({"op":"saveServerRequirements","id":id,"requestId":"a2".repeat(16),"requirements":[{"mod_id":"other_rule"}],"expected":rules})).unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click("join-despite-difference", cx)
+    })
+    .unwrap();
+    cx.wait_for(window.into(), wait, |_, cx| {
+        let d = desktop.read(cx);
+        !d.launching && d.launch_message.contains("重新核对")
+    })
+    .await;
+    assert!(!witness.exists());
+    cx.update_window(window.into(), |_, w, cx| w.click("close-task-launch", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("close-task-launch").is_none()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| w.click(okay_id.clone(), cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("join-despite-difference").is_some()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click("join-despite-difference", cx)
     })
     .unwrap();
     cx.wait_for(window.into(), wait, |w, _| {

@@ -39,6 +39,20 @@ use crate::AppConfig;
 mod handoff;
 pub use handoff::{DesktopSessionControl, SessionExit};
 
+pub(crate) struct DesktopStart {
+    pub control: DesktopSessionControl,
+    pub before_spawn: Option<crate::BeforeGameSpawn>,
+}
+
+impl From<DesktopSessionControl> for DesktopStart {
+    fn from(control: DesktopSessionControl) -> Self {
+        Self {
+            control,
+            before_spawn: None,
+        }
+    }
+}
+
 const SESSION_SCHEMA_VERSION: u32 = 1;
 const SESSION_FILE_SUFFIX: &str = ".json";
 
@@ -959,7 +973,7 @@ pub(crate) async fn launch(
     identity: Option<&LaunchIdentity>,
     instance: Option<LoadedInstance>,
     java_mode: crate::java_settings::LaunchJavaMode,
-    settled: Option<DesktopSessionControl>,
+    settled: Option<DesktopStart>,
     observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     attempt: Option<&mut crate::launch_attempt::Attempt>,
 ) -> Result<LaunchReport, CommandError> {
@@ -1039,7 +1053,7 @@ async fn launch_owned(
     wait: bool,
     timeout_ms: Option<u64>,
     java_mode: crate::java_settings::LaunchJavaMode,
-    settled: Option<DesktopSessionControl>,
+    settled: Option<DesktopStart>,
     observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     mut attempt: Option<&mut crate::launch_attempt::Attempt>,
 ) -> Result<LaunchReport, CommandError> {
@@ -1288,7 +1302,7 @@ async fn launch_owned(
     command.stdin(Stdio::null());
     if settled
         .as_ref()
-        .is_some_and(|control| !control.capture_console)
+        .is_some_and(|control| !control.control.capture_console)
     {
         // No resident log writer remains after an intentional detached launch.
         // Keep startup diagnostics, but don't persist unbounded raw JVM output.
@@ -1325,6 +1339,16 @@ async fn launch_owned(
     // handing it to the monitor belong to the worker, not the launch waiter.
     let record = tokio::task::spawn_blocking(move || {
         crate::managed_sharing::validate_launch(data.as_deref(), instance.as_ref(), &game_dir)?;
+        // Endpoint checks must survive Java provisioning and user startup scripts.
+        // The caller supplies a one-shot check, never a replacement destination.
+        let settled = settled
+            .map(|start| {
+                if let Some(check) = start.before_spawn {
+                    check().map_err(CommandError::invalid_argument)?;
+                }
+                Ok::<_, CommandError>(start.control)
+            })
+            .transpose()?;
         let session =
             runtime.block_on(start_recorded_session(command, guard, monitor_id, log_path))?;
         let record = session.record.clone();
@@ -2023,7 +2047,7 @@ mod tests {
                 let launching = launch(
                     &service, &service.coordination,
                     LaunchRequest::new("1.20.1", data.path().to_owned()), None, None,
-                    crate::java_settings::LaunchJavaMode::Check, Some(DesktopSessionControl::observe(settled)), &observe, None,
+                    crate::java_settings::LaunchJavaMode::Check, Some(DesktopSessionControl::observe(settled).into()), &observe, None,
                 );
                 tokio::pin!(launching);
                 tokio::select! {

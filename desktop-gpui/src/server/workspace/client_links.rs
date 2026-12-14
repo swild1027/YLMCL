@@ -5,6 +5,7 @@ pub(in crate::server) struct InstalledClient {
     pub id: String,
     pub name: String,
     pub version: Option<String>,
+    pub source: String,
 }
 
 struct Draft {
@@ -56,7 +57,8 @@ impl Workspace {
             && self.tab == Tab::Overview
             && self.selected.as_ref() == Some(&target.server)
             && self.status.as_ref().is_some_and(|s| {
-                s.state == "running" && s.generation.as_ref() == Some(&target.generation)
+                target.check_only
+                    || (s.state == "running" && s.generation.as_ref() == Some(&target.generation))
             })
     }
     pub(in crate::server) fn maybe_load_clients(&mut self, cx: &mut Context<Self>) {
@@ -96,6 +98,7 @@ impl Workspace {
                             InstalledClient {
                                 id: i.id,
                                 name: i.name,
+                                source: i.source.id,
                                 version,
                             }
                         })
@@ -210,6 +213,7 @@ impl Workspace {
         &mut self,
         server: &str,
         instance: &str,
+        check_only: bool,
         cx: &mut Context<Self>,
     ) {
         if self.tab != Tab::Overview
@@ -225,15 +229,15 @@ impl Workspace {
         let (Some(info), Some(status)) = (&self.details, &self.status) else {
             return;
         };
-        let Some(generation) = status
+        let generation = status
             .generation
-            .as_ref()
+            .clone()
             .filter(|_| status.state == "running")
-        else {
-            return;
-        };
-        let port = status.local_port.unwrap_or(info.details.port);
-        if port == 0 || !info.clients.iter().any(|id| id == instance) {
+            .unwrap_or_default();
+        let port = status.join_port(&info.details).unwrap_or_default();
+        if (!check_only && (generation.is_empty() || port == 0))
+            || !info.clients.iter().any(|id| id == instance)
+        {
             return;
         }
         cx.emit(JoinClient {
@@ -241,8 +245,16 @@ impl Workspace {
             target: JoinTarget {
                 data: self.data.clone(),
                 server: row.id.clone(),
-                caption: row.name.clone(),
-                generation: generation.clone(),
+                caption: if check_only && info.lineage.is_some() && port != 0 {
+                    format!("{} · 端口 {}", row.name, port)
+                } else {
+                    row.name.clone()
+                },
+                generation,
+                check_only,
+                reviewed: None,
+                version: status.join_version(&info.details).map(str::to_owned),
+                trial: info.lineage.is_some(),
                 port,
             },
         });

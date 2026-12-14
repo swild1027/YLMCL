@@ -240,7 +240,7 @@ impl Archive {
             ));
         }
         if full && self.trials.open() {
-            d=d.child(quiet("建立一台已停止的独立测试服，不启动或覆盖原服。开副本前仍须核对数据库与外部连接。",cx)).child(row().child(div().min_w_0().flex_1().child("副本的新目录").child(Input::new(&self.copy_root).aria_label("副本的新目录"))).child(div().w(px(150.)).child("测试服端口").child(Input::new(&self.copy_port).aria_label("测试服端口")))).child(row().child(Button::new("create-trial").outline().label("准备停止的副本").disabled(locked).on_click(cx.listener(|s,_,w,cx|s.make_copy(w,cx)))));
+            d=d.child(quiet("从备份建立已停止的测试服。沿用当前客户端关联与可读取的服主声明，随后独立编辑。启动前请核对声明、数据库与外部连接。",cx)).child(row().child(div().min_w_0().flex_1().child("副本的新目录").child(Input::new(&self.copy_root).aria_label("副本的新目录"))).child(div().w(px(150.)).child("测试服端口").child(Input::new(&self.copy_port).aria_label("测试服端口")))).child(row().child(Button::new("create-trial").outline().label("准备停止的副本").disabled(locked).on_click(cx.listener(|s,_,w,cx|s.make_copy(w,cx)))));
             if let Some(r) = &self.copies {
                 match r {
                     Ok(rows) => {

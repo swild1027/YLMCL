@@ -8,6 +8,15 @@ fn client_title(name: &str, version: Option<&str>) -> String {
     }
 }
 
+fn client_label(name: &str, version: Option<&str>, source: &str, info: &ContextInfo) -> String {
+    let label = client_title(name, version);
+    if info.details.client_source.as_deref() == Some(source) {
+        format!("配套发行包 · {label}")
+    } else {
+        label
+    }
+}
+
 impl Workspace {
     pub(super) fn client_links_settings(&self, info: &ContextInfo, cx: &Context<Self>) -> Div {
         let mut out = div()
@@ -33,6 +42,12 @@ impl Workspace {
             Some(Ok(rows)) => {
                 if rows.is_empty() {
                     out = out.child(small("实例库里还没有已安装的客户端。", cx));
+                }
+                if let Some(source) = info.details.client_source.as_ref() {
+                    let matches = rows.iter().filter(|r| &r.source == source).count();
+                    if matches > 0 {
+                        out=out.child(small(format!("找到 {matches} 个配套发行包实例。安装后可能有改动，请自行勾选并核对。"),cx));
+                    }
                 }
                 let searchable = rows.len() > 15;
                 if searchable {
@@ -82,7 +97,12 @@ impl Workspace {
                                         s.client_checkbox(
                                             &owner_id,
                                             &row.id,
-                                            client_title(&row.name, row.version.as_deref()),
+                                            client_label(
+                                                &row.name,
+                                                row.version.as_deref(),
+                                                &row.source,
+                                                info,
+                                            ),
                                             info,
                                             cx,
                                         )
@@ -101,7 +121,7 @@ impl Workspace {
                         self.client_checkbox(
                             &server,
                             &row.id,
-                            client_title(&row.name, row.version.as_deref()),
+                            client_label(&row.name, row.version.as_deref(), &row.source, info),
                             info,
                             cx,
                         )
@@ -221,13 +241,17 @@ impl Workspace {
                 ))
                 .child(div().flex().child(manage));
         }
-        let port = status.local_port.unwrap_or(info.details.port);
+        let port = status.join_port(&info.details).unwrap_or_default();
         let ready = status.state == "running" && status.generation.is_some() && port > 0;
         out = out.child(small(
             if ready {
                 format!("本次连接 127.0.0.1:{port}，不会更改实例的自动连接设置。")
             } else {
-                "服务端就绪后，才可启动客户端连接。".into()
+                if status.state == "running" {
+                    "本次启动的端口待确认，请检查服务器配置。".into()
+                } else {
+                    "停服时也可以核对声明。服务端就绪后可启动客户端连接。".into()
+                }
             },
             cx,
         ));
@@ -241,11 +265,11 @@ impl Workspace {
                     missing += 1;
                     continue;
                 };
-                let compatible = info
-                    .details
-                    .version
-                    .as_ref()
-                    .is_none_or(|v| Some(v) == client.version.as_ref());
+                let compatible = status
+                    .join_version(&info.details)
+                    .is_none_or(|v| Some(v) == client.version.as_deref());
+                let review_server = server.clone();
+                let review_id = client.id.clone();
                 let expected = server.clone();
                 let client_id = client.id.clone();
                 out = out.child(
@@ -265,21 +289,41 @@ impl Workspace {
                                     small(
                                         format!(
                                             "需要服务端版本 {}",
-                                            info.details.version.as_deref().unwrap_or_default()
+                                            status.join_version(&info.details).unwrap_or_default()
                                         ),
                                         cx,
                                     )
                                 })),
                         )
                         .child(
-                            Button::new(SharedString::from(format!("join-client-{}", client.id)))
-                                .outline()
-                                .label("启动并连接")
-                                .accessibility_label(format!("启动并连接 · {}", client.name))
-                                .disabled(!ready || !compatible || self.writing)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.connect_client(&expected, &client_id, cx)
-                                })),
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "check-client-{}",
+                                        client.id
+                                    )))
+                                    .ghost()
+                                    .label("核对入服")
+                                    .disabled(self.writing)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.connect_client(&review_server, &review_id, true, cx)
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "join-client-{}",
+                                        client.id
+                                    )))
+                                    .outline()
+                                    .label("启动并连接")
+                                    .accessibility_label(format!("启动并连接 · {}", client.name))
+                                    .disabled(!ready || !compatible || self.writing)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.connect_client(&expected, &client_id, false, cx)
+                                    })),
+                                ),
                         ),
                 );
             }

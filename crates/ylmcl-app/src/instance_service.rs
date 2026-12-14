@@ -135,6 +135,18 @@ impl AppService {
             .map_err(worker_error)
     }
 
+    /// Recheck one explicit selection using the library's visibility rules.
+    /// A persisted server association does not override a later exclusion.
+    pub fn visible_instance(&self, instance_id: &str) -> Result<InstanceSummary, CommandError> {
+        let data = self.require_data_dir()?;
+        let registry =
+            version_pools::filter_visible_instances(data, instances::find(data, instance_id)?);
+        let game = registry
+            .find(instance_id)
+            .ok_or_else(|| CommandError::invalid_argument("这个实例已隐藏，请回到实例库核对。"))?;
+        Ok(game.summary(registry.selected_instance_id.as_deref() == Some(instance_id)))
+    }
+
     /// One instance as persisted, with disk facts (installed) and selection.
     pub fn instance(&self, instance_id: &str) -> Result<InstanceSummary, CommandError> {
         let registry = instances::find(self.require_data_dir()?, instance_id)?;

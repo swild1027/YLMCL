@@ -26,6 +26,8 @@ cargo test --locked --manifest-path desktop-gpui/Cargo.toml --bin ylmcl-gpui pre
 cargo test --locked --manifest-path desktop-gpui/Cargo.toml --features headless-ui --bin ylmcl-gpui local_client_join_goes -- --ignored --nocapture
 ```
 
+5E 的 `local_client_join_goes` 还会在停服时从运行概况核对缺少的必需项，在测试剪贴板核对分享文本，再在出现差异后换一份已保存的声明。旧确认必须在客户端进程创建前失效。再次核对并选择继续后，读取合成 JVM 的回环见证。请为每个测试准备新资料，避免沿用上次的关联与声明。
+
 ## 扩展环境与入服声明测试
 
 使用上述准备命令新建隔离资料，保持服务器离线。用 JDK 17 的 `jar --create` 将以下两个 `plugin.yml` 各自打包（不是可执行插件），只放到该夹具服务端目录的 `plugins/`：

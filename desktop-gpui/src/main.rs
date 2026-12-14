@@ -1045,9 +1045,14 @@ async fn run_game(
     request.attempt_id = Some(intent.attempt.clone());
     request.launcher_size = Some(intent.size);
     request.resume_missing_java = intent.resume_missing_java;
+    let mut check: Option<ylmcl_app::BeforeGameSpawn> = None;
     if let Some(target) = &intent.join {
         let _ = send.send(Event::Launch("正在核对本机服务器与客户端…".into()));
         request.local_server_port = Some(target.resolve(service.clone(), intent.instance.clone()).await?);
+        let target = target.clone();
+        let app = service.clone();
+        let client = intent.instance.clone();
+        check = Some(Box::new(move || target.recheck(&app, &client)));
     }
     let download = matches!(mode, Mode::Download);
     let force = if let Mode::Force(p) = &mode {
@@ -1056,11 +1061,11 @@ async fn run_game(
         None
     };
     let report = match service
-        .launch_desktop_session(request, download, force, ylmcl_app::DesktopSessionControl {
+        .launch_desktop_session_checked(request, download, force, ylmcl_app::DesktopSessionControl {
             finished: settled,
             exit: Some(exit_rx),
             capture_console: !cfg!(windows) || policy != LaunchWindow::ExitWhenReady,
-        }, &observe)
+        }, check, &observe)
         .await
     {
         Ok(r) => r,

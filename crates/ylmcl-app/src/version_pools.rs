@@ -1849,6 +1849,8 @@ mod tests {
         );
         assert_eq!(app.list_instances().unwrap().instances.len(), 1);
         let pools = app.list_version_pools().unwrap();
+        assert!(app.visible_instance(&ids[0]).is_err());
+        assert_eq!(app.visible_instance(&ids[1]).unwrap().id, ids[1]);
         assert_eq!(pools.excluded_roots, [hidden_parent]);
         assert_eq!(pools.pools[0].pool.root, roots[1]);
         assert!(app
@@ -1859,6 +1861,7 @@ mod tests {
         assert_eq!(fs::read(&document).unwrap(), before);
         assert!(roots[0].join("versions/1.20.1/1.20.1.jar").is_file());
         app.set_version_discovery_exclusions(vec![]).unwrap();
+        assert_eq!(app.visible_instance(&ids[0]).unwrap().id, ids[0]);
         assert_eq!(app.open_instances().await.unwrap().instances.len(), 2);
         assert_eq!(fs::read(&document).unwrap(), before);
     }
