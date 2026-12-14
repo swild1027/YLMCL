@@ -8,8 +8,9 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tokio::process::Child;
 
 use ylmcl_contract::{
     CommandError, ErrorCode, GcSetting, JavaCandidate, LaunchState, VersionSettingsOverrides,
@@ -442,46 +443,40 @@ pub(crate) async fn wait_for_exit(
     child: &mut Child,
     timeout_ms: Option<u64>,
 ) -> Result<(LaunchState, Option<i32>, bool), CommandError> {
-    let deadline = match timeout_ms {
-        Some(ms) => Some(
-            Instant::now()
-                .checked_add(Duration::from_millis(ms))
-                .ok_or_else(|| CommandError::invalid_argument("timeout is too large"))?,
-        ),
-        None => None,
-    };
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok((LaunchState::Exited, status.code(), false)),
-            Ok(None) => {}
-            Err(error) => {
-                return Err(CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("cannot wait for the game process: {error}"),
-                ))
-            }
-        }
-        if let Some(deadline) = deadline {
-            if Instant::now() >= deadline {
+    // Tokio registers the Windows process handle with the system wait
+    // pool. This wait can be dropped and resumed during a handoff.
+    let status = if let Some(ms) = timeout_ms {
+        let deadline = Instant::now()
+            .checked_add(Duration::from_millis(ms))
+            .ok_or_else(|| CommandError::invalid_argument("timeout is too large"))?;
+        match tokio::time::timeout_at(deadline.into(), child.wait()).await {
+            Ok(result) => result,
+            Err(_) => {
                 if let Ok(Some(status)) = child.try_wait() {
                     return Ok((LaunchState::Exited, status.code(), false));
                 }
-                let kill_error = child.kill().err();
-                match child.wait() {
-                    Ok(_) => return Ok((LaunchState::Exited, None, true)),
-                    Err(wait_error) => {
-                        return Err(CommandError::new(
+                let kill_error = child.start_kill().err();
+                return child.wait().await
+                    .map(|_| (LaunchState::Exited, None, true))
+                    .map_err(|wait_error| {
+                        CommandError::new(
                             ErrorCode::InstallFailed,
-                            format!(
-                                "cannot terminate the game process after the timeout: kill={kill_error:?}, wait={wait_error}"
-                            ),
-                        ))
-                    }
-                }
+                            format!("cannot terminate the game process after the timeout: kill={kill_error:?}, wait={wait_error}"),
+                        )
+                    });
             }
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    } else {
+        child.wait().await
+    };
+    status
+        .map(|s| (LaunchState::Exited, s.code(), false))
+        .map_err(|error| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("cannot wait for the game process: {error}"),
+            )
+        })
 }
 
 type ResolvedProgram = (
@@ -575,7 +570,7 @@ mod tests {
     #[tokio::test]
     async fn waiting_reports_the_child_exit_code() {
         let (program, args) = shell(7);
-        let mut child = Command::new(program)
+        let mut child = tokio::process::Command::new(program)
             .args(args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -594,7 +589,7 @@ mod tests {
             "--exact".to_string(),
             "launch::tests::sleeping_child_fixture".to_string(),
         ];
-        let mut child = Command::new(program)
+        let mut child = tokio::process::Command::new(program)
             .args(args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -672,6 +667,28 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("is not installed"), "{message}");
         assert!(message.contains("1.8.9.json"), "{message}");
+    }
+    #[tokio::test]
+    async fn quiet_game_wait_is_event_driven() {
+        use std::future::{poll_fn, Future};
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "launch::tests::sleeping_child_fixture"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut waiting = std::pin::pin!(wait_for_exit(&mut child, None));
+        let mut polls = 0;
+        let (_, code, expired) = poll_fn(|cx| {
+            polls += 1;
+            waiting.as_mut().poll(cx)
+        })
+        .await
+        .unwrap();
+        assert_eq!((code, expired), (Some(0), false));
+        eprintln!("quiet game wait polls={polls}");
+        #[cfg(windows)]
+        assert!(polls < 10, "unexpected periodic wakeups: {polls}");
     }
     #[test]
     fn sleeping_child_fixture() {

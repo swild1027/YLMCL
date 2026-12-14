@@ -136,6 +136,7 @@ async fn player_event_pause_returns_to_play_only_when_requested(cx: &mut gpui_ki
         assert!(music.read(app).wanted);
         assert!(music.read(app).output == Output::Paused);
         assert_eq!(music.read(app).gate, Gate::Running);
+        assert!(music.read(app).probe.is_none());
     });
     cx.update(|app| music.update(app, |s, cx| s.session_finished(cx)));
     cx.wait_for(window.into(), wait, |_, app| {

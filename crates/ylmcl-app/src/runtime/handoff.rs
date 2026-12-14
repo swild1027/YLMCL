@@ -1,7 +1,8 @@
 //! The existing monitor is the sole writer until a requested handoff commits.
 use super::{write_session, ProcessObservation, SessionRecord, SessionScope};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, process::Child};
+use std::path::Path;
+use tokio::process::Child;
 use tokio::sync::oneshot;
 use ylmcl_contract::{CommandError, ErrorCode};
 
@@ -46,9 +47,8 @@ impl DesktopSessionControl {
 pub(super) fn child_creation(child: &Child) -> Option<u64> {
     #[cfg(windows)]
     {
-        use std::os::windows::io::AsRawHandle;
-        // SAFETY: std's Child owns the kernel process handle.
-        unsafe { ylmcl_session::windows::creation_for_handle(child.as_raw_handle()) }.ok()
+        // SAFETY: this borrowed, unreaped Child owns the kernel process handle.
+        unsafe { ylmcl_session::windows::creation_for_handle(child.raw_handle()?) }.ok()
     }
     #[cfg(not(windows))]
     {
@@ -131,7 +131,7 @@ pub(super) async fn commit(
     {
         use ylmcl_session::{windows::identity, ProcessIdentity, Transfer, VERSION};
         let game = ProcessIdentity {
-            pid: child.id(),
+            pid: child.id().ok_or_else(|| failed("游戏进程已经结束"))?,
             created: record
                 .process_created
                 .ok_or_else(|| failed("缺少 Java 进程身份"))?,
@@ -324,12 +324,13 @@ mod tests {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let session = start_recorded_session(command, guard, id.into(), log).unwrap();
+        let session = start_recorded_session(command, guard, id.into(), log)
+            .await
+            .unwrap();
         struct Fixture(Child);
         impl Drop for Fixture {
             fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
+                let _ = self.0.start_kill();
             }
         }
         let mut game = Fixture(session.child);
@@ -351,6 +352,7 @@ mod tests {
         drop(session.guard);
         assert_eq!(record.handoff, Some(ReceiptOwner::Detached));
         assert!(ensure_previous_session_is_settled(&new_coordination(), &scope).is_err());
+        game.0.kill().await.unwrap();
         drop(game);
         assert!(ensure_previous_session_is_settled(&new_coordination(), &scope).is_ok());
     }

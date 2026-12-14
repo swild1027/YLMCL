@@ -15,10 +15,11 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::process::Child;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -1324,7 +1325,8 @@ async fn launch_owned(
     // handing it to the monitor belong to the worker, not the launch waiter.
     let record = tokio::task::spawn_blocking(move || {
         crate::managed_sharing::validate_launch(data.as_deref(), instance.as_ref(), &game_dir)?;
-        let session = start_recorded_session(command, guard, monitor_id, log_path)?;
+        let session =
+            runtime.block_on(start_recorded_session(command, guard, monitor_id, log_path))?;
         let record = session.record.clone();
         runtime.spawn(async move {
             let (settled, exit) = settled
@@ -1447,8 +1449,8 @@ struct StartedSession {
     log_path: PathBuf,
 }
 
-fn start_recorded_session(
-    mut command: Command,
+async fn start_recorded_session(
+    command: Command,
     guard: GameWriteGuard,
     session_id: String,
     log_path: PathBuf,
@@ -1461,19 +1463,21 @@ fn start_recorded_session(
             error.to_string(),
         )
     })?;
-    let mut child = command.spawn().map_err(|error| {
+    // Explicitly retain the JVM when a supervisor adopts it.
+    let mut command = tokio::process::Command::from(command);
+    let mut child = command.kill_on_drop(false).spawn().map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
             format!(
                 "cannot start {}: {error}",
-                Path::new(command.get_program()).display()
+                Path::new(command.as_std().get_program()).display()
             ),
         )
     })?;
     let record = SessionRecord {
         schema_version: SESSION_SCHEMA_VERSION,
         instance_id: scope.instance_id.clone(),
-        pid: child.id(),
+        pid: child.id().expect("newly spawned child has not been reaped"),
         owner_pid: std::process::id(),
         process_created: handoff::child_creation(&child),
         owner_created: None,
@@ -1494,8 +1498,8 @@ fn start_recorded_session(
         write_atomic_blocking(&path, &bytes)
             .map_err(|error| io_error("write the session record", &path, error.to_string()))
     }) {
-        let _ = child.kill();
-        let _ = child.wait();
+        let _ = child.start_kill();
+        let _ = child.wait().await;
         return Err(error);
     }
     Ok(StartedSession {

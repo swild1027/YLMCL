@@ -54,6 +54,7 @@ pub(crate) struct Music {
     gate: Gate,
     rescan: bool,
     watching: BTreeSet<String>,
+    supervised: bool,
     probe: Option<Task<()>>,
     probe_rev: u64,
     engine: Option<mpsc::Sender<audio::Command>>,
@@ -97,6 +98,7 @@ impl Music {
             gate: Gate::Checking,
             rescan: true,
             watching: BTreeSet::new(),
+            supervised: false,
             probe: None,
             probe_rev: 0,
             engine: None,
@@ -185,11 +187,16 @@ impl Music {
     pub(crate) fn session_started(&mut self, instance: &str, cx: &mut Context<Self>) {
         self.cancel_probe();
         self.watching.insert(instance.into());
+        self.supervised = true;
         self.gate = Gate::Running;
         self.reconcile(cx);
     }
 
     pub(crate) fn session_finished(&mut self, cx: &mut Context<Self>) {
+        if !self.supervised {
+            return;
+        }
+        self.supervised = false;
         if !self.watching.is_empty() {
             self.cancel_probe();
             if self.needs_probe() {
@@ -252,7 +259,11 @@ impl Music {
     }
 
     fn needs_probe(&self) -> bool {
-        self.player_mode
+        // The in-process supervisor already waits for this game's exit.
+        // Recheck history on completion (including a lost supervisor), and
+        // keep polling sessions discovered from another launcher.
+        !self.supervised
+            && self.player_mode
             && self.wanted
             && self.active_track().is_some()
             && self.options().pause_in_game
