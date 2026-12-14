@@ -1,4 +1,6 @@
 pub mod external;
+mod restore;
+pub use restore::restore_new_tree;
 use rustic_backend::BackendOptions;
 use rustic_core::*;
 use std::path::{Path, PathBuf};
@@ -354,26 +356,7 @@ impl Store {
         if !node.is_dir() {
             return Err("缺少世界根目录".into());
         }
-        let dest =
-            LocalDestination::new(dst.to_str().ok_or("目标路径无效")?, true, false).map_err(err)?;
-        let opts = RestoreOptions::default().no_ownership(true);
-        let listing = repo
-            .ls(&node, &LsOptions::default().recursive(true))
-            .map_err(err)?;
-        for row in listing.clone() {
-            let (path, n) = row.map_err(err)?;
-            let invalid = path.components().any(|c| match c {
-                std::path::Component::Normal(s) => s.to_string_lossy().contains([':', '\\', '/']),
-                _ => true,
-            });
-            if invalid || !(n.is_file() || n.is_dir()) {
-                return Err("快照含异常路径或特殊文件".into());
-            }
-        }
-        let plan = repo
-            .prepare_restore(&opts, listing.clone(), &dest, false)
-            .map_err(err)?;
-        repo.restore(plan, &opts, listing, &dest).map_err(err)
+        restore_new_tree(&repo, &node, dst, |_| Ok(()))
     }
     pub fn capture(
         &self,
@@ -427,7 +410,7 @@ impl Store {
                 }
                 let hash = if node.is_file() {
                     let mut hash = sha2::Sha256::new();
-                    repo.dump(&node, &mut hash).map_err(err)?;
+                    restore::stream_file(&repo, &node, &mut hash)?;
                     format!("{:x}", hash.finalize())
                 } else if node.is_dir() {
                     String::new()

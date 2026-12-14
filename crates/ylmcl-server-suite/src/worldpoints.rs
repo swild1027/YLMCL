@@ -2,8 +2,8 @@
 //! after all of its worlds have been captured. Full maintenance snapshots stay separate.
 use crate::{inspect, service::field};
 use rustic_core::{
-    repofile::MasterKey, BackupOptions, ConfigOptions, Credentials, KeyOptions, LocalDestination,
-    LsOptions, OpenStatus, PathList, PruneOptions, Repository, RestoreOptions, SnapshotOptions,
+    repofile::MasterKey, BackupOptions, ConfigOptions, Credentials, KeyOptions, LsOptions,
+    OpenStatus, PathList, PruneOptions, Repository, SnapshotOptions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -560,25 +560,9 @@ fn restore_locked(
         if !node.is_dir() {
             return Err("快照不含所选世界目录".into());
         }
-        let dest = LocalDestination::new(output.to_str().ok_or("目标路径编码无效")?, true, false)
-            .map_err(err)?;
-        let opts = RestoreOptions::default().no_ownership(true);
-        let listing = repo
-            .ls(&node, &LsOptions::default().recursive(true))
-            .map_err(err)?;
-        for row in listing.clone() {
-            let (p, n) = row.map_err(err)?;
-            if !p.as_os_str().is_empty() {
-                crate::rollback::components(&p)?;
-            }
-            if !(n.is_file() || n.is_dir()) {
-                return Err("回退点含非普通文件，未恢复".into());
-            }
-        }
-        let plan = repo
-            .prepare_restore(&opts, listing.clone(), &dest, false)
-            .map_err(err)?;
-        repo.restore(plan, &opts, listing, &dest).map_err(err)?;
+        ylmcl_history::restore_new_tree(&repo, &node, &output, |p| {
+            crate::rollback::components(p).map(|_| ())
+        })?;
     }
     fs::rename(tmp.path(), dest).map_err(err)?;
     Ok(json!({"destination":dest,"point":point.id}))
@@ -834,6 +818,46 @@ mod tests {
             b"another day"
         );
     }
+    #[test]
+    fn restore_keeps_multi_chunk_content_empty_entries_and_times() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("server");
+        let data = tmp.path().join("manager");
+        fs::create_dir(&data).unwrap();
+        let world = root.join("world");
+        fs::create_dir_all(world.join("region/empty")).unwrap();
+        fs::write(world.join("level.dat"), "level").unwrap();
+        fs::write(world.join("zero.dat"), []).unwrap();
+        let file = world.join("region/r.0.0.mca");
+        // Cross the default chunker's maximum. The partial tail must not
+        // be lost, duplicated, or padded to the previous blob's length.
+        let mut bytes = vec![0x42; 9 * 1024 * 1024];
+        bytes.extend_from_slice(b"last region");
+        fs::write(&file, &bytes).unwrap();
+        let stamp =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let times = fs::FileTimes::new().set_modified(stamp);
+        fs::set_times(&file, times).unwrap();
+        fs::set_times(world.join("region"), times).unwrap();
+        let point = "a".repeat(32);
+        capture(&data, &root, &json!({"requestId":point})).unwrap();
+        let dest = tmp.path().join("copy");
+        restore(&data, &json!({"point":point}), &dest).unwrap();
+        let copy = dest.join("world");
+        assert!(copy.join("region/empty").is_dir());
+        assert!(fs::read(copy.join("zero.dat")).unwrap().is_empty());
+        assert_eq!(
+            fs::read(copy.join("region/r.0.0.mca")).unwrap().as_slice(),
+            bytes.as_slice()
+        );
+        for path in ["region", "region/r.0.0.mca"] {
+            assert_eq!(
+                fs::metadata(copy.join(path)).unwrap().modified().unwrap(),
+                stamp
+            );
+        }
+    }
+
     #[test]
     fn missing_pack_cannot_publish_an_incomplete_restore() {
         let tmp = tempfile::tempdir().unwrap();
