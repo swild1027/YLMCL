@@ -147,7 +147,14 @@ async fn pack_pause_resume_cancel_stops_writers_before_removing_instance() {
         _ = cover.accept() => panic!("optional cover lookup preceded the required file transfer"),
     }
     assert!(app.list_instances().unwrap().instances.is_empty());
+    let mut changes = app.subscribe_download_changes();
     assert!(app.control_download(&id, DownloadAction::Pause).unwrap());
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    assert_eq!(
+        app.active_downloads().tasks[0].state,
+        DownloadTaskState::Paused
+    );
     tokio::time::sleep(Duration::from_millis(80)).await;
     let paused_size = std::fs::metadata(&partial).unwrap().len();
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -157,6 +164,12 @@ async fn pack_pause_resume_cancel_stops_writers_before_removing_instance() {
         "paused download kept writing"
     );
     app.control_download(&id, DownloadAction::Resume).unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    assert_eq!(
+        app.active_downloads().tasks[0].state,
+        DownloadTaskState::Running
+    );
     wait_for_bytes(&partial, paused_size).await;
     app.control_download(&id, DownloadAction::Cancel).unwrap();
     let error = tokio::time::timeout(Duration::from_secs(2), task)

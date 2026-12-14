@@ -373,7 +373,7 @@ impl ActiveTasks {
         self.notify();
     }
 
-    fn notify(&self) {
+    pub(crate) fn notify(&self) {
         self.revision
             .send_modify(|revision| *revision = revision.wrapping_add(1));
     }

@@ -5,7 +5,10 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{Cursor, Read},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::runtime::Handle;
@@ -17,7 +20,6 @@ const WORKERS: usize = 4;
 const THUMB_AXIS: u32 = 144;
 
 enum Status {
-    Loading,
     Ready {
         image: Arc<RenderImage>,
         bytes: usize,
@@ -28,6 +30,22 @@ enum Status {
 enum Input {
     Remote(Url),
     Raster(PathBuf),
+}
+
+// Work can outlive a viewport and be shared by another. A ticket also
+// distinguishes an old, already dispatched decoder from a new request
+// for the same key.
+struct Flight {
+    explicit: bool,
+    owners: HashSet<EntityId>,
+    live: Arc<AtomicBool>,
+    abort: tokio::task::AbortHandle,
+}
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.live.store(false, Ordering::Release);
+        self.abort.abort();
+    }
 }
 
 struct Pending {
@@ -53,6 +71,9 @@ pub(crate) struct Gallery {
     rt: Handle,
     client: Result<Client, String>,
     decoders: Arc<tokio::sync::Semaphore>,
+    large_decode: Arc<Mutex<()>>,
+    flights: HashMap<String, Flight>,
+    inactive: bool,
     items: HashMap<String, Status>,
     order: VecDeque<String>,
     queued: Vec<Pending>,
@@ -100,6 +121,9 @@ pub(crate) fn shared(rt: Handle, cx: &mut App) -> Entity<Gallery> {
             .build()
             .map_err(|e| e.to_string()),
         decoders: Arc::new(tokio::sync::Semaphore::new(2)),
+        large_decode: Default::default(),
+        flights: Default::default(),
+        inactive: false,
         items: HashMap::new(),
         order: VecDeque::new(),
         queued: Vec::new(),
@@ -153,7 +177,9 @@ impl Gallery {
     }
 
     pub(crate) fn knows(&self, url: &str) -> bool {
-        self.items.contains_key(url) || self.queued.iter().any(|p| p.key == url)
+        self.items.contains_key(url)
+            || self.flights.contains_key(url)
+            || self.queued.iter().any(|p| p.key == url)
     }
 
     pub(crate) fn image(&self, url: Option<&str>, fallback: &Arc<Image>) -> ImageSource {
@@ -174,7 +200,9 @@ impl Gallery {
         desired: impl IntoIterator<Item = (&'a str, bool)>,
         cx: &mut Context<Self>,
     ) {
-        self.remove_viewport(owner);
+        // Replace the viewport atomically. Do not cancel shared rows
+        // merely because the list scrolled by one item.
+        self.detach_viewport(owner);
         for (key, visible) in desired {
             if let Some(url) = remote(key) {
                 if visible {
@@ -183,15 +211,28 @@ impl Gallery {
                 self.queue(key, Input::Remote(url), Some((owner, visible)));
             }
         }
+        self.cancel_orphans();
         self.pump(cx);
     }
 
     pub(crate) fn remove_viewport(&mut self, owner: EntityId) {
+        self.detach_viewport(owner);
+        self.cancel_orphans();
+    }
+
+    fn cancel_orphans(&mut self) {
+        self.flights
+            .retain(|_, work| work.explicit || !work.owners.is_empty());
+    }
+
+    fn detach_viewport(&mut self, owner: EntityId) {
         self.pinned.remove(&owner);
+        for flight in self.flights.values_mut() {
+            flight.owners.remove(&owner);
+        }
         for work in &mut self.queued {
             work.interests.retain(|(id, _)| *id != owner);
         }
-        // In-flight work is not cancelled: a second view may use the same key.
         self.queued.retain(|p| p.priority() > 0);
     }
 
@@ -212,9 +253,19 @@ impl Gallery {
     }
 
     fn queue(&mut self, key: &str, input: Input, interest: Option<(EntityId, bool)>) {
-        if let Some(status) = self.items.get(key) {
-            if !matches!(status, Status::Loading)
-                && let Some(i) = self.order.iter().position(|k| k == key)
+        if self.inactive {
+            return;
+        }
+        if let Some(flight) = self.flights.get_mut(key) {
+            if let Some((owner, _)) = interest {
+                flight.owners.insert(owner);
+            } else {
+                flight.explicit = true;
+            }
+            return;
+        }
+        if self.items.contains_key(key) {
+            if let Some(i) = self.order.iter().position(|k| k == key)
                 && let Some(key) = self.order.remove(i)
             {
                 self.order.push_back(key);
@@ -265,39 +316,53 @@ impl Gallery {
             else {
                 break;
             };
-            let Pending { key, input, .. } = self.queued.remove(i);
+            let Pending {
+                key,
+                input,
+                explicit,
+                interests,
+            } = self.queued.remove(i);
             self.running += 1;
-            self.items.insert(key.clone(), Status::Loading);
             let client = self.client.clone();
             let decoders = self.decoders.clone();
+            let large = self.large_decode.clone();
+            let ticket = Arc::new(AtomicBool::new(true));
+            let live = ticket.clone();
             let job = self.rt.spawn(async move {
-                let input = match input {
-                    Input::Remote(url) => {
-                        let bytes = download(&client.ok()?, url).await?;
-                        let permit = decoders.acquire_owned().await.ok()?;
-                        return tokio::task::spawn_blocking(move || {
-                            let _permit = permit;
-                            decode_thumb(&bytes)
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-                    }
-                    Input::Raster(path) => path,
+                let (remote, local) = match input {
+                    Input::Remote(url) => (Some(download(&client.ok()?, url).await?), None),
+                    Input::Raster(path) => (None, Some(path)),
                 };
                 let permit = decoders.acquire_owned().await.ok()?;
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    read_raster(input)
+                    if !live.load(Ordering::Acquire) {
+                        return None;
+                    }
+                    let bytes = remote.or_else(|| read_raster(local?))?;
+                    decode_thumb(&bytes, &live, &large)
                 })
                 .await
                 .ok()
                 .flatten()
             });
+            self.flights.insert(
+                key.clone(),
+                Flight {
+                    explicit,
+                    owners: interests.into_iter().map(|(id, _)| id).collect(),
+                    live: ticket.clone(),
+                    abort: job.abort_handle(),
+                },
+            );
             cx.spawn(async move |view, cx| {
                 let decoded = job.await.ok().flatten();
                 let _ = view.update(cx, |s, cx| {
-                    s.finish(key, decoded, cx);
+                    s.running -= 1;
+                    if ticket.load(Ordering::Acquire) {
+                        s.flights.remove(&key);
+                        s.finish(key, decoded, cx);
+                    }
                     s.pump(cx);
                 });
             })
@@ -306,7 +371,6 @@ impl Gallery {
     }
 
     fn finish(&mut self, key: String, decoded: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
-        self.running -= 1;
         let was_pending = !self.changes.is_empty();
         let status = decoded.map_or(Status::Unavailable, |image| {
             let size = image.size(0);
@@ -325,7 +389,19 @@ impl Gallery {
         self.bytes > 0 || self.running > 0
     }
 
-    pub(crate) fn budget(&mut self, mode: Mode, clear: bool, cx: &mut Context<Self>) {
+    pub(crate) fn budget(
+        &mut self,
+        mode: Mode,
+        inactive: bool,
+        clear: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.inactive = inactive;
+        if inactive {
+            self.queued.clear();
+            self.flights.clear();
+            self.pinned.clear();
+        }
         let was_pending = !self.changes.is_empty();
         self.limits = if clear { (0, 0) } else { mode.limits() };
         self.trim(|image| crate::portrait::retire_image(image, cx));
@@ -388,7 +464,7 @@ async fn download(client: &Client, url: Url) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn read_raster(path: PathBuf) -> Option<Arc<RenderImage>> {
+fn read_raster(path: PathBuf) -> Option<Vec<u8>> {
     const MAX: usize = 4 * 1024 * 1024;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -399,21 +475,43 @@ fn read_raster(path: PathBuf) -> Option<Arc<RenderImage>> {
     if bytes.len() > MAX || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
     }
-    decode_thumb(&bytes)
+    Some(bytes)
 }
 
-fn decode_thumb(buf: &[u8]) -> Option<Arc<RenderImage>> {
-    let reader = image::ImageReader::new(Cursor::new(buf))
+fn decode_thumb(buf: &[u8], live: &AtomicBool, large: &Mutex<()>) -> Option<Arc<RenderImage>> {
+    use image::ImageDecoder;
+    if !live.load(Ordering::Acquire) {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(buf))
         .with_guessed_format()
         .ok()?;
-    let (w, h) = reader.into_dimensions().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(48 * 1024 * 1024);
+    reader.limits(limits);
+    let decoder = reader.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || w > 4096 || h > 4096 || u64::from(w) * u64::from(h) > 4_194_304 {
         return None;
     }
-    let mut pixels = image::load_from_memory(buf)
-        .ok()?
-        .thumbnail(THUMB_AXIS, THUMB_AXIS)
-        .into_rgba8();
+    // A 144px thumbnail may require decoding millions of source pixels.
+    // Keep small icons parallel, but never overlap two large decodes.
+    let _guard =
+        if u64::from(w) * u64::from(h) > 1_048_576 || decoder.total_bytes() > 4 * 1024 * 1024 {
+            Some(large.lock().unwrap_or_else(|e| e.into_inner()))
+        } else {
+            None
+        };
+    if !live.load(Ordering::Acquire) {
+        return None;
+    }
+    let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    if !live.load(Ordering::Acquire) {
+        return None;
+    }
+    let mut pixels = decoded.thumbnail(THUMB_AXIS, THUMB_AXIS).into_rgba8();
     // GPUI's atlas expects BGRA. Supply an already decoded image so the
     // UI image cache does not decode a second PNG or outlive our bounded cache.
     for pixel in pixels.pixels_mut() {
@@ -432,6 +530,9 @@ mod tests {
             rt: rt.handle().clone(),
             client: Err("queue tests never make requests".into()),
             decoders: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
+            large_decode: Default::default(),
+            flights: Default::default(),
+            inactive: false,
             items: Default::default(),
             order: Default::default(),
             queued: Vec::new(),
@@ -475,6 +576,60 @@ mod tests {
         g.trim(|_| retired += 1);
         assert_eq!((retired, g.bytes), (3, 0));
         assert!(g.items.is_empty());
+    }
+
+    #[test]
+    fn abandoning_a_shared_flight_cancels_only_the_last_ticket() {
+        use super::*;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut g = gallery(&rt);
+        let a = EntityId::from(1);
+        let b = EntityId::from(2);
+        let task = rt.spawn(std::future::pending::<()>());
+        let live = Arc::new(AtomicBool::new(true));
+        g.flights.insert(
+            "same".into(),
+            Flight {
+                owners: HashSet::from([a]),
+                explicit: false,
+                live: live.clone(),
+                abort: task.abort_handle(),
+            },
+        );
+        g.detach_viewport(a);
+        g.queue("same", Input::Raster("unused".into()), Some((a, true)));
+        g.cancel_orphans();
+        g.queue("same", Input::Raster("unused".into()), Some((b, false)));
+        g.remove_viewport(a);
+        assert!(live.load(Ordering::Acquire));
+        g.remove_viewport(b);
+        assert!(!live.load(Ordering::Acquire));
+        assert!(rt.block_on(task).unwrap_err().is_cancelled());
+        assert!(!g.knows("same"));
+        g.queue("same", Input::Raster("unused".into()), Some((b, true)));
+        assert!(g.knows("same"));
+        assert_eq!(g.queued.len(), 1);
+    }
+
+    #[test]
+    fn queued_decoder_rechecks_interest_and_bounds_the_thumbnail() {
+        use super::*;
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbaImage::new(256, 128)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let live = AtomicBool::new(false);
+        let lock = Mutex::new(());
+        assert!(decode_thumb(bytes.get_ref(), &live, &lock).is_none());
+        live.store(true, Ordering::Release);
+        let result = decode_thumb(bytes.get_ref(), &live, &lock).unwrap();
+        let size = result.size(0);
+        assert_eq!(
+            (usize::from(size.width), usize::from(size.height)),
+            (144, 72)
+        );
     }
 
     #[test]

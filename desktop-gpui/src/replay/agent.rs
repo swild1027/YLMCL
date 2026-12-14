@@ -689,6 +689,9 @@ impl Driver {
                         if value["query"].as_str() == Some("resource-lifecycle") {
                             value["resources"] = json!({
                                 "mode": crate::resource_policy::Mode::selected(cx),
+                                "capacity_reads": desktop.retention.capacity_reads,
+                                "task_reads": desktop.transfers.as_ref().map(|v| v.read(cx).reads),
+                                "detail_reads": desktop.transfers.as_ref().map(|v| v.read(cx).detail_reads),
                                 "library": desktop.library_rows.populated(),
                                 "valley": desktop.home_scene.read(cx).cached_valley(cx),
                                 "transfers": desktop.transfers.as_ref().is_some_and(|t| t.read(cx).cached()),

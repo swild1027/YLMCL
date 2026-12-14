@@ -48,11 +48,15 @@ try {
   await waitClosed();
   await call({ op: "preview_server_launch_choice" });
   await wait(id("use-configured-launch-policy"));
+  // A newly mounted button still moves during the dialog entrance.
+  await call({op:"pause",ms:350});
   await click(id("use-configured-launch-policy"));
   assert.deepEqual(await call({ op: "server_launch_choice_result" }), { choice: "restore_after_game" });
   await waitClosed();
   await call({ op: "preview_server_launch_choice" });
   await wait(id("cancel-managed-game-launch"));
+  // A newly mounted button still moves during the dialog entrance.
+  await call({op:"pause",ms:350});
   await click(id("cancel-managed-game-launch"));
   await waitClosed();
   assert.deepEqual(await call({ op: "server_launch_choice_result" }), { choice: null });

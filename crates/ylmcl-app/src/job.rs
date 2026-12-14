@@ -460,6 +460,13 @@ impl Job {
         crate::metadata::controlled(&self.cancel, operation).await
     }
 
+    // A paused-only download center has no progress timer to wake it.
+    fn notify_control_change(&self) {
+        if let Some(tasks) = self.task_observers.lock().unwrap().upgrade() {
+            tasks.notify();
+        }
+    }
+
     pub(crate) fn set_paused(&self, paused: bool) -> bool {
         let _delivery = self.delivery.lock().unwrap();
         if self.finished.load(Ordering::Acquire) || self.control_mode() != ControlMode::Open {
@@ -468,8 +475,12 @@ impl Job {
         if paused && !allows_pause(self.phase()) {
             return false;
         }
+        let changed = self.cancel.is_paused() != paused;
         self.cancel.set_paused(paused);
         self.persist();
+        if changed {
+            self.notify_control_change();
+        }
         true
     }
 
@@ -482,6 +493,7 @@ impl Job {
             .store(ControlMode::StoppingByUser as u8, Ordering::Release);
         self.cancel.cancel();
         self.persist();
+        self.notify_control_change();
         true
     }
 
@@ -499,6 +511,7 @@ impl Job {
             .store(ControlMode::StoppingForShutdown as u8, Ordering::Release);
         self.cancel.cancel();
         self.persist();
+        self.notify_control_change();
     }
 
     pub(crate) fn progress(&self) -> Option<JobProgress> {

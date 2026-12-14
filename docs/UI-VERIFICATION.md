@@ -43,6 +43,8 @@ WinApp CLI 使用前用 `winapp target snapshot sandbox --json` 核对已装工�
 
 使用 `node scripts/gpui/resource-lifecycle-replay.mjs <exe> <新目录>` 检查三档切换、离页释放、内置图片恢复、模拟低内存时保留活动视图和均衡档的实际等待。详见[资源管理对照](research/STAGE3-RESOURCES.md)。
 
+使用 `node scripts/gpui/download-idle-replay.mjs <exe> <新目录>` 检查回环慢下载的暂停、继续、查看已完成任务、展开下载源和取消。设置子进程变量 `YLMCL_VERIFY_IDLE_BROWSE=1` 运行目录滚动回放，额外停留 10.5 秒检查退场结束后仍可感知压力。计数只在开发回放提供。见[资源对照和采样边界](research/STAGE5D-2.md)。
+
 ### Windows 衣柜同设备路径
 
 Windows 默认使用同设备 D3D11。显式设置 `YLMCL_WARDROBE_BACKEND=legacy` 可在独立测试进程使用 WGPU 对照。原生绘制失败只对当前衣柜会话回到原有路径。没有改变皮肤、设置或保存协议。

@@ -60,6 +60,8 @@ impl Mode {
 #[derive(Default)]
 pub(super) struct Retention {
     pressured: bool,
+    #[cfg(all(windows, feature = "ui-replay"))]
+    pub(crate) capacity_reads: u64,
     timer: Option<Task<()>>,
     library: Option<Instant>,
     transfers: Option<Instant>,
@@ -100,6 +102,10 @@ fn expired(
 
 impl Desktop {
     pub(super) fn manage_resources(&mut self, parked: bool, cx: &mut Context<Self>) {
+        #[cfg(all(windows, feature = "ui-replay"))]
+        {
+            self.retention.capacity_reads += 1;
+        }
         let sample = self
             .service
             .host_memory_capacity()
@@ -186,9 +192,15 @@ impl Desktop {
             self.home_scene
                 .update(cx, |scene, cx| scene.release_backdrop(cx));
         }
+        let inactive =
+            parked || !matches!(self.page, Page::Resources | Page::Manage | Page::Operator);
+        // A long browsing visit can have no eviction deadlines yet still
+        // accumulate unpinned artwork. Reuse the single retirement timer.
+        if !inactive && Mode::selected(cx) != Mode::Economy {
+            let sample = Duration::from_secs(10);
+            next = Some(next.map_or(sample, |delay| delay.min(sample)));
+        }
         if let Some(gallery) = catalog_art::existing(cx) {
-            let inactive =
-                parked || !matches!(self.page, Page::Resources | Page::Manage | Page::Operator);
             let clear = expired(
                 &mut r.artwork,
                 inactive && gallery.read(cx).resident(),
@@ -196,7 +208,7 @@ impl Desktop {
                 grace,
                 &mut next,
             );
-            gallery.update(cx, |g, cx| g.budget(mode, clear || parked, cx));
+            gallery.update(cx, |g, cx| g.budget(mode, inactive, clear || parked, cx));
         }
         if let Some(delay) = next {
             let timer = cx.background_executor().timer(delay);

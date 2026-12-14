@@ -1,6 +1,6 @@
 # 开发与验证
 
-[存储中心、材料复用及隔离验收](research/STAGE5D-1.md)
+[存储中心、材料复用及隔离验收](research/STAGE5D-1.md) · [进程、图像、任务与世界恢复的资源对照](research/STAGE5D-2.md)
 
 ## 干净检出：Windows x64
 

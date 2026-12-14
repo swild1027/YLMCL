@@ -46,6 +46,19 @@ try {
   assert.ok(resumed.catalog.lifecycle.visible_rows > 0);
   assert.equal(resumed.catalog.lifecycle.generation, first.catalog.lifecycle.generation);
   assert.equal(resumed.catalog.lifecycle.pages_started, first.catalog.lifecycle.pages_started);
+  // Optional long visit with the background already retired. The
+  // catalogue can still accumulate unpinned artwork without navigation.
+  if (process.env.YLMCL_VERIFY_IDLE_BROWSE === "1") {
+    const resources = async () => (await op({op:"inspect", query:"resource-lifecycle"})).resources;
+    await op({op:"preview_memory_pressure"});
+    const initial = await resources();
+    assert.equal(initial.valley, false);
+    for (const ms of [5000, 5000, 500]) await op({op:"pause", ms});
+    const stable = await resources();
+    assert.ok(stable.capacity_reads > initial.capacity_reads);
+    assert.equal(stable.mode, initial.mode);
+    assert.equal((await rows()).catalog.lifecycle.pages_started, first.catalog.lifecycle.pages_started);
+  }
   const events = [{ at_ms: 0, event: { op: "move", target: point(first, first.rows[0]) } }];
   for (let i = 1; i <= 44; i++) {
     events.push({ at_ms: i * 45, event: { op: "scroll", dx: 0, dy: -66 } });

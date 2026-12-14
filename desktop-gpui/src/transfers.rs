@@ -160,6 +160,14 @@ struct SnapshotPage {
     history_revision: u64,
     origins: Vec<ylmcl_contract::DownloadOriginActivity>,
 }
+// Membership and control changes arrive via the watch channel. Only
+// visible, changing progress and open source counters need a clock.
+fn needs_tick(active: &[Summary], selected: Option<&str>, origins: bool) -> bool {
+    active.iter().any(|task| {
+        task.state == State::Running && (origins || selected.is_none_or(|id| id == task.task_id))
+    })
+}
+
 pub struct Transfers {
     service: Arc<AppService>,
     runtime: Handle,
@@ -179,6 +187,10 @@ pub struct Transfers {
     confirm_remove: Option<(String, String)>,
     observe: Option<Task<()>>,
     timer: Option<Task<()>>,
+    #[cfg(all(windows, feature = "ui-replay"))]
+    pub(crate) reads: u64,
+    #[cfg(all(windows, feature = "ui-replay"))]
+    pub(crate) detail_reads: u64,
 }
 impl Transfers {
     pub fn new(service: Arc<AppService>, runtime: Handle) -> Self {
@@ -201,6 +213,10 @@ impl Transfers {
             confirm_remove: None,
             observe: None,
             timer: None,
+            #[cfg(all(windows, feature = "ui-replay"))]
+            reads: 0,
+            #[cfg(all(windows, feature = "ui-replay"))]
+            detail_reads: 0,
         }
     }
     pub(crate) fn cached(&self) -> bool {
@@ -236,6 +252,9 @@ impl Transfers {
         // A control request can fail while the window is parked. Resubscribing
         // to progress must not acknowledge that result on the user's behalf.
         self.leave();
+        if let Some(page) = &mut self.page {
+            page.detail = None;
+        }
         self.visible = true;
         let mut changes = self.service.subscribe_download_changes();
         self.observe = Some(cx.spawn(async move |view, cx| {
@@ -270,6 +289,11 @@ impl Transfers {
         // requested count changes. Detail progress can change independently.
         let known = self.page.as_ref().map(|p| p.history_revision);
         let show_origins = self.origins.open();
+        let receipt = self
+            .page
+            .as_ref()
+            .and_then(|page| page.detail.as_ref()?.as_ref().ok())
+            .is_some_and(|d| Some(&d.task_id) == id.as_ref() && d.state == State::Succeeded);
         let task = self.runtime.spawn_blocking(move || {
             let live = svc.active_downloads();
             let history_revision = live.revision;
@@ -283,15 +307,19 @@ impl Transfers {
             } else {
                 None
             };
+            // Move the existing receipt forward only within one history
+            // revision. Reopening, reselecting or replacing it forces a read.
+            let reuse = receipt && history.is_none();
             let detail = id
                 .as_ref()
+                .filter(|_| !reuse)
                 .map(|id| task_detail(&svc, id));
             let origins = if show_origins {
                 svc.download_origin_activity()
             } else {
                 vec![]
             };
-            (live, history, history_revision, detail, id, origins)
+            (live, history, history_revision, detail, id, origins, reuse)
         });
         cx.spawn(async move |view, cx| {
             let r = task.await;
@@ -299,8 +327,18 @@ impl Transfers {
                 if s.serial == serial && s.visible {
                     s.read_busy = false;
                     match r {
-                        Ok((live, history, history_revision, detail, id, origins)) => {
-                            let last = s.page.take();
+                        Ok((live, history, history_revision, detail, id, origins, reuse)) => {
+                            #[cfg(all(windows, feature = "ui-replay"))]
+                            {
+                                s.reads += 1;
+                                s.detail_reads += u64::from(detail.is_some());
+                            }
+                            let mut last = s.page.take();
+                            let detail = if reuse {
+                                last.as_mut().and_then(|p| p.detail.take())
+                            } else {
+                                detail
+                            };
                             let (mut history, more, issues) = history
                                 .or_else(|| last.map(|p| (p.history, p.more, p.issues)))
                                 .unwrap_or_default();
@@ -321,7 +359,9 @@ impl Transfers {
                             });
                             if s.dirty {
                                 s.read(cx)
-                            } else if s.page.as_ref().is_some_and(|p| !p.active.is_empty()) {
+                            } else if s.page.as_ref().is_some_and(|p| {
+                                needs_tick(&p.active, s.selected.as_deref(), s.origins.open())
+                            }) {
                                 let timer =
                                     cx.background_executor().timer(Duration::from_millis(750));
                                 s.timer = Some(cx.spawn(async move |view, cx| {
@@ -487,6 +527,27 @@ fn pack_recovery(kind: &str, state: State, can_retry: bool, published: bool) -> 
 #[cfg(test)]
 mod recovery_tests {
     use super::{State, pack_recovery};
+
+    #[test]
+    fn only_progress_being_displayed_needs_a_timer() {
+        let mut tasks = [super::Summary {
+            task_id: "live".into(),
+            state: State::Running,
+            execution_id: "e".into(),
+            kind: "url".into(),
+            title: String::new(),
+            instance_id: None,
+            created_unix_ms: 0,
+            phase: String::new(),
+        }];
+        assert!(super::needs_tick(&tasks, None, false));
+        assert!(super::needs_tick(&tasks, Some("live"), false));
+        assert!(!super::needs_tick(&tasks, Some("done"), false));
+        assert!(super::needs_tick(&tasks, Some("done"), true));
+        tasks[0].state = State::Paused;
+        assert!(!super::needs_tick(&tasks, None, true));
+        assert!(!super::needs_tick(&tasks, Some("live"), false));
+    }
 
     #[test]
     fn publication_and_recovery_are_independent() {
