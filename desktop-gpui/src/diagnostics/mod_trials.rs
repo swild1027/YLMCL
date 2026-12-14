@@ -41,7 +41,8 @@ impl Runs {
             .is_some_and(|previous| previous != &environment)
         {
             return Err(
-                "试跑环境已变化，不能把这些结果放在同一轮比较。请核对模板和运行库。".into(),
+                "试跑环境已变化，不能把这些结果放在同一轮比较。请开始新一轮，重新试跑基线和分组。"
+                    .into(),
             );
         }
         self.environment = Some(environment);
@@ -51,7 +52,17 @@ impl Runs {
 }
 const OBSERVE_MS: u64 = 15_000;
 
+// The token describes the grouping inputs. The prefix identifies a set of
+// frozen templates. Old panels used group-{token} without a round suffix.
+fn template_key(prefix: &str, group: Option<usize>) -> String {
+    format!(
+        "{prefix}-{}",
+        group.map_or_else(|| "baseline".into(), |i| i.to_string())
+    )
+}
+
 struct Round {
+    prefix: String,
     candidates: Vec<String>,
     planned: ModTrialPlan,
     runs: Runs,
@@ -116,7 +127,7 @@ impl Panel {
         cx.notify();
     }
 
-    fn plan(&mut self, candidates: Vec<String>, cx: &mut Context<Self>) {
+    fn plan(&mut self, candidates: Vec<String>, restart: bool, cx: &mut Context<Self>) {
         let instance = self.instance.clone();
         let service = self.service.clone();
         self.start(
@@ -133,18 +144,33 @@ impl Panel {
                 else {
                     return Err("没有收到 Mod 分组结果。".into());
                 };
-                let history = read_runs(&service, instance, &planned.token, &candidates).await;
-                Ok((candidates, planned, history))
+                let (prefix, history) = if restart {
+                    (
+                        format!("group-{}-{}", planned.token, uuid::Uuid::new_v4().simple()),
+                        Ok(Runs::default()),
+                    )
+                } else {
+                    let trials = templates(&service, instance, &planned.token, &candidates).await?;
+                    // ListTrials is ordered by creation time, not by last retry.
+                    let prefix = trials
+                        .last()
+                        .map(|(key, _, _)| key.clone())
+                        .unwrap_or_else(|| format!("group-{}", planned.token));
+                    let history = read_runs(&service, trials, &prefix).await;
+                    (prefix, history)
+                };
+                Ok((candidates, planned, prefix, history))
             },
-            |s, (candidates, planned, history)| {
+            |s, (candidates, planned, prefix, history)| {
                 let runs = match history {
                     Ok(runs) => runs,
                     Err(e) => {
-                        s.error = Some(format!("分组已计算，暂时读不到之前的运行记录：{e}"));
+                        s.error = Some(e);
                         Runs::default()
                     }
                 };
                 s.round = Some(Round {
+                    prefix,
                     candidates,
                     planned,
                     runs,
@@ -157,12 +183,16 @@ impl Panel {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(r) = &self.round else { return };
+        let prefix = r.prefix.clone();
         let (token, candidates) = (r.planned.token.clone(), r.candidates.clone());
         let instance = self.instance.clone();
         let service = self.service.clone();
         self.start(
             Work::Reading,
-            async move { read_runs(&service, instance, &token, &candidates).await },
+            async move {
+                let trials = templates(&service, instance, &token, &candidates).await?;
+                read_runs(&service, trials, &prefix).await
+            },
             |s, runs| {
                 if let Some(r) = &mut s.round {
                     r.runs = runs;
@@ -188,13 +218,7 @@ impl Panel {
         }
         let service = self.service.clone();
         let spec = TrialSpec {
-            // Match the legacy idempotency key so both UIs reuse one
-            // prepared template, but each launch makes a fresh runnable copy.
-            request_id: format!(
-                "group-{}-{}",
-                round.planned.token,
-                group.map_or_else(|| "baseline".into(), |i| i.to_string())
-            ),
+            request_id: template_key(&round.prefix, group),
             instance_id: self.instance.clone(),
             environment_id: None,
             extra_inputs: Vec::new(),
@@ -241,31 +265,60 @@ async fn request(service: &AppService, request: Request) -> Result<Reply, String
     service.player_tool(request).await.map_err(|e| e.message)
 }
 
-async fn read_runs(
+type Template = (String, Option<usize>, ylmcl_contract::player::TrialInfo);
+async fn templates(
     service: &AppService,
     instance_id: String,
     token: &str,
     candidates: &[String],
-) -> Result<Runs, String> {
+) -> Result<Vec<Template>, String> {
     let Reply::Trials(trials) = request(service, Request::ListTrials { instance_id }).await? else {
         return Err("没有收到副本列表。".into());
     };
-    let mut result = Runs::default();
+    let legacy = format!("group-{token}");
+    let mut matched = vec![];
     for trial in trials {
-        if trial.spec.world.is_some()
-            || trial.spec.environment_id.is_some()
-            || !trial.spec.extra_inputs.is_empty()
-        {
+        let spec = &trial.spec;
+        if spec.world.is_some() || spec.environment_id.is_some() || !spec.extra_inputs.is_empty() {
             continue;
         }
-        if let Some(TrialChange::ModGroup {
+        let Some(TrialChange::ModGroup {
             token: key,
             candidates: seeds,
             group,
-        }) = trial.spec.change
-            && key == token
-            && seeds == candidates
+        }) = &spec.change
+        else {
+            continue;
+        };
+        if key != token || seeds != candidates {
+            continue;
+        }
+        let Some((prefix, _)) = spec.request_id.rsplit_once('-') else {
+            continue;
+        };
+        if spec.request_id != template_key(prefix, *group) {
+            continue;
+        }
+        if prefix == legacy
+            || prefix
+                .strip_prefix(&legacy)
+                .and_then(|s| s.strip_prefix('-'))
+                .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         {
+            matched.push((prefix.to_owned(), *group, trial));
+        }
+    }
+    Ok(matched)
+}
+
+async fn read_runs(
+    service: &AppService,
+    trials: Vec<Template>,
+    prefix: &str,
+) -> Result<Runs, String> {
+    let mut result = Runs::default();
+    for (key, group, trial) in trials {
+        if key == prefix {
             let Reply::Runs(mut runs) =
                 request(service, Request::TrialRuns { trial_id: trial.id }).await?
             else {
@@ -324,8 +377,13 @@ impl Render for Panel {
             ))
             .child(div().flex().flex_wrap().gap_2()
                 .child(Button::new("trial-plan").outline().label("计算建议分组")
-                    .disabled(busy).on_click(cx.listener(|s, _, _, cx| s.plan(vec![], cx))))
-                .when(self.round.is_some(), |row| row.child(
+                    .disabled(busy).on_click(cx.listener(|s, _, _, cx| s.plan(vec![], false,cx))))
+                .when(self.round.is_some(), |row| row
+                    .child(Button::new("trial-restart").outline().label("开始新一轮")
+                        .disabled(busy).on_click(cx.listener(|s,_,_,cx|{
+                            if let Some(r)=&s.round {s.plan(r.candidates.clone(),true,cx);}
+                        })))
+                    .child(
                     Button::new("trial-refresh").ghost().label("刷新本轮运行记录")
                         .disabled(busy).on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
                 )));
@@ -349,6 +407,10 @@ impl Render for Panel {
             );
         }
         let Some(r) = &self.round else { return body };
+        body = body.child(caption(
+            "同轮重试复用已准备的副本模板。开始新一轮会保留旧记录，按当前环境重新准备模板。",
+            cx,
+        ));
         let border = cx.theme().border;
         if !r.planned.plan.unresolved.is_empty() {
             return body.child(
@@ -482,7 +544,7 @@ impl Render for Panel {
                                                         .as_ref()
                                                         .and_then(|r| r.planned.plan.groups.get(i))
                                                     {
-                                                        s.plan(g.seeds.clone(), cx);
+                                                        s.plan(g.seeds.clone(), false, cx);
                                                     }
                                                 })),
                                         ),

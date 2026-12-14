@@ -196,6 +196,37 @@ public class TrialProbe {
         w.try_find_by_label("真实退出码：17").is_some()
     })
     .await;
+    // Runtime drift leaves the grouping token unchanged.
+    fs::create_dir_all(game.join("libraries")).unwrap();
+    fs::write(game.join("libraries/drift.bin"), b"new runtime").unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click(ElementId::from(("trial-group", 0_usize)), cx)
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click(ElementId::from(("trial-run-group", 0_usize)), cx)
+    })
+    .unwrap();
+
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("trial-error").is_some() && w.try_find_by_label("真实退出码：23").is_none()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| w.click("trial-restart", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("trial-run-baseline")
+            .is_some_and(|e| e.disabled() != Some(true))
+            && w.try_find_by_label("真实退出码：17").is_none()
+            && w.try_find("trial-error").is_none()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| w.click("trial-run-baseline", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find_by_label("真实退出码：17").is_some()
+    })
+    .await;
     cx.update_window(window.into(), |_, w, cx| {
         w.click(ElementId::from(("trial-group", 0_usize)), cx)
     })
@@ -224,7 +255,12 @@ public class TrialProbe {
     }) else {
         panic!("expected real templates");
     };
-    assert_eq!(trials.len(), 2);
+    assert_eq!(trials.len(), 4);
+    assert_ne!(trials[0].environment_digest, trials[1].environment_digest);
+    assert_eq!(trials[2].environment_digest, trials[3].environment_digest);
+    assert_eq!(trials[0].spec.change, trials[2].spec.change);
+    assert_ne!(trials[0].spec.request_id, trials[2].spec.request_id);
+    let current = trials[2].id.clone();
     for trial in trials {
         let variant = matches!(
             trial.spec.change,
@@ -237,16 +273,6 @@ public class TrialProbe {
             panic!("expected recorded JVM run");
         };
         assert_eq!(runs.len(), 1);
-        let mut round = super::Runs::default();
-        round
-            .insert(None, trial.environment_digest.clone(), runs[0].clone())
-            .unwrap();
-        assert!(
-            round
-                .insert(Some(0), "changed".into(), runs[0].clone())
-                .is_err()
-        );
-        assert!(!round.entries.contains_key(&Some(0)));
         let run = &runs[0];
         assert_ne!(run.run_instance_id, trial.id);
         assert_eq!(run.exit_code, Some(if variant { 23 } else { 17 }));
@@ -266,6 +292,38 @@ public class TrialProbe {
                 .all(|s| s.process_alive != Some(true))
         );
     }
+    // Recompute the same plan and retry the baseline. Reuse its template,
+    // keeping both run receipts and the other group's result.
+    cx.update_window(window.into(), |_, w, cx| w.click("trial-plan", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("trial-refresh")
+            .is_some_and(|e| e.disabled() != Some(true))
+            && w.try_find_by_label("真实退出码：23").is_some()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| w.click("trial-run-baseline", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("trial-refresh")
+            .is_some_and(|e| e.disabled() != Some(true))
+            && w.try_find_by_label("真实退出码：17").is_some()
+    })
+    .await;
+    let Reply::Runs(retried) = call(Request::TrialRuns { trial_id: current }) else {
+        panic!()
+    };
+    assert_eq!(retried.len(), 2);
+    let Reply::Trials(all) = call(Request::ListTrials {
+        instance_id: target.clone(),
+    }) else {
+        panic!()
+    };
+    assert_eq!(all.len(), 4);
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click(ElementId::from(("trial-group", 0_usize)), cx)
+    })
+    .unwrap();
     for (path, bytes) in originals {
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
