@@ -320,10 +320,10 @@ impl Render for Panel {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("游戏窗口出现后"),
+                    .child(crate::ui::section("游戏窗口出现后")),
             )
             .child(
-                RadioGroup::new("launch-window-policy")
+                RadioGroup::horizontal("launch-window-policy")
                     .children([
                         "保留启动器",
                         "关闭启动器",
@@ -339,13 +339,16 @@ impl Render for Panel {
                 "启动游戏不会打断正在进行的下载或安装。即使关闭窗口，任务也会继续，完成后再按所选方式处理启动器。",
                 cx,
             ))
-            .child(div().mt_3().font_weight(FontWeight::SEMIBOLD).child("启动器与服主管理器资源使用"))
-            .child(RadioGroup::new("resource-policy")
+            .child(crate::ui::row().mt_3().pt_4().border_t_1().border_color(cx.theme().border)
+                .child(crate::ui::section("资源使用"))
+                .child(crate::ui::explain("retention-guide","资源使用","选择启动器和服主管理器在切页后保留多少内容。","保留更多内容可以加快返回。自动特效也会随档位调整，想分开设置可前往外观。游戏本身的内存由启动设置决定。",cx)))
+            .child(RadioGroup::horizontal("resource-policy")
                 .children(Mode::ALL.map(Mode::label))
                 .selected_index(Mode::ALL.iter().position(|mode| *mode == prefs.resources))
                 .disabled(self.busy)
                 .on_change(cx.listener(|s,i,_,cx| s.save(Change::Resources(Mode::ALL[*i]), cx))))
             .child(div().text_sm().child(prefs.resources.description()))
+            .child(crate::ui::note(format!("界面效果　{} · {}",prefs.effects.label(),if prefs.effects.rich(prefs.resources){"完整光影"}else{"轻量光影"}),cx))
             .child(crate::view::subdued(
                 "内存紧张时自动释放闲置内容。切换档位不限制下载或安装速度，也不改变磁盘缓存和游戏设置。",cx))
             .children(self.error.as_ref().map(|e| {

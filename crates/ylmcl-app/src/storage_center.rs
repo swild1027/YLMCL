@@ -317,6 +317,29 @@ impl AppService {
     /// Reserve a new dedicated child only. The selected parent and all prior
     /// roots keep their contents and their ownership.
     pub fn set_future_storage(&self, kind: Area, parent: Option<&Path>) -> Result<PathBuf> {
+        self.apply_future_storage(kind, parent, None)
+    }
+
+    /// Use the placement that was actually shown to the player, not whichever
+    /// directory happens to be active when the dialog is finally confirmed.
+    pub fn set_reviewed_storage(
+        &self,
+        shown: &StorageLocation,
+        parent: Option<&Path>,
+    ) -> Result<PathBuf> {
+        let kind = shown
+            .area
+            .filter(|_| !shown.previous)
+            .ok_or_else(|| err("只能调整当前位置"))?;
+        self.apply_future_storage(kind, parent, Some(shown))
+    }
+
+    fn apply_future_storage(
+        &self,
+        kind: Area,
+        parent: Option<&Path>,
+        shown: Option<&StorageLocation>,
+    ) -> Result<PathBuf> {
         let data = self.require_data_dir()?;
         fs::create_dir_all(data).map_err(err)?;
         let _lease = FileLease::try_acquire(&data.join("storage-locations.lock"), false)
@@ -324,6 +347,22 @@ impl AppService {
             .ok_or_else(|| err("存储位置正在修改"))?;
         let mut layout = load(data)?;
         let old = instances::launcher_settings(data)?;
+        if let Some(shown) = shown {
+            let current = self.current_storage(kind, data, &layout, &old.download);
+            let bound = layout.registered(kind).find(|v| v.path == current);
+            if shown.path != current
+                || shown.registered_id != bound.map(|v| v.id)
+                || shown.availability
+                    != availability(
+                        &current,
+                        Some(kind),
+                        bound,
+                        current.starts_with(data) && current == shown.reset_path,
+                    )
+            {
+                return Err(err("位置已变化，原文件未移动。请刷新位置后重新选择。"));
+            }
+        }
         let mut next = old.clone();
         let prior = match kind {
             Cache => old.download.cache_dir.clone(),
@@ -410,6 +449,37 @@ impl AppService {
     }
 }
 
+/// This is an observation for the UI, not a capability to read or delete.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Availability {
+    Online,
+    Choose,
+    Uncreated,
+    Unavailable,
+    Changed,
+}
+
+fn availability(
+    path: &Path,
+    area: Option<Area>,
+    bound: Option<&Location>,
+    default: bool,
+) -> Availability {
+    use Availability::*;
+    if path.as_os_str().is_empty() {
+        return Choose;
+    }
+    match fs::metadata(path) {
+        Ok(m) if !m.is_dir() => Changed,
+        Ok(_) if bound.zip(area).is_some_and(|(loc, kind)| !loc.valid(kind)) => Changed,
+        Ok(_) => Online,
+        Err(e) if default && bound.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
+            Uncreated
+        }
+        Err(_) => Unavailable,
+    }
+}
+
 #[derive(Clone)]
 pub struct StorageLocation {
     pub area: Option<Area>,
@@ -418,6 +488,9 @@ pub struct StorageLocation {
     pub detail: &'static str,
     pub previous: bool,
     pub online: bool,
+    pub availability: Availability,
+    pub reset_path: PathBuf,
+    registered_id: Option<Identity>,
     filter: Filter,
 }
 #[derive(Clone, Copy)]
@@ -438,6 +511,11 @@ pub struct Usage {
 impl StorageLocation {
     /// Explicit, per-location inventory; never enumerate the profile or an entire volume.
     pub fn measure(&self) -> Result<Usage> {
+        if let Some(id) = self.registered_id {
+            if directory_identity(&self.path).ok().flatten() != Some(id) {
+                return Err(err("这个位置已经变化。请刷新位置，未统计同名替代目录。"));
+            }
+        }
         if !self.online || self.path.parent().is_none() {
             return Err(err("此位置不能直接统计"));
         }
@@ -527,6 +605,32 @@ impl StorageLocation {
     }
 }
 impl AppService {
+    fn reset_storage_path(&self, area: Area, data: &Path) -> PathBuf {
+        match area {
+            Cache => self
+                .config
+                .cache
+                .clone()
+                .or_else(|| area.default_path(data)),
+            _ => area.default_path(data),
+        }
+        .unwrap_or_default()
+    }
+    fn current_storage(
+        &self,
+        area: Area,
+        data: &Path,
+        layout: &Layout,
+        download: &ylmcl_contract::DownloadSettings,
+    ) -> PathBuf {
+        match area {
+            Cache => download.cache_dir.clone(),
+            Target => download.target_dir.clone(),
+            _ => layout.current.get(&area).map(|l| l.path.clone()),
+        }
+        .unwrap_or_else(|| self.reset_storage_path(area, data))
+    }
+
     pub fn storage_locations(&self) -> Result<Vec<StorageLocation>> {
         let data = self.require_data_dir()?;
         let layout = load(data)?;
@@ -534,16 +638,8 @@ impl AppService {
         let mut rows = vec![];
         for area in [Cache, Instances, Trials, Java, Transport, Target, History] {
             let default = area.default_path(data);
-            let chosen = match area {
-                Cache => download
-                    .cache_dir
-                    .clone()
-                    .or_else(|| self.config.cache.clone()),
-                Target => download.target_dir.clone(),
-                _ => layout.current.get(&area).map(|l| l.path.clone()),
-            }
-            .or_else(|| default.clone())
-            .unwrap_or_default();
+            let reset_path = self.reset_storage_path(area, data);
+            let chosen = self.current_storage(area, data, &layout, &download);
             let mut seen = std::collections::BTreeSet::new();
             for path in std::iter::once(chosen.clone())
                 .chain(default)
@@ -554,11 +650,15 @@ impl AppService {
                     continue;
                 }
                 let previous = path != chosen;
-                let online = path.is_dir()
-                    && layout
-                        .registered(area)
-                        .find(|l| l.path == path)
-                        .is_none_or(|l| l.valid(area));
+                let bound = layout.registered(area).find(|l| l.path == path);
+                let availability = availability(
+                    &path,
+                    Some(area),
+                    bound,
+                    path.starts_with(data) && path == reset_path,
+                );
+                let online = availability == Availability::Online;
+                let registered_id = bound.map(|l| l.id);
                 let filter = match area {
                     Cache => Filter::Cache,
                     Trials => Filter::Trials,
@@ -572,15 +672,22 @@ impl AppService {
                     detail: area.detail(),
                     previous,
                     online,
+                    availability,
+                    registered_id,
+                    reset_path: reset_path.clone(),
                     filter,
                 });
             }
         }
         let mut add = |label: &str, path: PathBuf, detail: &'static str| {
+            let availability = availability(&path, None, None, path.starts_with(data));
             rows.push(StorageLocation {
                 area: None,
                 label: label.into(),
-                online: path.is_dir(),
+                online: availability == Availability::Online,
+                availability,
+                registered_id: None,
+                reset_path: PathBuf::new(),
                 path,
                 detail,
                 previous: false,
@@ -666,6 +773,61 @@ impl AppService {
 mod tests {
     use super::*;
     #[test]
+    fn review_distinguishes_offline_replacement_and_a_new_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("profile");
+        let service = AppService::new(crate::AppConfig {
+            data_dir: Some(data.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        let current = |area| {
+            service
+                .storage_locations()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.area == Some(area) && !r.previous)
+                .unwrap()
+        };
+        assert_eq!(current(History).availability, Availability::Choose);
+        assert_eq!(
+            availability(&data.join("absent"), Some(Transport), None, true),
+            Availability::Uncreated
+        );
+        let initial = current(Instances);
+        let chosen = service
+            .set_reviewed_storage(&initial, Some(dir.path()))
+            .unwrap();
+        let snapshot = current(Instances);
+        assert_eq!(snapshot.path, chosen);
+        assert_eq!(snapshot.availability, Availability::Online);
+        assert!(service.set_reviewed_storage(&initial, None).is_err());
+        let moved = dir.path().join("different-name");
+        fs::rename(&chosen, &moved).unwrap();
+        assert_eq!(current(Instances).availability, Availability::Unavailable);
+        fs::create_dir(&chosen).unwrap();
+        let untouched = chosen.join("player-file");
+        fs::write(&untouched, b"retained").unwrap();
+        assert_eq!(current(Instances).availability, Availability::Changed);
+        assert!(snapshot.measure().is_err());
+        assert!(service.set_reviewed_storage(&snapshot, None).is_err());
+        let reviewed = current(Instances);
+        assert_eq!(
+            service.set_reviewed_storage(&reviewed, None).unwrap(),
+            initial.path
+        );
+        assert_eq!(fs::read(untouched).unwrap(), b"retained");
+        assert!(moved.is_dir());
+        let prior = service
+            .storage_locations()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.previous && r.path == chosen)
+            .unwrap();
+        assert!(service.set_reviewed_storage(&prior, None).is_err());
+    }
+
+    #[test]
     fn measure_distinguishes_logical_bytes_and_aliases() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("payload");
@@ -677,6 +839,9 @@ mod tests {
             detail: "",
             previous: false,
             online: true,
+            availability: Availability::Online,
+            registered_id: None,
+            reset_path: PathBuf::new(),
             filter: Filter::All,
         };
         let one = row.measure().unwrap();

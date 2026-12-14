@@ -151,3 +151,9 @@ $out = Join-Path ([IO.Path]::GetTempPath()) ("ylmcl-picker-" + [guid]::NewGuid()
 - 2026-12-07 的本机实测：单次进程端到端 **2.26–2.28 秒**（三次；不含编译）；同进程六次，单轮 **1.30–1.34 秒**（不含启动、预热和写图），均通过检查。增加取景一致性检查后重建复测三次，单轮 1.40–1.44 秒，也均通过。复用主要省掉一次性启动与预热，以及不需要的写盘；不是采集能力的来源，不推荐为此先做跨命令常驻服务。
 - 这是有重复条件的视觉采样。不能检出一切只发生一次的闪动，也不是 Windows 合成器、物理输入、IME 或玩家设备帧率的证据。以 [Playwright Trace Viewer](https://playwright.dev/docs/trace-viewer) 的时间与动作对齐为参考；不把这组样本冒充连续录像。
 - [WinApp CLI v0.8.0](https://github.com/microsoft/winappCli/releases/tag/v0.8.0) 在本机便携执行通过，官方沙盒预检失败。该机器为 Windows 11 家庭中文版，[Windows Sandbox 不支持 Home](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/)。没有启用功能、启动来宾或在宿主注入全局输入。需要真实系统手势或连续录屏时，在受支持的隔离 Windows 环境验证。
+
+### 第六阶段用户路径
+
+- [游戏详情](../scripts/gpui/game-details-replay.mjs)覆盖筛选、密度、情境帮助、同名世界、取消复制、精细导出预览及返回。
+- [获取游戏](../scripts/gpui/acquisition-replay.mjs)覆盖空库创建、可选加载器不可用、安装收据、取消移除和不可安装的资源。普通文件与整合包另用[连续下载](../scripts/gpui/download-completion-replay.mjs)。
+- [设置与位置](../scripts/gpui/settings-experience-replay.mjs)用 `YLMCL_REPLAY_LIBRARY=storage` 新建隔离资料及临时自选根，分别模拟已移走、同名替换。实际清理仅针对这次回环下载产生的缓存。在测试目录以外不要随意替换脚本的目标。均以 `node <脚本> <回放程序> <新目录>` 运行。

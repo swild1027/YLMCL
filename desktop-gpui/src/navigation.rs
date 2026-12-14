@@ -59,6 +59,8 @@ enum Destination {
     Java,
     Diagnostics,
     Settings,
+    Section(crate::settings::Tab),
+    Worlds,
     Game,
     Import,
     Tasks,
@@ -84,15 +86,15 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         to: Destination::Library,
-        name: "游戏实例",
-        keywords: "实例库 版本 管理 已安装",
+        name: "游戏库",
+        keywords: "游戏实例 实例库 版本 管理 已安装 目录 扫描",
         key: "",
         icon: Glyph::Box,
     },
     Command {
         to: Destination::Catalog,
-        name: "下载中心",
-        keywords: "原版 安装 游戏版本",
+        name: "发现",
+        keywords: "下载中心 原版 安装 游戏版本 模组 Mod 材质包 光影包 资源",
         key: "",
         icon: Glyph::Download,
     },
@@ -113,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command {
         to: Destination::Settings,
         name: "设置",
-        keywords: "外观 游戏默认值 下载 维护 偏好 窗口与动效",
+        keywords: "偏好 启动器",
         key: "Ctrl ,",
         icon: Glyph::Settings2,
     },
@@ -151,6 +153,69 @@ const COMMANDS: &[Command] = &[
         keywords: "人物 皮肤 外观",
         key: "",
         icon: Glyph::Gamepad2,
+    },
+    Command {
+        to: Destination::Worlds,
+        name: "世界历史",
+        keywords: "存档 世界 备份 还原 恢复 归档 独立副本",
+        key: "",
+        icon: Glyph::ArchiveRestore,
+    },
+    Command {
+        to: Destination::Section(crate::settings::Tab::Look),
+        name: "外观与动效",
+        keywords: "主题 配色 生物群系 深色 浅色 动画 特效 简化",
+        key: "",
+        icon: Glyph::Palette,
+    },
+    Command {
+        to: Destination::Section(crate::settings::Tab::Scene),
+        name: "首页与音乐",
+        keywords: "背景 图片 自定义 导航 标题栏 布局 音乐 订阅 取景",
+        key: "",
+        icon: Glyph::Gamepad2,
+    },
+    Command {
+        to: Destination::Section(crate::settings::Tab::Game),
+        name: "游戏默认值",
+        keywords: "内存 JVM 启动条件 隔离 GC 分辨率 游戏窗口",
+        key: "",
+        icon: Glyph::Cpu,
+    },
+    Command {
+        to: Destination::Section(crate::settings::Tab::Window),
+        name: "窗口与资源使用",
+        keywords: "启动器窗口 后台 游戏结束后 恢复 性能 均衡 节约 档位",
+        key: "",
+        icon: Glyph::Monitor,
+    },
+    Command {
+        to: Destination::Section(crate::settings::Tab::Download),
+        name: "下载与来源",
+        keywords: "偏好 社区 凭据 CurseForge 并发 限速 下载源 镜像",
+        key: "",
+        icon: Glyph::Download,
+    },
+    Command {
+        to: Destination::Section(crate::settings::Tab::Storage),
+        name: "存储中心",
+        keywords: "占用 清理 缓存 空间 路径 旧位置 磁盘",
+        key: "",
+        icon: Glyph::HardDrive,
+    },
+    Command {
+        to: Destination::Section(crate::settings::Tab::Maintenance),
+        name: "更新与通知",
+        keywords: "维护 版本公告 订阅 自动更新",
+        key: "",
+        icon: Glyph::Bell,
+    },
+    Command {
+        to: Destination::Section(crate::settings::Tab::Backup),
+        name: "迁移与重置",
+        keywords: "偏好 设置备份 导出 恢复 迁入 重置 媒体",
+        key: "",
+        icon: Glyph::Archive,
     },
     Command {
         to: Destination::Operator,
@@ -274,7 +339,10 @@ impl Desktop {
         }
         self.before_page(Page::Settings, cx);
         let sample = self.shelf.as_ref().and_then(|s| s.current()).map(|row| {
-            (row.instance.name.clone(), crate::player::subtitle(&row.instance))
+            (
+                row.instance.name.clone(),
+                crate::player::subtitle(&row.instance),
+            )
         });
         self.home_scene.update(cx, |s, cx| {
             s.set_sample(sample, cx);
@@ -369,6 +437,22 @@ impl Desktop {
             Destination::Java => self.open_java(w, cx),
             Destination::Diagnostics => self.open_diagnostics(None, w, cx),
             Destination::Settings => self.show_preferences(w, cx),
+            Destination::Section(tab) => {
+                self.show_preferences(w, cx);
+                if self.page == Page::Settings
+                    && let Some(s) = &self.settings_page
+                {
+                    s.update(cx, |s, cx| s.select(tab, w, cx));
+                }
+            }
+            Destination::Worlds => crate::player::history::open(
+                self.service.clone(),
+                self.files.clone(),
+                cx.weak_entity(),
+                None,
+                w,
+                cx,
+            ),
             Destination::Import => self.import_pack(w, cx),
             Destination::Tasks => self.open_transfers(None, cx),
             Destination::Accounts => self.open_accounts(w, cx),

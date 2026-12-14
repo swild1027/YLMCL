@@ -1,4 +1,64 @@
 use super::*;
+use crate::ui;
+use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
+use ylmcl_app::storage_center::Availability;
+
+#[derive(Copy, Clone, PartialEq, Eq, Default)]
+pub(super) enum Group {
+    #[default]
+    Current,
+    Prior,
+    Supporting,
+    Attention,
+}
+impl Group {
+    fn includes(self, item: &StorageLocation) -> bool {
+        match self {
+            Self::Current => item.area.is_some() && !item.previous,
+            Self::Prior => item.previous,
+            Self::Supporting => item.area.is_none(),
+            Self::Attention => matches!(
+                item.availability,
+                Availability::Changed | Availability::Unavailable
+            ),
+        }
+    }
+}
+pub(super) struct Impact {
+    completed: u64,
+    temporary: u64,
+    entries: usize,
+    restarts: bool,
+}
+
+fn location_text(path: &std::path::Path) -> String {
+    if path.as_os_str().is_empty() {
+        "使用时选择目录".to_owned()
+    } else {
+        crate::java::path_text(path)
+    }
+}
+fn location_state(state: Availability) -> &'static str {
+    match state {
+        Availability::Choose => "按次选择",
+        Availability::Uncreated => "目录尚未建立",
+        Availability::Unavailable => "原位置不可用",
+        Availability::Changed => "位置已变化",
+        Availability::Online => "可用",
+    }
+}
+fn location_icon(area: Option<Area>) -> Glyph {
+    match area {
+        Some(Area::Cache) => Glyph::CloudDownload,
+        Some(Area::Instances) => Glyph::Gamepad2,
+        Some(Area::Trials) => Glyph::Activity,
+        Some(Area::Java) => Glyph::Coffee,
+        Some(Area::Transport) => Glyph::Package,
+        Some(Area::Target) => Glyph::FolderInput,
+        Some(Area::History) => Glyph::ArchiveRestore,
+        None => Glyph::Folder,
+    }
+}
 
 fn row() -> Div {
     div().flex().flex_wrap().items_center().gap_2()
@@ -47,9 +107,20 @@ impl Tools {
         self.cleanup = None;
         let seq = self.seq;
         let svc = self.svc.clone();
+        let Some(shown) = self
+            .entries
+            .iter()
+            .find(|e| !e.previous && e.area == Some(area))
+            .cloned()
+        else {
+            self.reading = false;
+            self.error = Some("这个位置已变化，请刷新后重新选择。".into());
+            cx.notify();
+            return;
+        };
         let job = self
             .rt
-            .spawn_blocking(move || svc.set_future_storage(area, dir.as_deref()));
+            .spawn_blocking(move || svc.set_reviewed_storage(&shown, dir.as_deref()));
         cx.spawn(async move |v, cx| {
             let r = job
                 .await
@@ -60,13 +131,20 @@ impl Tools {
                     return;
                 }
                 s.reading = false;
-                s.status = Some(match r {
-                    Ok(_) => format!(
-                        "已更新{}。原文件未移动，原任务仍按原记录恢复。",
-                        area.label()
-                    ),
-                    Err(e) => e,
-                });
+                match r {
+                    Ok(path) => {
+                        s.status = Some(format!(
+                            "{}已更新。新位置为{}。原文件没有移动，原任务仍按原记录恢复。",
+                            area.label(),
+                            location_text(&path)
+                        ))
+                    }
+                    Err(e) => {
+                        s.error = Some(e);
+                        cx.notify();
+                        return;
+                    }
+                }
                 s.read(cx)
             });
         })
@@ -88,18 +166,7 @@ impl Tools {
                     return;
                 }
                 s.reading = false;
-                let msg = match r {
-                    Ok(n) => format!(
-                        "{} 个文件 · 逻辑 {} · 已分配 {} · 多链接 {} · 跳过 {} 项",
-                        n.files,
-                        bytes(n.logical),
-                        n.allocated.map(bytes).unwrap_or_else(|| "未知".into()),
-                        n.shared,
-                        n.skipped
-                    ),
-                    Err(e) => e,
-                };
-                s.usage.insert(index, msg);
+                s.usage.insert(index, r);
                 cx.notify()
             });
         })
@@ -109,6 +176,7 @@ impl Tools {
     fn review(&mut self, mode: CacheCleanup, cx: &mut Context<Self>) {
         self.reading = true;
         self.error = None;
+        self.impact = None;
         self.cleanup = None;
         self.pending = None;
         self.status = None;
@@ -117,20 +185,35 @@ impl Tools {
         let job = self
             .rt
             .spawn(async move { svc.review_shared_cache(mode).await });
-        cx.spawn(async move|v,cx|{
-            let r=job.await.map_err(|e|e.to_string()).and_then(|r|r.map_err(|e|e.message));
+        cx.spawn(async move |v,cx|{
+            let result=job.await.map_err(|e|e.to_string()).and_then(|r|r.map_err(|e|e.message));
             let _=v.update(cx,|s,cx|{
                 if seq!=s.seq{return}
                 s.reading=false;
-                s.status=Some(match r{
+                s.status=Some(match result{
                     Ok(Some(report))=>match report.review{
                         CacheReview::Ready{occupancy,cleanup,confirmation,max_idle_seconds,max_logical_bytes}=>{
+                            let same=s.entries.iter().any(|e|!e.previous && e.area==Some(Area::Cache) && e.path==report.path);
+                            if !same {
+                                s.error=Some("当前缓存位置已变化，请刷新位置后再预览。".into());
+                                cx.notify();
+                                return;
+                            }
                             if let Some(token)=confirmation{s.cleanup=Some((mode,token,report.path.clone()))}
-                            format!("{} · 完成文件 {} · 传输暂存 {} · 其他 {} 项不处理。预算 {}，闲置 {} 天。此次将移除完成文件 {}、暂存 {}（逻辑量）。{}",report.path.display(),bytes(occupancy.completed.logical_bytes),bytes(occupancy.staging.logical_bytes),occupancy.other_entries,bytes(max_logical_bytes),max_idle_seconds/86400,bytes(cleanup.completed.logical_bytes),bytes(cleanup.staging.logical_bytes),if cleanup.staging.files>0{"部分任务可能需要从头下载。"}else{"保留续传暂存。"})
+                            s.impact=Some(Impact{
+                                completed:cleanup.completed.logical_bytes,
+                                temporary:cleanup.staging.logical_bytes,
+                                entries:cleanup.completed.files.saturating_add(cleanup.staging.files),
+                                restarts:cleanup.staging.files>0,
+                            });
+                            format!("当前已完成 {}，暂存 {}。预算 {}，闲置期 {} 天。另有 {} 项不在清理范围内。",
+                                bytes(occupancy.completed.logical_bytes),bytes(occupancy.staging.logical_bytes),bytes(max_logical_bytes),max_idle_seconds/86400,occupancy.other_entries)
                         }
                         CacheReview::Busy=>"缓存正在使用，请稍后重新预览。".into(),
                         CacheReview::Uninitialized=>"尚未建立下载缓存。".into(),
-                    },Ok(None)=>"未配置共享缓存。".into(),Err(e)=>e,
+                    },
+                    Ok(None)=>"未配置共享缓存。".into(),
+                    Err(e)=>{s.error=Some(e);cx.notify();return}
                 });
                 cx.notify()
             });
@@ -142,6 +225,8 @@ impl Tools {
             return;
         };
         self.reading = true;
+        self.impact = None;
+        self.status = None;
         let seq = self.seq;
         let svc = self.svc.clone();
         let job = self.rt.spawn(async move {
@@ -165,7 +250,7 @@ impl Tools {
                 s.status=Some(match r{
                     Ok((Some(CacheCleanupResult::Applied{removed,not_removed,locked,metadata_cleanup_error}),space))=>{
                         let delta=space.map(|(a,b)|format!("{}{}",if b>=a{"+"}else{"−"},bytes(b.abs_diff(a)))).unwrap_or_else(||"未知".into());
-                        format!("移除逻辑量 {} · 未移除 {not_removed} · 锁定 {locked} · 卷可用空间变化 {delta}（含其他程序活动）。{}",bytes(removed.completed.logical_bytes.saturating_add(removed.staging.logical_bytes)),metadata_cleanup_error.unwrap_or_default())
+                        format!("已移除文件逻辑量 {}。未移除 {not_removed} 项，锁定 {locked} 项。\n卷可用空间变化 {delta}，包含同期其他程序的影响。{}",bytes(removed.completed.logical_bytes.saturating_add(removed.staging.logical_bytes)),metadata_cleanup_error.unwrap_or_default())
                     }
                     Ok(_)=>"缓存已变化或正在使用，请重新预览。".into(),Err(e)=>e,
                 });
@@ -174,172 +259,429 @@ impl Tools {
         }).detach();
         cx.notify()
     }
-    pub(super) fn storage(&self, mut d: Div, cx: &mut Context<Self>) -> Div {
+    pub(super) fn regroup(&mut self) {
+        if !self
+            .entries
+            .iter()
+            .any(|entry| self.locations_view.includes(entry))
+        {
+            self.locations_view = Group::Current;
+        }
+        if self
+            .expanded
+            .and_then(|i| self.entries.get(i))
+            .is_none_or(|e| !self.locations_view.includes(e))
+        {
+            self.expanded = self
+                .entries
+                .iter()
+                .position(|e| self.locations_view.includes(e));
+        }
+    }
+    fn clear_preview(&mut self) {
+        self.impact = None;
+        self.status = None;
+        self.error = None;
+        self.cleanup = None;
+        self.pending = None;
+    }
+
+    fn buttons(&self, i: usize, entry: &StorageLocation, cx: &Context<Self>) -> Div {
         let busy = self.reading;
-        let root = self.root.clone();
-        d=d.child(row().child(title("存储中心"))
-            .child(Button::new("read-locations").ghost().label(if busy{"处理中…"}else{"刷新位置"}).disabled(busy).on_click(cx.listener(|s,_,_,cx|{s.status=None;s.read(cx)})))
-            .child(Button::new("profile-location").ghost().label("定位资料区").on_click(move|_,_,cx|cx.reveal_path(&root))))
-            .child(muted(self.root.display().to_string(),cx))
-            .child(muted("按需统计，跳过链接目录。已分配按目录内文件身份去重，跨目录共享或 ReFS 共享块不能相加，也不等于可释放空间。",cx));
-        for (i, entry) in self.entries.iter().enumerate() {
-            let path = entry.path.clone();
-            let active = !entry.previous;
-            let mut line = row()
-                .child(title_owned(format!(
-                    "{}{}",
-                    entry.label,
-                    if active {
-                        ""
-                    } else if entry.area == Some(Area::History) {
-                        " · 已登记位置"
-                    } else {
-                        " · 旧位置"
-                    }
-                )))
+        let path = entry.path.clone();
+        let name = if entry.previous || entry.area.is_none() {
+            format!("{} · {}", entry.label, location_text(&path))
+        } else {
+            entry.label.clone()
+        };
+        let mut toolbar = row()
+            .child(
+                Button::new(("locate-store", i))
+                    .outline()
+                    .label("打开位置")
+                    .icon(ui::icon(Glyph::FolderOpen))
+                    .accessibility_label(format!("打开{name}"))
+                    .tooltip(location_text(&path))
+                    .disabled(!entry.online)
+                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
+            )
+            .child(
+                Button::new(("measure-store", i))
+                    .ghost()
+                    .label("统计占用")
+                    .accessibility_label(format!("统计{name}占用"))
+                    .tooltip("只统计这个目录，跳过链接目录。大目录可能需要一些时间。")
+                    .disabled(busy || !entry.online)
+                    .on_click(cx.listener(move |s, _, _, cx| s.measure(i, cx))),
+            );
+        if let Some(kind) = entry.area
+            && !entry.previous
+        {
+            toolbar = toolbar
                 .child(
-                    Button::new(("locate-store", i))
+                    Button::new(("move-store", i))
                         .ghost()
-                        .label(if entry.online {
-                            "定位"
-                        } else {
-                            "未创建或离线"
-                        })
-                        .disabled(!entry.online)
-                        .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                        .label("更改位置…")
+                        .accessibility_label(format!("更改{name}未来位置"))
+                        .tooltip("选择父目录后还需确认。只影响新任务，不会搬动或删除原文件。")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.clear_preview();
+                            s.choose(kind, cx)
+                        })),
                 )
-                .child(
-                    Button::new(("measure-store", i))
-                        .ghost()
-                        .label("统计占用")
-                        .disabled(busy || !entry.online)
-                        .on_click(cx.listener(move |s, _, _, cx| s.measure(i, cx))),
-                );
-            if let Some(kind) = entry.area
-                && active
-            {
-                line = line
-                    .child(
-                        Button::new(("move-store", i))
-                            .outline()
-                            .label("更改未来位置…")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |s, _, _, cx| s.choose(kind, cx))),
-                    )
-                    .child(
+                .when(entry.path != entry.reset_path, |d| {
+                    d.child(
                         Button::new(("reset-store", i))
                             .ghost()
-                            .label("恢复默认")
+                            .label("恢复默认…")
+                            .accessibility_label(format!("恢复{name}的默认位置"))
                             .disabled(busy)
                             .on_click(cx.listener(move |s, _, _, cx| {
+                                s.clear_preview();
                                 s.pending = Some((kind, None));
-                                s.status = None;
-                                s.cleanup = None;
                                 cx.notify()
                             })),
-                    );
-            }
-            d = d
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .pt_3()
-                        .child(line),
-                )
-                .child(if entry.path.as_os_str().is_empty() {
-                    "每次使用时选择".into()
-                } else {
-                    entry.path.display().to_string()
+                    )
                 });
-            if active {
-                d = d.child(muted(entry.detail, cx))
-            }
-            if !active && entry.area == Some(Area::Cache) {
-                d = d.child(muted("旧缓存仍在原位置。此页的清理只作用于当前缓存。", cx));
-            }
-            if let Some(text) = self.usage.get(&i) {
-                d = d.child(text.clone())
-            }
-            if active
-                && let Some((kind, parent)) = &self.pending
-                && Some(*kind) == entry.area
-            {
-                d = d
-                    .child(format!(
-                        "{}。仅改变后续任务，旧文件不搬迁、不删除。",
-                        parent
-                            .as_ref()
-                            .map(|p| format!("将在 {} 下新建专用子目录", p.display()))
-                            .unwrap_or_else(|| "将恢复默认位置".into())
+        }
+        toolbar
+    }
+
+    fn cache_controls(&self, cx: &Context<Self>) -> Div {
+        let mut d=ui::column().gap_2()
+            .child(row().child(
+                Button::new("cache-policy").outline().label("按预算预览清理").disabled(self.reading)
+                    .tooltip("按当前空间预算和闲置期列出可清理内容。只预览，不立即删除。")
+                    .on_click(cx.listener(|s,_,_,cx|s.review(CacheCleanup::Policy,cx))))
+                .child(Button::new("cache-completed").ghost().label("预览清空已完成缓存")
+                    .tooltip("只查看可移除的已完成下载，不清理游戏或历史库。")
+                    .disabled(self.reading).on_click(cx.listener(|s,_,_,cx|s.review(CacheCleanup::Completed,cx))))
+                .child(ui::explain("cache-guide","共享下载缓存","安装游戏时会复用校验过的下载文件。清理后可能需要重新下载。",
+                    "只整理当前缓存。旧位置、游戏存档和选择保留的修复材料都不在这里删除。预览按文件长度计算，实际释放量取决于磁盘分配和共享。",cx)));
+        if let Some(plan) = &self.impact {
+            let sum = plan.completed.saturating_add(plan.temporary);
+            let summary = if plan.entries == 0 {
+                "暂无可清理的文件".to_owned()
+            } else {
+                format!(
+                    "将移除 {} 个文件，合计 {}（逻辑量）",
+                    plan.entries,
+                    bytes(sum)
+                )
+            };
+            d = d.child(
+                ui::column()
+                    .id("cache-preview")
+                    .role(Role::Status)
+                    .aria_label(summary.clone())
+                    .test_support()
+                    .gap_2()
+                    .p_3()
+                    .rounded(px(10.))
+                    .bg(cx.theme().background)
+                    .child(ui::section(summary))
+                    .child(ui::note(
+                        format!(
+                            "已完成 {}  ·  暂存 {}。磁盘可用空间变化在清理后单独显示。",
+                            bytes(plan.completed),
+                            bytes(plan.temporary)
+                        ),
+                        cx,
+                    ))
+                    .when(plan.restarts, |d| {
+                        d.child(ui::message(
+                            "包含未完成的暂存文件，部分任务可能需要从头下载。",
+                            true,
+                            cx,
+                        ))
+                    })
+                    .children(self.status.as_ref().map(|text| ui::note(text.clone(), cx))),
+            );
+        }
+        if self.cleanup.is_some() {
+            d = d.child(
+                row()
+                    .child(
+                        Button::new("cancel-cache")
+                            .outline()
+                            .label("取消清理")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.clear_preview();
+                                cx.notify()
+                            })),
+                    )
+                    .child(
+                        Button::new("apply-cache")
+                            .danger()
+                            .label("确认清理上述缓存")
+                            .disabled(self.reading)
+                            .on_click(cx.listener(|s, _, _, cx| s.clean(cx))),
+                    ),
+            );
+        }
+        d
+    }
+
+    fn area_panel(&self, i: usize, entry: &StorageLocation, cx: &Context<Self>) -> Div {
+        let t = cx.theme();
+        let open = self.expanded == Some(i);
+        let warning = Group::Attention.includes(entry);
+        let active = !entry.previous;
+        let label = location_state(entry.availability);
+        let path = location_text(&entry.path);
+        let cache = entry.area == Some(Area::Cache);
+        let accent = if warning {
+            t.danger
+        } else if open {
+            t.primary
+        } else {
+            t.muted_foreground
+        };
+        let mut card = ui::panel(cx)
+            .p_0()
+            .gap_1()
+            .when(open, |d| d.border_color(accent.opacity(0.38)))
+            .child(
+                Button::new(("storage-area", i))
+                    .ghost()
+                    .w_full()
+                    .p_0()
+                    .h(px(73.))
+                    .rounded(px(13.))
+                    .aria_expanded(open)
+                    .accessibility_label(format!("{} · {label} · {path}", entry.label))
+                    .tooltip(if open {
+                        entry.detail.to_owned()
+                    } else {
+                        format!("{}\n{path}", entry.detail)
+                    })
+                    .child(
+                        ui::row()
+                            .size_full()
+                            .px_4()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .size(px(37.))
+                                    .flex_shrink_0()
+                                    .rounded(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(accent.opacity(0.10))
+                                    .child(ui::icon(location_icon(entry.area)).text_color(accent)),
+                            )
+                            .child(
+                                ui::column()
+                                    .flex_1()
+                                    .gap(px(3.))
+                                    .child(
+                                        ui::row()
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_size(px(15.))
+                                                    .truncate()
+                                                    .child(entry.label.clone()),
+                                            )
+                                            .when(!entry.online, |d| {
+                                                d.child(ui::tag(label, accent))
+                                            }),
+                                    )
+                                    .child(ui::note(path.clone(), cx).truncate()),
+                            )
+                            .when(!open, |d| {
+                                d.children(self.usage.get(&i).and_then(|n| n.as_ref().ok()).map(
+                                    |u| {
+                                        ui::tag(
+                                            format!("逻辑 {}", bytes(u.logical)),
+                                            t.muted_foreground,
+                                        )
+                                    },
+                                ))
+                            })
+                            .child(
+                                ui::icon(if open {
+                                    Glyph::ChevronDown
+                                } else {
+                                    Glyph::ChevronRight
+                                })
+                                .text_color(t.muted_foreground),
+                            ),
+                    )
+                    .disabled(self.reading)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.clear_preview();
+                        s.expanded = (!open).then_some(i);
+                        cx.notify()
+                    })),
+            );
+        if !open {
+            return card;
+        }
+        let mut detail = ui::column()
+            .px_4()
+            .pb_4()
+            .gap_3()
+            .child(ui::note(
+                if !active && cache {
+                    "旧缓存保留在原位置。这里可以定位和统计。清理只针对当前缓存。"
+                } else if !active {
+                    "仍在原位置。更改新任务的位置不会移动或清理这里的文件。"
+                } else {
+                    entry.detail
+                },
+                cx,
+            ))
+            .when(warning, |d| {
+                d.child(ui::message(if entry.availability==Availability::Changed{
+                "路径对应的目录已变化。请核对原位置，恢复连接后刷新，或为后续任务选择其他位置。"
+            }else{"无法访问原目录。请检查磁盘与路径后刷新，原文件不会被移除。"},true,cx))
+            })
+            .when(entry.online || active && entry.area.is_some(), |d| {
+                d.child(self.buttons(i, entry, cx))
+            });
+        if let Some(usage) = self.usage.get(&i) {
+            detail = detail.child(match usage {
+                Err(e) => ui::message(e.clone(), true, cx),
+                Ok(n) => ui::row()
+                    .flex_wrap()
+                    .child(ui::tag(format!("{} 个文件", n.files), t.muted_foreground))
+                    .child(ui::tag(format!("逻辑 {}", bytes(n.logical)), t.primary))
+                    .child(ui::tag(
+                        format!(
+                            "已分配 {}",
+                            n.allocated.map(bytes).unwrap_or_else(|| "未知".into())
+                        ),
+                        t.muted_foreground,
+                    ))
+                    .child(ui::note(
+                        format!("多链接 {} · 跳过 {} 项", n.shared, n.skipped),
+                        cx,
+                    )),
+            })
+        }
+        if active
+            && let Some((kind, parent)) = &self.pending
+            && Some(*kind) == entry.area
+        {
+            let target = parent
+                .as_ref()
+                .map(|p| format!("{} 下的新专用子目录", location_text(p)))
+                .unwrap_or_else(|| location_text(&entry.reset_path));
+            detail = detail.child(
+                ui::column()
+                    .p_4()
+                    .rounded(px(10.))
+                    .bg(t.background)
+                    .gap_2()
+                    .child(ui::section(format!("调整{}位置", entry.label)))
+                    .child(ui::note(format!("原位置　{path}"), cx))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("新位置　{target}")),
+                    )
+                    .child(ui::note(
+                        "仅改变后续任务。已开始的任务保留原位置，旧文件不会移动或删除。",
+                        cx,
                     ))
                     .child(
                         row()
-                            .child(
-                                Button::new("confirm-store")
-                                    .primary()
-                                    .label("确认更改")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|s, _, _, cx| s.change(cx))),
-                            )
                             .child(Button::new("cancel-store").ghost().label("取消").on_click(
                                 cx.listener(|s, _, _, cx| {
                                     s.pending = None;
                                     cx.notify()
                                 }),
-                            )),
-                    );
-            }
-            if active && entry.area == Some(Area::Cache) {
-                d =
-                    d.child(
-                        row()
+                            ))
                             .child(
-                                Button::new("cache-policy")
-                                    .outline()
-                                    .label("预览按预算清理")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.review(CacheCleanup::Policy, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("cache-completed")
-                                    .ghost()
-                                    .label("预览清空已完成缓存")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.review(CacheCleanup::Completed, cx)
-                                    })),
+                                Button::new("confirm-store")
+                                    .primary()
+                                    .label("确认更改")
+                                    .disabled(self.reading)
+                                    .on_click(cx.listener(|s, _, _, cx| s.change(cx))),
                             ),
-                    );
-                if let Some(msg) = &self.status {
-                    d = d.child(msg.clone())
-                }
-                if self.cleanup.is_some() {
-                    d = d.child(
-                        row()
-                            .child(
-                                Button::new("apply-cache")
-                                    .danger()
-                                    .label("确认清理上述缓存")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|s, _, _, cx| s.clean(cx))),
-                            )
-                            .child(Button::new("cancel-cache").ghost().label("取消").on_click(
-                                cx.listener(|s, _, _, cx| {
-                                    s.status = None;
-                                    s.cleanup = None;
-                                    cx.notify()
-                                }),
-                            )),
-                    )
-                }
-            }
+                    ),
+            );
+        } else if active && cache && !warning {
+            detail = detail.child(self.cache_controls(cx));
         }
-        d
+        card = card.child(detail);
+        card
     }
-}
-fn title_owned(text: String) -> Div {
-    div().font_weight(FontWeight::SEMIBOLD).child(text)
+
+    pub(super) fn storage(&self, d: Div, cx: &mut Context<Self>) -> Div {
+        let busy = self.reading;
+        let root = self.root.clone();
+        let mut toolbar=row()
+            .child(ui::explain("storage-guide","文件大小与空间","统计只在你选择后进行。逻辑大小是文件长度之和，已分配是磁盘为它们保留的空间。",
+                "跳过链接目录，同一位置的多链接文件按身份去重。不同目录和共享块可能重叠，不能相加推断可释放量。",cx))
+            .child(Button::new("profile-location").ghost().icon(ui::icon(Glyph::FolderOpen))
+                .label("资料区").accessibility_label("定位资料区").tooltip(location_text(&root))
+                .on_click(move|_,_,cx|cx.reveal_path(&root)))
+            .child(Button::new("read-locations").ghost().icon(ui::icon(Glyph::RefreshCw))
+                .label(if busy{"处理中…"}else{"刷新"}).accessibility_label("刷新位置").disabled(busy)
+                .on_click(cx.listener(|s,_,_,cx|{s.clear_preview();s.read(cx)})));
+        let mut groups = row();
+        for (g, key, label) in [
+            (Group::Current, "current-stores", "当前使用"),
+            (Group::Prior, "prior-stores", "旧位置"),
+            (Group::Supporting, "related-stores", "其他资料"),
+            (Group::Attention, "problem-stores", "需核对"),
+        ] {
+            let n = self.entries.iter().filter(|e| g.includes(e)).count();
+            if g == Group::Attention && n == 0 {
+                continue;
+            }
+            let on = self.locations_view == g;
+            groups = groups.child(
+                Button::new(key)
+                    .ghost()
+                    .label(format!("{label} {n}"))
+                    .accessibility_label(label)
+                    .toggled(on)
+                    .when(on, |b| {
+                        b.bg(cx.theme().accent).text_color(cx.theme().primary)
+                    })
+                    .when(g == Group::Attention, |b| b.text_color(cx.theme().danger))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.clear_preview();
+                        s.locations_view = g;
+                        s.expanded = s.entries.iter().position(|e| g.includes(e));
+                        cx.notify()
+                    })),
+            );
+        }
+        toolbar = toolbar.flex_shrink_0();
+        let selected = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| self.locations_view.includes(e));
+        let mut content = d
+            .gap_3()
+            .child(ui::toolbar().child(groups).child(toolbar))
+            .children(
+                self.error
+                    .as_ref()
+                    .map(|e| ui::message(e.clone(), true, cx)),
+            )
+            .children(
+                self.status
+                    .as_ref()
+                    .filter(|_| self.impact.is_none())
+                    .map(|msg| ui::message(msg.clone(), false, cx).id("storage-status").role(Role::Status).aria_label(msg.clone()).test_support()),
+            )
+            .children(selected.map(|(i, item)| self.area_panel(i, item, cx)));
+        if !busy && self.locations_view == Group::Prior && !self.entries.iter().any(|e| e.previous)
+        {
+            content = content.child(ui::note(
+                "还没有旧位置。更改位置后，可在这里查找原来的文件。",
+                cx,
+            ))
+        }
+        content
+    }
 }

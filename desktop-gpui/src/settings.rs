@@ -5,9 +5,10 @@ mod landscape;
 mod maintenance;
 mod media;
 mod portable;
-use crate::file_work::FileWork;
 use crate::preferences::{self, BIOMES, Change, ColorMode, Preferences};
+use crate::{file_work::FileWork, ui};
 use gpui_kit::{
+    assets::IconName as Glyph,
     component::{
         ActiveTheme, Disableable, Icon,
         button::{Button, ButtonVariants},
@@ -21,8 +22,10 @@ use tokio::runtime::Handle;
 use ylmcl_app::AppService;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab {
+pub(crate) enum Tab {
     Look,
+    Scene,
+    Backup,
     Game,
     Window,
     Download,
@@ -64,17 +67,56 @@ pub(crate) fn muted(label: impl Into<SharedString>, cx: &App) -> Div {
         .child(label.into())
 }
 pub(crate) fn section(cx: &App) -> Div {
-    div()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p(px(20.))
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(px(9.))
-        .bg(cx.theme().secondary)
+    ui::panel(cx)
 }
+
+impl Tab {
+    const ALL: [Tab; 8] = [
+        Self::Look,
+        Self::Scene,
+        Self::Window,
+        Self::Game,
+        Self::Download,
+        Self::Storage,
+        Self::Maintenance,
+        Self::Backup,
+    ];
+    fn name(self) -> &'static str {
+        match self {
+            Self::Look => "外观",
+            Self::Scene => "首页与音乐",
+            Self::Window => "启动器窗口",
+            Self::Game => "游戏默认值",
+            Self::Download => "下载",
+            Self::Storage => "存储中心",
+            Self::Maintenance => "通知与维护",
+            Self::Backup => "迁移与重置",
+        }
+    }
+    fn glyph(self) -> Glyph {
+        match self {
+            Self::Look => Glyph::Palette,
+            Self::Scene => Glyph::Gamepad2,
+            Self::Window => Glyph::Monitor,
+            Self::Game => Glyph::SlidersHorizontal,
+            Self::Download => Glyph::Download,
+            Self::Storage => Glyph::HardDrive,
+            Self::Maintenance => Glyph::Bell,
+            Self::Backup => Glyph::ArchiveRestore,
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            Self::Look => "外观与动效",
+            Self::Scene => "首页与音乐",
+            Self::Window => "窗口与资源使用",
+            Self::Download => "下载与来源",
+            Self::Maintenance => "更新与通知",
+            _ => self.name(),
+        }
+    }
+}
+
 fn tab(label: &'static str, active: bool, cx: &App) -> Button {
     Button::new(label)
         .ghost()
@@ -105,8 +147,27 @@ fn tab(label: &'static str, active: bool, cx: &App) -> Button {
 }
 impl Workspace {
     pub(crate) fn show_appearance(&mut self, cx: &mut Context<Self>) {
-        self.tab = Tab::Look;
+        self.tab = Tab::Scene;
         cx.notify();
+    }
+
+    pub(crate) fn select(&mut self, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            return;
+        }
+        if let Some(extra) = &self.extra {
+            extra.update(cx, |e, cx| e.leave(cx));
+        }
+        if self.tab == Tab::Storage {
+            for (_, editor) in &self.editors {
+                editor.update(cx, |e, cx| e.refresh_unchanged(cx));
+            }
+        }
+        if tab == Tab::Maintenance {
+            self.notices.update(cx, |n, cx| n.prepare(w, cx));
+        }
+        self.tab = tab;
+        cx.notify()
     }
 
     pub(crate) fn show_game_defaults(&mut self, cx: &mut Context<Self>) {
@@ -167,12 +228,8 @@ impl Workspace {
     fn appearance(&self, w: &Window, cx: &Context<Self>) -> Div {
         let p = *cx.global::<Preferences>();
         let busy = self.prefs.read(cx).busy;
-        let narrow = w.viewport_size().width < px(870.);
-        let columns = if w.viewport_size().width < px(710.) {
-            2
-        } else {
-            3
-        };
+        let narrow = w.viewport_size().width < px(1090.);
+        let columns = 3;
         let mut cards = div().flex().flex_col().gap_2();
         for row in BIOMES.chunks(columns) {
             let mut line = div().flex().gap_2();
@@ -186,7 +243,7 @@ impl Workspace {
                         .accessibility_label(name)
                         .flex_1()
                         .min_w_0()
-                        .h(px(104.))
+                        .h(px(if narrow { 96. } else { 114. }))
                         .p(px(4.))
                         .border_1()
                         .border_color(if selected {
@@ -195,7 +252,7 @@ impl Workspace {
                             cx.theme().border
                         })
                         .disabled(busy)
-                        .rounded(px(6.))
+                        .rounded(px(12.))
                         .on_click(move |_, _, cx| {
                             owner.update(cx, |s, cx| s.save(Change::Biome(biome), cx))
                         })
@@ -207,11 +264,28 @@ impl Workspace {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .h(px(62.))
+                                        .h(px(if narrow { 55. } else { 71. }))
                                         .w_full()
-                                        .rounded(px(3.))
+                                        .relative()
+                                        .rounded(px(8.))
                                         .overflow_hidden()
-                                        .child(landscape::preview(biome)),
+                                        .child(landscape::preview(biome))
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .flex()
+                                                .justify_end()
+                                                .pr_3()
+                                                .items_center()
+                                                .child(
+                                                    img(crate::art::island(
+                                                        [0, 2, 3, 1, 4, 5][biome as usize],
+                                                    ))
+                                                    .size(px(if narrow { 51. } else { 68. }))
+                                                    .object_fit(ObjectFit::Contain),
+                                                ),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -262,72 +336,33 @@ impl Workspace {
         let owner = self.prefs.clone();
         let visual_owner = self.prefs.clone();
         use preferences::Effects;
-        let info = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .when(!narrow, |d| d.w(relative(0.32)))
-            .child(title("外观与动效"))
-            .child(muted("显示模式和生物群系配色会立即应用。", cx));
-        let controls = div()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(modes)
-            .child(
-                div()
-                    .mt_3()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("生物群系配色"),
-            )
-            .child(cards)
-            .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("界面特效"))
-            .child(gpui_kit::component::radio::RadioGroup::new("visual-effects")
-                .children(Effects::ALL.map(Effects::label))
-                .selected_index(Effects::ALL.iter().position(|e| *e == p.effects))
-                .disabled(busy)
-                .on_change(move |i, _, cx| {
-                    visual_owner.update(cx, |s,cx| s.save(Change::Effects(Effects::ALL[*i]),cx))
-                }))
-            .child(muted(if p.effects.rich(p.resources) {
-                "完整效果保留光影与过渡。切换特效不改变缓存、下载或游戏画质。"
-            } else {
-                "轻量效果保留图片与状态反馈，减少光影并关闭过渡。"
-            },cx))
-            .child(
-                div()
-                    .mt_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_3()
-                    .child(
-                        Checkbox::new("reduce-motion")
-                            .label("减少动态效果")
-                            .checked(p.reduce_motion)
-                            .disabled(busy)
-                            .on_click(move |checked, _, cx| {
-                                owner.update(cx, |s, cx| s.save(Change::Motion(*checked), cx))
-                            }),
-                    ),
-            )
-            .child(muted("只想保留静态光影时可勾选。系统关闭动画时始终减少动效。", cx))
-            .children(
-                self.prefs
-                    .read(cx)
-                    .error
-                    .as_ref()
-                    .map(|e| div().text_color(cx.theme().danger).child(e.clone())),
-            );
-        div()
-            .w_full()
-            .flex()
-            .when(narrow, |d| d.flex_col())
-            .gap_5()
-            .pt_5()
-            .child(info)
-            .child(controls)
+        let rich = p.effects.rich(p.resources);
+        let controls=ui::column().gap_4()
+            .child(ui::panel(cx)
+                .child(ui::toolbar().child(ui::section("显示模式"))
+                       .child(modes.min_w(px(286.)).flex_1()))
+                .child(ui::row().pt_2().child(ui::section("生物群系"))
+                    .child(ui::note("选择后立即应用",cx)))
+                .child(cards))
+            .child(ui::panel(cx)
+                .child(ui::row().child(ui::section("界面特效"))
+                    .child(ui::explain("effects-guide","界面特效",
+                        "轻量模式减少光影和过渡，完整模式保留所有层次。人物仍会跟随窗内鼠标。",
+                        "跟随资源档位时，节约使用轻量，均衡和性能使用完整。系统或你选择的减少动态效果始终优先。不会改动游戏画质。",cx))
+                    .child(div().flex_1())
+                    .child(ui::tag(if rich {"完整光影"}else{"轻量光影"},cx.theme().primary)))
+                .child(gpui_kit::component::radio::RadioGroup::horizontal("visual-effects")
+                    .children(Effects::ALL.map(Effects::label))
+                    .selected_index(Effects::ALL.iter().position(|e|*e==p.effects)).disabled(busy)
+                    .on_change(move|i,_,cx|visual_owner.update(cx,|s,cx|s.save(Change::Effects(Effects::ALL[*i]),cx))))
+                .child(muted(if p.effects==Effects::Automatic{
+                    format!("当前资源档位为「{}」，可在「启动器窗口」中更改。",p.resources.label())
+                }else{"单独设置界面效果，保持现有资源档位和游戏画质。".to_owned()},cx))
+                .child(Checkbox::new("reduce-motion").label("减少动态效果").checked(p.reduce_motion)
+                    .disabled(busy).on_click(move|checked,_,cx|owner.update(cx,|s,cx|s.save(Change::Motion(*checked),cx))))
+                .child(muted("停止人物跟随和界面过渡。系统关闭动画时也会生效。",cx)))
+            .children(self.prefs.read(cx).error.as_ref().map(|e|ui::message(e.clone(),true,cx)));
+        controls
     }
     pub(crate) fn community_settings(&mut self, cx: &mut Context<Self>) {
         self.tab = Tab::Download;
@@ -458,66 +493,103 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut nav = div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .pb_2();
-        for (t, l) in [
-            (Tab::Look, "外观"),
-            (Tab::Game, "游戏默认值"),
-            (Tab::Window, "启动器窗口"),
-            (Tab::Download, "下载"),
-            (Tab::Storage,"存储中心"),
-            (Tab::Maintenance, "通知与维护"),
-        ] {
+        let narrow = w.viewport_size().width < px(1080.);
+        let theme = cx.theme();
+        let mut nav = ui::column()
+            .w(px(if narrow { 164. } else { 193. }))
+            .h_full()
+            .flex_shrink_0()
+            .pr(px(if narrow { 12. } else { 24. }))
+            .gap(px(5.))
+            .border_r_1()
+            .border_color(theme.border.opacity(0.7))
+            .child(ui::heading("设置").pl_2().mb(px(15.)));
+        for tab in Tab::ALL {
+            if matches!(tab, Tab::Game | Tab::Maintenance) {
+                nav = nav.child(div().h(px(1.)).bg(theme.border.opacity(0.7)).mx_2().my_2());
+            }
+            let selected = tab == self.tab;
             nav = nav.child(
-                tab(l, self.tab == t, cx).on_click(cx.listener(move |s, _, w, cx| {
-                    if s.tab != t {
-                        if let Some(x) = &s.extra {
-                            x.update(cx, |v, cx| v.leave(cx))
-                        }
-                        if s.tab==Tab::Storage {
-                            for (_,editor) in &s.editors {editor.update(cx,|e,cx|e.refresh_unchanged(cx));}
-                        }
-                        if t == Tab::Maintenance {
-                            s.notices.update(cx, |n, cx| n.prepare(w, cx));
-                        }
-                        s.tab = t;
-                        cx.notify()
-                    }
-                })),
+                Button::new(tab.name())
+                    .ghost()
+                    .accessibility_label(tab.name())
+                    .toggled(selected)
+                    .w_full()
+                    .h(px(43.))
+                    .px_3()
+                    .rounded(px(10.))
+                    .when(selected, |b| b.bg(theme.accent))
+                    .child(
+                        ui::row()
+                            .w_full()
+                            .gap_3()
+                            .text_color(if selected {
+                                theme.foreground
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .child(
+                                ui::icon(tab.glyph())
+                                    .when(selected, |i| i.text_color(theme.primary)),
+                            )
+                            .child(tab.name()),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| s.select(tab, w, cx))),
             );
         }
-        let mut body = div()
-            .size_full()
+        let mut body = ui::column()
             .min_h_0()
-            .max_w(px(1120.))
-            .flex()
-            .flex_col()
+            .flex_1()
+            .max_w(px(1160.))
+            .h_full()
             .gap_4()
             .child(
-                div()
-                    .text_size(px(29.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("设置"),
-            )
-            .child(nav);
-        match self.tab {
+                ui::toolbar()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(24.))
+                            .line_height(px(36.))
+                            .child(self.tab.title()),
+                    )
+                    .child(
+                        Button::new("find-setting")
+                            .ghost()
+                            .icon(ui::icon(Glyph::Search))
+                            .label("快速前往")
+                            .tooltip("通过关键词查找功能 · Ctrl+K")
+                            .on_click(cx.listener(|_, _, w, cx| {
+                                w.dispatch_action(Box::new(crate::navigation::QuickGo), cx)
+                            })),
+                    ),
+            );
+        let content = match self.tab {
             Tab::Look => body.child(
                 div()
                     .id("appearance-scroll")
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
-                    .child(div().w_full().flex().flex_col().gap_4()
-                        .child(section(cx).child(self.home_scene.clone()))
-                        .child(self.home_layout.clone())
-                        .child(section(cx).child(self.music.clone()))
-                        .child(self.chrome.clone())
-                        .child(self.appearance(w, cx))),
+                    .pb_3()
+                    .child(self.appearance(w, cx)),
+            ),
+            Tab::Scene => body.child(
+                div()
+                    .id("home-settings-scroll")
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .pb_3()
+                    .child(
+                        ui::column()
+                            .w_full()
+                            .gap_4()
+                            .child(section(cx).child(self.home_scene.clone()))
+                            .child(self.home_layout.clone())
+                            .child(self.chrome.clone())
+                            .child(section(cx).child(self.music.clone())),
+                    ),
             ),
             Tab::Window => body.child(
                 div()
@@ -527,12 +599,27 @@ impl Render for Workspace {
                     .overflow_y_scroll()
                     .child(section(cx).child(self.prefs.clone())),
             ),
-            Tab::Storage=>{
-                let e=self.extra(cx);
-                e.update(cx,|s,cx|s.locations(cx));
-                body.child(div().id("storage-scroll").min_h_0().flex_1().overflow_y_scroll().child(e))
+            Tab::Storage => {
+                let e = self.extra(cx);
+                e.update(cx, |s, cx| s.locations(cx));
+                body.child(
+                    div()
+                        .id("storage-scroll")
+                        .min_h_0()
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .child(e),
+                )
             }
-            Tab::Maintenance => {
+            Tab::Maintenance => body.child(
+                div()
+                    .id("announcements-scroll")
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(self.notices.clone()),
+            ),
+            Tab::Backup => {
                 let backup = self.backup(cx);
                 let media = self
                     .media_import
@@ -553,15 +640,7 @@ impl Render for Workspace {
                         .min_h_0()
                         .flex_1()
                         .overflow_y_scroll()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .child(self.notices.clone())
-                                .child(backup)
-                                .child(media),
-                        ),
+                        .child(div().flex().flex_col().gap_3().child(backup).child(media)),
                 )
             }
             Tab::Game | Tab::Download => {
@@ -619,6 +698,14 @@ impl Render for Workspace {
                     )))
                 }
             }
-        }
+        };
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .justify_center()
+            .gap(px(if narrow { 17. } else { 32. }))
+            .child(nav)
+            .child(content)
     }
 }

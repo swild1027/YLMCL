@@ -698,7 +698,7 @@ impl Driver {
                             value["portrait"]=desktop.portrait.read(cx).inventory_probe();
                             value["busy"]=json!(desktop.player_busy || desktop.starting_install || desktop.launching);
                             let prefs=cx.global::<crate::preferences::Preferences>();
-                            value["effects"]=json!({"preference":prefs.effects,"rich":prefs.effects.rich(prefs.resources),"reduced":cx.reduce_motion()});
+                            value["effects"]=json!({"preference":prefs.effects,"rich":prefs.effects.rich(prefs.resources),"reduced":cx.reduce_motion(),"manual":prefs.reduce_motion,"color":prefs.color,"biome":prefs.biome,"classic":prefs.classic_valley,"resources":prefs.resources});
                             value["selected"]=json!(desktop.shelf.as_ref().and_then(|s|s.current()).map(|r| r.instance.id.clone()));
                         }
                         if value["query"].as_str() == Some("resource-lifecycle") {

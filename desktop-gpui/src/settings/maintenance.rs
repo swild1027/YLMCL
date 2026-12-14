@@ -22,7 +22,10 @@ pub(super) struct Tools {
     root: PathBuf,
     screen: Option<bool>,
     entries: Vec<StorageLocation>,
-    usage: std::collections::BTreeMap<usize, String>,
+    usage: std::collections::BTreeMap<usize, Result<ylmcl_app::storage_center::Usage, String>>,
+    locations_view: storage::Group,
+    expanded: Option<usize>,
+    impact: Option<storage::Impact>,
     pending: Option<(Area, Option<PathBuf>)>,
     cleanup: Option<(CacheCleanup, String, PathBuf)>,
     status: Option<String>,
@@ -42,6 +45,9 @@ impl Tools {
             screen: None,
             entries: vec![],
             usage: Default::default(),
+            locations_view: Default::default(),
+            expanded: Some(0),
+            impact: None,
             pending: None,
             cleanup: None,
             status: None,
@@ -56,6 +62,9 @@ impl Tools {
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.seq += 1;
         self.screen = None;
+        self.impact = None;
+        self.locations_view = Default::default();
+        self.expanded = Some(0);
         self.cleanup = None;
         self.pending = None;
         self.status = None;
@@ -86,7 +95,12 @@ impl Tools {
         }
         self.reading = true;
         self.error = None;
+        let expanded = self
+            .expanded
+            .and_then(|i| self.entries.get(i))
+            .map(|entry| (entry.area, entry.previous, entry.path.clone()));
         self.entries.clear();
+        self.impact = None;
         let seq = self.seq;
         let svc = self.svc.clone();
         self.usage.clear();
@@ -103,7 +117,17 @@ impl Tools {
                 }
                 s.reading = false;
                 match r {
-                    Ok(v) => s.entries = v,
+                    Ok(v) => {
+                        s.entries = v;
+                        if let Some((area, previous, path)) = expanded {
+                            s.expanded = s.entries.iter().position(|entry| {
+                                entry.area == area
+                                    && entry.previous == previous
+                                    && (area.is_some() && !previous || entry.path == path)
+                            });
+                        }
+                        s.regroup();
+                    }
                     Err(e) => s.error = Some(e),
                 }
                 cx.notify()
@@ -162,7 +186,11 @@ impl Tools {
 }
 impl Render for Tools {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut d = section(cx);
+        let mut d = if self.screen == Some(true) {
+            section(cx)
+        } else {
+            crate::ui::column()
+        };
         if self.screen == Some(true) {
             d = d
                 .child(title("CurseForge"))
@@ -194,7 +222,7 @@ impl Render for Tools {
                 ),
             );
         } else {
-            d = self.storage(d, cx);
+            return self.storage(d, cx);
         }
         d.children(
             self.error

@@ -25,8 +25,6 @@ try {
   await click(id("window-preferences"));
   if (theme === "light") {
     await click(label("外观"));
-    await call({ op: "move", target: { by: "point", x: 0.83, y: 0.83 } });
-    await call({ op: "scroll", dx: 0, dy: -640 });
     await wait(id("浅色"));
     await click(id("浅色"));
     await call({ op: "pause", ms: 350 });

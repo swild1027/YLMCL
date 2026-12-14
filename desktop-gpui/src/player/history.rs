@@ -89,7 +89,7 @@ enum Outcome {
 fn secret(w: &mut Window, cx: &mut App) -> Entity<InputState> {
     cx.new(|cx| InputState::new(w, cx).placeholder("恢复口令").masked(true))
 }
-pub(super) fn open(
+pub(crate) fn open(
     svc: Arc<AppService>,
     files: FileWork,
     owner: WeakEntity<Desktop>,

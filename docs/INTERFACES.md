@@ -65,3 +65,7 @@
 ### 原生游戏库的中断提示
 
 [AppService::interrupted_instance_install](../crates/ylmcl-app/src/tasks.rs) 只在用户要求安装时查询目标的最近安装。返回值仅供定位详情。启动、渲染和活动徽标不调用该查询。继续操作仍经过原任务控制与执行身份校验。
+
+### 存储位置的可见范围
+
+[storage_locations 与 set_reviewed_storage](../crates/ylmcl-app/src/storage_center.rs) 向桌面提供只读位置快照和基于快照的后续位置调整。没有引入新的持久化权限。原入口仍可不带快照调用。GUI 的手工变更以已显示的当前位置复核，历史位置只读。

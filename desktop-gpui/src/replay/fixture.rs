@@ -16,6 +16,7 @@ pub(super) struct Fixture {
     pub service: Arc<AppService>,
     pub task: String,
     _metadata: tokio::task::JoinHandle<()>,
+    _storage: Option<tempfile::TempDir>,
 }
 
 impl Drop for Fixture {
@@ -63,6 +64,28 @@ impl Fixture {
         } else {
             String::new()
         };
+        let storage = if variant == "storage" {
+            use ylmcl_app::storage_center::Area;
+            let root = tempfile::tempdir()?;
+            let relocate = |area| {
+                service
+                    .set_future_storage(area, Some(root.path()))
+                    .map_err(|e| io::Error::other(e.message))
+            };
+            relocate(Area::Instances)?;
+            let changed = relocate(Area::Trials)?;
+            std::fs::rename(&changed, root.path().join("original-trials"))?;
+            std::fs::create_dir(&changed)?;
+            std::fs::write(
+                changed.join("other-file"),
+                b"must not measure as the original",
+            )?;
+            let missing = relocate(Area::Transport)?;
+            std::fs::rename(&missing, root.path().join("offline"))?;
+            Some(root)
+        } else {
+            None
+        };
         let games: &[(&str, &str)] = match variant.as_str() {
             "empty" => &[],
             "installed" => &[
@@ -78,7 +101,7 @@ impl Fixture {
                     "1.20.1",
                 ),
             ],
-            "one" => &[("云杉溪谷", "1.21.1")],
+            "one" | "storage" => &[("云杉溪谷", "1.21.1")],
             _ => &[
                 ("林间生存 · 回放样本", "1.21.1"),
                 ("岛屿建筑 · 回放样本", "1.20.1"),
@@ -89,7 +112,9 @@ impl Fixture {
             let item = service
                 .create_instance(CreateInstanceRequest::new(name, version))
                 .map_err(|e| io::Error::other(e.message))?;
-            if selected.is_none() && matches!(variant.as_str(), "installed" | "twins" | "one") {
+            if selected.is_none()
+                && matches!(variant.as_str(), "installed" | "twins" | "one" | "storage")
+            {
                 // Full installer and task registry, loopback files, no game classes.
                 let _runtime = runtime.enter();
                 let job = service
@@ -123,11 +148,15 @@ impl Fixture {
                 .select_instance(ylmcl_contract::SelectInstanceRequest { instance_id })
                 .map_err(|e| io::Error::other(e.message))?;
         }
-        if matches!(variant.as_str(), "empty" | "installed" | "twins" | "one") {
+        if matches!(
+            variant.as_str(),
+            "empty" | "installed" | "twins" | "one" | "storage"
+        ) {
             return Ok(Self {
                 service,
                 task: String::new(),
                 _metadata: metadata,
+                _storage: storage,
             });
         }
         let path = data.join("回放样本-损坏的整合包.mrpack");
@@ -160,6 +189,7 @@ impl Fixture {
             service,
             task,
             _metadata: metadata,
+            _storage: storage,
         })
     }
 }

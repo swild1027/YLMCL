@@ -476,6 +476,59 @@ impl Editor {
         .detach();
         cx.notify()
     }
+    fn field_heading(key: &'static str, cx: &App) -> Div {
+        let help = match key {
+            MEMORY | INSTANCE_MEMORY => Some((
+                "memory-help",
+                "内存额度控制游戏可用的 Java 堆。游戏和电脑的总占用还包括其他开销。",
+                "自动估算会考虑可用内存和模组数量。固定额度过高可能挤占系统空间。手写参数请核对下方实际采用的策略。",
+            )),
+            ISO | INSTANCE_ISOLATION => Some((
+                "isolation-help",
+                "隔离决定哪些版本独立使用存档、配置和模组目录。",
+                "修改策略不会搬动原来的存档。切换后若找不到世界，请先核对实际的游戏目录。",
+            )),
+            PRE | INSTANCE_PRE => Some((
+                "pre-command-help",
+                "游戏启动前可运行一条你信任的本机命令。",
+                "命令以你的权限执行。请确认来源和作用范围，尤其留意实例是否继承了全局命令。",
+            )),
+            GC => Some((
+                "collector-help",
+                "垃圾收集器负责回收 Java 堆中的空闲空间。",
+                "可用策略取决于 Java 版本。手动填写其他垃圾收集参数时，先核对两处是否冲突。",
+            )),
+            FILE_CHECK => Some((
+                "file-check-help",
+                "控制启动前如何复核游戏文件。",
+                "复核会增加读取量。它不能证明模组安全，也不会替代世界备份。",
+            )),
+            CACHE => Some((
+                "cache-path-help",
+                "下载缓存可复用已校验的文件，减少重复下载。",
+                "更改位置后旧文件仍然留在原处。查看历史位置或预览缓存清理，请打开存储中心。",
+            )),
+            TARGET => Some((
+                "target-help",
+                "这是未单独指定目录的独立安装位置。",
+                "更改这里不会搬动已有游戏。要调整新建游戏实例的保存目录，请使用存储中心。",
+            )),
+            CON => Some((
+                "concurrency-help",
+                "并发数影响同时传输的文件数量，过高也可能造成重试。",
+                "想限制带宽时请使用传输限速。网络不稳定时可保留默认策略，观察下载任务的来源活动。",
+            )),
+            SMART | LOCAL_SMART => Some((
+                "tuning-help",
+                "根据游戏和运行环境准备额外的 Java 参数。",
+                "只影响使用这项设置的启动，不能保证提高帧率。手动设置过 JVM 参数时，请核对实际采用的配置。",
+            )),
+            _ => None,
+        };
+        crate::ui::row()
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(key))
+            .children(help.map(|(id, why, scope)| crate::ui::explain(id, key, why, scope, cx)))
+    }
     fn row(&self, key: &'static str, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut r = div()
             .min_w_0()
@@ -483,7 +536,7 @@ impl Editor {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(key));
+            .child(Self::field_heading(key, cx));
         match &self.controls[key] {
             Control::MemoryMode => {
                 let options = options_for(key);
@@ -524,7 +577,7 @@ impl Editor {
                     )
                     .child(muted(
                         match self.values[key].as_str() {
-                            "default"=>"优先保留手写堆参数。开启智能调优且未指定堆时自动估算，否则使用默认预算。",
+                            "default"=>"已手动指定的内存参数优先。未指定时，开启智能调优会自动估算，其他情况沿用默认额度。",
                             "inherit" => "沿用启动器默认值。以后修改默认内存，这个实例也会跟随。",
                             "fixed" => "拖动快速选额度，或直接输入精确的 MiB。",
                             _ => "启动时按可用内存和实例的 Mod 数量估算，同时为系统留出空间。",
@@ -1180,7 +1233,7 @@ impl Render for Editor {
             ),
             Kind::Downloads => (
                 "游戏下载",
-                "版本列表与安装文件可分别选源；带宽与并发使用共享下载引擎。",
+                "版本列表与安装文件可以使用不同来源。带宽和并发设置影响所有下载任务。",
                 "保存下载偏好",
             ),
         };
@@ -1207,7 +1260,10 @@ impl Render for Editor {
                 }
             }
         } else if !instance {
-            d = d.child(title(name)).child(muted(desc, cx));
+            if !matches!(self.kind, Kind::Game | Kind::Downloads) {
+                d = d.child(title(name));
+            }
+            d = d.child(muted(desc, cx));
         }
         if loaded && !self.command_only {
             match self.kind {
