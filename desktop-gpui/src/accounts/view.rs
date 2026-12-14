@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui;
 use gpui_kit::{assets::IconName as Glyph, component::Icon};
 fn row() -> Div {
     div().flex().items_center().gap_2()
@@ -211,14 +212,16 @@ impl Panel {
                 .justify_between()
                 .child(
                     div()
-                        .child(title("默认启动身份"))
-                        .child(muted("实例单独设置了登录方式时，优先使用实例设置。", cx)),
+                        .child(ui::row().child(title("默认启动身份"))
+                            .child(ui::explain("account-guide","启动身份",
+                                "首页显示本次实际使用的角色。为某份游戏单独指定身份后，会优先使用它。",
+                                "离线名称和在线账号可能对应不同的玩家编号。切换后，即使打开同一个世界，背包和进度也可能不同。",cx))),
                 )
                 .child(
                     Button::new("refresh-accounts")
                         .ghost()
                         .icon(icon(Glyph::RefreshCw))
-                        .accessibility_label("刷新账号列表")
+                        .accessibility_label("刷新账号列表").tooltip("刷新账号和头像")
                         .disabled(busy)
                         .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
                 ),
@@ -240,24 +243,58 @@ impl Panel {
         let name = selected
             .map_or(self.instance.as_str(), |a| a.player_name.as_str())
             .to_owned();
+        let face = selected
+            .and_then(|a| self.faces.get(&a.account_id))
+            .and_then(|f| match f {
+                Face::Ready(im) => Some(im.clone()),
+                _ => None,
+            });
         d = d.child(
             row()
+                .gap_4()
                 .w_full()
-                .justify_between()
                 .border_1()
-                .border_color(t.border)
-                .bg(crate::theme::paper(cx))
-                .rounded(px(8.))
+                .border_color(t.primary.opacity(0.23))
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(t.accent, 0.),
+                    linear_color_stop(crate::theme::paper(cx), 1.),
+                ))
+                .rounded(px(12.))
                 .px(px(14.))
-                .py(px(12.))
+                .py(px(16.))
+                .child(
+                    div()
+                        .size(px(48.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.))
+                        .bg(t.background.opacity(0.72))
+                        .overflow_hidden()
+                        .when(face.is_none(), |b| {
+                            b.child(
+                                Icon::from(Glyph::UserRound)
+                                    .size(px(26.))
+                                    .text_color(t.primary),
+                            )
+                        })
+                        .children(face.map(|im| img(im).size_full())),
+                )
                 .child(
                     div()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_size(px(19.))
+                                .font_weight(FontWeight::BOLD)
+                                .truncate()
+                                .child(name),
+                        )
                         .child(muted(
-                            selected.map_or("跟随实例 · 不是已保存的账号", |a| {
-                                kind(&a.account_id)
-                            }),
+                            selected.map_or("跟随游戏的离线身份", |a| kind(&a.account_id)),
                             cx,
                         )),
                 )
@@ -266,6 +303,7 @@ impl Panel {
                         Button::new("instance-identity")
                             .outline()
                             .label("使用实例身份")
+                            .tooltip("取消全局默认账号，各游戏仍保留自己的启动设置")
                             .disabled(busy)
                             .on_click(cx.listener(|s, _, _, cx| s.edit(Edit::Choose(None), cx))),
                     )
@@ -285,6 +323,7 @@ impl Panel {
                         .outline()
                         .icon(icon(Glyph::Plus))
                         .label("添加离线账号")
+                        .tooltip("在本机按玩家名区分角色，不需要在线登录")
                         .disabled(busy || self.add_offline)
                         .on_click(cx.listener(|s, _, w, cx| s.add_local_form(true, w, cx))),
                 )
@@ -295,12 +334,13 @@ impl Panel {
                             .outline()
                             .icon(icon(Glyph::Plus))
                             .label("添加 LittleSkin 账号")
+                            .tooltip("使用 LittleSkin 登录并选择角色，只适用于支持该登录方式的环境")
                             .disabled(busy || self.little)
                             .on_click(cx.listener(|s, _, w, cx| s.add_local_form(false, w, cx))),
                     )
                     .child(
                         Button::new("add-ms")
-                            .outline()
+                            .primary()
                             .icon(icon(Glyph::Plus))
                             .label("添加微软账号")
                             .tooltip("获取短时设备码并前往微软授权页")
@@ -341,7 +381,7 @@ impl Panel {
                         if offline {
                             "还没有保存的离线账号。添加后可按玩家名切换。"
                         } else {
-                            "还没有在线账号。"
+                            "添加微软或 LittleSkin 账号后，可以在这里切换角色。"
                         },
                         cx,
                     )
@@ -635,8 +675,20 @@ impl Render for Panel {
             .w_full()
             .pr(px(20.))
             .pb(px(14.))
-            .h(px(((f32::from(w.viewport_size().height) - 32.).min(675.)
-                - 46.)
+            .h(px(((f32::from(w.viewport_size().height) - 44.).min(
+                if self.screen == Screen::List
+                    && !self.add_offline
+                    && !self.little
+                    && self
+                        .accounts
+                        .as_ref()
+                        .is_some_and(|a| a.accounts.is_empty())
+                {
+                    534.
+                } else {
+                    675.
+                },
+            ) - 46.)
                 .max(80.)))
             .min_w_0()
             .flex()

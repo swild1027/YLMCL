@@ -231,6 +231,26 @@ enum TaskEntry {
 }
 
 impl TaskEntry {
+    fn is_install_for(&self, instance: &str) -> bool {
+        let matches = |record: &TaskRecord| {
+            record.facts.instance_id.as_deref() == Some(instance)
+                && matches!(&record.recipe, DownloadRecipe::Install(request)
+                    if request.instance_id() == Some(instance))
+        };
+        match self {
+            Self::Stored(r) => matches(r),
+            Self::Live(job) => job
+                .task_record
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(matches),
+            Self::Succeeded { summary, .. } => {
+                summary.kind == "install" && summary.instance_id.as_deref() == Some(instance)
+            }
+        }
+    }
+
     fn created_at(&self) -> u64 {
         match self {
             Self::Live(job) => {
@@ -898,6 +918,29 @@ impl Tasks {
         *job.task_lease.lock().unwrap() = lease;
         self.insert(job);
         Ok(())
+    }
+
+    // Only the newest install of this instance can be a continuation. Do not
+    // hydrate every receipt and never do file I/O while holding the index.
+    fn interrupted_install(&self, instance: &str) -> Option<String> {
+        self.history();
+        let candidate = {
+            let jobs = self.jobs.lock().unwrap();
+            jobs.order
+                .iter()
+                .rev()
+                .map(|(_, id)| &jobs.by_id[id])
+                .find(|entry| entry.is_install_for(instance))?
+                .clone()
+        };
+        if candidate.summary().state != State::RequiresResume {
+            return None;
+        }
+        let snapshot = candidate.snapshot().ok()?;
+        (snapshot.state == State::RequiresResume
+            && snapshot.can_retry
+            && snapshot.instance_id.as_deref() == Some(instance))
+        .then_some(snapshot.task_id)
     }
 
     fn retry(&self, id: &str) -> Result<(Arc<Job>, DownloadRecipe), CommandError> {
@@ -1835,6 +1878,13 @@ impl Job {
 }
 
 impl AppService {
+    /// A navigation hint after an explicit install request. Inspecting it
+    /// neither resumes the old execution nor grants permission to retry.
+    /// Cold history can require disk access. Do not call from startup or paint.
+    pub fn interrupted_instance_install(&self, instance: &str) -> Option<String> {
+        self.tasks.interrupted_install(instance)
+    }
+
     pub fn active_downloads(&self) -> ylmcl_contract::ActiveDownloads {
         let active = &self.tasks.active;
         let (jobs, latest_finished, java_revision, revision) = {
@@ -2734,7 +2784,15 @@ mod tests {
             let recovered = Tasks::load(Some(dir.path())).unwrap();
             let pending = recovered.get(&job.id).unwrap().task_snapshot();
             assert_eq!(pending.state, State::RequiresResume);
+            let install =
+                matches!(&recipe,DownloadRecipe::Install(r) if r.instance_id()==Some("fixture"));
+            assert_eq!(
+                recovered.interrupted_install("fixture"),
+                install.then(|| job.id.clone())
+            );
+            assert_eq!(recovered.interrupted_install("a-different-copy"), None);
             let (retried, restored_recipe) = recovered.retry(&job.id).unwrap();
+            assert!(recovered.interrupted_install("fixture").is_none());
             let after = retried.task_snapshot();
             assert_eq!(
                 serde_json::to_value(restored_recipe).unwrap(),

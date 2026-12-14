@@ -565,11 +565,7 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
     );
 }
 
-const HISTORY_LEVEL: &[u8] = &[
-    31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 227, 98, 96, 224, 98, 96, 113, 73, 44, 73, 228, 96, 224,
-    244, 73, 45, 75, 205, 241, 75, 204, 77, 5, 138, 164, 230, 230, 51, 51, 112, 131, 36, 194, 82,
-    139, 138, 51, 243, 243, 24, 24, 120, 59, 25, 24, 0, 27, 218, 114, 145, 48, 0, 0, 0,
-];
+use super::HISTORY_LEVEL;
 
 #[gpui_kit::test]
 async fn local_server_history_reads_archives_outside_the_live_tree(cx: &mut TestAppContext) {

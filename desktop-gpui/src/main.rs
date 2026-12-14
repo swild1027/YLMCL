@@ -35,6 +35,7 @@ mod session_window;
 mod settings;
 mod theme;
 mod transfers;
+mod ui;
 mod view;
 #[cfg(all(windows, feature = "ui-replay"))]
 mod replay;
@@ -110,6 +111,7 @@ struct Desktop {
     discovery: Entity<player::library::discovery::Discovery>,
     _discovery_events: Subscription,
     only_favorites: bool,
+    compact_library: Option<bool>,
     resources: Option<Entity<player::resources::Resources>>,
     resource_art: [Arc<Image>; 5],
     center_scope: Option<player::Row>,
@@ -498,6 +500,7 @@ impl Desktop {
             discovery,
             _discovery_events: discovery_events,
             only_favorites: false,
+            compact_library: None,
             resources: None,
             resource_art: player::resources::items(),
             center_scope: None,
@@ -765,10 +768,16 @@ impl Desktop {
         let svc = self.service.clone();
         let send = self.send.clone();
         self.runtime.spawn_blocking(move || {
-            let result = svc
-                .start_instance_install(&id)
-                .map(|r| r.job_id)
-                .map_err(|e| e.message);
+            // Only a user-initiated installation (not diagnostics/repair)
+            // consults cold history. The task page still owns confirmation.
+            let resume = if matches!(from,Page::Player|Page::Library|Page::Diagnostics)
+                && svc.instance(&id).is_ok_and(|i|!i.installed) {
+                svc.interrupted_instance_install(&id)
+            } else { None };
+            let result = match resume {
+                Some(job) => Ok(job),
+                None => svc.start_instance_install(&id).map(|r|r.job_id).map_err(|e|e.message),
+            };
             let _ = send.send(Event::InstallStarted(from, id, result));
         });
         cx.notify()

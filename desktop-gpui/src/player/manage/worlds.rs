@@ -230,7 +230,11 @@ impl Panel {
         let svc = self.service.clone();
         let task = self.files.run(move || {
             let (worlds, shared) = svc.world_listing(&id)?;
-            let extras = if shared { vec![] } else { svc.world_extras(&id).unwrap_or_default() };
+            let extras = if shared {
+                vec![]
+            } else {
+                svc.world_extras(&id).unwrap_or_default()
+            };
             let targets = svc
                 .list_instances()?
                 .instances
@@ -413,10 +417,15 @@ impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy.is_some();
         let frozen = busy || self.review.is_some();
-        let mut d = div().flex().flex_col().gap_3().max_w(rems(62.));
-        let mut bar = row().child(title("单人世界")).child(
+        let mut d = ui::column().gap_4().max_w(px(1280.));
+        let mut bar=row().child(ui::section("单人世界"))
+            .child(ui::explain("world-history-guide","世界与历史",
+                "游戏里的世界会随游玩不断改变。历史库保存你选择的时刻。",
+                "退出游戏后可以保存世界。恢复会写到新位置，不会覆盖已有的存档。第三方备份可在「外部来源」单独浏览。",cx))
+            .child(div().flex_1()).child(
             Button::new("open-world-history")
-                .primary()
+                .outline().icon(ui::icon(assets::IconName::ArchiveRestore))
+                .tooltip("查看历史、保存当前世界或从已有备份取回文件")
                 .label("世界历史")
                 .disabled(frozen)
                 .on_click(cx.listener(|s, _, w, cx| {
@@ -591,10 +600,33 @@ impl Render for Panel {
         let Some(list) = &self.list else { return d };
         let target = list.targets.iter().find(|i| i.id == self.target);
         let which = target
-            .map(|i| format!("{} · {}", i.name, describe(i)))
-            .unwrap_or_default();
+            .map(|i| {
+                let duplicate = list
+                    .targets
+                    .iter()
+                    .filter(|v| v.name == i.name)
+                    .take(2)
+                    .count()
+                    > 1;
+                if duplicate {
+                    format!("{} · {} · {}", i.name, describe(i), i.game_dir.display())
+                } else {
+                    format!("{} · {}", i.name, describe(i))
+                }
+            })
+            .unwrap_or_else(|| "所选游戏已不在列表中，请重新选择".to_owned());
         if let Some(plan) = &self.review {
-            let mut p = section(cx).child(title("请确认操作范围"));
+            let mut p = ui::panel(cx).child(ui::section("确认操作范围")).children(
+                list.targets
+                    .iter()
+                    .find(|item| item.id == self.id)
+                    .map(|item| {
+                        ui::note(
+                            format!("当前游戏　{} · {}", item.name, item.game_dir.display()),
+                            cx,
+                        )
+                    }),
+            );
             let mut require = false;
             let action = match &**plan {
                 Pending::Import(r) => {
@@ -687,9 +719,16 @@ impl Render for Panel {
         choices.extend(list.worlds.iter().map(|i| {
             Choice::new(
                 &i.folder,
-                i.level
-                    .as_ref()
-                    .map_or_else(|_| i.folder.clone(), |l| l.name.clone()),
+                i.level.as_ref().map_or_else(
+                    |_| i.folder.clone(),
+                    |l| {
+                        if l.name == i.folder {
+                            l.name.clone()
+                        } else {
+                            format!("{}  ·  {}", l.name, i.folder)
+                        }
+                    },
+                ),
                 i.folder.clone(),
             )
         }));
@@ -700,22 +739,34 @@ impl Render for Panel {
             w,
             cx,
         );
-        let mut card = section(cx).child(
-            Field::new(&self.worlds)
-                .accessibility_label("选择世界")
-                .disabled(busy),
-        );
+        let mut card = ui::panel(cx)
+            .child(
+                ui::row()
+                    .child(ui::icon(assets::IconName::Map).text_color(cx.theme().primary))
+                    .child(ui::section("选择世界"))
+                    .child(ui::note(format!("共 {} 个", list.worlds.len()), cx)),
+            )
+            .child(
+                Field::new(&self.worlds)
+                    .accessibility_label("选择世界")
+                    .disabled(busy),
+            );
         if let Some(i) = current {
             let path = i.path.join("level.dat");
             card = card
-                .child(muted(info(i), cx))
-                .child(muted(i.path.display().to_string(), cx))
+                .child(
+                    ui::row()
+                        .flex_wrap()
+                        .child(ui::tag(i.folder.clone(), cx.theme().primary))
+                        .child(ui::note(info(i), cx)),
+                )
                 .child(
                     row()
                         .child(
                             Button::new("world-folder")
                                 .outline()
                                 .label("打开世界目录")
+                                .tooltip(i.path.display().to_string())
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
                         )
                         .child(
@@ -727,7 +778,10 @@ impl Render for Panel {
                         ),
                 );
         } else if list.worlds.is_empty() && !list.shared {
-            card = card.child(muted("尚未发现单人世界，可导入世界目录或 ZIP。", cx));
+            card = ui::panel(cx).child(ui::row().gap_4()
+                .child(img(crate::art::landmark(&self.id)).size(px(78.)).object_fit(ObjectFit::Contain))
+                .child(ui::column().gap_1().child(ui::section("还没有单人世界"))
+                    .child(ui::note("在游戏里创建世界后，回来就能在这里找到它。也可以从目录或 ZIP 导入。",cx))));
         }
         if list.shared {
             return d.child(card.child(muted("多个版本共用这个游戏目录。这里可以查看和定位世界，不能按单个版本导入、导出、复制或收录。退出所有使用该目录的游戏后，可打开世界目录，另存整个文件夹。",cx)));
@@ -753,9 +807,19 @@ impl Render for Panel {
             w,
             cx,
         );
-        let mut copy=section(cx).child(title("复制与独立试玩")).child(muted("选择当前环境，或先并排安装新版，再刷新并手动选择候选。长期副本可继续游玩与修改，不属于诊断试跑。",cx))
- .child(Field::new(&self.targets).accessibility_label("选择候选实例").disabled(busy)).child(muted(which,cx))
- .child(Input::new(&self.input).id("world-copy-name").aria_label("副本名称").disabled(busy));
+        let mut copy=ui::panel(cx).child(ui::row().child(ui::section("复制世界与游戏"))
+            .child(ui::explain("copy-guide","长期副本",
+                "想试新版又怕影响原世界？可以复制游戏环境，带上选中的世界。",
+                "长期副本是独立游戏，可继续游玩和修改。只想把存档放到已有游戏里时，选择仅复制世界。两条路径都会先预览。",cx)))
+            .child(ui::note(if current.is_some() {
+                "选择接收游戏。可以只复制世界，也可以用目标版本另建一份可玩的游戏。"
+            }else{
+                "还没有选择世界。新建长期副本时只复制所选游戏环境和明确勾选的资料。"
+            },cx))
+            .child(ui::row().child(div().min_w_0().flex_1().child(Field::new(&self.targets)
+                .accessibility_label("选择候选实例").disabled(busy)))
+                .child(div().min_w_0().flex_1().child(Input::new(&self.input).id("world-copy-name").aria_label("副本名称").disabled(busy))))
+            .child(ui::note(format!("接收环境　{which}"),cx));
         if !list.extras.is_empty() {
             let mut extras = row();
             for (idx, name) in list.extras.iter().enumerate() {
@@ -802,13 +866,15 @@ impl Render for Panel {
                             } else {
                                 "仅复制世界…"
                             })
-                            .disabled(busy || current.is_none() || !valid)
+                            .tooltip("只向目标游戏添加新存档，不替换已有世界")
+                            .disabled(busy || current.is_none() || !valid || target.is_none())
                             .on_click(cx.listener(|s, _, _, cx| s.preview("world", cx))),
                     )
                     .child(
                         Button::new("preview-playable")
                             .primary()
                             .label("新建长期副本…")
+                            .tooltip("先查看要复制的游戏文件、存档和范围，再决定是否创建")
                             .disabled(busy || !installed || !valid)
                             .on_click(cx.listener(|s, _, _, cx| s.preview("playable", cx))),
                     ),

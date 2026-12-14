@@ -216,7 +216,10 @@ impl Desktop {
         let item = &row.instance;
         let id = item.id.clone();
         let installed = item.installed;
-        let label = if installed {
+        let task = self.badge.installation(&id);
+        let label = if let Some((_, description)) = &task {
+            *description
+        } else if installed {
             "启动游戏"
         } else {
             "安装游戏"
@@ -230,7 +233,7 @@ impl Desktop {
                     .items_center()
                     .gap(px(12.))
                     .child(
-                        Icon::from(if installed {
+                        Icon::from(if installed && task.is_none() {
                             IconName::Play
                         } else {
                             IconName::Download
@@ -254,12 +257,18 @@ impl Desktop {
             .min_w(px(204.))
             .h(px(54.))
             .rounded(px(12.))
-            .when(!installed, |b| {
-                b.tooltip("先准备这个版本的游戏文件。安装完成后可以选择启动。")
+            .when(task.is_some(), |b| {
+                b.tooltip("打开正在处理这份游戏的任务，查看进度或继续。")
+            })
+            .when(!installed && task.is_none(), |b| {
+                b.tooltip("先准备游戏文件。如有上次中断的安装，会先打开它供你确认。")
             })
             .disabled(self.launching || self.player_busy || self.starting_install)
             .on_click(cx.listener(move |s, _, w, cx| {
-                if installed {
+                if let Some((task, _)) = &task {
+                    s.browse_focus = w.focused(cx);
+                    s.open_transfers(Some(task.clone()), cx)
+                } else if installed {
                     s.launch(id.clone(), cx.global::<Preferences>().launch_window, w);
                     cx.notify()
                 } else {

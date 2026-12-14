@@ -105,6 +105,16 @@ impl Fixture {
                     ))
                     .into());
                 }
+                if variant == "installed" {
+                    for folder in ["Snowcap", "Snowcap Copy"] {
+                        let dir = item.game_dir.join("saves").join(folder);
+                        std::fs::create_dir_all(&dir)?;
+                        std::fs::write(
+                            dir.join("level.dat"),
+                            crate::player::library::HISTORY_LEVEL,
+                        )?;
+                    }
+                }
                 selected = Some(item.id);
             }
         }

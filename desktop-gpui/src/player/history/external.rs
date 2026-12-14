@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::component::{Selectable, checkbox::Checkbox};
+use gpui_kit::component::checkbox::Checkbox;
 use history::external::{self as sources, Discovery, Provenance, Reference, Verified};
 
 pub(super) struct Browser {
@@ -120,10 +120,8 @@ impl Panel {
         let mut tabs = row();
         for (external, label) in [(false, "自主历史库"), (true, "外部来源")] {
             tabs = tabs.child(
-                Button::new(label)
-                    .outline()
-                    .label(label)
-                    .selected(self.external.visible == external)
+                crate::ui::tab(label,label,if external{assets::IconName::FolderOpen}else{assets::IconName::ArchiveRestore},self.external.visible==external,cx)
+                    .tooltip(if external{"浏览第三方备份或只读来源，按需取回或收录"}else{"打开自己的离线历史库，保存或恢复世界"})
                     .disabled(self.busy)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.external.visible = external;

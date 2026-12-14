@@ -33,10 +33,19 @@ impl EventEmitter<TaskNav> for Transfers {}
 #[derive(Default, PartialEq, Eq)]
 pub(crate) struct Badge {
     pub count: usize,
+    installs: Vec<(String,String,State)>,
     phase: String,
     pub attention: Option<&'static str>,
 }
 impl Badge {
+    pub(crate) fn installation(&self, instance: &str) -> Option<(String, &'static str)> {
+        let (_,task,state)=self.installs.iter().find(|(id,_,_)|id==instance)?;
+        Some((task.clone(), match state {
+            State::Paused => "安装已暂停",
+            State::Cancelling => "正在取消",
+            _ => "查看安装进度",
+        }))
+    }
     pub fn description(&self, submitting: bool) -> String {
         if self.count > 0 {
             format!("{} 项任务 · {}", self.count, self.phase)
@@ -73,6 +82,10 @@ pub(crate) fn observe_badge(
                     }
                     let next = Badge {
                         count: live.tasks.len(),
+                        installs: live.tasks.iter()
+                            .filter(|t| matches!(t.kind.as_str(),"install"|"pack"))
+                            .filter_map(|t|Some((t.instance_id.clone()?,t.task_id.clone(),t.state)))
+                            .collect(),
                         phase: live
                             .tasks
                             .first()
@@ -519,7 +532,7 @@ fn pack_recovery(kind: &str, state: State, can_retry: bool, published: bool) -> 
     }
     match (kind, published) {
         ("pack" | "pack_import", false) => Some("继续导入"),
-        ("pack", true) => Some("继续安装"),
+        ("pack" | "install", true) => Some("继续安装"),
         _ => None,
     }
 }
@@ -558,6 +571,8 @@ mod recovery_tests {
             assert_eq!(pack_recovery(kind, State::Failed, true, false), None);
         }
         assert_eq!(pack_recovery("pack", interrupted, true, true), Some("继续安装"));
+        assert_eq!(pack_recovery("install", interrupted, true, true), Some("继续安装"));
+        assert_eq!(pack_recovery("install", interrupted, false, true), None);
         assert_eq!(pack_recovery("url", interrupted, true, false), None);
     }
 }

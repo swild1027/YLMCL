@@ -1,5 +1,5 @@
 use super::*;
-use crate::picker::Field;
+use crate::{picker::Field, ui};
 use gpui_kit::{
     assets::IconName as I,
     component::{
@@ -29,7 +29,7 @@ impl Diagnostics {
             .on_click(cx.listener(|s, _, _, cx| s.refresh(cx)))
     }
     fn instance_button(&self, cx: &Context<Self>) -> Button {
-        action("diagnostic-library", "前往游戏实例").on_click(cx.listener(|s, _, _, cx| {
+        action("diagnostic-library", "打开游戏库").on_click(cx.listener(|s, _, _, cx| {
             crate::navigation::after_event(
                 s.owner.clone(),
                 s.w,
@@ -44,7 +44,8 @@ impl Diagnostics {
         let installed = row.instance.installed;
         let owner = self.owner.upgrade();
         let desktop = owner.as_ref().map(|v| v.read(cx));
-        let working = desktop.is_none_or(|d| d.launching || d.player_busy);
+        let working = desktop.is_none_or(|d| d.launching || d.player_busy || d.starting_install);
+        let task = desktop.and_then(|d| d.badge.installation(&id));
         let starting = desktop.is_some_and(|d| d.launching && d.last_launch.as_ref() == Some(&id));
         let running = self.model.as_ref().is_some_and(|m| {
             m.sessions
@@ -73,15 +74,21 @@ impl Diagnostics {
         Button::new("diagnostics-launch")
             .outline()
             .when(repaired, |b| b.primary())
-            .icon(Icon::from(I::Play))
+            .icon(Icon::from(if installed && task.is_none() {
+                I::Play
+            } else {
+                I::Download
+            }))
             .label(if running {
                 "游戏正在运行"
             } else if starting {
                 "正在准备启动…"
             } else if unconfirmed {
                 "进程状态未确认"
+            } else if let Some((_, label)) = &task {
+                *label
             } else if !installed {
-                "安装 / 校验实例"
+                "安装游戏"
             } else if failed {
                 "重试此实例"
             } else {
@@ -102,7 +109,9 @@ impl Diagnostics {
                         if !view.read(cx).has_target(&id) {
                             return;
                         }
-                        if installed {
+                        if let Some((job, _)) = d.badge.installation(&id) {
+                            d.open_transfers(Some(job), cx)
+                        } else if installed {
                             let policy =
                                 cx.global::<crate::preferences::Preferences>().launch_window;
                             if let Some(attempt) = d.dispatch_launch(id.clone(), policy, w) {
@@ -119,15 +128,7 @@ impl Diagnostics {
     fn record_view(&self, r: &LaunchAttempt, m: &Snapshot, w: &Window, cx: &Context<Self>) -> Div {
         let t = cx.theme();
         let result = result_text(r, &m.sessions.sessions);
-        let mut d = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p(px(18.))
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(9.))
-            .bg(t.secondary)
+        let mut d = ui::panel(cx)
             .child(
                 div()
                     .flex()
@@ -315,19 +316,11 @@ impl Diagnostics {
 impl Render for Diagnostics {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rule = cx.theme().border;
-        let mut d = div().flex().flex_col().gap_4().child(
-            div()
-                .pb_4()
-                .border_b_1()
-                .border_color(rule)
-                .child(
-                    div()
-                        .text_size(px(30.))
-                        .font_weight(FontWeight::BOLD)
-                        .child("运行与诊断"),
-                )
-                .child(small("选择游戏，查看上次启动停在哪一步。", cx)),
-        );
+        let mut d=ui::column().gap_4().child(ui::row()
+            .child(ui::heading("运行与诊断"))
+            .child(ui::explain("diagnostics-guide","启动记录",
+                "每次启动都有独立记录。按游戏和时间选择一次，查看停在哪一步。",
+                "进程启动只表示程序已运行。读取日志前先核对这次尝试，分享前检查路径、账号和服务器地址。",cx)));
         if !self.issues.is_empty() {
             d = d.child(
                 self.broken
@@ -352,41 +345,56 @@ impl Render for Diagnostics {
                     .child(self.instance_button(cx)),
             );
         }
-        d = d.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child("选择实例")
-                .child(
-                    div().w(px(285.)).min_w_0().h(px(36.)).child(
-                        Field::new(&self.scope)
-                            .accessibility_label("选择诊断实例")
-                            .placeholder("请选择游戏实例"),
+        let target_row = self
+            .rows
+            .iter()
+            .find(|r| Some(&r.instance.id) == self.target.as_ref());
+        d =
+            d.child(
+                ui::row()
+                    .gap_4()
+                    .p_4()
+                    .rounded(px(14.))
+                    .bg(cx.theme().secondary)
+                    .children(target_row.map(|row| {
+                        img(row.art.clone())
+                            .size(px(57.))
+                            .object_fit(ObjectFit::Contain)
+                    }))
+                    .child(
+                        ui::column().gap_1().child(ui::note("正在查看", cx)).child(
+                            div().w(px(285.)).min_w_0().h(px(36.)).child(
+                                Field::new(&self.scope)
+                                    .accessibility_label("选择诊断实例")
+                                    .placeholder("请选择游戏实例"),
+                            ),
+                        ),
+                    )
+                    .child(div().min_w_0().flex_1().children(target_row.map(|row| {
+                        ui::note(crate::player::subtitle(&row.instance), cx).truncate()
+                    })))
+                    .child(
+                        action("diagnostic-settings", "版本设置")
+                            .icon(Icon::from(I::Settings2))
+                            .disabled(
+                                !self
+                                    .rows
+                                    .iter()
+                                    .any(|r| Some(&r.instance.id) == self.target.as_ref()),
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if let Some(id) = s.target.clone() {
+                                    crate::navigation::after_event(
+                                        s.owner.clone(),
+                                        s.w,
+                                        Page::Diagnostics,
+                                        cx,
+                                        move |d, w, cx| d.open_instance_settings(&id, w, cx),
+                                    );
+                                }
+                            })),
                     ),
-                )
-                .child(
-                    action("diagnostic-settings", "版本设置")
-                        .icon(Icon::from(I::Settings2))
-                        .disabled(
-                            !self
-                                .rows
-                                .iter()
-                                .any(|r| Some(&r.instance.id) == self.target.as_ref()),
-                        )
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            if let Some(id) = s.target.clone() {
-                                crate::navigation::after_event(
-                                    s.owner.clone(),
-                                    s.w,
-                                    Page::Diagnostics,
-                                    cx,
-                                    move |d, w, cx| d.open_instance_settings(&id, w, cx),
-                                );
-                            }
-                        })),
-                ),
-        );
+            );
         let Some(row) = self
             .rows
             .iter()
@@ -417,10 +425,25 @@ impl Render for Diagnostics {
                 "暂未找到指定的启动记录。"
             });
         } else {
-            d = d.child(heading("最近运行"));
             if m.sessions.sessions.is_empty() && self.session_error.is_none() {
-                d = d.child(small("还没有运行记录。", cx))
+                d = d.child(
+                    ui::panel(cx)
+                        .child(
+                            ui::row()
+                                .child(ui::icon(I::Activity).text_color(cx.theme().primary))
+                                .child(ui::section("还没有运行记录")),
+                        )
+                        .child(ui::note(
+                            if row.instance.installed {
+                                "下次启动后，在这里查看进程状态、启动经过和本次日志。"
+                            } else {
+                                "先安装这份游戏。完成安装后可以启动，查看运行状态。"
+                            },
+                            cx,
+                        )),
+                )
             } else {
+                d = d.child(heading("最近运行"));
                 for s in m.sessions.sessions.iter().take(4) {
                     d = d.child(
                         div()
@@ -532,9 +555,9 @@ impl Render for Diagnostics {
                         log.update(cx, |i, cx| i.set_value(text.clone(), w, cx));
                         log
                     }))
-                        .readonly(true)
-                        .aria_label("本次游戏日志")
-                        .h(px(220.)),
+                    .readonly(true)
+                    .aria_label("本次游戏日志")
+                    .h(px(220.)),
                 )
             }
         }

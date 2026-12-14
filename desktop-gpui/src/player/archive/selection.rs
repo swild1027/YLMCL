@@ -45,8 +45,32 @@ impl Panel {
                 editor.update(cx, |e, cx| e.pick(Action::Restore, cx));
                 cx.notify();
             }));
-        section(cx).p_3().child(line().child(select).child(public).child(restore))
-            .child(muted("分享包可从「导入整合包」安装。公开清单只引用已核验的下载源。私人 ZIP 可解到新目录，原实例保持不变。",cx))
+        let select = select
+            .when(active, |b| b.ghost())
+            .icon(crate::ui::icon(if active {
+                assets::IconName::ArrowLeft
+            } else {
+                assets::IconName::Package
+            }))
+            .tooltip("按类别、来源和文件挑选内容。可以先预览，再决定是否写入");
+        let public = public
+            .icon(crate::ui::icon(assets::IconName::FileText))
+            .tooltip("只分享已核对过来源的下载引用，不会打包游戏文件或个人存档");
+        let restore = restore
+            .icon(crate::ui::icon(assets::IconName::FolderInput))
+            .tooltip("先预览 ZIP，确认后解到新目录，不覆盖原实例");
+        if active {
+            return crate::ui::toolbar()
+                .child(select)
+                .child(line().child(public).child(restore));
+        }
+        crate::ui::panel(cx).gap_2()
+            .child(crate::ui::row().child(crate::ui::section("分享游戏或选择要带走的内容"))
+                .child(crate::ui::explain("export-guide","分享与迁移",
+                    "给朋友分享配置时，只选必要文件或使用公开下载引用。",
+                    "私人迁移包可能含地址和个人配置，请妥善保管。完整的世界历史需在历史库中单独迁出。",cx)))
+            .child(muted("分享包可从「导入整合包」安装。只想分享来源时，使用公开引用清单。",cx))
+            .child(line().child(select).child(public).child(div().flex_1()).child(restore))
     }
     fn target(&self, cx: &App) -> checklist::Target {
         let m = self.manager.read(cx);
@@ -816,7 +840,12 @@ impl Render for Editor {
                     ),
             );
         } else {
-            let mut presets = line();
+            let beginner = self.catalog.is_none() && !self.extra_open;
+            let mut presets = if beginner {
+                crate::ui::column().gap_2()
+            } else {
+                line()
+            };
             for (idx, p) in [
                 Preset::Share,
                 Preset::Private,
@@ -826,16 +855,58 @@ impl Render for Editor {
             .into_iter()
             .enumerate()
             {
+                let (glyph, detail) = match p {
+                    Preset::Share => (
+                        assets::IconName::Package,
+                        "给朋友安装。只预选有发行证据的常用内容，分享前仍需核对许可。",
+                    ),
+                    Preset::Private => (
+                        assets::IconName::HardDrive,
+                        "换台电脑继续玩。包含常见游戏资料，可能含有私人配置。",
+                    ),
+                    Preset::Personal => (
+                        assets::IconName::UserRound,
+                        "只带走存档、设置和自己的改动，预览时可以继续调整。",
+                    ),
+                    Preset::Custom => (
+                        assets::IconName::SlidersHorizontal,
+                        "从空白开始，自己挑选需要的文件和目录。",
+                    ),
+                };
                 presets = presets.child(
                     Button::new(("preset", idx))
                         .outline()
-                        .label(p.label())
+                        .accessibility_label(p.label())
+                        .tooltip(detail)
+                        .when(!beginner, |b| b.label(p.label()))
+                        .when(beginner, |b| {
+                            b.w_full().h(px(62.)).px_4().child(
+                                crate::ui::row()
+                                    .w_full()
+                                    .gap_4()
+                                    .child(crate::ui::icon(glyph).text_color(cx.theme().primary))
+                                    .child(
+                                        div()
+                                            .w(px(114.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(p.label()),
+                                    )
+                                    .child(crate::ui::note(detail, cx).flex_1().truncate())
+                                    .child(crate::ui::icon(assets::IconName::ChevronRight)),
+                            )
+                        })
                         .selected(self.catalog.is_some() && self.plan.preset == p)
                         .disabled(busy)
                         .on_click(cx.listener(move |s, _, w, cx| s.preset(p, w, cx))),
                 );
             }
-            d=d.child(title("按用途选择内容")).child(presets).child(muted("切换预设会重置勾选。分享仅预选有发行证据的常用内容，许可仍需核对。私人迁移包含常见资料，个人资料侧重存档、设置与本地改动。",cx));
+            d = d.child(title("按用途选择内容")).child(presets);
+            if !beginner {
+                d = d.child(muted(
+                    "切换预设会重置勾选。公开分享前请核对许可和隐私。",
+                    cx,
+                ));
+            }
             let mut tools = line().child(
                 Button::new("load-selection")
                     .ghost()

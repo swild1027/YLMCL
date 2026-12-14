@@ -3,6 +3,7 @@ use crate::{
     Desktop, Page,
     player::{Row, state_label, subtitle},
     preferences::Preferences,
+    ui,
 };
 use gpui_kit::{
     assets::IconName,
@@ -69,6 +70,7 @@ impl Desktop {
         selected: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let dense = self.compact_rows();
         let game = &row.instance;
         let id = &game.id;
         let t = cx.theme();
@@ -79,7 +81,16 @@ impl Desktop {
             .iter()
             .any(|i| i.code == VersionIssueCode::UnsupportedLoader);
         let can_play = game.installed && record.can_launch();
-        let action = if can_play { "启动游戏" } else if game.installed { "修复游戏" } else { "安装游戏" };
+        let installing = self.badge.installation(id);
+        let action = if let Some((_, detail)) = &installing {
+            *detail
+        } else if can_play {
+            "启动游戏"
+        } else if game.installed {
+            "修复游戏"
+        } else {
+            "安装游戏"
+        };
         let title = row.display_name();
         let manage = id.clone();
         let mut line = div()
@@ -87,24 +98,30 @@ impl Desktop {
             .test_support()
             .track_focus(&record.root_focus)
             .w_full()
-            .min_h(px(66.))
+            .min_h(px(if dense { 57. } else { 83. }))
             .min_w_0()
             .flex()
             .items_center()
-            .gap_1()
-            .pr(px(4.))
-            .rounded(px(7.))
-            .border_t_1()
-            .border_color(t.border.opacity(0.57))
-            .when(selected, |d| d.bg(t.accent))
-            .hover(|d| d.bg(t.button_hover))
+            .gap_2()
+            .py(px(if dense { 2. } else { 5. }))
+            .pr(px(12.))
+            .rounded(px(if dense { 8. } else { 13. }))
+            .border_1()
+            .border_color(if selected {
+                t.primary.opacity(0.43)
+            } else {
+                t.border.opacity(0.57)
+            })
+            .bg(if selected { t.accent } else { t.secondary })
+            .hover(|d| d.border_color(t.primary.opacity(0.60)))
             .child(
                 Button::new(SharedString::from(format!("choose-{id}")))
                     .ghost()
                     .track_focus(&record.open_focus)
                     .min_w_0()
                     .flex_1()
-                    .min_h(px(60.))
+                    .min_h(px(if dense { 49. } else { 68. }))
+                    .tooltip(format!("管理 {}\n{}", title, game.game_dir.display()))
                     .p_0()
                     .disabled(busy || broken)
                     .accessibility_label(if row.favorite {
@@ -119,21 +136,12 @@ impl Desktop {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .px_2()
+                            .px(px(14.))
                             .child(
-                                div()
-                                    .size(px(44.))
-                                    .flex_shrink_0()
-                                    .rounded(px(5.))
-                                    .bg(t.button_hover)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        img(row.art.clone())
-                                            .size(px(32.))
-                                            .object_fit(ObjectFit::Contain),
-                                    ),
+                                img(row.art.clone())
+                                    .size(px(if dense { 39. } else { 57. }))
+                                    .object_fit(ObjectFit::Contain)
+                                    .flex_shrink_0(),
                             )
                             .child(
                                 div()
@@ -154,6 +162,7 @@ impl Desktop {
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
+                                                    .text_size(px(if dense { 15. } else { 17. }))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(title.clone()),
                                             )
@@ -165,14 +174,9 @@ impl Desktop {
                                                         .child(glyph(IconName::Heart)),
                                                 )
                                             })
-                                            .when(selected, |d| {
-                                                d.child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_xs()
-                                                        .text_color(t.primary)
-                                                        .child("首页游戏"),
-                                                )
+                                            .when(selected, |d| d.child(ui::tag("首页", t.primary)))
+                                            .when(broken, |d| {
+                                                d.child(ui::tag("需要处理", t.danger))
                                             }),
                                     )
                                     .child(
@@ -217,16 +221,24 @@ impl Desktop {
             actions = actions.child(
                 Button::new(SharedString::from(format!("library-play:{id}")))
                     .outline()
+                    .h(px(36.))
+                    .min_w(px(112.))
+                    .when(can_play && selected, |b| {
+                        b.primary().bg(t.primary).text_color(t.primary_foreground)
+                    })
                     .label(action)
                     .accessibility_label(format!("{action} {title}"))
-                    .icon(glyph(if can_play {
+                    .icon(glyph(if can_play && installing.is_none() {
                         IconName::Play
                     } else {
                         IconName::Download
                     }))
                     .disabled(busy || self.starting_install)
                     .on_click(cx.listener(move |s, _, w, cx| {
-                        if can_play {
+                        if let Some((job, _)) = &installing {
+                            s.browse_focus = w.focused(cx);
+                            s.open_transfers(Some(job.clone()), cx)
+                        } else if can_play {
                             s.launch(target.clone(), cx.global::<Preferences>().launch_window, w);
                             cx.notify();
                         } else {
@@ -256,8 +268,8 @@ impl Desktop {
         actions = actions.child(
             Button::new(SharedString::from(format!("library-more:{id}")))
                 .ghost()
-                .label("⋯")
-                .tooltip("实例操作")
+                .icon(ui::icon(IconName::Ellipsis))
+                .tooltip("更多操作 · 首页选择、设置与删除")
                 .accessibility_label(format!("{title} 的实例操作"))
                 .disabled(busy)
                 .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
@@ -306,7 +318,10 @@ impl Desktop {
                 }),
         );
         line = line.child(actions);
-        line
+        div()
+            .w_full()
+            .pb(px(if dense { 4. } else { 9. }))
+            .child(line)
     }
 }
 

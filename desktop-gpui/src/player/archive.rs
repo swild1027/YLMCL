@@ -291,8 +291,8 @@ impl Render for Panel {
             return page.child(editor.clone());
         }
         let page = page
-            .child(self.zip_card(Kind::Zip, w, cx))
-            .child(self.zip_card(Kind::GameData, w, cx));
+            .child(self.zip_card(Kind::GameData, w, cx))
+            .child(self.zip_card(Kind::Zip, w, cx));
         #[cfg(windows)]
         let page = page.child(self.script_card(cx));
         page
@@ -342,17 +342,18 @@ impl Panel {
         let phase = state.map(|p| p.phase).unwrap_or_default();
         let receipt = state.and_then(|v| v.receipt.as_ref());
         let error = state.and_then(|v| v.error.clone());
-        let mut out=div().w_full().min_w_0().flex().flex_col().gap_3().p_4()
-            .rounded(t.radius).border_1().border_color(t.border).bg(t.secondary)
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(if migration { "迁出玩家资料" } else { "导出版本" }))
-            .child(div().text_sm().text_color(t.muted_foreground)
-                .child(if migration {
-                    "保存存档、设置、Mod 和常见玩家资料，供其他兼容环境使用。请先退出游戏；游戏程序、Java、账号和未列出的自定义目录不在包内。它可能含有私有地址和配置，请勿直接分享。"
-                } else {
-                    "旧版 ZIP 包含已启用的 Mod 和配置，仅供本地取回。对外分发请使用上方的精细导出或公开引用清单。"
-                }))
-            .child(div().flex().child(Button::new(start_id).when(migration, |b|b.outline()).when(!migration, |b|b.primary())
-                .label(match phase {Phase::Choosing=>"选择保存位置…",Phase::Writing=>"正在导出…",Phase::Idle if migration=>"迁出为 ZIP…",Phase::Idle=>"开始导出…"})
+        let mut out=crate::ui::panel(cx).gap_2()
+            .child(crate::ui::row()
+                .child(crate::ui::icon(if migration{assets::IconName::Archive}else{assets::IconName::Box}).text_color(t.primary))
+                .child(crate::ui::section(if migration {"迁出玩家资料"} else {"旧版 ZIP"}))
+                .child(crate::ui::tag(if migration{"私人迁移"}else{"本地取回"},t.muted_foreground)))
+            .child(crate::ui::note(if migration {
+                "包含存档、设置、模组和常见资料。请先退出游戏。游戏程序、Java、账号和未列出的目录不在包内。文件可能含私有地址和配置，请勿直接分享。"
+            }else{
+                "仅包含已启用的模组和配置。要与朋友分享，请先选择内容或使用公开引用清单。"
+            },cx))
+            .child(div().flex().child(Button::new(start_id).outline()
+                .label(match phase {Phase::Choosing=>"选择保存位置…",Phase::Writing=>"正在导出…",Phase::Idle if migration=>"迁出为 ZIP…",Phase::Idle=>"导出旧版 ZIP…"})
                 .disabled(phase!=Phase::Idle).on_click(cx.listener(move |s,_,_,cx|s.start(kind, cx)))))
             .when(phase==Phase::Writing,|d|d.child(div().id(writing_id).role(Role::Status)
                 .aria_label("正在写入 ZIP").child("正在写入 ZIP。可以离开此页，回来后仍可查看结果。")))
@@ -457,15 +458,15 @@ impl Panel {
             .map(|s| s.entry(Kind::Script));
         let phase = entry.map(|s| s.phase).unwrap_or_default();
         let receipt = entry.and_then(|s| s.receipt.as_ref());
-        let mut card = div().w_full().min_w_0().flex().flex_col().gap_3().p_4()
-            .rounded(t.radius).border_1().border_color(t.border).bg(t.secondary)
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Windows 启动脚本"))
+        let mut card = crate::ui::panel(cx).gap_2()
+            .child(crate::ui::row().child(crate::ui::icon(assets::IconName::Terminal).text_color(t.primary))
+                .child(crate::ui::section("Windows 启动脚本")))
             .child(div().text_sm().text_color(t.muted_foreground).child(
                 "生成 .cmd 直接启动这个实例，不改首页选择，也不打包游戏。脚本引用当前启动器和资料目录；移动后请重新导出。"
             ))
             .when(!self.script_installed, |d| d.child(div().text_sm().text_color(t.muted_foreground)
                 .child("请先安装此实例，再导出启动脚本。")))
-            .child(div().child(Button::new("export-instance-launch-script").outline()
+            .child(div().flex().child(Button::new("export-instance-launch-script").outline()
                 .label(match phase { Phase::Choosing => "选择保存位置…", Phase::Writing => "正在写入…", Phase::Idle => "导出启动脚本…" })
                 .disabled(!self.script_installed || phase != Phase::Idle)
                 .on_click(cx.listener(|s, _, _, cx| s.start(Kind::Script, cx)))))

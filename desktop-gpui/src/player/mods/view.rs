@@ -676,12 +676,13 @@ impl Render for ModDesk {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(heading("已安装的 Mod"))
+                    .child(crate::ui::section("模组"))
                     .children(count.map(|v| muted(v, cx)))
                     .child(div().flex_1())
                     .child(
                         Button::new("open-player-server-declaration")
                             .outline()
+                            .tooltip("对照服主提供的要求，找出缺少的模组和版本差异。不会更改游戏。")
                             .label("核对入服声明…")
                             .disabled(self.pending.as_ref().is_some_and(|task| active(task.state)))
                             .on_click(cx.listener(|s, _, w, cx| {
@@ -701,7 +702,8 @@ impl Render for ModDesk {
                     )
                     .child(
                         Button::new("browse-instance-mods")
-                            .outline()
+                            .primary()
+                            .icon(crate::ui::icon(IconName::Compass))
                             .label("查找适配 Mod")
                             .disabled(busy || !self.writable())
                             .on_click(
@@ -719,12 +721,17 @@ impl Render for ModDesk {
                         div().flex_1().min_w(px(180.)).child(
                             Input::new(&self.query)
                                 .id("local-mod-query")
-                                .aria_label("搜索 Mod"),
+                                .aria_label("搜索 Mod")
+                                .prefix(crate::ui::icon(IconName::Search)),
                         ),
                     )
                     .child(
                         Button::new("open-local-mods")
-                            .outline()
+                            .ghost()
+                            .icon(crate::ui::icon(IconName::FolderOpen))
+                            .when_some(self.listing.as_ref(), |b, i| {
+                                b.tooltip(i.listing.mods_dir.display().to_string())
+                            })
                             .label("打开文件夹")
                             .disabled(self.listing.is_none())
                             .on_click(cx.listener(|s, _, _, cx| s.folder(None, cx))),
@@ -788,20 +795,19 @@ impl Render for ModDesk {
                         })),
                 )
             }))
-            .child(self.filter_strip(cx))
-            .child(self.bulk(cx))
+            .when(
+                self.listing
+                    .as_ref()
+                    .is_some_and(|i| !i.listing.rows.is_empty()),
+                |d| d.child(self.filter_strip(cx)).child(self.bulk(cx)),
+            )
             .children(self.listing.as_ref().map(|i| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(muted(i.listing.mods_dir.display().to_string(), cx))
-                    .children(
-                        i.listing
-                            .issues
-                            .iter()
-                            .map(|e| muted(e.message.clone(), cx)),
-                    )
+                div().flex().flex_col().gap_1().children(
+                    i.listing
+                        .issues
+                        .iter()
+                        .map(|e| muted(e.message.clone(), cx)),
+                )
             }))
             .when(show > 0, |d| d.child(list))
             .when(show == 0, |d| {
@@ -814,7 +820,41 @@ impl Render for ModDesk {
                     Some(i) if i.listing.rows.is_empty() => "这个版本还没有安装 Mod。",
                     Some(_) => "当前筛选下没有 Mod。",
                 };
-                d.child(muted(text, cx))
+                let empty = self
+                    .listing
+                    .as_ref()
+                    .is_some_and(|i| i.listing.rows.is_empty());
+                d.child(
+                    crate::ui::panel(cx)
+                        .items_center()
+                        .gap_3()
+                        .py_6()
+                        .child(
+                            Icon::from(IconName::Puzzle)
+                                .size(px(33.))
+                                .text_color(cx.theme().primary),
+                        )
+                        .child(heading(text))
+                        .when(empty && self.writable(), |d| {
+                            d.child(muted(
+                                "从资源库找适配当前版本的模组，也可以安装本机文件。",
+                                cx,
+                            ))
+                        })
+                        .when(!empty && !busy && self.listing.is_some(), |d| {
+                            d.child(
+                                Button::new("clear-mod-filters")
+                                    .outline()
+                                    .label("显示全部模组")
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        s.filter = Filter::All;
+                                        s.query.update(cx, |i, cx| i.set_value("", w, cx));
+                                        s.index(true, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
             })
     }
 }

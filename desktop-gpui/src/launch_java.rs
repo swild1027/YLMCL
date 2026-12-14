@@ -205,7 +205,33 @@ impl Render for Prompt {
         let status = m.status.as_ref();
         let major = status.and_then(|s| s.recommended_major);
         let muted = cx.theme().muted_foreground;
-        let mut body = div().flex().flex_col().gap_3().child(m.message.clone());
+        let target = self.owner.upgrade().and_then(|d| {
+            d.read(cx)
+                .shelf
+                .as_ref()?
+                .rows
+                .iter()
+                .find(|r| r.instance.id == m.intent.instance)
+                .cloned()
+        });
+        let mut body = crate::ui::column()
+            .children(target.map(|row| {
+                crate::ui::row()
+                    .gap_3()
+                    .child(
+                        img(row.art.clone())
+                            .size(px(50.))
+                            .object_fit(ObjectFit::Contain)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        crate::ui::column()
+                            .gap_1()
+                            .child(crate::ui::section(row.display_name()).truncate())
+                            .child(crate::ui::note(crate::player::subtitle(&row.instance), cx)),
+                    )
+            }))
+            .child(m.message.clone());
         if let Some(s) = status {
             let version = major
                 .map(|m| format!("Java {m}"))
@@ -260,6 +286,7 @@ impl Render for Prompt {
                     Button::new("force-java")
                         .outline()
                         .label("仍然启动")
+                        .tooltip("仅这次尝试使用所选 Java。版本不匹配时，游戏仍可能无法启动。")
                         .disabled(self.chosen.is_none())
                         .on_click(cx.listener(|s, _, w, cx| {
                             if let Some(r) = s.chosen.and_then(|i| s.m.runtimes.get(i)) {
@@ -271,6 +298,7 @@ impl Render for Prompt {
                     Button::new("download-launch-java")
                         .primary()
                         .label("下载并启动")
+                        .tooltip("准备推荐的 Java，再继续这次启动。不会改为启动首页的其他游戏。")
                         .disabled(major.is_none())
                         .on_click(cx.listener(|s, _, w, cx| s.resume(Mode::Download, w, cx))),
                 ),

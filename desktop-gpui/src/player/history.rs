@@ -7,6 +7,7 @@ use crate::{
     picker::{self, Choice, Confirm, Field, Picker},
     settings::muted,
     transfers::bytes,
+    ui,
 };
 use gpui_kit::{
     component::{
@@ -431,6 +432,17 @@ impl Panel {
         Button::new(a.title())
             .outline()
             .label(a.title())
+            .tooltip(match a {
+                Action::Check => "读取并核对整个历史库，数据多时需要较长时间",
+                Action::Export => "把已发布的历史和恢复说明完整写入新的加密仓库",
+                Action::Open => "打开已有历史库。文件夹和口令都由你保管",
+                Action::Create => "在空目录中创建独立加密的世界历史库",
+                Action::Continue => "沿用所选恢复点的来源关系。切换了世界或副本时，请先核对来源",
+                Action::Save => "为当前存档新建历史，不会合并其他同名世界",
+                Action::Extract => "取回可直接查看的完整文件。多世界归档也会保留附带资料",
+                Action::Restore => "只把这个世界恢复到目标游戏中，另取新文件夹名",
+                Action::Play => "同时准备游戏环境和世界，作为独立实例继续游玩",
+            })
             .disabled(self.busy)
             .on_click(cx.listener(move |s, _, w, cx| s.act(a, w, cx)))
     }
@@ -470,13 +482,32 @@ impl Render for Panel {
         if self.confirm.is_none() && !self.managing {
             d = d.child(self.source_tabs(cx));
         }
+        if let Some((_, folder, target)) = &self.world {
+            let current = folder.as_deref().unwrap_or("未选择存档");
+            d = d.child(
+                ui::row()
+                    .flex_wrap()
+                    .child(ui::tag("当前世界", cx.theme().primary))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(current.to_owned()),
+                    )
+                    .children(target.as_ref().map(|i| {
+                        ui::note(
+                            format!("恢复目标　{} · {}", i.name, crate::player::subtitle(i)),
+                            cx,
+                        )
+                    })),
+            );
+        }
         if self.busy {
             d = d.child("正在处理，完成前请勿关闭启动器或修改世界…");
         }
         if let Some(msg) = &self.message {
             d = d.child(match msg {
                 Ok(m) => div().child(m.clone()),
-                Err(e) => div().text_color(cx.theme().danger).child(e.clone()),
+                Err(e) => ui::message(e.clone(), true, cx),
             })
         }
         if let Some(path) = self.output.clone() {
@@ -511,7 +542,12 @@ impl Render for Panel {
                 d = self.credentials(d, true, cx);
             } else if matches!(a, Action::Restore | Action::Play) {
                 if let (Some(p), Some((_, _, Some(i)))) = (self.current(), &self.world) {
-                    d=d.child(format!("恢复「{}」· {} → {}",p.record.origin.title,date(p),i.name)).child(muted("只恢复世界。请核对游戏、加载器及 Mod，版本不匹配可能导致丢失物品。不会覆盖现有世界。",cx));
+                    let source = &p.record.origin;
+                    d=d.child(ui::section(format!("恢复「{}」",source.title)))
+                        .child(ui::note(format!("来源　{} / {} · 副本 {} · {}",source.instance_name,source.folder,source.copy_id,date(p)), cx))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("目标　{} · {}",i.name,crate::player::subtitle(i))))
+                        .child(ui::note(i.game_dir.display().to_string(),cx))
+                        .child(ui::message("另存世界，不会覆盖已有存档。请核对游戏、加载器与模组，版本不匹配可能导致物品丢失。",true,cx));
                     if matches!(&p.record.evidence,history::Evidence::ArchiveV1(v) if v.roots.len()==1 && !v.roots[0].is_empty())
                     {
                         d = d.child(muted(
@@ -587,14 +623,23 @@ impl Render for Panel {
             );
         }
         let (Some(c), Some(repo)) = (&self.catalog, &self.store) else {
-            d = d.child("输入恢复口令，再选择已有仓库目录").child(muted(
-                "仓库独立于实例。换机时可打开整个仓库，也可用 restic。请在另一块磁盘保留副本。",
-                cx,
-            ));
+            d=d.child(ui::row().gap_4()
+                .child(img(crate::art::landmark("history")).size(px(74.)).object_fit(ObjectFit::Contain))
+                .child(ui::column().flex_1().gap_1()
+                    .child(ui::section("把世界留在不同的时刻"))
+                    .child(ui::note("历史库独立于游戏。即使原游戏移走，仍能打开整个仓库取回世界。",cx))))
+                .child(ui::row().child(div().font_weight(FontWeight::SEMIBOLD).child("已有历史库"))
+                    .child(ui::explain("history-ownership","恢复口令",
+                        "恢复口令用来解锁加密的世界历史。无法通过登录找回。",
+                        "请另行保管口令，并在另一块磁盘上留一份副本。换机时可使用 YLMCL 或 restic 独立恢复。",cx)))
+                .child(ui::note("输入恢复口令，再选择仓库目录。第一次使用可直接新建。",cx));
             d = d.child(
                 gpui_kit::component::checkbox::Checkbox::new("skip-archive")
                     .checked(self.skip_auto)
-                    .label("本次打开跳过已订阅目录的自动接收")
+                    .label("这次仅打开历史库，跳过自动接收")
+                    .tooltip(
+                        "有订阅时，解锁会接收符合条件的第三方归档。勾选只跳过本次，不会停用订阅。",
+                    )
                     .disabled(self.busy)
                     .on_click(cx.listener(|s, on, _, cx| {
                         s.skip_auto = *on;
@@ -603,8 +648,16 @@ impl Render for Panel {
             );
             return self.credentials(d, false, cx).child(
                 row()
-                    .child(self.button(Action::Open, cx))
-                    .child(self.button(Action::Create, cx)),
+                    .child(
+                        self.button(Action::Open, cx)
+                            .primary()
+                            .icon(ui::icon(assets::IconName::FolderOpen)),
+                    )
+                    .child(
+                        self.button(Action::Create, cx)
+                            .ghost()
+                            .icon(ui::icon(assets::IconName::Plus)),
+                    ),
             );
         };
         d = d.child(muted(
@@ -685,13 +738,70 @@ impl Render for Panel {
         picker::sync(&self.picker, choices, self.selected.as_ref(), w, cx);
         if let Some(p) = self.current() {
             let o = &p.record.origin;
-            d=d.child(Field::new(&self.picker).accessibility_label("选择恢复点").disabled(self.busy))
- .child(muted(format!("{} / {} · {} · 副本 {}",o.instance_name,o.folder,o.components.iter().map(|(a,b)|format!("{a} {b}")).collect::<Vec<_>>().join(" · "),o.copy_id),cx))
- .child(muted(format!("{} 个文件 · 原始 {} · 写入时新增块 {} · 已核对文件内容，未验证游戏内一致性",p.record.files,bytes(p.record.logical),bytes(p.packed)),cx));
             let single = match &p.record.evidence {
+                history::Evidence::OfflineWorldV1 => true,
+                history::Evidence::ArchiveV1(meta) => meta.roots.len() == 1,
+            };
+            let mut actions = row().child(self.button(Action::Extract, cx));
+            if single && let Some((_, _, Some(i))) = &self.world {
+                actions = actions.child(self.button(Action::Restore, cx));
+                if i.installed {
+                    actions = actions.child(self.button(Action::Play, cx));
+                }
+            }
+            d = d
+                .child(
+                    Field::new(&self.picker)
+                        .accessibility_label("选择恢复点")
+                        .disabled(self.busy),
+                )
+                .child(actions.child(ui::explain("history-restore-guide","取回与恢复","取回可得到普通文件，恢复则把一个世界放进游戏。","从游戏的世界页选择目标后，还可以创建长期副本。多世界归档先完整取回，避免误选世界。",cx)))
+                .child(
+                    ui::panel(cx)
+                        .p_3()
+                        .gap_1()
+                        .child(
+                            ui::row()
+                                .flex_wrap()
+                                .child(ui::tag(
+                                    match &p.record.evidence {
+                                        history::Evidence::OfflineWorldV1 => "离线世界",
+                                        history::Evidence::ArchiveV1(_) => "归档副本",
+                                    },
+                                    cx.theme().primary,
+                                ))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(o.title.clone()),
+                                )
+                                .child(ui::note(date(p), cx)),
+                        )
+                        .child(ui::note(
+                            format!("{} / {} · 副本 {}", o.instance_name, o.folder, o.copy_id),
+                            cx,
+                        ))
+                        .child(ui::note(
+                            o.components
+                                .iter()
+                                .map(|(a, b)| format!("{a} {b}"))
+                                .collect::<Vec<_>>()
+                                .join(" · "),
+                            cx,
+                        ))
+                        .child(ui::note(
+                            format!(
+                                "{} 个文件 · 原始 {} · 新增块 {} · 已核对内容，未验证游戏内一致性",
+                                p.record.files,
+                                bytes(p.record.logical),
+                                bytes(p.packed)
+                            ),
+                            cx,
+                        )),
+                );
+            match &p.record.evidence {
                 history::Evidence::OfflineWorldV1 => {
-                    d = d.child(muted("自主离线取点 · 世界目录", cx));
-                    true
+                    d = d.child(muted("保存时间取自离线收录，范围为世界目录。", cx));
                 }
                 history::Evidence::ArchiveV1(meta) => {
                     d = d.child(muted(external::details(meta), cx));
@@ -710,13 +820,12 @@ impl Render for Panel {
                         ));
                     }
                     d=d.child(muted("时间轴为收录时间。完整取回保留全包；恢复进实例只使用单个世界，附带资料另行取回。",cx));
-                    meta.roots.len() == 1
                 }
             };
             let count = c
                 .points
                 .iter()
-                .filter(|item| item.record.origin.copy_id == o.copy_id)
+                .filter(|item| Scope::Copy.includes(&p.record, &item.record))
                 .count();
             let lineage = o
                 .parent
@@ -724,15 +833,7 @@ impl Render for Panel {
                 .and_then(|id| c.points.iter().find(|old| &old.record.event == id))
                 .map(|old| format!(" · 来源 {} / {}", old.record.origin.title, date(old)))
                 .unwrap_or_default();
-            d = d.child(muted(format!("此副本共 {count} 个点{lineage}"), cx));
-            let mut actions = row().child(self.button(Action::Extract, cx));
-            if single && let Some((_, _, Some(i))) = &self.world {
-                actions = actions.child(self.button(Action::Restore, cx));
-                if i.installed {
-                    actions = actions.child(self.button(Action::Play, cx));
-                }
-            }
-            d = d.child(actions);
+            d = d.child(muted(format!("此副本共 {count} 个恢复点{lineage}"), cx));
         } else {
             d = d.child("尚无恢复点。")
         }

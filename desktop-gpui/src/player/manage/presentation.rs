@@ -505,7 +505,7 @@ impl Render for Presentation {
         let theme = cx.theme();
         div()
             .w_full()
-            .max_w(px(760.))
+            .w_full()
             .flex()
             .flex_col()
             .gap_4()

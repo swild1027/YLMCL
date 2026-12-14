@@ -6,6 +6,7 @@ use super::super::{Desktop, Event, Page};
 use crate::{
     home_scene::HomeScene,
     player::{Row, subtitle},
+    ui,
 };
 use gpui_kit::{
     component::{
@@ -30,6 +31,7 @@ enum Section {
 pub(crate) struct Manage {
     row: Row,
     back_focus: FocusHandle,
+    scroll: ScrollHandle,
     service: Arc<AppService>,
     runtime: Handle,
     files: crate::file_work::FileWork,
@@ -115,6 +117,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Entity<Manage> {
         let archives = self.archives.clone();
+        let scroll = self.scroll.clone();
         let owner = cx.weak_entity();
         let landscape = self.home_scene.clone();
         landscape.update(cx, |s, cx| s.ensure_loaded(cx));
@@ -158,6 +161,7 @@ impl Desktop {
             let mut m = Manage {
                 row,
                 back_focus: cx.focus_handle(),
+                scroll,
                 service,
                 runtime,
                 files,
@@ -444,6 +448,7 @@ impl Manage {
             presentation::Published::Art(art) => self.row.art = art.clone(),
         }
         let _ = self.owner.update(cx, |desktop, cx| {
+            let mut renamed = false;
             if let Some(row) = desktop.shelf.as_mut().and_then(|shelf| {
                 Arc::make_mut(&mut shelf.rows)
                     .iter_mut()
@@ -460,6 +465,7 @@ impl Manage {
                         || row.favorite != *favorite
                         || row.description != *description =>
                     {
+                        renamed = row.instance.name != *name;
                         row.instance.name.clone_from(name);
                         desktop.library_rows.invalidate();
                         row.category_override = *category;
@@ -474,6 +480,14 @@ impl Manage {
                     }
                     _ => {}
                 }
+            }
+            if renamed && let Some(shelf) = &mut desktop.shelf {
+                let all = Arc::make_mut(&mut shelf.rows);
+                super::distinguish_names(all);
+                self.row.namesake = all
+                    .iter()
+                    .find(|r| r.instance.id == *id)
+                    .and_then(|r| r.namesake);
             }
         });
         cx.notify();
@@ -644,10 +658,8 @@ impl Manage {
 impl Render for Manage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        let muted = t.muted_foreground;
-        let rule = t.border;
         let row = &self.row;
-        let mut body = div().flex_1().min_w_0().flex().flex_col().gap_3();
+        let mut body = ui::column().w_full().gap_4();
         if self.tab == Section::Settings {
             body = body
                 .max_w(rems(62.))
@@ -696,6 +708,11 @@ impl Render for Manage {
         } else if self.tab == Section::Overview {
             let name = row.instance.play_note.clone();
             body = body
+                .children(
+                    self.description
+                        .iter()
+                        .map(|text| ui::note(text.clone(), cx)),
+                )
                 .child(
                     div()
                         .flex()
@@ -716,7 +733,7 @@ impl Render for Manage {
                                 workbench_action(
                                     "open-play-checklist",
                                     assets::IconName::Users,
-                                    "开黑前对个单",
+                                    "联机前核对",
                                     "和朋友核对游戏与模组",
                                     cx,
                                 )
@@ -763,51 +780,71 @@ impl Render for Manage {
                         ),
                 )
                 .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("游戏文件夹"),
-                )
-                .child(
-                    div().flex().flex_wrap().gap_2().children(
-                        [
-                            ("version", "版本文件夹"),
-                            ("saves", "存档文件夹"),
-                            ("mods", "Mod 文件夹"),
-                        ]
-                        .map(|(k, label)| {
-                            Button::new(k)
-                                .outline()
-                                .label(label)
-                                .on_click(cx.listener(move |s, _, _, cx| s.folder(k, cx)))
-                        }),
-                    ),
-                )
-                .child(
-                    div()
-                        .mt_3()
-                        .border_t_1()
-                        .border_color(rule)
-                        .pt_3()
-                        .children(name.clone())
+                    ui::panel(cx)
+                        .gap_3()
                         .child(
-                            Button::new("write-note")
-                                .ghost()
-                                .label(if name.is_some() {
-                                    "编辑便签"
-                                } else {
-                                    "写张便签"
-                                })
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    let _ = s.owner.update(cx, |d, cx| {
-                                        d.open_note(
-                                            s.row.instance.id.clone(),
-                                            s.row.instance.play_note.clone(),
-                                            w,
-                                            cx,
+                            ui::toolbar()
+                                .child(
+                                    ui::row()
+                                        .child(
+                                            ui::icon(assets::IconName::NotebookPen)
+                                                .text_color(t.primary),
                                         )
-                                    });
-                                })),
+                                        .child(ui::section("游戏便签")),
+                                )
+                                .child(
+                                    Button::new("write-note")
+                                        .ghost()
+                                        .icon(ui::icon(assets::IconName::Pencil))
+                                        .label(if name.is_some() {
+                                            "编辑便签"
+                                        } else {
+                                            "写张便签"
+                                        })
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            let _ = s.owner.update(cx, |d, cx| {
+                                                d.open_note(
+                                                    s.row.instance.id.clone(),
+                                                    s.row.instance.play_note.clone(),
+                                                    w,
+                                                    cx,
+                                                )
+                                            });
+                                        })),
+                                ),
+                        )
+                        .child(if let Some(note) = name {
+                            div().child(note)
+                        } else {
+                            ui::note("记下坐标、下一次的计划，或留一句提醒在首页。", cx)
+                        }),
+                )
+                .child(
+                    ui::toolbar()
+                        .gap_2()
+                        .child(
+                            ui::row()
+                                .child(
+                                    ui::icon(assets::IconName::FolderOpen)
+                                        .text_color(t.muted_foreground),
+                                )
+                                .child(ui::section("游戏文件夹")),
+                        )
+                        .child(
+                            ui::row().flex_wrap().children(
+                                [
+                                    ("version", "版本文件夹"),
+                                    ("saves", "存档文件夹"),
+                                    ("mods", "Mod 文件夹"),
+                                ]
+                                .map(|(k, label)| {
+                                    Button::new(k)
+                                        .ghost()
+                                        .label(label)
+                                        .child(ui::icon(assets::IconName::ArrowUpRight))
+                                        .on_click(cx.listener(move |s, _, _, cx| s.folder(k, cx)))
+                                }),
+                            ),
                         ),
                 )
                 .child(self.presentation.clone())
@@ -815,166 +852,185 @@ impl Render for Manage {
         } else {
             body = body.children(self.mods.clone());
         }
-        div()
+        let back = match self.owner.upgrade().map(|e| e.read(cx).manage_from) {
+            Some(Page::Library) => "返回游戏库",
+            Some(Page::Java) => "返回 Java 环境",
+            Some(Page::Diagnostics) => "返回运行与诊断",
+            Some(Page::Transfers) => "返回下载任务",
+            _ => "返回游玩",
+        };
+        let active_owner = self.owner.upgrade();
+        let loaded = active_owner.as_ref().map(|d| d.read(cx));
+        let can_start = loaded.is_some_and(|s| {
+            !s.launching
+                && !s.starting_install
+                && !s.player_busy
+                && s.badge.installation(&row.instance.id).is_none()
+                && s.shelf.as_ref().is_some_and(|lib| {
+                    lib.rows
+                        .iter()
+                        .any(|r| r.instance.id == row.instance.id && r.instance.installed)
+                })
+        });
+        let banner = ui::row()
             .w_full()
-            .flex()
-            .flex_col()
+            .relative()
+            .overflow_hidden()
             .gap_4()
+            .flex_shrink_0()
+            .p(px(14.))
+            .bg(t.secondary)
+            .rounded(px(14.))
+            .children(self.landscape.read(cx).instance_ribbon(t.secondary))
             .child(
-                div().flex().items_center().child(
-                    Button::new("back-instance")
-                        .ghost()
-                        .icon(Icon::from(assets::IconName::ArrowLeft).size(px(16.)))
-                        .track_focus(&self.back_focus)
-                        .label(match self.owner.upgrade().map(|e| e.read(cx).manage_from) {
-                            Some(Page::Library) => "返回实例库",
-                            Some(Page::Java) => "返回 Java 环境",
-                            Some(Page::Diagnostics) => "返回运行与诊断",
-                            _ => "返回开始游戏",
-                        })
+                Button::new("back-instance")
+                    .ghost()
+                    .icon(Icon::from(assets::IconName::ArrowLeft).size(px(16.)))
+                    .track_focus(&self.back_focus)
+                    .relative()
+                    .accessibility_label(back)
+                    .tooltip(back)
+                    .size(px(36.))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        // History reads the current editor to recover its instance ID.
+                        // Leave this entity's update before asking the shell to navigate.
+                        let id = s.row.instance.id.clone();
+                        crate::navigation::after_event(
+                            s.owner.clone(),
+                            w.window_handle(),
+                            Page::Manage,
+                            cx,
+                            move |d, w, cx| d.return_from_instance(id, w, cx),
+                        );
+                    })),
+            )
+            .child(
+                img(row.art.clone())
+                    .size(px(64.))
+                    .object_fit(ObjectFit::Contain)
+                    .flex_shrink_0(),
+            )
+            .child(
+                ui::column()
+                    .relative()
+                    .gap_1()
+                    .flex_1()
+                    .max_w(relative(0.57))
+                    .child(
+                        div()
+                            .id("instance-name")
+                            .w_full()
+                            .truncate()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(26.))
+                            .line_height(px(34.))
+                            .child(row.display_name())
+                            .tooltip({
+                                let name = format!(
+                                    "{}\n{}",
+                                    row.display_name(),
+                                    row.instance.game_dir.display()
+                                );
+                                move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(name.clone())
+                                        .build(w, cx)
+                                }
+                            }),
+                    )
+                    .child(ui::note(subtitle(&row.instance), cx).truncate()),
+            )
+            .child(div().flex_1())
+            .when(self.tab == Section::Overview && can_start, |b| {
+                b.child(
+                    Button::new("play-this-game")
+                        .relative()
+                        .primary()
+                        .icon(ui::icon(assets::IconName::Play))
+                        .label("启动游戏")
+                        .h(px(39.))
+                        .min_w(px(124.))
+                        .tooltip("启动这份游戏，首页选择保持不变")
                         .on_click(cx.listener(|s, _, w, cx| {
-                            // History reads the current editor to recover its instance ID.
-                            // Leave this entity's update before asking the shell to navigate.
                             let id = s.row.instance.id.clone();
                             crate::navigation::after_event(
                                 s.owner.clone(),
                                 w.window_handle(),
                                 Page::Manage,
                                 cx,
-                                move |d, w, cx| d.return_from_instance(id, w, cx),
+                                move |d, w, cx| d.launch_from_task(id, w, cx),
                             );
                         })),
-                ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .min_h(px(102.))
-                    .bg(t.background)
-                    .rounded(px(10.))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rule)
-                    .children(self.landscape.read(cx).instance_ribbon(t.background))
-                    .child(
-                        div()
-                            .relative()
-                            .w(relative(0.65))
-                            .min_h(px(100.))
-                            .py_4()
-                            .px_5()
-                            .flex()
-                            .items_center()
-                            .gap_4()
-                            .child(
-                                img(row.art.clone())
-                                    .size(px(48.))
-                                    .object_fit(ObjectFit::Contain)
-                                    .flex_shrink_0(),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(rems(2.))
-                                            .line_height(rems(2.375))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(row.instance.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child(subtitle(&row.instance)),
-                                    )
-                                    .children(self.description.iter().map(|description| {
-                                        div()
-                                            .mt_1()
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child(description.clone())
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(rule)
-                    .children(
-                        [
-                            (Section::Overview, "概览", assets::IconName::Box),
-                            (Section::Settings, "设置", assets::IconName::Wrench),
-                            (Section::Mods, "Mod 管理", assets::IconName::Puzzle),
-                            (Section::Worlds, "世界", assets::IconName::FolderOpen),
-                            (Section::Archive, "导出", assets::IconName::Package),
-                        ]
-                        .map(|(tab, label, icon)| {
-                            let active = self.tab == tab;
-                            Button::new(label)
-                                .ghost()
-                                .accessibility_label(label)
-                                .h(px(40.))
-                                .rounded(px(0.))
-                                .p_0()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .px_3()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .border_b_2()
-                                        .border_color(if active {
-                                            t.primary
-                                        } else {
-                                            transparent_black()
-                                        })
-                                        .text_color(if active { t.foreground } else { muted })
-                                        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                        .child(Icon::from(icon).size(px(16.)))
-                                        .child(label),
-                                )
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    if tab == Section::Settings {
-                                        s.show_settings(w, cx);
-                                        return;
-                                    }
-                                    if tab == Section::Worlds {
-                                        if s.worlds.is_none() {
-                                            s.worlds =
-                                                Some(cx.new(|cx| worlds::Panel::new(s, w, cx)));
-                                        }
-                                        s.tab = tab;
-                                        cx.notify();
-                                        return;
-                                    }
-                                    if tab == Section::Archive {
-                                        s.show_archive(cx);
-                                        return;
-                                    }
-                                    if tab == Section::Mods {
-                                        s.show_mods(w, cx);
-                                        return;
-                                    }
-                                    s.tab = tab;
-                                    cx.notify()
-                                }))
-                        }),
-                    ),
-            )
-            .child(body)
+                )
+            });
+        let tabs = ui::row()
+            .w_full()
+            .flex_shrink_0()
+            .gap_1()
+            .flex_wrap()
             .children(
-                self.error
-                    .clone()
-                    .map(|e| div().text_color(t.danger).child(e)),
+                [
+                    (Section::Overview, "概览", "概览", assets::IconName::Box),
+                    (Section::Worlds, "世界", "世界", assets::IconName::Map),
+                    (Section::Mods, "Mod 管理", "模组", assets::IconName::Puzzle),
+                    (
+                        Section::Settings,
+                        "设置",
+                        "启动设置",
+                        assets::IconName::SlidersHorizontal,
+                    ),
+                    (Section::Archive, "导出", "导出", assets::IconName::Package),
+                ]
+                .map(|(tab, id, label, glyph)| {
+                    ui::tab(id, label, glyph, self.tab == tab, cx).on_click(cx.listener(
+                        move |s, _, w, cx| {
+                            if s.tab != tab {
+                                s.scroll.set_offset(point(px(0.), px(0.)));
+                            }
+                            if tab == Section::Settings {
+                                s.show_settings(w, cx);
+                                return;
+                            }
+                            if tab == Section::Worlds {
+                                if s.worlds.is_none() {
+                                    s.worlds = Some(cx.new(|cx| worlds::Panel::new(s, w, cx)));
+                                }
+                                s.tab = tab;
+                                cx.notify();
+                                return;
+                            }
+                            if tab == Section::Archive {
+                                s.show_archive(cx);
+                                return;
+                            }
+                            if tab == Section::Mods {
+                                s.show_mods(w, cx);
+                                return;
+                            }
+                            s.tab = tab;
+                            cx.notify()
+                        },
+                    ))
+                }),
+            );
+        ui::column()
+            .size_full()
+            .min_h_0()
+            .gap_3()
+            .child(banner)
+            .child(tabs)
+            .child(
+                div()
+                    .id("game-details-scroll")
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .pt_1()
+                    .pr_1()
+                    .pb_5()
+                    .child(body)
+                    .children(self.error.clone().map(|e| ui::message(e, true, cx))),
             )
     }
 }
@@ -1027,7 +1083,10 @@ fn workbench_action(
     Button::new(id)
         .outline()
         .accessibility_label(title)
-        .h(px(60.))
+        .bg(t.secondary)
+        .rounded(px(12.))
+        .border_color(t.border.opacity(0.65))
+        .h(px(74.))
         .min_w(px(186.))
         .max_w_full()
         .flex_1()
@@ -1037,7 +1096,19 @@ fn workbench_action(
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(Icon::from(icon).size(px(18.)).text_color(t.primary))
+                .w_full()
+                .px_1()
+                .child(
+                    div()
+                        .size(px(36.))
+                        .flex_shrink_0()
+                        .rounded(px(10.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(t.primary.opacity(0.095))
+                        .child(Icon::from(icon).size(px(19.)).text_color(t.primary)),
+                )
                 .child(
                     div()
                         .flex()
@@ -1045,7 +1116,7 @@ fn workbench_action(
                         .items_start()
                         .gap(px(2.))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(div().text_sm().text_color(t.muted_foreground).child(detail)),
+                        .child(ui::note(detail, cx).truncate()),
                 ),
         )
 }

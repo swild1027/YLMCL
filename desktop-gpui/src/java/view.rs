@@ -1,5 +1,5 @@
 use super::*;
-use crate::picker::Field;
+use crate::{picker::Field, ui};
 use gpui_kit::{
     assets::IconName as I,
     component::{
@@ -21,14 +21,7 @@ fn major_title(s: &str) -> Div {
         .child(s.to_owned())
 }
 fn section(cx: &App) -> Div {
-    div()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .pt(px(18.))
-        .border_t_1()
-        .border_color(cx.theme().border)
+    ui::panel(cx).gap(px(11.))
 }
 fn field(label: &'static str, p: &Picker, placeholder: &'static str, disabled: bool) -> Div {
     div()
@@ -66,13 +59,14 @@ impl Environment {
             .size(px(44.))
             .rounded(px(8.))
             .border_1()
-            .border_color(t.border)
+            .border_color(t.primary.opacity(0.16))
+            .bg(t.primary.opacity(0.08))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .text_color(t.muted_foreground)
+            .text_color(t.primary)
             .child(glyph(I::Coffee))
             .children(r.major.map(|m| {
                 div()
@@ -110,9 +104,9 @@ impl Environment {
                         "打开 Java {version} 所在文件夹 · {}",
                         path_text(&path)
                     ))
-                    .tooltip(path_text(&path))
+                    .tooltip(format!("打开所在文件夹\n{}",path_text(&path)))
                     .icon(glyph(I::FolderOpen))
-                    .label("打开所在文件夹")
+                    .when(!narrow, |b| b.label("打开所在文件夹"))
                     .disabled(self.busy)
                     .on_click(
                         cx.listener(move |s, _, _, cx| s.runtime_action(path.clone(), false, cx)),
@@ -125,9 +119,9 @@ impl Environment {
                         "删除 Java {version} 的安装目录 · {}",
                         path_text(&rm)
                     ))
-                    .tooltip("下一步先列出目录与固定使用它的实例，不会立刻删除。")
+                    .tooltip("移除这套 Java…\n先核对安装目录和受影响的游戏，确认后才删除。")
                     .icon(glyph(I::Trash))
-                    .label("删除安装目录…")
+                    .text_color(t.muted_foreground)
                     .disabled(self.busy)
                     .on_click(
                         cx.listener(move |s, _, _, cx| s.runtime_action(rm.clone(), true, cx)),
@@ -137,8 +131,9 @@ impl Environment {
             .py(px(9.))
             .border_b_1()
             .border_color(t.border)
-            .when(narrow, |d| d.flex().flex_col().gap_1())
-            .when(!narrow, |d| d.flex().items_center().gap_3())
+            .flex()
+            .items_center()
+            .gap_3()
             .child(
                 div()
                     .flex_1()
@@ -149,7 +144,7 @@ impl Environment {
                     .child(tag)
                     .child(copy),
             )
-            .child(controls.when(narrow, |d| d.pl(px(52.))))
+            .child(controls.flex_shrink_0())
     }
     fn instance_row(&self, r: &Row, narrow: bool, cx: &Context<Self>) -> Div {
         let t = cx.theme();
@@ -158,9 +153,17 @@ impl Environment {
             Read::Ready(ss) => ss.get(&id),
             _ => None,
         };
-        let (label, attention) = status
-            .map(status_label)
-            .unwrap_or_else(|| ("未取得匹配结果".into(), false));
+        let (label, attention) = status.map(status_label).unwrap_or_else(|| {
+            (
+                if matches!(self.status, Read::Loading) {
+                    "正在匹配…"
+                } else {
+                    "未取得匹配结果"
+                }
+                .into(),
+                false,
+            )
+        });
         let text = div()
             .flex_1()
             .min_w_0()
@@ -182,8 +185,10 @@ impl Environment {
                             .p_0()
                             .justify_start()
                             .h(px(24.))
-                            .accessibility_label(format!("打开 {} 的版本设置", r.instance.name))
-                            .label(r.instance.name.clone())
+                            .accessibility_label(format!("打开 {} 的版本设置", r.display_name()))
+                            .tooltip(format!("{}\n打开这份游戏的启动设置", r.display_name()))
+                            .max_w_full()
+                            .child(div().w_full().min_w_0().text_left().truncate().child(r.display_name()))
                             .font_weight(FontWeight::SEMIBOLD)
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 let id = id.clone();
@@ -222,7 +227,7 @@ impl Environment {
                     .h(px(38.))
                     .child(
                         Field::new(&f.picker)
-                            .accessibility_label(format!("{} 的 Java", r.instance.name))
+                            .accessibility_label(format!("{} 的 Java", r.display_name()))
                             .menu_width(px(380.))
                             .disabled(self.busy),
                     )
@@ -477,7 +482,7 @@ impl Render for Environment {
                 let _ = owner.update(cx, |s, cx| s.inventory_read(InventoryAction::Enter, cx));
             });
         }
-        let narrow = w.viewport_size().width < px(1020.);
+        let narrow = w.viewport_size().width < px(1060.);
         let theme = cx.theme();
         let rule = theme.border;
         let mut inventory = section(cx).child(
@@ -524,7 +529,10 @@ impl Render for Environment {
                     .map(|(i, r)| self.runtime_row(r, i, narrow, cx)),
             ),
         });
-        let mut games = section(cx).child(major_title("游戏实例"));
+        let mut games=section(cx).child(ui::row().child(major_title("各游戏使用的 Java"))
+            .child(ui::explain("java-selection-guide","自动匹配",
+                "不同游戏版本可能需要不同的 Java。没有特殊要求时，让启动器自动选择。",
+                "改动这里的选项只影响对应的游戏。手动固定路径后，移动文件或删除 Java 可能让这份游戏无法启动。",cx)));
         if let Read::Failed(e) = &self.status {
             games = games.child(self.problem("无法读取实例的 Java 状态。", e, false, cx))
         }
@@ -541,16 +549,14 @@ impl Render for Environment {
         div()
             .flex()
             .flex_col()
-            .gap(px(26.))
+            .gap(px(17.))
             .child(
                 div()
                     .flex()
                     .items_start()
                     .justify_between()
                     .gap_3()
-                    .pb(px(18.))
-                    .border_b_1()
-                    .border_color(rule)
+                    .pb(px(3.))
                     .child(
                         div()
                             .min_w_0()
@@ -558,12 +564,11 @@ impl Render for Environment {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(30.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Java 环境"),
-                            )
+                            .child(ui::heading("Java 环境"))
+                            .child(ui::note(
+                                "先看游戏是否匹配。找不到可用版本时，可以添加本机 Java 或下载。",
+                                cx,
+                            ))
                             .children(
                                 self.notice
                                     .clone()
@@ -595,6 +600,7 @@ impl Render for Environment {
                             .child(
                                 Button::new("add-java")
                                     .outline()
+                                    .tooltip("选择本机已有的 Java 程序，先读取版本再加入列表")
                                     .h(px(36.))
                                     .icon(glyph(I::Plus))
                                     .label("添加 Java")
@@ -603,8 +609,8 @@ impl Render for Environment {
                             ),
                     ),
             )
-            .child(inventory)
             .child(games)
+            .child(inventory)
             .child(self.catalog_view(narrow, w, cx))
     }
 }

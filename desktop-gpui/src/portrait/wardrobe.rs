@@ -1,7 +1,8 @@
 use super::Portrait;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable, IconName,
+        ActiveTheme, Disableable, Icon, IconName,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
     },
@@ -318,6 +319,9 @@ impl Portrait {
                     cx.notify()
                 }))
         };
+        let rich = cx
+            .try_global::<crate::preferences::Preferences>()
+            .is_some_and(|p| p.effects.rich(p.resources));
         let stage = div()
             .flex_1()
             .min_w_0()
@@ -326,7 +330,15 @@ impl Portrait {
             .items_center()
             .p(px(22.))
             .gap_2()
-            .bg(cx.theme().accent)
+            .bg(if rich {
+                linear_gradient(
+                    152.,
+                    linear_color_stop(cx.theme().accent, 0.),
+                    linear_color_stop(cx.theme().background, 1.),
+                )
+            } else {
+                cx.theme().accent.into()
+            })
             .child(
                 div()
                     .w_full()
@@ -353,7 +365,24 @@ impl Portrait {
                         }
                     )),
             )
-            .child(orbit)
+            .child(
+                div()
+                    .w_full()
+                    .relative()
+                    .when(rich, |s| {
+                        s.child(
+                            div()
+                                .absolute()
+                                .bottom(relative(0.16))
+                                .left(relative(0.35))
+                                .w(relative(0.30))
+                                .h(relative(0.055))
+                                .rounded_full()
+                                .bg(black().opacity(0.14)),
+                        )
+                    })
+                    .child(orbit),
+            )
             .child(
                 div()
                     .flex()
@@ -385,6 +414,7 @@ impl Portrait {
             .child(
                 Checkbox::new("wear-layers")
                     .label("显示帽子与服装外层")
+                    .tooltip("只改变衣柜中的预览，不会修改皮肤文件")
                     .checked(self.layers)
                     .on_click(cx.listener(|s, value, _, cx| {
                         s.layers = *value;
@@ -392,18 +422,21 @@ impl Portrait {
                     })),
             );
         let mut tools = div()
-            .w(px(240.))
+            .w(px(262.))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_3()
             .p_4()
-            .bg(cx.theme().background)
+            .bg(cx.theme().secondary)
             .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("我的衣柜"),
+                crate::ui::row()
+                    .child(
+                        Icon::from(assets::IconName::Shirt)
+                            .size(px(19.))
+                            .text_color(cx.theme().primary),
+                    )
+                    .child(crate::ui::section("我的衣柜")),
             )
             .child(
                 div()
@@ -441,7 +474,8 @@ impl Portrait {
                 .child(
                     Button::new("choose-skin")
                         .primary()
-                        .label("更换离线皮肤 · 选择 PNG")
+                        .label("选择皮肤 PNG…")
+                        .tooltip("仅替换当前离线身份的本机皮肤。原始图片保持不变。")
                         .h(px(36.))
                         .disabled(self.saving)
                         .on_click(cx.listener(|s, _, _, cx| s.choose_png(false, cx))),
@@ -450,7 +484,7 @@ impl Portrait {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("仅保存到此离线身份，不会上传；服务器内不一定可见。"),
+                        .child("只对当前离线身份生效，不会上传。其他玩家未必能看到。"),
                 )
                 .child(
                     Button::new("default-skin")

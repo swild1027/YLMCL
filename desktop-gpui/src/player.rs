@@ -155,7 +155,8 @@ pub async fn shelf(
 fn distinguish_names(rows: &mut [Row]) {
     // Do not renumber the visible matches when the library filter changes.
     let mut names = HashMap::new();
-    for (i, row) in rows.iter().enumerate() {
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.namesake = None;
         names
             .entry(row.instance.name.trim())
             .or_insert_with(Vec::new)

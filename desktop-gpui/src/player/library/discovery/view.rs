@@ -42,6 +42,7 @@ impl Discovery {
                 Button::new("scan-fixed-disks")
                     .outline()
                     .label("深度扫描…")
+                    .tooltip("选择这次要找的磁盘，确认后才会开始搜索。可中途停止。")
                     .disabled(self.busy || running)
                     .on_click(cx.listener(|s, _, w, cx| s.confirm_deep(w, cx))),
             )
@@ -230,6 +231,9 @@ impl Render for Discovery {
                         Button::new("add-library-root")
                             .outline()
                             .label("添加游戏目录…")
+                            .tooltip(
+                                "选择已有版本所在的目录。登记后就能在游戏库切换，不会搬走原文件。",
+                            )
                             .disabled(self.busy)
                             .on_click(cx.listener(|s, _, _, cx| s.pick_root(cx))),
                     )
@@ -265,7 +269,14 @@ impl Render for Discovery {
                         .border_t_1()
                         .border_color(rule)
                         .pt_2()
-                        .child(self.scan_tools(cx)),
+                        .child(self.scan_tools(cx))
+                        .child(
+                            crate::ui::note(
+                                "先查找常见安装位置。找不到时，再选择其他磁盘进行深度扫描。",
+                                cx,
+                            )
+                            .mt_2(),
+                        ),
                 )
             })
             .child(self.scan_status(cx))

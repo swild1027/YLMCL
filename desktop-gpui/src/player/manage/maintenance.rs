@@ -31,26 +31,12 @@ struct Target {
 impl Manage {
     pub(super) fn maintenance_actions(&self, cx: &Context<Self>) -> Div {
         let local_pack = self.row.instance.source.kind == ylmcl_contract::InstanceSourceKind::Local;
-        let t = cx.theme();
-        div()
-            .mt_3()
-            .pt_4()
-            .border_t_1()
-            .border_color(t.border)
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("版本资料与修复"),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(t.muted_foreground)
-                    .child("核对安装记录、修复材料和原始发行文件。候选新版会安装到独立实例。"),
-            )
+        crate::ui::panel(cx).gap_3()
+            .child(crate::ui::row()
+                .child(crate::ui::section("版本资料与修复"))
+                .child(crate::ui::explain("materials-guide","修复材料",
+                    "启动器能用现有文件找回缺少的模组或资源。",
+                    "核对不会重装整合包。修复前可检查具体文件，取得新版会创建一份独立的游戏。",cx)))
             .child(
                 div()
                     .flex()
@@ -70,7 +56,7 @@ impl Manage {
                     .child(
                         Button::new("open-material-origin")
                             .outline()
-                            .label("查看文件来历")
+                            .label("查看文件来历").tooltip("查看版本、下载收据与本机文件的对应关系，不改动文件")
                             .on_click(cx.listener(|s, _, w, cx| {
                                 let target = s.maintenance_target(w);
                                 let view = cx.new(|cx| origin::Origin::new(target, w, cx));
@@ -78,7 +64,7 @@ impl Manage {
                             })),
                     )
                     .when(cfg!(windows), |d| d.child(
-                        Button::new("open-storage-sharing").outline().label("存储共享")
+                        Button::new("open-storage-sharing").outline().label("存储共享").tooltip("查看可共享的发行文件、影响范围和退出方式。不会自动启用共享。")
                             .on_click(cx.listener(|s,_,w,cx| {
                                 let target=s.maintenance_target(w);
                                 let title=format!("{} · 存储共享",target.instance.name);
@@ -90,7 +76,7 @@ impl Manage {
                         d.child(
                             Button::new("open-pack-repair")
                                 .outline()
-                                .label("核对修复材料")
+                                .label("核对修复材料").tooltip("先列出缺失的文件和可用来源，确认后才会修复")
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     let target = s.maintenance_target(w);
                                     let title = format!("{} · 修复材料", target.instance.name);
@@ -101,7 +87,7 @@ impl Manage {
                         .child(
                             Button::new("open-pack-update")
                                 .outline()
-                                .label("版本来源与更新")
+                                .label("版本来源与更新").tooltip("比较新旧整合包，决定哪些本机变更需要带到新版")
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     let target = s.maintenance_target(w);
                                     let title =

@@ -6,7 +6,8 @@ mod rows;
 use rows::Item;
 pub(crate) use rows::{Anchor, Rows};
 
-use crate::Desktop;
+use crate::{Desktop, ui};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -19,6 +20,10 @@ use gpui_kit::{
     *,
 };
 impl Desktop {
+    fn compact_rows(&self) -> bool {
+        self.compact_library
+            .unwrap_or_else(|| self.shelf.as_ref().is_some_and(|s| s.rows.len() >= 24))
+    }
     pub(crate) fn read_pools(&mut self, cx: &mut Context<Self>) {
         self.discovery.update(cx, |d, cx| {
             d.bootstrap(cx);
@@ -95,24 +100,18 @@ impl Desktop {
     fn library_item(&self, ix: usize, cx: &Context<Self>) -> AnyElement {
         match self.library_rows.items.get(ix) {
             Some(Item::Header) => self.library_header(cx).into_any_element(),
-            Some(Item::Group(label, count)) => div()
+            Some(Item::Group(label, count)) => ui::row()
                 .w_full()
-                .flex()
-                .items_center()
-                .gap_2()
-                .pt_4()
-                .pb_2()
+                .pt(px(23.))
+                .pb_3()
+                .child(ui::section(*label))
+                .child(ui::note(count.to_string(), cx))
                 .child(
                     div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(*label),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(count.to_string()),
+                        .flex_1()
+                        .ml_2()
+                        .h(px(1.))
+                        .bg(cx.theme().border.opacity(0.55)),
                 )
                 .into_any_element(),
             Some(Item::Instance(_, record)) => {
@@ -130,115 +129,134 @@ impl Desktop {
                 .into_any_element()
             }
             Some(Item::Unregistered(entry)) => row_view::unregistered(entry, cx).into_any_element(),
-            Some(Item::Empty) => div()
-                .w_full()
-                .py_4()
-                .text_color(cx.theme().muted_foreground)
-                .child(if self.shelf.is_some() {
-                    "没有匹配的实例。"
-                } else {
-                    "正在读取实例…"
-                })
-                .into_any_element(),
+            Some(Item::Empty) => {
+                let filtering = self.only_favorites
+                    || !self.library_search.read(cx).value().is_empty()
+                    || self.discovery.read(cx).source_id() != "all";
+                let loaded = self.shelf.is_some();
+                ui::column()
+                    .w_full()
+                    .items_center()
+                    .py(px(45.))
+                    .gap_3()
+                    .child(
+                        Icon::from(if filtering {
+                            IconName::Search
+                        } else {
+                            IconName::Box
+                        })
+                        .size(px(34.))
+                        .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(ui::section(if !loaded {
+                        "正在读取游戏…"
+                    } else if filtering {
+                        "没找到符合条件的游戏"
+                    } else {
+                        "你的游戏库还是空的"
+                    }))
+                    .when(loaded && filtering, |d| {
+                        d.child(
+                            Button::new("library-clear-filters")
+                                .outline()
+                                .label("显示全部游戏")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.only_favorites = false;
+                                    s.library_search.update(cx, |i, cx| i.set_value("", w, cx));
+                                    s.discovery
+                                        .update(cx, |v, cx| v.select_source("all".into(), w, cx));
+                                    s.library_rows.invalidate();
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(loaded && !filtering, |d| {
+                        d.child(ui::note("下载一个版本，或添加电脑上已有的游戏目录。", cx))
+                            .child(
+                                Button::new("library-get-started")
+                                    .primary()
+                                    .label("选择游戏版本")
+                                    .on_click(cx.listener(|s, _, w, cx| s.open_catalog(w, cx))),
+                            )
+                    })
+                    .into_any_element()
+            }
             None => div().into_any_element(),
         }
     }
 
     fn library_header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let rule = cx.theme().border;
-        div()
-            .id("library-header")
-            .test_support()
-            .track_focus(&self.library_rows.header_focus)
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
+        let t = cx.theme();
+        let total = self.shelf.as_ref().map(|s| s.rows.len());
+        let quick = ui::row()
+            .flex_wrap()
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .items_center()
-                    .pb_4()
-                    .border_b_1()
-                    .border_color(rule)
-                    .child(
-                        div()
-                            .text_size(px(30.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("游戏实例"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("library-history")
-                                    .outline()
-                                    .label("世界历史")
-                                    .on_click(cx.listener(|s, _, w, cx| {
-                                        super::history::open(
-                                            s.service.clone(),
-                                            s.files.clone(),
-                                            cx.weak_entity(),
-                                            None,
-                                            w,
-                                            cx,
-                                        )
-                                    })),
-                            )
-                            .child(
-                                Button::new("library-import")
-                                    .outline()
-                                    .label("导入整合包")
-                                    .on_click(cx.listener(|s, _, w, cx| s.import_pack(w, cx))),
-                            )
-                            .child(
-                                Button::new("library-download")
-                                    .outline()
-                                    .label("下载游戏")
-                                    .on_click(cx.listener(|s, _, w, cx| s.open_catalog(w, cx))),
-                            ),
-                    ),
+                Button::new("library-history")
+                    .ghost()
+                    .icon(ui::icon(IconName::ArchiveRestore))
+                    .label("世界历史")
+                    .tooltip("查看备份和独立副本，即使原来的游戏已经移走")
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        super::history::open(
+                            s.service.clone(),
+                            s.files.clone(),
+                            cx.weak_entity(),
+                            None,
+                            w,
+                            cx,
+                        )
+                    })),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.library_search)
-                                .id("library-search")
-                                .aria_label("搜索实例库")
-                                .prefix(Icon::from(IconName::Search)),
-                        ),
-                    )
-                    .child(
-                        Checkbox::new("favorites")
-                            .label("仅收藏")
-                            .checked(self.only_favorites)
-                            .on_click(cx.listener(|s, v, _, cx| {
-                                s.only_favorites = *v;
-                                s.library_rows.invalidate();
-                                cx.notify()
-                            })),
-                    )
-                    .child(
-                        Button::new("library-refresh")
-                            .ghost()
-                            .label("刷新")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.refresh_player(None);
-                                s.read_pools(cx);
-                                cx.notify()
-                            })),
-                    ),
+                Button::new("library-import")
+                    .outline()
+                    .icon(ui::icon(IconName::PackagePlus))
+                    .label("导入整合包")
+                    .h(px(36.))
+                    .on_click(cx.listener(|s, _, w, cx| s.import_pack(w, cx))),
             )
-            .child(self.discovery.clone())
+            .child(
+                Button::new("library-download")
+                    .primary()
+                    .icon(ui::icon(IconName::Plus))
+                    .label("下载游戏")
+                    .h(px(36.))
+                    .on_click(cx.listener(|s, _, w, cx| s.open_catalog(w, cx))),
+            );
+        ui::column().id("library-header").test_support().track_focus(&self.library_rows.header_focus)
+            .w_full().gap(px(18.))
+            .child(ui::toolbar()
+                .child(ui::row().child(ui::heading("游戏库"))
+                    .children(total.map(|n|ui::tag(format!("{n} 个游戏"),t.muted_foreground)))
+                    .child(ui::explain("library-guide","游戏实例",
+                        "同一个版本也可以有几份独立配置。点击游戏名称就能管理它。",
+                        "从这里启动不会改变首页选择。需要把它放到首页时，请打开右侧的更多操作。游戏目录和存档是否共用取决于隔离设置。",cx)))
+                .child(quick))
+            .child(ui::panel(cx).px_4().py_3().gap_2().child(ui::row().gap_4()
+                .child(div().min_w_0().flex_1().child(Input::new(&self.library_search)
+                    .id("library-search").aria_label("搜索实例库").prefix(ui::icon(IconName::Search)).h(px(38.))))
+                .child(Checkbox::new("library-compact").label("紧凑列表").checked(self.compact_rows())
+                    .tooltip("缩小封面和行距，方便浏览较多版本。只影响本次窗口。")
+                    .on_click(cx.listener(|s,on,_,cx|{s.compact_library=Some(*on);s.library_rows.invalidate();cx.notify()})))
+                .child(Checkbox::new("favorites").label("仅收藏").checked(self.only_favorites)
+                    .on_click(cx.listener(|s,v,_,cx|{s.only_favorites=*v;s.library_rows.invalidate();cx.notify()})))
+                .child(Button::new("library-refresh").ghost().icon(ui::icon(IconName::RefreshCw)).accessibility_label("刷新")
+                    .tooltip("重新读取游戏和已登记目录").on_click(cx.listener(|s,_,_,cx|{
+                        s.refresh_player(None);s.read_pools(cx);cx.notify()
+                    }))))
+                .child(self.discovery.clone()))
     }
 }
+
+#[cfg(any(
+    all(test, feature = "headless-ui"),
+    all(windows, feature = "ui-replay")
+))]
+pub(crate) const HISTORY_LEVEL: &[u8] = &[
+    31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 227, 98, 96, 224, 98, 96, 113, 73, 44, 73, 228, 96, 224,
+    244, 73, 45, 75, 205, 241, 75, 204, 77, 5, 138, 164, 230, 230, 51, 51, 112, 131, 36, 194, 82,
+    139, 138, 51, 243, 243, 24, 24, 120, 59, 25, 24, 0, 27, 218, 114, 145, 48, 0, 0, 0,
+];
 
 #[cfg(all(test, feature = "headless-ui"))]
 mod tests;

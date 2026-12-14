@@ -390,7 +390,7 @@ impl Diagnostics {
                 .map(|r| {
                     Choice::new(
                         &r.instance.id,
-                        &r.instance.name,
+                        &r.display_name(),
                         crate::player::subtitle(&r.instance),
                     )
                 })

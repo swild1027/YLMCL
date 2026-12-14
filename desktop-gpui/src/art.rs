@@ -36,7 +36,32 @@ assets::icon_assets!(
         Plus,
         Check,
         Search,
-        ChevronRight
+        ChevronRight,
+        CircleQuestionMark,
+        BookOpen,
+        ArchiveRestore,
+        Map,
+        Activity,
+        NotebookPen,
+        FolderSearch,
+        FolderInput,
+        Info,
+        HardDrive,
+        TriangleAlert,
+        Clock,
+        Compass,
+        CloudDownload,
+        FileText,
+        ShieldCheck,
+        Cpu,
+        Palette,
+        Hammer,
+        Ellipsis,
+        Pencil,
+        Bell,
+        Waypoints,
+        Folder,
+        RotateCcw
     ]
 );
 /// Only add the launcher glyphs used in addition to the Kit's behavior icons.

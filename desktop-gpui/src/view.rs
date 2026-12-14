@@ -260,7 +260,7 @@ impl Render for Desktop {
                             .flex_1()
                             .min_h_0()
                             .id("workspace-scroll")
-                            .track_scroll(&self.scroll)
+                            .when(self.page != Page::Manage, |d| d.track_scroll(&self.scroll))
                             .when(
                                 matches!(
                                     self.page,
@@ -268,6 +268,7 @@ impl Render for Desktop {
                                         | Page::Catalog
                                         | Page::Resources
                                         | Page::Library
+                                        | Page::Manage
                                 ),
                                 |d| d.overflow_hidden(),
                             )
@@ -278,6 +279,7 @@ impl Render for Desktop {
                                         | Page::Catalog
                                         | Page::Resources
                                         | Page::Library
+                                        | Page::Manage
                                 ),
                                 |d| d.overflow_y_scroll(),
                             )
