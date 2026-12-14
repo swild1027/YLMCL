@@ -41,6 +41,7 @@ enum Action {
     Screenshot,
     PreviewBackgroundNotice,
     PreviewInventoryMotion { enabled:bool },
+    PreviewCoreMotion { enabled:bool },
     PreviewMemoryPressure,
     PreviewCataloguePark,
     PreviewServerLaunchChoice,
@@ -370,6 +371,7 @@ fn describe() -> Value {
         "protocol":1, "backend":"gpui", "scope":"hidden fixture window only; not an OS sandbox",
         "workflow":"inspect current controls or take a screenshot, pick an action, then inspect or wait for the result",
         "actions":[
+            {"op":"preview_core_motion","required":["enabled"],"purpose":"Animate the decorative operator block inside the hidden replay window"},
             {"op":"preview_inventory_motion","required":["enabled"],"purpose":"Use window-local mouse events to drive the hidden avatar, observing the system motion setting"},
             {"op":"preview_memory_pressure","purpose":"Apply one low-memory sample to the fixture only"},
             {"op":"inspect","optional":["query","limit"],"purpose":"Discover current visible controls by label, role or ID"},
@@ -575,6 +577,12 @@ impl Driver {
                 self.desktop.update(cx, |s, cx| s.apply_capacity(false, Some((16384, 512)), cx));
                 Ok(json!({}))
             }),
+            Action::PreviewCoreMotion { enabled }=>self.update(cx, |w,cx| {
+                if w.is_window_active() {return Err(issue("Only a hidden replay accepts simulated hover").into())}
+                cx.set_global(crate::command_core::Preview(enabled));
+                w.refresh();
+                Ok(json!({"reduced":cx.reduce_motion()}))
+            }),
             Action::PreviewInventoryMotion { enabled }=>self.update(cx, |w,cx| {
                 if w.is_window_active() {return Err(issue("Only a hidden replay accepts simulated hover").into())}
                 cx.set_global(crate::portrait::ReplayPointer(enabled));
@@ -694,6 +702,9 @@ impl Driver {
                         let desktop = self.desktop.read(cx);
                         let mut value = inspection(w, desktop.page, input, query, limit)?;
                         value["notifications"] = json!(notifications);
+                        if value["query"].as_str()==Some("operator-stage"){
+                            value["operator"]=desktop.operator.as_ref().map(|s|s.read(cx).replay_status(cx)).unwrap_or(serde_json::Value::Null);
+                        }
                         if value["query"].as_str()==Some("player-stage"){
                             value["portrait"]=desktop.portrait.read(cx).inventory_probe();
                             value["busy"]=json!(desktop.player_busy || desktop.starting_install || desktop.launching);

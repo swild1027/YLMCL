@@ -40,6 +40,9 @@ ylmcl-session = { path = "../crates/ylmcl-session" }
 raw-window-handle = "0.6"
 windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 
+[target.'cfg(windows)'.build-dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D_Fxc"] }
+
 [[example]]
 name = "ui-replay"
 required-features = ["headless-ui"]

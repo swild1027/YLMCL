@@ -1,6 +1,7 @@
 //! Opt-in development driver. It starts the real shell on a disposable profile.
 mod agent;
 mod fixture;
+mod operator;
 mod motion;
 mod native;
 
@@ -457,6 +458,9 @@ fn run_session(args: Args) -> Result<()> {
         .build()?;
     let fixture_started = Instant::now();
     let fixture = fixture::Fixture::start(&runtime, data.path(), matches!(args.scene, Scene::AgentPlayer))?;
+    let mut sample = if matches!(args.scene, Scene::AgentOperator) {
+        operator::Sample::open(data.path(), &fixture.service)?
+    }else {None};
     let fixture_ms = fixture_started.elapsed().as_millis();
     let (scene, capture) = (args.scene, args.capture);
     let agent_output = args.output.clone();
@@ -523,6 +527,8 @@ fn run_session(args: Args) -> Result<()> {
             }
         });
     runtime.block_on(fixture.service.shutdown());
+    if let Some(s)=&mut sample {s.finish()?;}
+    drop(sample);
     let (result, steps, frames, motion_analysis) = outcome
         .borrow_mut()
         .take()

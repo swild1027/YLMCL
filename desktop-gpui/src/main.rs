@@ -2,6 +2,7 @@
 mod accounts;
 mod art;
 mod catalog;
+mod command_core;
 mod catalog_art;
 mod catalog_feed;
 mod catalog_session;

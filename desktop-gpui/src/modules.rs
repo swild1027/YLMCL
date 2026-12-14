@@ -3,13 +3,13 @@
 use crate::file_work::FileWork;
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable, Icon, WindowExt,
+        ActiveTheme, Disableable, WindowExt,
         button::{Button, ButtonVariants},
     },
     prelude::FluentBuilder as _,
     *,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 use ylmcl_desktop_host::suite_install;
 #[derive(Clone, Copy)]
 pub(crate) enum Destination {
@@ -18,10 +18,9 @@ pub(crate) enum Destination {
 }
 impl EventEmitter<Destination> for Modules {}
 pub(crate) struct Modules {
-    pub(crate) official:Option<Entity<crate::releases::Panel>>,
+    pub(crate) official: Option<Entity<crate::releases::Panel>>,
     root: PathBuf,
     files: FileWork,
-    emblem: Arc<Image>,
     ready: bool,
     enabled: bool,
     reading: u64,
@@ -33,13 +32,9 @@ pub(crate) struct Modules {
 impl Modules {
     pub(crate) fn new(root: PathBuf, files: FileWork, cx: &mut Context<Self>) -> Self {
         let mut s = Self {
-            official:None,
+            official: None,
             root,
             files,
-            emblem: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("../../frontend/src/assets/covers/command_block.png").to_vec(),
-            )),
             ready: false,
             enabled: false,
             reading: 0,
@@ -86,7 +81,9 @@ impl Modules {
             return;
         }
         view.update(cx, |s, cx| {
-            if let Some(panel)=&s.official{panel.update(cx,|p,cx|p.discover(cx));}
+            if let Some(panel) = &s.official {
+                panel.update(cx, |p, cx| p.discover(cx));
+            }
             s.opened = true;
             s.confirm = false;
             s.note = None;
@@ -246,6 +243,8 @@ impl Render for Modules {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy.is_some();
         let mut actions = div().flex().flex_wrap().gap_2();
+        let local = ylmcl_desktop_host::suite_install::verification_configured();
+        let online = local && ylmcl_desktop_host::distribution::configured();
         if self.ready {
             actions = actions.child(
                 Button::new("activate-suite")
@@ -256,7 +255,7 @@ impl Render for Modules {
                     } else {
                         "载入本地签名包"
                     })
-                    .disabled(busy)
+                    .disabled(busy || (!self.enabled && !local))
                     .on_click(cx.listener(|s, _, w, cx| {
                         if s.enabled {
                             s.to(Destination::Server, w, cx)
@@ -271,7 +270,7 @@ impl Render for Modules {
                         Button::new("replace-suite")
                             .outline()
                             .label("安装其他版本")
-                            .disabled(busy)
+                            .disabled(busy || !local)
                             .on_click(cx.listener(|s, _, w, cx| s.pick(w, cx))),
                     )
                     .child(
@@ -295,9 +294,26 @@ impl Render for Modules {
         } else {
             actions = actions.child("正在检查套件…")
         }
-        let mut body=div().flex().flex_col().gap_3().p(px(16.)).child(div().flex().flex_col().gap_3().border_1().rounded(px(8.)).border_color(cx.theme().border).bg(cx.theme().background).p(px(16.)).child(div().flex().gap_3()
-            .child(img(self.emblem.clone()).size(px(40.)).flex_shrink_0()).child(div().flex().flex_col().gap_1().min_w_0().child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child("服主端管理套件")).child(div().text_sm().text_color(cx.theme().muted_foreground).child("新建或接入 Minecraft 服务端，管理运行状态、模组插件、配置与备份。")))).child(actions));
-        body=body.children(self.official.clone());
+        let t = cx.theme();
+        let mut body=crate::ui::column().gap_4().p(px(17.))
+            .child(crate::ui::row().gap_3()
+                .child(img(crate::command_core::still()).size(px(62.)).rounded(px(11.)).flex_shrink_0())
+                .child(crate::ui::column().flex_1().gap_1()
+                    .child(crate::ui::section("服主控制台"))
+                    .child(crate::ui::tag(if self.enabled{"套件已启用"}else if self.ready{"尚未启用"}else{"正在检查"},t.primary))))
+            .child(crate::ui::note("新建或接入 Minecraft 服务端，管理世界、玩家、模组与备份。切回游玩时，服务端可以继续运行。",cx));
+        if !local {
+            body=body.child(crate::ui::message("此构建未配置套件验证公钥，无法载入本地签名包或在线安装。请使用支持服主套件的构建。",false,cx));
+        } else if !online {
+            body = body.child(crate::ui::note(
+                "当前构建支持本地签名套件，在线安装未配置。",
+                cx,
+            ));
+        }
+        body = body.child(actions);
+        if online {
+            body = body.children(self.official.clone());
+        }
         if self.confirm {
             body = body
                 .child(
@@ -326,7 +342,9 @@ impl Render for Modules {
                         ),
                 )
         }
-        body.id("suite-actions").overflow_y_scroll().children(self.busy.map(|l| div().text_sm().child(l)))
+        body.id("suite-actions")
+            .overflow_y_scroll()
+            .children(self.busy.map(|l| div().text_sm().child(l)))
             .children(self.note.as_ref().map(|n| {
                 let (text, color) = match n {
                     Ok(s) => (s, cx.theme().muted_foreground),
@@ -335,50 +353,4 @@ impl Render for Modules {
                 div().text_sm().text_color(color).child(text.clone())
             }))
     }
-}
-pub(crate) fn mode(id: &'static str, server: bool, active: bool, cx: &App) -> Button {
-    let name = if server {
-        "服主端模式"
-    } else {
-        "客户端模式"
-    };
-    Button::new(id)
-        .ghost()
-        .accessibility_label(name)
-        .tooltip(name)
-        .h(px(32.))
-        .px(px(9.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(if active {
-            cx.theme().border
-        } else {
-            transparent_black()
-        })
-        .when(active, |b| b.bg(cx.theme().secondary))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    Icon::from(if server {
-                        assets::IconName::Server
-                    } else {
-                        assets::IconName::Gamepad2
-                    })
-                    .size(px(16.)),
-                )
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .text_color(if active {
-                            cx.theme().foreground
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .child(name),
-                ),
-        )
 }

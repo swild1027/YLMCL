@@ -38,13 +38,14 @@ pub struct ServerRow {
     #[serde(flatten)]
     panel: remote::Binding,
 }
+const NO_SUITE:&str="尚未载入服主套件。请选择已签名的套件文件。";
 pub fn fleet(data: &Path) -> Result<Vec<ServerRow>, String> {
     if !data
         .join("server-suite/program/current")
         .try_exists()
         .map_err(|e| e.to_string())?
     {
-        return Err("尚未载入服主套件。请选择已签名的套件文件。".into());
+        return Err(NO_SUITE.into());
     }
     decode(request(data, json!({"op":"list"}))?, "list")
 }

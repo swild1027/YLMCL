@@ -36,6 +36,13 @@ fn switch_lease(data: &Path) -> Result<FileLease, String> {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
 }
+/// Whether this build can offer local signed package intake. The package must
+/// still pass verification, compatibility, and the normal activation checks.
+pub fn verification_configured() -> bool {
+    option_env!("YLMCL_SUITE_PUBLIC_KEY")
+        .is_some_and(|key| key.len() == 64 && key.as_bytes().iter().all(u8::is_ascii_hexdigit))
+}
+
 fn manifest(bytes: &[u8], sig: &[u8]) -> Result<Value, String> {
     let key = option_env!("YLMCL_SUITE_PUBLIC_KEY").ok_or("此构建未配置套件发布公钥")?;
     let key = hex::decode(key).map_err(|_| "套件发布公钥格式无效")?;

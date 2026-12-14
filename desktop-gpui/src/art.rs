@@ -115,8 +115,7 @@ pub fn rail_item(
     label: &'static str,
     glyph: assets::IconName,
     selected: bool,
-    stripe: bool,
-    hint: Option<&'static str>,
+
     cx: &gpui_kit::App,
 ) -> gpui_kit::component::button::Button {
     use gpui_kit::{
@@ -131,7 +130,9 @@ pub fn rail_item(
         .ghost()
         .accessibility_label(label)
         .w_full()
-        .h(px(41.))
+        .h(px(39.))
+        .rounded(px(10.))
+        .toggled(selected)
         .p_0()
         .when(selected, |b| b.bg(cx.theme().accent))
         .child(
@@ -141,9 +142,6 @@ pub fn rail_item(
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .when(selected && stripe, |b| {
-                    b.border_l_2().border_color(cx.theme().primary)
-                })
                 .child(Icon::from(glyph).size(px(18.)).text_color(if selected {
                     cx.theme().primary
                 } else {
@@ -161,13 +159,14 @@ pub fn rail_item(
                         })
                         .child(label),
                 )
-                .when_some(hint, |d, h| {
+                .when(selected, |d| {
                     d.child(div().flex_1()).child(
                         div()
-                            .pr(px(10.))
-                            .text_size(px(11.5))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(h),
+                            .mr(px(12.))
+                            .w(px(3.))
+                            .h(px(14.))
+                            .rounded_full()
+                            .bg(cx.theme().primary),
                     )
                 }),
         )

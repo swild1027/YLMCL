@@ -1,5 +1,8 @@
 #[path = "build/biome_art.rs"]
 mod biome_art;
+#[cfg(windows)]
+#[path = "build/command_core.rs"]
+mod command_core;
 fn main() {
     // Unoptimized GPUI startup needs more room than MSVC's default main-thread
     // stack reserve. Replay already runs on a 16 MiB thread, so its success does
@@ -20,6 +23,8 @@ fn main() {
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     theme_tokens(&output);
     biome_art::generate(&output);
+    #[cfg(windows)]
+    command_core::compile(&output);
     for key in ["modpack", "mod", "resourcepack", "shader", "datapack"] {
         let (_, symbol) = sprite
             .split_once(&format!("<symbol id=\"{key}\""))

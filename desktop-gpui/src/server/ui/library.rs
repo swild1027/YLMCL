@@ -3,7 +3,15 @@ use super::*;
 impl Workspace {
     pub(super) fn library(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
-        let mut body = div().flex().flex_col().gap_4();
+        let mut body = crate::ui::column().gap_4();
+        if self.rows.is_empty() && self.detached.is_none() && !self.import.open {
+            body = body.child(super::shell::panorama(
+                216.,
+                "服主套件已就绪",
+                "接入你的第一台服务器",
+                "创建一个新的世界，或继续管理已经拥有的服务器。",
+            ));
+        }
         if let Some(detached) = &self.detached {
             body = body.child(
                 div()
@@ -112,9 +120,8 @@ impl Workspace {
                 library_card(
                     "new-server",
                     "新建服务端",
-                    "从原版、Paper 或社区整合包开始",
+                    "原版、Paper 或社区整合包",
                     Glyph::Plus,
-                    Some(self.emblem.clone()),
                     false,
                     cx,
                 )
@@ -124,9 +131,8 @@ impl Workspace {
                 library_card(
                     "bring-server",
                     "导入已有服务端",
-                    "先查看识别到的核心、世界和启动入口",
+                    "先识别本机目录和开服程序",
                     Glyph::FolderOpen,
-                    None,
                     self.import.open,
                     cx,
                 )
@@ -139,9 +145,8 @@ impl Workspace {
                 library_card(
                     "connect-remote",
                     "连接远程面板",
-                    "接入 MCSManager 或翼龙的已有实例",
+                    "管理已有的面板实例",
                     Glyph::Server,
-                    None,
                     false,
                     cx,
                 )
@@ -152,7 +157,8 @@ impl Workspace {
             .child(
                 div().flex().child(
                     Button::new("library-tasks")
-                        .outline()
+                        .ghost()
+                        .icon(crate::ui::icon(Glyph::Clock))
                         .label("查看建服任务")
                         .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Tasks, cx))),
                 ),
@@ -296,7 +302,6 @@ fn library_card(
     title: &'static str,
     detail: &'static str,
     icon: Glyph,
-    art: Option<Arc<Image>>,
     active: bool,
     cx: &App,
 ) -> Button {
@@ -304,11 +309,16 @@ fn library_card(
     Button::new(id)
         .ghost()
         .accessibility_label(title)
-        .h(px(154.))
+        .h(px(138.))
+        .tooltip(match id {
+            "new-server" => "选择版本和保存位置，先下载建服，完成后由你决定何时启动。",
+            "bring-server" => "选择本机目录，先查看识别结果再决定是否接入。",
+            _ => "通过 MCSManager 或翼龙连接已有的面板实例。启停和备份需要另外授权。",
+        })
         .flex_1()
-        .min_w(px(208.))
+        .min_w(px(193.))
         .p_0()
-        .rounded(px(8.))
+        .rounded(px(14.))
         .child(
             div()
                 .w_full()
@@ -318,7 +328,7 @@ fn library_card(
                 .items_start()
                 .justify_between()
                 .p_4()
-                .rounded(px(8.))
+                .rounded(px(14.))
                 .border_1()
                 .border_color(if active { t.primary } else { t.border })
                 .bg(if active { t.accent } else { t.secondary })
@@ -330,23 +340,18 @@ fn library_card(
                         .justify_between()
                         .items_start()
                         .child(Icon::from(icon).size(px(23.)).text_color(
-                            if art.is_some() || active {
+                            if id == "new-server" || active {
                                 t.primary
                             } else {
                                 t.foreground
                             },
                         ))
                         .child(
-                            div()
-                                .flex()
-                                .gap_3()
-                                .items_start()
-                                .children(art.map(|a| img(a).size(px(45.))))
-                                .child(
-                                    Icon::from(Glyph::ArrowUpRight)
-                                        .size(px(15.))
-                                        .text_color(t.muted_foreground),
-                                ),
+                            div().flex().gap_3().items_start().child(
+                                Icon::from(Glyph::ArrowUpRight)
+                                    .size(px(15.))
+                                    .text_color(t.muted_foreground),
+                            ),
                         ),
                 )
                 .child(
@@ -357,11 +362,11 @@ fn library_card(
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(20.))
+                                .text_size(px(18.))
                                 .font_weight(FontWeight::BOLD)
                                 .child(title),
                         )
-                        .child(small(detail, cx)),
+                        .child(small(detail, cx).max_w_full().truncate()),
                 ),
         )
 }

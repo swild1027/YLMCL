@@ -20,7 +20,7 @@ pub(super) mod workbench;
 #[cfg(all(test, windows, feature = "headless-ui"))]
 mod workbench_fixture;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq,Debug)]
 pub(super) enum Tab {
     Overview,
     Terminal,
@@ -93,7 +93,7 @@ pub struct Workspace {
     pub(super) reviewed: bool,
     pub(super) follow: bool,
     pub(super) scroll: UniformListScrollHandle,
-    pub(super) emblem: Arc<Image>,
+    pub(super) core: Entity<crate::command_core::Core>,
     pub(super) modules: Entity<crate::modules::Modules>,
     pub(super) notice: Option<Result<String, String>>,
     pub(super) read_error: Option<String>,
@@ -110,6 +110,15 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 impl Workspace {
+    #[cfg(all(windows,feature="ui-replay"))]
+    pub(crate) fn replay_status(&self,cx:&App)->serde_json::Value {
+        serde_json::json!({"tab":format!("{:?}",self.tab),"active":self.active,"core":self.core.read(cx).probe(cx),
+            "reading":self.loading,"writing":self.writing,"installed":self.installed,"count":self.rows.len(),
+            "selected":self.selected,"details":self.details.is_some(),"error":self.read_error.is_some(),
+            "state":self.status.as_ref().map(|s|s.state.as_str()),
+            "generation":self.status.as_ref().and_then(|s|s.generation.as_deref()),
+            "trial":self.details.as_ref().is_some_and(|v|v.lineage.is_some())})
+    }
     pub(super) fn is_open(&self) -> bool {
         self.active
     }
@@ -235,10 +244,7 @@ impl Workspace {
             follow: true,
             scroll: UniformListScrollHandle::new(),
             modules,
-            emblem: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("../../../frontend/src/assets/covers/command_block.png").to_vec(),
-            )),
+            core: cx.new(|_| crate::command_core::Core::new()),
             notice: None,
             read_error: None,
             writing: false,
@@ -269,6 +275,7 @@ impl Workspace {
     }
 
     pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.core.update(cx,|core,_|core.leave());
         if let Some(work) = &self.workshop {
             work.suspend(cx)
         }

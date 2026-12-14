@@ -1,0 +1,387 @@
+//! Identity stays visible while switching between the dashboard, live
+//! console, staging and recovery. The side rail never performs an operation.
+use super::*;
+use crate::ui;
+use ylmcl_desktop_host::{distribution, suite_install};
+
+fn scene() -> Arc<Image> {
+    use std::sync::OnceLock;
+    static NIGHT: OnceLock<Arc<Image>> = OnceLock::new();
+    NIGHT
+        .get_or_init(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Webp,
+                include_bytes!("../../../assets/observatory.webp").to_vec(),
+            ))
+        })
+        .clone()
+}
+
+pub(super) fn panorama(
+    height: f32,
+    top: &'static str,
+    heading: &'static str,
+    detail: &'static str,
+) -> Div {
+    div()
+        .w_full()
+        .h(px(height))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .relative()
+        .rounded(px(17.))
+        .bg(rgb(0x111e31))
+        .child(
+            img(scene())
+                .size_full()
+                .absolute()
+                .inset_0()
+                .object_fit(ObjectFit::Cover),
+        )
+        .child(div().absolute().inset_0().bg(linear_gradient(
+            90.,
+            linear_color_stop(rgb(0x091425).opacity(0.93), 0.),
+            linear_color_stop(rgb(0x091425).opacity(0.), 0.84),
+        )))
+        .child(
+            ui::column()
+                .relative()
+                .justify_center()
+                .h_full()
+                .p(px(if height > 190. { 32. } else { 23. }))
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(rgb(0xffc784))
+                        .font_weight(FontWeight::BOLD)
+                        .child(top),
+                )
+                .child(
+                    div()
+                        .text_size(px(if height > 190. { 34. } else { 28. }))
+                        .line_height(px(44.))
+                        .text_color(white())
+                        .font_weight(FontWeight::BOLD)
+                        .child(heading),
+                )
+                .child(
+                    div()
+                        .max_w(relative(0.59))
+                        .text_size(px(14.))
+                        .line_height(px(22.))
+                        .text_color(rgb(0xd6dfed))
+                        .child(detail),
+                ),
+        )
+}
+
+pub(super) fn state_ink(status: &Status, cx: &App) -> Hsla {
+    let t = cx.theme();
+    match status.state.as_str() {
+        "failed" => t.danger,
+        "running" => {
+            if t.background.l < 0.5 {
+                rgb(0x81e4be).into()
+            } else {
+                rgb(0x166b53).into()
+            }
+        }
+        "stopped" => t.muted_foreground,
+        _ => t.primary,
+    }
+}
+
+impl Workspace {
+    pub(super) fn header(&self, cx: &Context<Self>) -> Div {
+        let t = cx.theme();
+        let global = self.tab.is_global();
+        let heading = match self.tab {
+            Tab::Overview => "运行概况",
+            Tab::Terminal => "终端",
+            Tab::Players => "玩家",
+            Tab::Duty => "维护与交班",
+            Tab::Setup | Tab::Config | Tab::Changes | Tab::Extensions => "配置与扩展",
+            Tab::Points | Tab::Backups => "备份与恢复",
+            Tab::Preferences => "工作台设置",
+            Tab::Library => "我的服务器",
+            Tab::Create => "新建服务端",
+            Tab::Downloads | Tab::Tasks => "下载中心",
+            Tab::Connect => "连接远程面板",
+        };
+        if global {
+            return ui::heading(heading).flex_shrink_0();
+        }
+        let Some(row) = self.selected_row() else {
+            return ui::heading(heading);
+        };
+        let remote = row.provider.is_some();
+        let info = self.details.as_ref();
+        let trial = info.is_some_and(|i| i.lineage.is_some());
+        let purpose = if remote {
+            "远程面板"
+        } else if trial {
+            "测试副本"
+        } else if info.is_none() {
+            "本机服务器"
+        } else {
+            "正式服"
+        };
+        let location = row.root.trim_start_matches(r"\\?\");
+        let caption = if remote {
+            row.name.clone()
+        } else {
+            format!("{}\n{}", row.name, location)
+        };
+        let current = self.status.as_ref();
+        let surface = ui::row()
+            .w_full()
+            .flex_shrink_0()
+            .gap_3()
+            .child(
+                ui::column()
+                    .flex_1()
+                    .gap(px(4.))
+                    .child(
+                        ui::row()
+                            .child(
+                                Button::new("overview")
+                                    .ghost()
+                                    .p_0()
+                                    .h(px(38.))
+                                    .min_w_0()
+                                    .max_w(relative(0.70))
+                                    .accessibility_label(format!("{} · 运行概况", row.name))
+                                    .tooltip(caption)
+                                    .child(
+                                        div()
+                                            .text_size(px(26.))
+                                            .line_height(px(34.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .truncate()
+                                            .child(row.name.clone()),
+                                    )
+                                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Overview, cx))),
+                            )
+                            .child(ui::tag(
+                                purpose,
+                                if trial { t.primary } else { t.muted_foreground },
+                            )),
+                    )
+                    .children(info.filter(|_| !remote).map(|i| {
+                        let live = current.is_some_and(|s| !s.stopped());
+                        let run = current
+                            .filter(|_| live)
+                            .and_then(|s| s.run_identity.as_ref());
+                        let kind = run.map_or(&i.details.kind, |r| &r.kind);
+                        let version =
+                            run.map_or(i.details.version.as_deref(), |r| r.version.as_deref());
+                        let port = if live {
+                            current.and_then(|s| s.join_port(&i.details))
+                        } else {
+                            Some(i.details.port).filter(|p| *p > 0)
+                        };
+                        let origin = if !live {
+                            "启动配置"
+                        } else if run.is_some() {
+                            "本次运行"
+                        } else {
+                            "已保存配置"
+                        };
+                        let kind = if kind == "Unknown" {
+                            "核心待确认"
+                        } else {
+                            kind.as_str()
+                        };
+                        ui::note(
+                            format!(
+                                "{origin}   ·   {kind} {}   ·   端口 {}",
+                                version.unwrap_or(""),
+                                port.map_or_else(|| "待确认".into(), |p| p.to_string())
+                            ),
+                            cx,
+                        )
+                        .truncate()
+                    })),
+            )
+            .when(self.tab != Tab::Overview && !remote, |d| {
+                d.child(ui::section(heading))
+            })
+            .children(current.filter(|_| !remote).map(|status| {
+                let ink = state_ink(status, cx);
+                ui::row()
+                    .gap_2()
+                    .rounded(px(9.))
+                    .px_3()
+                    .py_2()
+                    .bg(ink.opacity(0.09))
+                    .child(div().size(px(7.)).bg(ink).rounded_full())
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ink)
+                            .child(status.label().to_owned()),
+                    )
+            }));
+        surface
+    }
+
+    pub(super) fn operator_bar(&self, rail: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        use crate::view::{brand, caption_commands};
+        let t = cx.theme();
+        let global = !rail && self.installed;
+        TitleBar::new().h(px(56.)).child(
+            ui::row()
+                .w_full()
+                .h_full()
+                .gap_3()
+                .pl_2()
+                .pr_2()
+                .child(brand(cx))
+                .when(!rail, |row| {
+                    row.child(crate::command_core::Core::badge(&self.core, 44.))
+                })
+                .child(div().w(px(1.)).h(px(20.)).bg(t.border))
+                .child(
+                    div()
+                        .id("operator-mode")
+                        .role(Role::Label)
+                        .aria_label("服主端模式")
+                        .text_color(t.primary)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("服主控制台"),
+                )
+                .child(div().flex_1().min_w(px(22.)))
+                .child(
+                    caption_commands()
+                        .id("workspace-modes")
+                        .role(Role::Navigation)
+                        .aria_label("工作区模式")
+                        .gap_2()
+                        .when(global, |b| {
+                            b.child(
+                                Button::new("server-library")
+                                    .ghost()
+                                    .icon(ui::icon(Glyph::Server))
+                                    .label("管理服务器")
+                                    .disabled(self.writing)
+                                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Library, cx))),
+                            )
+                            .child(
+                                Button::new("operator-downloads-rail")
+                                    .ghost()
+                                    .icon(ui::icon(Glyph::Download))
+                                    .label("下载中心")
+                                    .on_click(
+                                        cx.listener(|s, _, _, cx| s.goto(Tab::Downloads, cx)),
+                                    ),
+                            )
+                        })
+                        .child(
+                            Button::new("switch-player")
+                                .ghost()
+                                .icon(ui::icon(Glyph::Gamepad2))
+                                .label("回到游玩")
+                                .accessibility_label("客户端模式")
+                                .tooltip("返回上次的玩家页面。本机服务端会继续运行。")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ToPlayer))),
+                        )
+                        .child(
+                            Button::new("suite-package")
+                                .ghost()
+                                .icon(ui::icon(Glyph::Puzzle))
+                                .label("服主套件")
+                                .disabled(self.writing)
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    crate::modules::Modules::show(&s.modules, w, cx)
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    pub(super) fn entry_guide(&self, width: f32, cx: &Context<Self>) -> Div {
+        let local = suite_install::verification_configured();
+        let online = local && distribution::configured();
+        let loading = self.loading;
+        let known = self.modules.read(cx).installed();
+        let heading = if loading {
+            "正在读取服务器…"
+        } else if known {
+            "暂时无法连接套件"
+        } else {
+            "准备你的服务器"
+        };
+        let copy = if loading {
+            "正在核对已安装的套件和本机清单。"
+        } else if known {
+            "请保留原有资料。可以重新读取清单，或检查已载入的套件。"
+        } else if online {
+            "安装服主套件后，就能新建服务器、接入已有世界或连接远程面板。"
+        } else if local {
+            "本机可以载入签名套件。这个版本未配置在线安装。"
+        } else {
+            "这个版本没有配置套件验证公钥，无法载入本地签名包或在线安装。使用带套件支持的构建即可接入。"
+        };
+        let mut actions = ui::row().flex_wrap().gap_3();
+        if online {
+            actions = actions.child(
+                Button::new("online-suite")
+                    .primary()
+                    .h(px(41.))
+                    .label("获取官方套件")
+                    .disabled(self.writing || loading)
+                    .on_click(
+                        cx.listener(|s, _, w, cx| crate::modules::Modules::show(&s.modules, w, cx)),
+                    ),
+            );
+        }
+        if local {
+            actions = actions.child(
+                Button::new("install-suite")
+                    .when(online, |b| b.outline())
+                    .when(!online, |b| b.primary())
+                    .icon(ui::icon(Glyph::PackagePlus))
+                    .label("载入服主套件")
+                    .h(px(41.))
+                    .disabled(self.writing || loading)
+                    .tooltip("选择已签名的 ZIP。只有通过验证并且版本兼容，才会启用套件。")
+                    .on_click(cx.listener(|s, _, _, cx| s.choose(Pick::Package, cx))),
+            );
+        } else {
+            actions = actions.child(
+                Button::new("return-to-player")
+                    .primary()
+                    .h(px(40.))
+                    .label("返回玩家端")
+                    .icon(ui::icon(Glyph::Gamepad2))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ToPlayer))),
+            );
+        }
+        ui::column()
+            .gap_5()
+            .child(panorama(
+                (width * 0.25).clamp(224., 350.),
+                "YLMCL  /  服主套件",
+                heading,
+                copy,
+            ))
+            .child(
+                actions.child(
+                    Button::new("fleet-refresh")
+                        .ghost()
+                        .label("刷新清单")
+                        .icon(ui::icon(Glyph::RefreshCw))
+                        .disabled(self.writing || loading)
+                        .on_click(
+                            cx.listener(|s, _, _, cx| s.reload_fleet(s.selected.clone(), cx)),
+                        ),
+                ),
+            )
+            .child(ui::note(
+                "切回玩家端不会停服。只有你明确接入后，套件才会管理指定的服务器。",
+                cx,
+            ))
+    }
+}

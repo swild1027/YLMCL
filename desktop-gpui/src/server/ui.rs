@@ -1,7 +1,8 @@
-mod library;
 mod clients;
+mod library;
 mod overview;
 mod settings;
+mod shell;
 mod terminal;
 use super::{
     workspace::{Pick, Tab, ToPlayer, Workspace},
@@ -23,12 +24,6 @@ fn small(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_size(px(13.5))
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
-}
-fn title(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(30.))
-        .font_weight(FontWeight::BOLD)
         .child(text.into())
 }
 fn section(text: &'static str, cx: &App) -> Div {
@@ -60,13 +55,14 @@ fn nav_button(
     selected: bool,
     cx: &App,
 ) -> Button {
-    crate::art::rail_item(id, label, icon, selected, true, None, cx)
+    crate::art::rail_item(id, label, icon, selected, cx)
 }
 impl Workspace {
     pub(super) fn goto(&mut self, tab: Tab, cx: &mut Context<Self>) {
         let from_global = self.tab.is_global();
         let needs_console = tab.reads_console() && !self.tab.reads_console();
-        let entering_trial = tab == Tab::Overview && self.tab != tab
+        let entering_trial = tab == Tab::Overview
+            && self.tab != tab
             && self.details.as_ref().is_some_and(|i| i.lineage.is_some());
         let linked = self.linked.take();
         if tab != self.tab
@@ -189,63 +185,56 @@ impl Workspace {
         self.reload_fleet(Some(id), cx);
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let t = cx.theme();
-        let mut side = div()
-            .w(px(216.))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(13.))
-            .py(px(19.))
-            .bg(t.sidebar)
-            .border_r_1()
-            .border_color(t.border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .pb_5()
-                    .border_b_1()
-                    .border_color(t.border)
-                    .child(img(self.emblem.clone()).size(px(36.)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(21.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("YLMCL"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(t.primary)
-                                    .child("服主控制台"),
+        let rail = if width >= 1150. { 211. } else { 182. };
+        let stage = (height - 548.).clamp(96., rail - 1.);
+        let tight = height < 685.;
+        let mut side =
+            div()
+                .w(px(rail))
+                .h_full()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap(px(if tight { 2. } else { 4. }))
+                .px(px(13.))
+                .pb(px(12.))
+                .bg(t.sidebar)
+                .border_r_1()
+                .border_color(t.border.opacity(0.65))
+                .child(
+                    div()
+                        .w(px(rail - 1.))
+                        .ml(px(-13.))
+                        .flex_shrink_0()
+                        .bg(rgb(0x06080d))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(crate::command_core::Core::badge(&self.core, stage))
+                        .child(div().w_full().h(px(if tight { 8. } else { 16. })).bg(
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(rgb(0x06080d), 0.),
+                                linear_color_stop(t.sidebar, 1.),
                             ),
+                        )),
+                )
+                .when(height >= 802., |d| {
+                    d.child(small("当前服务器", cx).pl_2().mb_1())
+                })
+                .child(
+                    div().w_full().h(px(43.)).flex_shrink_0().child(
+                        Select::new(&self.selector)
+                            .accessibility_label("当前服务器")
+                            .placeholder("选择服务器")
+                            .search_placeholder("查找服务器")
+                            .menu_width(px(320.))
+                            .disabled(self.writing || self.rows.is_empty()),
                     ),
-            )
-            .child(small("当前服务器", cx).pt_2().pl_2())
-            .child(
-                div().w_full().h(px(38.)).flex_shrink_0().child(
-                    Select::new(&self.selector)
-                        .accessibility_label("当前服务器")
-                        .placeholder(if self.rows.is_empty() {
-                            "尚未接入"
-                        } else {
-                            "选择服务器"
-                        })
-                        .search_placeholder("查找服务器")
-                        .menu_width(px(320.))
-                        .disabled(self.writing || self.rows.is_empty()),
-                ),
-            );
+                )
+                .child(div().h(px(1.)).mx_1().my_2().bg(t.border.opacity(0.68)));
         if self.selected_row().is_some_and(|r| r.provider.is_some()) {
             use super::remote::Page as RemotePage;
             let page = self.remote.as_ref().map(|s| s.read(cx).page());
@@ -291,57 +280,80 @@ impl Workspace {
                 }
             }
         } else if self.selected.is_some() {
-            side = side
-                .child(
-                    nav_button(
-                        "operations",
-                        "运行",
-                        Glyph::LayoutDashboard,
-                        matches!(
-                            self.tab,
-                            Tab::Overview | Tab::Terminal | Tab::Duty | Tab::Preferences
-                        ),
-                        cx,
-                    )
-                    .disabled(self.selected.is_none())
-                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Overview, cx))),
-                )
-                .child(
-                    nav_button(
-                        "players",
-                        "玩家",
-                        Glyph::Users,
-                        self.tab == Tab::Players,
-                        cx,
-                    )
-                    .disabled(self.selected_row().is_none_or(|s| s.provider.is_some()))
-                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Players, cx))),
-                )
-                .child(
-                    nav_button(
-                        "config-space",
-                        "配置与扩展",
-                        Glyph::Settings2,
-                        matches!(
-                            self.tab,
-                            Tab::Setup | Tab::Config | Tab::Changes | Tab::Extensions
-                        ),
-                        cx,
-                    )
-                    .disabled(self.selected_row().is_none() || self.details.is_none())
-                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Config, cx))),
-                )
-                .child(
-                    nav_button(
-                        "backup-space",
-                        "备份",
-                        Glyph::Archive,
-                        matches!(self.tab, Tab::Backups | Tab::Points),
-                        cx,
-                    )
-                    .disabled(self.selected_row().is_none_or(|r| r.provider.is_some()))
-                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Points, cx))),
+            for (id, label, glyph, tab, active, blocked) in [
+                (
+                    "operations",
+                    "运行概况",
+                    Glyph::Activity,
+                    Tab::Overview,
+                    self.tab == Tab::Overview,
+                    false,
+                ),
+                (
+                    "terminal",
+                    "终端",
+                    Glyph::Terminal,
+                    Tab::Terminal,
+                    self.tab == Tab::Terminal,
+                    false,
+                ),
+                (
+                    "players",
+                    "玩家",
+                    Glyph::Users,
+                    Tab::Players,
+                    self.tab == Tab::Players,
+                    self.selected_row().is_none_or(|s| s.provider.is_some()),
+                ),
+                (
+                    "config-space",
+                    "配置与扩展",
+                    Glyph::Settings2,
+                    Tab::Config,
+                    matches!(
+                        self.tab,
+                        Tab::Setup | Tab::Config | Tab::Changes | Tab::Extensions
+                    ),
+                    self.details.is_none(),
+                ),
+                (
+                    "backup-space",
+                    "备份与恢复",
+                    Glyph::Archive,
+                    Tab::Points,
+                    matches!(self.tab, Tab::Backups | Tab::Points),
+                    self.selected_row().is_none_or(|s| s.provider.is_some()),
+                ),
+                (
+                    "duty",
+                    "维护与交班",
+                    Glyph::NotebookPen,
+                    Tab::Duty,
+                    self.tab == Tab::Duty,
+                    false,
+                ),
+            ] {
+                side = side.child(
+                    nav_button(id, label, glyph, active, cx)
+                        .disabled(blocked)
+                        .on_click(cx.listener(move |s, _, _, cx| s.goto(tab, cx))),
                 );
+            }
+        }
+        side = side
+            .child(div().flex_1())
+            .child(div().h(px(1.)).mx_1().my_1().bg(t.border.opacity(0.68)));
+        if self.selected_row().is_some_and(|r| r.provider.is_none()) {
+            side = side.child(
+                nav_button(
+                    "workspace-preferences",
+                    "工作台设置",
+                    Glyph::SlidersHorizontal,
+                    self.tab == Tab::Preferences,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Preferences, cx))),
+            );
         }
         side = side
             .child(
@@ -355,7 +367,6 @@ impl Workspace {
                 .disabled(!self.installed)
                 .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Downloads, cx))),
             )
-            .child(div().flex_1())
             .child(
                 nav_button(
                     "server-library",
@@ -369,101 +380,8 @@ impl Workspace {
             );
         side
     }
-    fn header(&self, cx: &Context<Self>) -> Div {
-        let row = self.selected_row();
-        let info = self.details.as_ref();
-        let name = row.map_or_else(
-            || "我的服务器".to_owned(),
-            |r| {
-                format!(
-                    "{}{}",
-                    r.name,
-                    if info.is_some_and(|i| i.lineage.is_some()) {
-                        "（测试副本）"
-                    } else {
-                        ""
-                    }
-                )
-            },
-        );
-        div()
-            .flex()
-            .w_full()
-            .justify_between()
-            .items_center()
-            .gap_3()
-            .pb_4()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(small(
-                        match self.tab {
-                            Tab::Players => "玩家",
-                            Tab::Setup | Tab::Config | Tab::Changes | Tab::Extensions => {
-                                "配置与扩展"
-                            }
-                            Tab::Backups | Tab::Points => "备份",
-                            Tab::Library | Tab::Create | Tab::Connect => "服务器管理",
-                            Tab::Downloads | Tab::Tasks => "下载中心",
-                            _ => "运行",
-                        },
-                        cx,
-                    ))
-                    .child(title(match self.tab {
-                        Tab::Overview => name,
-                        Tab::Players => "玩家管理".into(),
-                        Tab::Terminal => "终端".into(),
-                        Tab::Duty => "维护与交班".into(),
-                        Tab::Setup => "启动参数".into(),
-                        Tab::Config => "配置文件".into(),
-                        Tab::Changes => "待执行改动".into(),
-                        Tab::Backups => "整服备份".into(),
-                        Tab::Points => "世界回退点".into(),
-                        Tab::Extensions => "模组插件".into(),
-                        Tab::Preferences => "工作台设置".into(),
-                        Tab::Library => "我的服务器".into(),
-                        Tab::Create => "新建服务端".into(),
-                        Tab::Tasks => "建服任务".into(),
-                        Tab::Downloads => "资源下载".into(),
-                        Tab::Connect => "连接远程面板".into(),
-                    })),
-            )
-            .children(info.filter(|_| !self.tab.is_global()).map(|i| {
-                let run = self.status.as_ref().and_then(|s| s.run_identity.as_ref());
-                let kind = run.map_or(i.details.kind.as_str(), |r| r.kind.as_str());
-                let version = run.map_or(i.details.version.as_deref(), |r| r.version.as_deref());
-                small(
-                    format!(
-                        "{} · {} {} · 端口 {}　● {}",
-                        self.selected_row().map_or("本机", |r| r.name.as_str()),
-                        if kind == "Unknown" {
-                            "核心待确认"
-                        } else {
-                            kind
-                        },
-                        version.unwrap_or(""),
-                        self.status.as_ref().map_or(Some(i.details.port), |s| s.join_port(&i.details))
-                            .map_or_else(|| "待确认".into(), |p| p.to_string()),
-                        self.status.as_ref().map_or("读取中", Status::label)
-                    ),
-                    cx,
-                )
-            }))
-    }
     fn tabs(&self, cx: &Context<Self>) -> Div {
-        let mut tabs = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .pb_1()
-            .border_b_1()
-            .border_color(cx.theme().border);
+        let mut tabs = crate::ui::row().flex_shrink_0().flex_wrap().gap_1();
         let order: &[(_, _, _)] = match self.tab {
             Tab::Tasks | Tab::Downloads => &[
                 (Tab::Downloads, "operator-resource-downloads", "资源下载"),
@@ -479,45 +397,46 @@ impl Workspace {
                 (Tab::Points, "world-points", "世界回退点"),
                 (Tab::Backups, "full-backups", "整服备份"),
             ],
-            _ => &[
-                (Tab::Overview, "overview", "运行概况"),
-                (Tab::Terminal, "terminal", "终端"),
-                (Tab::Duty, "duty", "维护与交班"),
-                (Tab::Preferences, "workspace-preferences", "工作台设置"),
-            ],
+            _ => &[],
         };
         for &(tab, id, label) in order {
-            let selected = self.tab == tab;
+            let icon = match tab {
+                Tab::Config => Glyph::FileText,
+                Tab::Extensions => Glyph::Puzzle,
+                Tab::Changes => Glyph::NotebookPen,
+                Tab::Setup => Glyph::SlidersHorizontal,
+                Tab::Backups => Glyph::Archive,
+                Tab::Points => Glyph::ArchiveRestore,
+                Tab::Tasks => Glyph::Clock,
+                _ => Glyph::Download,
+            };
             tabs = tabs.child(
-                div()
-                    .when(selected, |d| {
-                        d.border_b_2().border_color(cx.theme().primary)
-                    })
-                    .child(
-                        Button::new(id)
-                            .ghost()
-                            .label(label)
-                            .h(px(38.))
-                            .on_click(cx.listener(move |s, _, _, cx| s.goto(tab, cx))),
-                    ),
-            )
+                crate::ui::tab(id, label, icon, self.tab == tab, cx)
+                    .on_click(cx.listener(move |s, _, _, cx| s.goto(tab, cx))),
+            );
         }
         tabs
     }
 }
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = f32::from(w.viewport_size().width);
+        let rail = self.installed && !self.rows.is_empty();
+        let compact = width < 1080.;
         let mut content = div()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap_4()
-            .px(px(32.))
-            .py(px(24.))
-            .child(self.header(cx));
-        if let Some(error) = &self.read_error {
+            .gap(px(if compact { 11. } else { 15. }))
+            .px(px(if compact { 20. } else { 30. }))
+            .py(px(if compact { 15. } else { 20. }))
+            .when(
+                self.installed && !(self.tab == Tab::Library && self.rows.is_empty()),
+                |d| d.child(self.header(cx)),
+            );
+        if let Some(error) = self.read_error.as_ref().filter(|e| e.as_str() != NO_SUITE) {
             content = content.child(
                 div()
                     .id("read-error")
@@ -572,142 +491,92 @@ impl Render for Workspace {
         } else if self.selected_row().is_some_and(|r| r.provider.is_some()) {
             content = content.children(self.remote.clone());
         } else if self.selected.is_some() {
-            if self.tab != Tab::Players {
+            if matches!(
+                self.tab,
+                Tab::Config
+                    | Tab::Extensions
+                    | Tab::Changes
+                    | Tab::Setup
+                    | Tab::Points
+                    | Tab::Backups
+            ) {
                 content = content.child(self.tabs(cx));
             }
             content = match self.tab {
                 Tab::Terminal => content.child(self.terminal(cx)),
                 tab => content.child(
                     div()
-                        .id("operator-content")
+                        .id(SharedString::from(format!(
+                            "operator-content-{:?}",
+                            self.tab
+                        )))
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(if matches!(tab, Tab::Points | Tab::Extensions | Tab::Config | Tab::Changes | Tab::Backups) {
-                            div().children(self.workshop.as_ref().and_then(|a| a.view(tab)))
-                        } else if tab == Tab::Players {
-                            div().children(self.players.clone())
-                        } else if tab == Tab::Setup {
-                            self.setup(cx)
-                        } else if tab == Tab::Duty {
-                            div().child(self.duty.clone())
-                        } else if tab == Tab::Preferences {
-                            self.preferences(cx)
-                        } else {
-                            self.overview(cx)
-                        }),
+                        .child(
+                            if matches!(
+                                tab,
+                                Tab::Points
+                                    | Tab::Extensions
+                                    | Tab::Config
+                                    | Tab::Changes
+                                    | Tab::Backups
+                            ) {
+                                div().children(self.workshop.as_ref().and_then(|a| a.view(tab)))
+                            } else if tab == Tab::Players {
+                                div().children(self.players.clone())
+                            } else if tab == Tab::Setup {
+                                self.setup(cx)
+                            } else if tab == Tab::Duty {
+                                div().child(self.duty.clone())
+                            } else if tab == Tab::Preferences {
+                                self.preferences(cx)
+                            } else {
+                                self.overview(cx)
+                            },
+                        ),
                 ),
             };
         } else {
             content = content.child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(section(
-                        if self.loading {
-                            "正在读取服务器"
-                        } else if self.rows.is_empty() {
-                            "尚未接入服务器"
-                        } else {
-                            "选择要管理的服务器"
-                        },
-                        cx,
-                    ))
-                    .child(small(
-                        if !self.installed {
-                            "从右上角「服主套件」在线安装，或载入本地签名包。"
-                        } else {
-                            "从左侧选择服务器，或打开「管理服务器」。"
-                        },
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("online-suite").primary().label("获取官方套件")
-                                    .disabled(self.writing)
-                                    .on_click(cx.listener(|s,_,w,cx|crate::modules::Modules::show(&s.modules,w,cx)))
-                            )
-                            .child(
-                                Button::new("install-suite")
-                                    .outline()
-                                    .label("载入服主套件")
-                                    .disabled(self.writing)
-                                    .on_click(
-                                        cx.listener(|s, _, _, cx| s.choose(Pick::Package, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("fleet-refresh")
-                                    .outline()
-                                    .label("刷新清单")
-                                    .disabled(self.writing)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.reload_fleet(s.selected.clone(), cx)
-                                    })),
-                            ),
-                    ),
+                    .id("no-fleet")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(if !self.installed {
+                        self.entry_guide(width, cx)
+                    } else {
+                        crate::ui::column()
+                            .child(section("选择要管理的服务器", cx))
+                            .child(small(
+                                "从侧边栏切换，或打开「管理服务器」查看所有接入位置。",
+                                cx,
+                            ))
+                    }),
             );
         }
         div()
             .size_full()
             .flex()
+            .flex_col()
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
             .font(crate::view::product_font())
             .text_size(px(15.))
-            .child(self.sidebar(cx))
+            .capture_key_down(
+                cx.listener(|s, e: &KeyDownEvent, _, cx| s.core.update(cx, |v, cx| v.key(e, cx))),
+            )
+            .child(self.operator_bar(rail, cx))
             .child(
                 div()
+                    .w_full()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .min_h_0()
                     .flex()
-                    .flex_col()
-                    .child(
-                        TitleBar::new().h(px(50.)).child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    crate::view::caption_commands()
-                                        .id("workspace-modes")
-                                        .role(Role::Navigation)
-                                        .aria_label("工作区模式")
-                                        .gap(px(2.))
-                                        .child(
-                                            crate::modules::mode("switch-player", false, false, cx)
-                                                .on_click(
-                                                    cx.listener(|_, _, _, cx| cx.emit(ToPlayer)),
-                                                ),
-                                        )
-                                        .child(crate::modules::mode(
-                                            "operator-mode",
-                                            true,
-                                            true,
-                                            cx,
-                                        )),
-                                )
-                                .child(div().flex_1())
-                                .child(
-                                    crate::view::caption_commands().child(
-                                        Button::new("suite-package")
-                                            .ghost()
-                                            .icon(Icon::from(Glyph::Puzzle))
-                                            .label("服主套件")
-                                            .disabled(self.writing)
-                                            .on_click(cx.listener(|s, _, w, cx| {
-                                                crate::modules::Modules::show(&s.modules, w, cx)
-                                            })),
-                                    ),
-                                ),
-                        ),
-                    )
+                    .when(rail, |d| {
+                        d.child(self.sidebar(width, f32::from(w.viewport_size().height), cx))
+                    })
                     .child(content),
             )
     }

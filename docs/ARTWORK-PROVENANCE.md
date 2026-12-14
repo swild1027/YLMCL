@@ -7,6 +7,12 @@
 - 旧封面目录里的 `SOURCES.md` 和 `scripts/public-assets/generated.json` 记录的是历史替代方案。例如 `crafting_table.png` 的替代图 Git 对象以 `c035c2` 开头，5F 实际文件以 `5a66db` 开头。默认人物纹理及字形也存在类似情况。按文件比对[主线原有材料](../scripts/public-assets/first-public-media.json)和实际构建引用，再针对具体发布方式确认第三方使用条件。不能将两个清单合并视作授权。
 - 原生玩家工作区延续用户自己的封面、皮肤、照片、已有预设和 YLMCL 左上角图标。新画面和操作没有从游戏资源包或别的启动器抽取图片。沿用 [Minecraft EULA](https://www.minecraft.net/en-us/eula) 与 [Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines) 的独立工具与品牌边界，参见[项目声明](../THIRD-PARTY.md)。开发分支不会替发布者确认旧图的独立再分发权。
 
+## 服主端
+
+- `desktop-gpui/assets/observatory.webp` 为本阶段独立生成的方块山谷天文台夜景。与玩家端的晨光山谷分别创作，未导入服务器或玩家的真实世界。
+- 命令方块使用自行编写的几何与材质，参照提供的阶梯面板示意图，以 16 格尺度、两侧七灯和顶部五灯构成。[原生着色器](../desktop-gpui/src/command_core/terracotta.hlsl)与[离线路径追踪场景](../scripts/gpui/command-core/bake.py)均无外部纹理输入。开发版静态回退 `desktop-gpui/assets/command-core.webp` 由该原生着色器的定姿输出转码。场景源文件只用于美术制作，启动器无需安装 Blender。
+- 参考 [Vanilla RTX 画廊](https://vanillartx.net/gallery)中的材质层次和 [LabPBR](https://shaderlabs.org/wiki/LabPBR_Material_Standard) 对高度、粗糙度和自发光的区分。没有打包参考图、原版命令方块贴图或第三方 PBR 材质包。实际新增媒体以[审核清单](../scripts/public-assets/reviewed-media.json)为准。
+
 ## 早期候选对照
 
 本页记录公开历史准备期间比较过的替代方案。当前 GitHub 基线 `f48b823` 恢复了原视觉，不能把下文关于替代素材的结论当作对现存原图的授权；见[第三方声明](../THIRD-PARTY.md)。
