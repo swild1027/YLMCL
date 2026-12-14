@@ -494,7 +494,8 @@ impl Render for Editor {
             .child(
                 row()
                     .justify_between()
-                    .child(title("内存与性能"))
+                    .child(row().child(title("内存与性能"))
+                        .child(crate::ui::explain("server-heap-guide","最大堆内存","最大堆内存限定 Java 堆的上限，不能代表整个服务端的内存用量。","本机还要为系统和同时运行的客户端留出空间。原始参数与这里的值对应同一次保存。",cx)))
                     .children(loaded.then(|| {
                         Button::new("server-jvm-toggle")
                             .outline()
@@ -512,7 +513,7 @@ impl Render for Editor {
                     })),
             )
             .child(quiet(
-                "只改这台服下次启动的选项，不会执行命令、改核心或重启服务器。",
+                "只对这台服的下次启动生效。保存不会执行命令、替换核心或重启服务器。",
                 cx,
             ))
             .children(loaded.then(|| {

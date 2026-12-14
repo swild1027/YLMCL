@@ -149,6 +149,10 @@ impl Workspace {
                 .gap_3()
                 .pt_2()
                 .child(section("解除管理", cx))
+                .child(ui::note(
+                    row.root.trim_start_matches(r"\\?\").to_owned(),
+                    cx,
+                ))
                 .child(small(
                     "仅从服务器列表移除。保留原目录、世界、备份和管理记录，之后可以重新接入。",
                     cx,
@@ -248,7 +252,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_3()
-            .child(section("Java 与开服程序", cx))
+            .child(ui::section("Java 与开服程序"))
             .child(small(
                 "只选择可信的 Java 和核心 JAR。开服后它们能以你的权限访问本机文件。",
                 cx,
@@ -257,14 +261,14 @@ impl Workspace {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_6()
+                    .items_start()
+                    .gap_4()
                     .child(
-                        div()
+                        ui::panel(cx)
+                            .p_4()
                             .flex_1()
-                            .min_w(rems(19.))
+                            .min_w(px(287.))
                             .max_w_full()
-                            .flex()
-                            .flex_col()
                             .gap_2()
                             .child(small("Java", cx))
                             .child(div().child(info.java.as_ref().map_or_else(
@@ -303,12 +307,11 @@ impl Workspace {
                             ),
                     )
                     .child(
-                        div()
+                        ui::panel(cx)
+                            .p_4()
                             .flex_1()
-                            .min_w(rems(19.))
+                            .min_w(px(287.))
                             .max_w_full()
-                            .flex()
-                            .flex_col()
                             .gap_2()
                             .child(small("开服程序", cx))
                             .child(
@@ -327,9 +330,9 @@ impl Workspace {
                                 info.jar.as_ref().map_or_else(
                                     || {
                                         if info.details.jars.is_empty() {
-                                            "目录里没有可选的 JAR；仍可保存 JVM 参数。".into()
+                                            "目录里没有可选的 JAR。仍可保存 JVM 参数。".into()
                                         } else {
-                                            "选择用来开服的 JAR，而不是模组或插件。".into()
+                                            "请选择启动服务端使用的 JAR。".into()
                                         }
                                     },
                                     |jar| {

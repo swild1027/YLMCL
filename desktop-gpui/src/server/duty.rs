@@ -309,16 +309,9 @@ impl Duty {
 }
 impl Render for Duty {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut notes = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_lg()
-                    .child("交班待办"),
-            )
+        let mut notes = crate::ui::panel(cx)
+            .p_4()
+            .child(crate::ui::section("交班待办"))
             .child(
                 div()
                     .flex()
@@ -457,16 +450,9 @@ impl Render for Duty {
                     .on_click(cx.listener(move |s, _, _, cx| s.load(next, cx))),
             )
         }
-        let mut history = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("维护记录"),
-            )
+        let mut history = crate::ui::panel(cx)
+            .p_4()
+            .child(crate::ui::section("维护记录"))
             .child(
                 div()
                     .flex()
@@ -524,7 +510,17 @@ impl Render for Duty {
                     .py_2()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(format!("{op}　{at}"))
+                    .child(
+                        crate::ui::toolbar()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(op.to_owned()),
+                            )
+                            .child(crate::ui::note(at, cx)),
+                    )
                     .children((!detail.is_empty()).then(|| {
                         div()
                             .text_sm()
@@ -544,8 +540,8 @@ impl Render for Duty {
                     .flex_wrap()
                     .gap_5()
                     .items_start()
-                    .child(div().flex_1().min_w(px(245.)).child(notes))
-                    .child(div().flex_1().min_w(px(245.)).child(history)),
+                    .child(div().flex_1().min_w(px(294.)).child(notes))
+                    .child(div().flex_1().min_w(px(294.)).child(history)),
             )
     }
 }

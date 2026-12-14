@@ -738,7 +738,15 @@ impl Render for ConfirmPoint {
 }
 impl Render for Points {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut d=group(cx).child(row().justify_between().child(title("给当前世界留一个回退点")).child(Button::new("reload-points").ghost().label("刷新回退点").disabled(self.writing||self.reading).on_click(cx.listener(|s,_,w,cx|s.load(w,cx))))).child(quiet("一起保存地图、维度和玩家背包，相同的数据块只存一次。不包含服务端程序或外部数据库。",cx)).child(message(&self.notice,cx));
+        let mut d=group(cx)
+            .child(crate::ui::panel(cx).p_4().gap_1()
+                .child(row().justify_between()
+                    .child(row().child(title("为当前世界留一个回退点"))
+                        .child(crate::ui::explain("point-scope","世界回退点","保存世界、维度和玩家数据，重复的数据块只占一份空间。","需要保留程序、模组、插件或配置时，请改用整服备份。外部数据库始终需要另外保存。",cx)))
+                    .child(Button::new("reload-points").ghost().label("刷新回退点")
+                        .disabled(self.writing||self.reading).on_click(cx.listener(|s,_,w,cx|s.load(w,cx)))))
+                .child(quiet("包括地图、维度和玩家背包。服务端程序与外部数据库要另行保存。",cx)))
+            .child(message(&self.notice,cx));
         let Some(state) = &self.snap else {
             return d.when(self.reading, |d| d.child("正在读取回退点与在线能力…"));
         };
@@ -765,7 +773,7 @@ impl Render for Points {
             } else if m.active {
                 "已确认当前游戏线程的保存接口，不需要停服取点。".into()
             } else if m.enabled {
-                "在下次开服时验证在线保存能力；配置已保存不等同本次已生效。".into()
+                "已经保存配置。下次开服时会验证在线保存能力，通过后才能在线取点。".into()
             } else if m.disable_without_stopping && !stopped(m) && m.supported {
                 "已有回退点不受影响。如需重新启用，请先正常停服。".into()
             } else if m.supported && stopped(m) {
@@ -776,7 +784,11 @@ impl Render for Points {
             } else {
                 "正常保存并停服后可以取点，不会自动重启。".into()
             };
-            d = d.child(title(mode)).child(quiet(hint, cx));
+            d = d.child(
+                row()
+                    .child(crate::ui::tag(mode, cx.theme().primary))
+                    .child(quiet(hint, cx)),
+            );
             if let Some(task) = &m.pending {
                 let id = task.request_id.clone();
                 d = d.child(
@@ -900,6 +912,9 @@ impl Render for Points {
                                 Button::new("export-world-history")
                                     .outline()
                                     .label("导出加密历史…")
+                                    .tooltip(
+                                        "导出加密仓库，离开这台电脑恢复时还需要相应的恢复口令。",
+                                    )
                                     .disabled(busy || state.saved.listing.points.is_empty())
                                     .on_click(cx.listener(|s, _, w, cx| s.export_history(w, cx))),
                             )
@@ -909,6 +924,9 @@ impl Render for Points {
                                 Button::new("world-history-recovery-keys")
                                     .outline()
                                     .label("原仓库恢复口令…")
+                                    .tooltip(
+                                        "查看原仓库的恢复途径。请将恢复口令和导出文件分开保管。",
+                                    )
                                     .disabled(busy)
                                     .on_click(
                                         cx.listener(|s, _, w, cx| s.manage_recovery_keys(w, cx)),

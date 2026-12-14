@@ -203,40 +203,21 @@ fn route(owner: &WeakEntity<Workspace>, tab: Tab, cx: &mut App) {
     })
 }
 fn title(s: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(18.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(s.into())
+    crate::ui::section(s)
 }
 fn quiet(s: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_size(px(13.))
-        .text_color(cx.theme().muted_foreground)
-        .child(s.into())
+    crate::ui::note(s, cx)
 }
 fn row() -> Div {
-    div().flex().flex_wrap().items_center().gap_2()
+    crate::ui::row().flex_wrap()
 }
-fn group(cx: &App) -> Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .py_4()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .flex()
-        .flex_col()
-        .gap_3()
+fn group(_cx: &App) -> Div {
+    crate::ui::column().w_full().pt_1().pb_4()
 }
 fn message(s: &Option<Result<String, String>>, cx: &App) -> Div {
-    div().children(s.as_ref().map(|r| {
-        match r {
-            Ok(s) => quiet(s.clone(), cx),
-            Err(s) => div()
-                .text_sm()
-                .text_color(cx.theme().danger)
-                .child(s.clone()),
-        }
+    div().children(s.as_ref().map(|value| match value {
+        Ok(text) => crate::ui::message(text.clone(), false, cx),
+        Err(text) => crate::ui::message(text.clone(), true, cx),
     }))
 }
 fn moment(sec: u64) -> String {

@@ -34,6 +34,7 @@ pub(in crate::server) struct Editor {
     doc: Option<Doc>,
     drafts: HashMap<(String, String), String>,
     show_stale: bool,
+    source_tab: bool,
     rows: Vec<Scalar>,
     widgets: HashMap<String, Widget>,
     invalid: HashMap<String, String>,
@@ -64,6 +65,7 @@ impl Editor {
                     s.read_seq += 1;
                     s.loading = false;
                     s.doc = None;
+                    s.source_tab = false;
                     s.rows.clear();
                     s.widgets.clear();
                     s.notice = Some(Ok("按 Enter 读取这个文件。".into()));
@@ -98,6 +100,7 @@ impl Editor {
     pub(super) fn conceal(&mut self) {
         self.revealed = false;
         self.show_stale = false;
+        self.source_tab = false;
         self.mounted = false;
         if !self.touched_fields {
             // The document and parsed values remain ready for the next visit;
@@ -122,6 +125,7 @@ impl Editor {
             doc: None,
             drafts: HashMap::new(),
             show_stale: false,
+            source_tab: false,
             rows: vec![],
             widgets: HashMap::new(),
             invalid: HashMap::new(),
@@ -371,14 +375,32 @@ impl Editor {
         cx.notify()
     }
 }
+// Display names only. Parsing and replacements always use the document's
+// exact original keys, including third-party and unrecognised fields.
+fn property_name(file: &str, key: &str) -> Option<&'static str> {
+    if file != "server.properties" {
+        return None;
+    }
+    Some(match key {
+        "server-ip" => "监听地址",
+        "server-port" => "服务端口",
+        "level-name" => "世界名称",
+        "max-players" => "玩家上限",
+        "motd" => "服务器简介",
+        "difficulty" => "难度",
+        "gamemode" => "默认游戏模式",
+        "view-distance" => "视距",
+        "simulation-distance" => "模拟距离",
+        "spawn-protection" => "出生点保护范围",
+        _ => return None,
+    })
+}
 impl Render for Editor {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = group(cx)
-            .child(title("配置文档"))
-            .child(quiet(
-                "这里编辑的是维护草稿。只有确认执行维护时才写入服务端。",
-                cx,
-            ))
+            .child(row().child(title("编辑配置"))
+                .child(crate::ui::explain("config-staging","维护草稿","这里的改动先保存在工作台。选择「保存到维护草稿」后，才能在清单里核对。","保存草稿不会修改正式文件。执行维护前还会核对原文件是否变化，防止覆盖外部改动。",cx))
+                .child(quiet("确认执行维护后才写入服务端。",cx)))
             .child(
                 row()
                     .child(
@@ -401,6 +423,9 @@ impl Render for Editor {
             return body.child(quiet("正在读取配置…", cx));
         }
         let Some(d) = &self.doc else { return body };
+        let compact = w.viewport_size().width < px(1060.);
+        let only_source = self.rows.is_empty();
+        let source = only_source || self.source_tab;
         let mut form = div()
             .id("visual-fields")
             .max_h(px(372.))
@@ -410,7 +435,11 @@ impl Render for Editor {
             .gap_2();
         for f in &self.rows {
             let key = f.key.clone();
-            let mut item = div().min_w_0().child(quiet(f.label.clone(), cx));
+            let caption = match property_name(&d.target, &f.label) {
+                Some(name) => format!("{name}  ·  {}", f.label),
+                None => f.label.clone(),
+            };
+            let mut item = div().min_w_0().mb_1().child(quiet(caption, cx));
             item = match self.widgets.get(&key) {
                 Some(Widget::Flag) => div().child(
                     Checkbox::new(SharedString::from(format!("flag-{key}")))
@@ -443,22 +472,17 @@ impl Render for Editor {
         if self.skipped {
             form = form.child(quiet("复杂结构保留在原文中。", cx))
         }
-        let left = div()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .flex_col()
+        let left = crate::ui::panel(cx)
+            .p_4()
             .gap_2()
-            .child(title("可视化表单"))
+            .when(!compact, |d| d.flex_1().child(title("常用字段")))
             .child(form);
         let target = d.target.clone();
-        let mut right = div()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .flex_col()
+        let mut right = crate::ui::panel(cx)
+            .p_4()
             .gap_2()
-            .child(title(format!("源码 · {target}")));
+            .when(!compact, |d| d.flex_1())
+            .child(title(format!("原文 · {target}")).truncate());
         if self.secret {
             right = right.child(
                 row().child(
@@ -487,10 +511,29 @@ impl Render for Editor {
         body = body
             .child(
                 row()
+                    .when(
+                        self.writing
+                            || self.parse_error.is_some()
+                            || !self.invalid.is_empty()
+                            || (d.text != d.original && self.notice.is_none()),
+                        |r| {
+                            let (state, ink) = if self.writing {
+                                ("正在保存", cx.theme().primary)
+                            } else if self.parse_error.is_some() || !self.invalid.is_empty() {
+                                ("需要修正", cx.theme().danger)
+                            } else {
+                                ("有未保存的编辑", cx.theme().primary)
+                            };
+                            r.child(crate::ui::tag(state, ink))
+                        },
+                    )
                     .child(
                         Button::new("stage-config")
                             .primary()
                             .label("保存到维护草稿")
+                            .tooltip(
+                                "只保存这一份配置的改动。要正式写入，请到待执行改动核对并确认。",
+                            )
                             .disabled(
                                 self.writing
                                     || d.text == d.original
@@ -506,20 +549,45 @@ impl Render for Editor {
                             .on_click(cx.listener(|s, _, _, cx| route(&s.owner, Tab::Changes, cx))),
                     ),
             )
+            .when(compact && !only_source, |view| {
+                use gpui_kit::assets::IconName as Glyph;
+                view.child(
+                    row()
+                        .child(
+                            crate::ui::tab(
+                                "edit-fields",
+                                "常用字段",
+                                Glyph::SlidersHorizontal,
+                                !source,
+                                cx,
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.source_tab = false;
+                                cx.notify()
+                            })),
+                        )
+                        .child(
+                            crate::ui::tab("edit-source", "原文", Glyph::FileText, source, cx)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.source_tab = true;
+                                    cx.notify()
+                                })),
+                        ),
+                )
+            })
             .children(
                 self.parse_error
                     .clone()
                     .or_else(|| self.invalid.values().next().cloned())
                     .map(|e| div().text_color(cx.theme().danger).child(e)),
             )
-            .child(
-                div()
-                    .flex()
-                    .when(w.viewport_size().width < px(1060.), |d| d.flex_col())
-                    .gap_5()
-                    .child(left)
-                    .child(right),
-            );
+            .child(if compact {
+                if source { right } else { left }
+            } else if only_source {
+                right
+            } else {
+                div().flex().gap_4().items_start().child(left).child(right)
+            });
         let old: Vec<_> = self
             .drafts
             .iter()

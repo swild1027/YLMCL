@@ -345,12 +345,14 @@ impl Render for Archive {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = group(cx)
             .child(
-                row().justify_between().child(title("备份时间轴")).child(
+                row().justify_between().child(row().child(title("整服备份"))
+                    .child(crate::ui::explain("archive-scope","整服备份","保留服务端目录中的程序、配置和世界。需要先正常停服。","只想保存世界进度时，可选择世界回退点。外部数据库不在目录内，需要另外备份。",cx))).child(
                     row()
                         .child(
                             Button::new("server-external-history")
                                 .outline()
                                 .label("外部历史…")
+                                .tooltip("查看外部归档的来源和范围。能够读取归档不等于已经确认其存档一致性。")
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     if let Some(owner) = s.owner.upgrade() {
                                         let workspace = owner.read(cx);
@@ -404,7 +406,7 @@ impl Render for Archive {
                 if self.stopped(cx) {
                     "完整保存服务端目录。外部数据库需单独备份。"
                 } else {
-                    "保存并停服后可创建完整备份；可以先查看既有快照。"
+                    "请先保存并停服，再创建整服备份。已有快照仍可查看。"
                 },
                 cx,
             ))
@@ -417,8 +419,19 @@ impl Render for Archive {
             );
         };
         if items.is_empty() {
-            return body.child("还没有备份。").child(self.bookmark_view(w, cx));
+            return body
+                .child(
+                    crate::ui::panel(cx)
+                        .p_4()
+                        .child(title("还没有整服备份"))
+                        .child(quiet(
+                            "第一次备份完成后，可以在这里检查文件范围，再决定要不要恢复。",
+                            cx,
+                        )),
+                )
+                .child(self.bookmark_view(w, cx));
         }
+        body = body.child(title(format!("备份时间轴 · {} 份", items.len())));
         let mut timeline = div()
             .id("backup-timeline")
             .max_h(px(340.))

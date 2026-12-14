@@ -342,13 +342,14 @@ impl Render for Extensions {
             .child(
                 row()
                     .justify_between()
-                    .child(title("已安装的模组与插件"))
+                    .child(title("模组与插件"))
                     .child(
                         row()
                             .child(
                                 Button::new("open-server-environment")
                                     .outline()
                                     .label("环境对照与排查…")
+                                    .tooltip("对比游戏与服务端环境，查看差异后再决定是否用副本排查。")
                                     .disabled(self.writing)
                                     .on_click(cx.listener(|s, _, w, cx| {
                                         let b = s.b.clone();
@@ -370,6 +371,7 @@ impl Render for Extensions {
                                 Button::new("local-extension")
                                     .outline()
                                     .label("从本地 JAR 加入草稿")
+                                    .tooltip("选择可信的本地模组或插件。先加入这台服的维护草稿，尚不会加载。")
                                     .disabled(locked)
                                     .on_click(cx.listener(|s, _, _, cx| s.pick(cx))),
                             ),
@@ -383,7 +385,7 @@ impl Render for Extensions {
         d = d
             .child(quiet(
                 format!(
-                    "{} {} · 磁盘中 {} 项。本地 JAR 先加入草稿。应用后可随服务端运行，请核对来源。",
+                    "{} {} · 磁盘中 {} 项。JAR 会在应用后随服务器运行，请核对来源。",
                     snap.inv.kind,
                     snap.inv.version.as_deref().unwrap_or(""),
                     snap.inv.items.len()
@@ -599,15 +601,17 @@ impl Render for Extensions {
                 d = d.child(quiet(format!("{} · 待安装 · {}", c.name, c.target), cx))
             }
         }
-        if n == 0 {
+        if n == 0 && query.is_empty() && self.kind == "全部" {
+            d=d.child(crate::ui::panel(cx)
+                .child(title("这台服务器还没有扩展"))
+                .child(quiet("从下载中心选择适配的扩展，或用上方按钮加入本地 JAR。正式应用前可以在待执行改动中核对。",cx))
+                .child(row().child(Button::new("browse-extensions").outline().label("去下载中心")
+                    .on_click(cx.listener(|s,_,_,cx|route(&s.owner,Tab::Downloads,cx))))));
+        } else if n == 0 {
             d = d.child(quiet(
-                if query.is_empty() && self.kind == "全部" {
-                    "尚无已安装扩展或待安装文件。"
-                } else {
-                    "没有符合筛选的扩展。"
-                },
+                "当前筛选没有结果。可以缩短关键词或切换扩展状态。",
                 cx,
-            ))
+            ));
         }
         d
     }

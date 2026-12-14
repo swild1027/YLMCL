@@ -150,6 +150,20 @@ fn safe_diff(s: &str) -> String {
         safe.join("\n")
     }
 }
+fn preview_note(
+    before: Option<&str>,
+    after: Option<&str>,
+    a: Option<&str>,
+    b: Option<&str>,
+) -> &'static str {
+    if before.is_none() || after.is_none() {
+        "缺少一侧的文件内容，无法完整对照。摘要仅显示部分常用字段。"
+    } else if before != after && a == b {
+        "文件有变化，当前摘要中的字段相同。请在本机展开完整原文核对差异。"
+    } else {
+        "摘要只显示部分常用字段。其他字段和原始格式请在本机展开核对。"
+    }
+}
 fn step_label(s: &str) -> &str {
     match s {
         "stop" | "stopped" => "正常停服",
@@ -565,11 +579,20 @@ impl Plan {
             return;
         }
         let installs = if op == "maintain" {
-            self.snap.as_ref().filter(|snap| args["revision"].as_str() == Some(snap.plan.revision.as_str()))
-                .map(|snap| snap.plan.changes.iter()
-                    .filter(|change| matches!(change.kind.as_str(), "install" | "modInstall"))
-                    .count()).unwrap_or(0)
-        } else { 0 };
+            self.snap
+                .as_ref()
+                .filter(|snap| args["revision"].as_str() == Some(snap.plan.revision.as_str()))
+                .map(|snap| {
+                    snap.plan
+                        .changes
+                        .iter()
+                        .filter(|change| matches!(change.kind.as_str(), "install" | "modInstall"))
+                        .count()
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
         self.writing = true;
         self.schedule_observer = None;
         self.generation += 1;
@@ -588,7 +611,11 @@ impl Plan {
             let _ = win.update(cx, |_, w, cx| {
                 if notify_install {
                     use gpui_kit::component::{WindowExt, notification::Notification};
-                    w.push_notification(Notification::success(format!("服务端已应用 {installs} 项扩展改动。")).title("服务器扩展安装完成"), cx);
+                    w.push_notification(
+                        Notification::success(format!("服务端已应用 {installs} 项扩展改动。"))
+                            .title("服务器扩展安装完成"),
+                        cx,
+                    );
                 }
                 v.update(cx, |s, cx| s.load_record(record, w, cx))
             });
@@ -602,7 +629,8 @@ impl Render for Plan {
         let locked = self.busy || self.writing;
         let mut out = group(cx)
             .child(
-                row().justify_between().child(title("待执行改动")).child(
+                row().justify_between().child(row().child(title("本次维护"))
+                    .child(crate::ui::explain("plan-guide","维护清单","在这里核对准备写入服务器的改动，草稿可以逐项撤回。","下载文件、保存配置草稿和执行维护是三个独立动作。请在正式执行前核对状态和影响范围。",cx))).child(
                     Button::new("reload-plan")
                         .ghost()
                         .label("刷新清单")
@@ -625,6 +653,8 @@ impl Render for Plan {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("没有待执行的改动"))
                 .child(quiet("保存配置草稿、规划已安装扩展的启停，或从下载中心加入扩展。只下载到本机的文件不会出现在这里。", cx))
                 .child(row()
+                    .child(Button::new("empty-plan-config").outline().label("编辑配置")
+                        .on_click(cx.listener(|s,_,_,cx| route(&s.owner, Tab::Config, cx))))
                     .child(Button::new("empty-plan-extensions").outline().label("管理已安装扩展")
                         .on_click(cx.listener(|s, _, _, cx| route(&s.owner, Tab::Extensions, cx))))
                     .child(Button::new("empty-plan-downloads").outline().label("去下载中心")
@@ -632,7 +662,7 @@ impl Render for Plan {
         } else {
             quiet(
                 format!(
-                    "准备执行 · {} 项改动。下面的内容还没有写入服务器。",
+                    "待核对 {} 项，尚未写入服务器。",
                     plan.changes.len()
                 ),
                 cx,
@@ -708,17 +738,22 @@ impl Render for Plan {
                     .child(actions),
             );
             if self.expanded.as_ref() == Some(&c.target) {
-                for (k, src) in [("现在的文件", &c.before), ("计划写入", &c.after)] {
-                    if let Some(src) = src {
-                        out = out.child(quiet(k, cx)).child(
-                            div().font_family("Consolas").text_sm().child(if self.raw {
-                                src.clone()
-                            } else {
-                                safe_diff(src)
-                            }),
-                        )
-                    }
-                }
+                let before = c.before.as_deref();
+                let after = c.after.as_deref();
+                let (a, b) = if self.raw {
+                    out = out.child(crate::ui::message(
+                        "正在显示完整原文，可能含私密字段。请避免将内容共享给他人。",
+                        false,
+                        cx,
+                    ));
+                    (c.before.clone(), c.after.clone())
+                } else {
+                    let a = before.map(safe_diff);
+                    let b = after.map(safe_diff);
+                    let note = preview_note(before, after, a.as_deref(), b.as_deref());
+                    out = out.child(crate::ui::message(note, false, cx));
+                    (a, b)
+                };
                 out = out.child(
                     row().child(
                         Button::new(("full-diff", ix))
@@ -728,12 +763,20 @@ impl Render for Plan {
                             } else {
                                 "只在本机显示完整原文…"
                             })
+                            .tooltip("展开后会显示完整配置，可能包含私密内容。")
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.raw = !s.raw;
                                 cx.notify()
                             })),
                     ),
                 );
+                for (k, src) in [("现在的文件", a), ("计划写入", b)] {
+                    if let Some(src) = src {
+                        out = out
+                            .child(quiet(k, cx))
+                            .child(div().font_family("Consolas").text_sm().child(src));
+                    }
+                }
             }
         }
         if !plan.changes.is_empty() {
@@ -760,7 +803,10 @@ impl Render for Plan {
             );
             if self.launch.open() {
                 out = out
-                    .child(quiet("本次重启会以你的权限运行所选 Java 和服务端程序，请核对来源。", cx))
+                    .child(quiet(
+                        "本次重启会以你的权限运行所选 Java 和服务端程序，请核对来源。",
+                        cx,
+                    ))
                     .child(
                         row()
                             .child(
@@ -1006,15 +1052,23 @@ impl Render for Plan {
 }
 
 fn plan_card(cx: &App) -> Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .p_4()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
-        .flex()
-        .flex_col()
-        .gap_3()
+    crate::ui::panel(cx).p_4()
+}
+
+#[cfg(test)]
+mod comparison_tests {
+    use super::*;
+    #[test]
+    fn private_changes_are_not_misrepresented_as_identical_files() {
+        let before = "level-name=Old\nmax-players=8\n";
+        let after = "level-name=New\nmax-players=8\n";
+        let (a, b) = (safe_diff(before), safe_diff(after));
+        assert_eq!(a, b);
+        assert_eq!(a, "max-players=8");
+        let note = preview_note(Some(before), Some(after), Some(&a), Some(&b));
+        assert!(note.contains("文件有变化"));
+        assert!(!note.contains("Old") && !note.contains("New"));
+        assert!(preview_note(None, Some(after), None, Some(&b)).contains("缺少"));
+        assert!(!preview_note(Some(before), Some(before), Some(&a), Some(&a)).contains("有变化"));
+    }
 }

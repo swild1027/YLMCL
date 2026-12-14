@@ -158,10 +158,10 @@ fn feedback(r: &Result<String, String>, cx: &App) -> impl IntoElement {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
         let busy = self.work.is_some();
-        div().flex().flex_col().gap_3().pb_4().border_b_1().border_color(border)
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("交接与诊断"))
+        crate::ui::column().gap_2()
+        .child(crate::ui::row().child(crate::ui::section("交接与诊断"))
+            .child(crate::ui::explain("handoff-scope","交接说明","交接前先查看这台服务器的状态、待办与维护记录。","诊断采样和交接说明独立进行。一次采样只代表当时的状态，不能单凭 TPS 判断卡顿原因。",cx)))
             .child(div().flex().flex_wrap().gap_2()
                 .child(Button::new("preview-operator-handoff").outline().label("预览交接说明")
                     .on_click(cx.listener(|s, _, w, cx| s.preview(w, cx))))
@@ -180,7 +180,7 @@ impl Render for Panel {
                 .child(quiet("只发送状态查询，不安装插件、不启动采样或上传报告。TPS 偏低不能单独归因于某个插件。", cx))
                 .child(div().child(Button::new("query-spark-status").outline().label("查询 spark 状态")
                     .disabled(busy).on_click(cx.listener(|s, _, _, cx| s.run(Work::Spark, cx)))))
-                .child(quiet("确认要采样后，可在终端手动输入 spark profiler start；结束时用 spark profiler stop --save-to-file 只保存本地文件。", cx)))
+                .child(quiet("需要采样时，可在终端手动输入 spark profiler start。结束时用 spark profiler stop --save-to-file 只保存本地文件。", cx)))
             .children(self.feedback.as_ref().map(|r| feedback(r, cx)))
     }
 }
