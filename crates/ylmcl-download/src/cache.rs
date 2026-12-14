@@ -17,6 +17,23 @@ use crate::{
     DownloadReport, DownloadSpec,
 };
 
+// Only admission is cancellable. Once polled, the publication future
+// can hand its file to a blocking worker which outlives a dropped waiter.
+async fn commit_cache_copy(
+    abort: &crate::AbortHandle,
+    cancel: &CancelToken,
+    publish: impl std::future::Future<Output = Result<(), StorageError>>,
+) -> Result<(), DownloadError> {
+    tokio::select! {
+        biased;
+        _ = abort.wait() => return Err(DownloadError::CircuitOpen { url: "cache".into() }),
+        ready = cancel.ready() => if !ready {
+            return Err(DownloadError::Cancelled { url: "cache".into() });
+        },
+    }
+    Ok(publish.await?)
+}
+
 pub(crate) fn cache_use_lease_path(cache: &Path) -> PathBuf {
     cache.join(".ylmcl").join("use.lease")
 }
@@ -220,17 +237,12 @@ impl DownloadManager {
                 source: std::io::Error::other(e),
             })?;
             if let Some(temp) = cloned? {
-                if !cancel.ready().await {
-                    return Err(DownloadError::Cancelled {
-                        url: "cache".into(),
-                    });
-                }
-                tokio::select! {
-                    biased;
-                    _=abort.wait()=>return Err(DownloadError::CircuitOpen{url:"cache".into()}),
-                    _=cancel.wait()=>return Err(DownloadError::Cancelled{url:"cache".into()}),
-                    result=ylmcl_storage::atomic::publish_staged(temp,destination)=>return Ok(result?),
-                }
+                return commit_cache_copy(
+                    &abort,
+                    cancel,
+                    ylmcl_storage::atomic::publish_staged(temp, destination),
+                )
+                .await;
             }
             source = tokio::fs::File::from_std(file);
         }
@@ -241,12 +253,7 @@ impl DownloadManager {
             _ = cancel.wait() => return Err(DownloadError::Cancelled { url: "cache".into() }),
             result = copy.copy_from(&mut source) => result?,
         };
-        if !cancel.ready().await {
-            return Err(DownloadError::Cancelled {
-                url: "cache".into(),
-            });
-        }
-        Ok(copy.commit().await?)
+        commit_cache_copy(&abort, cancel, copy.commit()).await
     }
 
     /// The private write verifies the same bytes it publishes, so a known
@@ -687,4 +694,73 @@ async fn verified_hashes(
 async fn discard_parts(blob: &Path) {
     let _ = tokio::fs::remove_file(part_path(blob)).await;
     let _ = tokio::fs::remove_file(part_meta_path(blob)).await;
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+    use std::{
+        future::{poll_fn, Future},
+        task::Poll,
+    };
+
+    #[test]
+    fn cache_commit_observes_cancellation_only_before_dispatch() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for late in [false, true] {
+                for circuit in [false, true] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let target = dir.path().join("file");
+                    std::fs::write(&target, "old").unwrap();
+                    let stage = tempfile::NamedTempFile::new_in(dir.path())
+                        .unwrap()
+                        .into_temp_path();
+                    std::fs::write(&stage, "new").unwrap();
+                    let cancel = CancelToken::default();
+                    let abort = crate::AbortHandle::default();
+                    let (release, wait) = tokio::sync::oneshot::channel::<()>();
+                    let blocker = tokio::task::spawn_blocking(move || {
+                        let _ = wait.blocking_recv();
+                    });
+                    let mut op = Box::pin(commit_cache_copy(
+                        &abort,
+                        &cancel,
+                        ylmcl_storage::atomic::publish_staged(stage, &target),
+                    ));
+                    if late {
+                        assert!(poll_fn(|cx| Poll::Ready(op.as_mut().poll(cx)))
+                            .await
+                            .is_pending());
+                    }
+                    if circuit {
+                        abort.abort()
+                    } else {
+                        cancel.cancel()
+                    }
+                    if late {
+                        assert!(poll_fn(|cx| Poll::Ready(op.as_mut().poll(cx)))
+                            .await
+                            .is_pending());
+                    }
+                    release.send(()).unwrap();
+                    blocker.await.unwrap();
+                    match (op.await, late, circuit) {
+                        (Ok(()), true, _)
+                        | (Err(DownloadError::Cancelled { .. }), false, false)
+                        | (Err(DownloadError::CircuitOpen { .. }), false, true) => {}
+                        other => panic!("{other:?}"),
+                    }
+                    assert_eq!(
+                        std::fs::read_to_string(target).unwrap(),
+                        if late { "new" } else { "old" }
+                    );
+                    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+                }
+            }
+        })
+    }
 }

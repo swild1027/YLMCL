@@ -152,8 +152,15 @@ async fn pack_publication_recovers_without_modifying_its_predecessor() {
                 String::from_utf8_lossy(&out.stderr)
             );
         };
+        use ylmcl_app::storage_center::Area::Instances;
+        let relocated = matches!(point, "material" | "marker");
+        let original = if relocated {
+            app.set_future_storage(Instances, Some(root)).unwrap()
+        } else {
+            data.join("instances")
+        };
         run(point, None, 73);
-        let candidate = fs::read_dir(data.join("instances"))
+        let candidate = fs::read_dir(&original)
             .unwrap()
             .map(|e| e.unwrap().path())
             .find(|p| p.file_name().unwrap() != previous.id.as_str())
@@ -162,6 +169,40 @@ async fn pack_publication_recovers_without_modifying_its_predecessor() {
         let metadata: Value =
             serde_json::from_slice(&fs::read(candidate.join("instance.json")).unwrap()).unwrap();
         let task = metadata["pack_candidate"]["task"].as_str().unwrap();
+        let future = if relocated {
+            let future = app.set_future_storage(Instances, Some(root)).unwrap();
+            let record = data.join("acquisition/tasks").join(format!("{task}.json"));
+            if point == "marker" {
+                let mut legacy: Value =
+                    serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+                assert!(legacy
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("pack_root")
+                    .is_some());
+                fs::write(&record, serde_json::to_vec(&legacy).unwrap()).unwrap();
+            }
+            let offline = root.join("offline");
+            fs::rename(&original, &offline).unwrap();
+            for replaced in [false, true] {
+                if replaced {
+                    fs::create_dir(&original).unwrap();
+                }
+                let retry = service(&data);
+                retry.retry_download(task).unwrap();
+                let result = retry.wait_download(task).await.unwrap();
+                assert_eq!(result.state, DownloadTaskState::Failed);
+                assert!(retry.dismiss_download(task).is_err());
+                assert!(record.exists());
+                assert_eq!(fs::read_dir(&future).unwrap().count(), 0);
+                assert!(offline.join(id).join("instance.json").exists());
+            }
+            fs::remove_dir(&original).unwrap();
+            fs::rename(&offline, &original).unwrap();
+            Some(future)
+        } else {
+            None
+        };
         // A completed inner addon transaction is still not a public pack.
         let committed =
             !inherit_addon && matches!(point, "committed" | "empty-staging" | "after-cleanup");
@@ -196,6 +237,10 @@ async fn pack_publication_recovers_without_modifying_its_predecessor() {
             .unwrap();
         }
         run("", Some(task), 0);
+        if let Some(future) = future {
+            assert_eq!(fs::read_dir(future).unwrap().count(), 0);
+            assert!(candidate.join("instance.json").exists());
+        }
         assert_eq!(app.list_instances().unwrap().instances.len(), 2);
         assert_eq!(
             app.instance(id).unwrap().install_revision,

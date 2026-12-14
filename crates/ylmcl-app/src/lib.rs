@@ -836,7 +836,11 @@ impl AppService {
     ) -> Result<InstallAdmission, CommandError> {
         let instance = match request.instance_id() {
             Some(instance_id) => {
-                let instance = instances::load(self.require_data_dir()?, instance_id)?;
+                let data = self.require_data_dir()?;
+                let instance = instances::load(data, instance_id)?;
+                if let Some(job) = provided.as_ref() {
+                    job.check_prepared_target(data, &instance)?;
+                }
                 instance.ensure_supported_install()?;
                 Some(instance)
             }

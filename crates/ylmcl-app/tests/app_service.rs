@@ -444,6 +444,55 @@ async fn wait_for_first_file(events: &mut broadcast::Receiver<JobEvent>, job_id:
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persisted_retry_cannot_recreate_or_replace_a_bound_target() {
+    use ylmcl_app::storage_center::Area::Target;
+    use ylmcl_contract::{DownloadRecipe, DownloadTaskState};
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    server.set("/lib", b"bad");
+    let mut cfg = config(&server);
+    cfg.data_dir = Some(dir.path().join("data"));
+    let app = AppService::new(cfg.clone()).unwrap();
+    let original = app.set_future_storage(Target, Some(dir.path())).unwrap();
+    let task = app
+        .start_download(DownloadRecipe::Install(request(std::path::Path::new(""))))
+        .unwrap()
+        .task_id;
+    assert_eq!(
+        app.wait_download(&task).await.unwrap().state,
+        DownloadTaskState::Failed
+    );
+    let future = app.set_future_storage(Target, Some(dir.path())).unwrap();
+    drop(app);
+    server.set("/lib", LIBRARY);
+    let saved = dir.path().join("offline");
+    std::fs::rename(&original, &saved).unwrap();
+    let app = AppService::new(cfg).unwrap();
+    for replaced in [false, true] {
+        if replaced {
+            std::fs::create_dir(&original).unwrap();
+        }
+        assert!(app.start_install(request(&original)).is_err());
+        app.retry_download(&task).unwrap();
+        let result = app.wait_download(&task).await.unwrap();
+        assert_eq!(result.state, DownloadTaskState::Failed);
+        assert!(result.error.unwrap().message.contains("身份"));
+        assert_eq!(original.exists(), replaced);
+    }
+    std::fs::remove_dir(&original).unwrap();
+    std::fs::rename(&saved, &original).unwrap();
+    app.retry_download(&task).unwrap();
+    let done = app.wait_download(&task).await.unwrap();
+    assert_eq!(done.state, DownloadTaskState::Succeeded, "{:?}", done.error);
+    assert_eq!(
+        std::fs::read(original.join("versions/1.8.9/1.8.9.jar")).unwrap(),
+        CLIENT
+    );
+    assert_eq!(std::fs::read_dir(future).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn persisted_retry_uses_the_original_verified_cache_and_a_new_execution() {
     use ylmcl_contract::{DownloadRecipe, DownloadTaskState};
     let dir = scratch_game_dir();

@@ -57,9 +57,14 @@ async fn process_death_between_storage_commit_and_task_checkpoint() {
         let dir = scratch_game_dir();
         let mut child = Command::new(std::env::current_exe().unwrap());
         if pack {
-            child.env("YLMCL_TEST_PACK_RESULT", "1");
+            // The first cleanup publishes only the prepared candidate.
+            child
+                .env("YLMCL_TEST_PACK_RESULT", "1")
+                .env("YLMCL_TXN_TEST_NTH", "2");
         } else {
-            child.env_remove("YLMCL_TEST_PACK_RESULT");
+            child
+                .env_remove("YLMCL_TEST_PACK_RESULT")
+                .env_remove("YLMCL_TXN_TEST_NTH");
         }
         let s = child
             .args([

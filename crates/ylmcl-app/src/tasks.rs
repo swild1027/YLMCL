@@ -35,6 +35,8 @@ pub(crate) struct TaskRecord<R = Arc<Value>> {
     live: bool,
     cancel_requested: bool,
     owned_instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pack_root: Option<crate::storage_center::Location>,
     cache: Option<PathBuf>,
     #[serde(skip)]
     foreign: bool,
@@ -113,6 +115,27 @@ impl TaskFacts {
 }
 
 impl TaskRecord {
+    fn check_prepared_target(
+        &self,
+        data: &Path,
+        instance: &crate::instances::LoadedInstance,
+    ) -> Result<(), CommandError> {
+        if let Some(root) = &self.pack_root {
+            if instance.dir != root.pack_root(data)?.join(instance.id()) {
+                return Err(error("整合包安装目标与原候选位置不一致。"));
+            }
+        }
+        if let Some(result) = &self.prepared_result {
+            let original = &result["imported"]["instance"]["game_dir"];
+            if let Some(path) = original.as_str() {
+                if instance.game_dir() != Path::new(path) {
+                    return Err(error("整合包游戏目录已改变，未继续安装。"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn needs_reconciliation(&self) -> bool {
         is_active(self.facts.state)
             || (self.publication_intent.is_some() && self.facts.state != State::Succeeded)
@@ -810,6 +833,13 @@ impl Tasks {
         let source_page = crate::url_download::public_source(&recipe);
         let title = job.activity().title;
         let record = TaskRecord {
+            pack_root: if matches!(kind.as_str(), "pack" | "pack_import") {
+                data_dir
+                    .map(|data| crate::storage_center::bind_pack_root(data, None))
+                    .transpose()?
+            } else {
+                None
+            },
             recipe,
             schema_version: 1,
             facts: TaskFacts {
@@ -1144,6 +1174,39 @@ impl Job {
             .as_ref()
             .and_then(|record| record.owned_instance.clone())
     }
+    pub(crate) fn pack_root(
+        &self,
+        data: &Path,
+    ) -> Result<crate::storage_center::Location, CommandError> {
+        let (binding, legacy) = self
+            .task_record
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| (r.pack_root.clone(), r.owned_instance.clone()))
+            .unwrap_or_default();
+        if let Some(binding) = binding {
+            binding.pack_root(data)?;
+            return Ok(binding);
+        }
+        let binding = crate::storage_center::bind_pack_root(data, legacy.as_deref())?;
+        if let Some(r) = self.task_record.lock().unwrap().as_mut() {
+            r.pack_root = Some(binding.clone());
+        }
+        self.save_record()?;
+        Ok(binding)
+    }
+    pub(crate) fn check_prepared_target(
+        &self,
+        data: &Path,
+        instance: &crate::instances::LoadedInstance,
+    ) -> Result<(), CommandError> {
+        let record = self.task_record.lock().unwrap();
+        let Some(record) = record.as_ref() else {
+            return Ok(());
+        };
+        record.check_prepared_target(data, instance)
+    }
     pub(crate) fn remember_instance(&self, id: &str) -> Result<(), CommandError> {
         if let Some(record) = self.task_record.lock().unwrap().as_mut() {
             record.owned_instance = Some(id.into());
@@ -1170,9 +1233,9 @@ impl Job {
         let Some(id) = self.owned_instance() else {
             return Ok(None);
         };
-        let Some(instance) =
-            crate::instances::pack_candidate::load(service.require_data_dir()?, &id)?
-        else {
+        let data = service.require_data_dir()?;
+        let root = self.pack_root(data)?;
+        let Some(instance) = crate::instances::pack_candidate::load(data, &id, &root)? else {
             return Ok(None);
         };
         if !crate::instances::pack_candidate::owns(&instance, &self.id) {
@@ -1181,7 +1244,7 @@ impl Job {
         }
         let scope = crate::runtime::SessionScope::for_instance(&instance);
         self.reserve_scope(&service.coordination, scope)?;
-        let instance = crate::instances::pack_candidate::recover(instance, &self.id).await?;
+        let instance = crate::instances::pack_candidate::recover(instance, &self.id, &root).await?;
         Ok(
             crate::instances::pack_candidate::completed_counts(&instance)?.map(
                 |(files, overrides)| crate::modpack::pack_response(&instance, files, overrides),
@@ -1203,7 +1266,8 @@ impl Job {
         let Some(data_dir) = config.data_dir.as_deref() else {
             return Ok(());
         };
-        if let Some(instance) = crate::instances::pack_candidate::load(data_dir, &id)? {
+        let root = self.pack_root(data_dir)?;
+        if let Some(instance) = crate::instances::pack_candidate::load(data_dir, &id, &root)? {
             if !crate::instances::pack_candidate::owns(&instance, &self.id) {
                 self.forget_instance(None);
                 return Ok(());
@@ -1212,7 +1276,7 @@ impl Job {
             // player files. Only the task's private candidate is disposable.
             let scope = crate::runtime::SessionScope::for_instance(&instance);
             self.reserve_scope(coordination, scope)?;
-            let live = crate::instances::pack_candidate::load(data_dir, &id)?
+            let live = crate::instances::pack_candidate::load(data_dir, &id, &root)?
                 .ok_or_else(|| error("候选实例在核对期间消失"))?;
             if crate::instances::pack_candidate::visible(&live)? {
                 self.forget_instance(None);

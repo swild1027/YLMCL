@@ -59,7 +59,7 @@ impl Area {
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Location {
+pub(crate) struct Location {
     path: PathBuf,
     id: Identity,
 }
@@ -104,10 +104,17 @@ impl Layout {
 /// directory selected here must still be the same directory on retry.
 pub(crate) fn check_path(data: Option<&Path>, kind: Area, path: &Path) -> Result<()> {
     if let Some(data) = data.filter(|_| {
-        path.file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("YLMCL-"))
+        path.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("YLMCL-"))
+        })
     }) {
-        if let Some(loc) = load(data)?.registered(kind).find(|l| l.path == path) {
+        let key = crate::java::literal_key(path);
+        if let Some(loc) = load(data)?
+            .registered(kind)
+            .find(|l| crate::java::literal_key(&l.path) == key)
+        {
             if !loc.valid(kind) {
                 return Err(err("存储目录离线或身份已改变，请核对原位置。"));
             }
@@ -142,6 +149,68 @@ pub(crate) fn roots(data: &Path, kind: Area) -> Result<Vec<PathBuf>> {
     }
     Ok(list)
 }
+/// A job may use only its original, still registered root. Task JSON
+/// alone never authorizes a filesystem location.
+impl Location {
+    pub(crate) fn pack_root(&self, data: &Path) -> Result<&Path> {
+        let registered = self.path == instances::instances_root(data)
+            || load(data)?
+                .registered(Instances)
+                .any(|loc| loc.path == self.path && loc.id == self.id && loc.valid(Instances));
+        if !registered || directory_identity(&self.path).map_err(err)? != Some(self.id) {
+            return Err(err(
+                "整合包原实例目录离线或身份已改变，请恢复原位置再继续。",
+            ));
+        }
+        Ok(&self.path)
+    }
+}
+
+/// Only older records can own a candidate without a binding. Resolve
+/// their exact ID, including private candidates. Never guess from a
+/// partial view of the registry, or allocate in today's default root.
+pub(crate) fn bind_pack_root(data: &Path, legacy: Option<&str>) -> Result<Location> {
+    let default = instances::instances_root(data);
+    let path = if let Some(id) = legacy {
+        if !instances::valid_instance_id(id) {
+            return Err(err("旧任务的候选实例 ID 无效"));
+        }
+        let layout = load(data)?;
+        let mut found = None;
+        let mut roots = vec![default.clone()];
+        for loc in layout.registered(Instances) {
+            if !loc.valid(Instances) {
+                return Err(err("旧任务的实例位置无法确认，请先恢复离线目录。"));
+            }
+            roots.push(loc.path.clone());
+        }
+        for root in &roots {
+            match fs::symlink_metadata(root.join(id)) {
+                Ok(_) if found.is_some() => return Err(err("候选实例 ID 重复，请先核对原位置。")),
+                Ok(_) => found = Some(root.clone()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(err(e)),
+            }
+        }
+        match found {
+            Some(root) => root,
+            None if roots.len() == 1 => default.clone(),
+            None => return Err(err("旧任务没有可确认的候选位置，未新建同名实例。")),
+        }
+    } else {
+        active(data, Instances)?
+    };
+    if path == default && legacy.is_none() {
+        fs::create_dir_all(&path).map_err(err)?;
+    }
+    let id = directory_identity(&path)
+        .map_err(err)?
+        .ok_or_else(|| err("整合包实例根目录不可用"))?;
+    let loc = Location { path, id };
+    loc.pack_root(data)?;
+    Ok(loc)
+}
+
 pub(crate) fn instance_dir(data: &Path, id: &str) -> PathBuf {
     let default = instances::instances_root(data).join(id);
     if default.exists() {

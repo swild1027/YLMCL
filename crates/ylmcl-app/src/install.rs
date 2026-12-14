@@ -114,7 +114,15 @@ impl Settings {
                     )?;
                     prepare_setting_directory(target, "target_dir")?
                 } else {
-                    std::path::absolute(game_dir).unwrap_or_else(|_| game_dir.clone())
+                    let root = std::path::absolute(game_dir)
+                        .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+                    // A durable retry has already frozen the resolved setting here.
+                    crate::storage_center::check_path(
+                        config.data_dir.as_deref(),
+                        crate::storage_center::Area::Target,
+                        &root,
+                    )?;
+                    root
                 };
                 let scope = crate::runtime::SessionScope::for_game_dir(&root);
                 (root, version.to_owned(), scope)

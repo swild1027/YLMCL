@@ -58,6 +58,7 @@ pub(super) fn recover(record: &mut TaskRecord) -> Result<(), CommandError> {
                 .and_then(|p| p.ancestors().nth(3))
                 .ok_or_else(|| error("缺少任务登记目录。"))?;
             let instance = crate::instances::load(data, &intent.head.instance)?;
+            record.check_prepared_target(data, &instance)?;
             let root = instance.game_dir();
             if ylmcl_storage::revision::confirms_publication(
                 &root,

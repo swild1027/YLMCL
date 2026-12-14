@@ -731,7 +731,7 @@ fn storage_error(path: &Path, action: &str, error: impl std::fmt::Display) -> Co
     )
 }
 
-fn valid_instance_id(id: &str) -> bool {
+pub(crate) fn valid_instance_id(id: &str) -> bool {
     if id.is_empty() || id.len() > 64 {
         return false;
     }
@@ -1348,7 +1348,7 @@ pub(crate) fn create(
 fn create_inner(
     data_dir: &Path,
     request: CreateInstanceRequest,
-    candidate: Option<(&str, &str)>,
+    candidate: Option<(&str, &str, &crate::storage_center::Location)>,
 ) -> Result<LoadedInstance, CommandError> {
     let name = request.name.trim();
     if name.is_empty() {
@@ -1389,8 +1389,13 @@ fn create_inner(
         }
     }
     fs::create_dir_all(data_dir).map_err(|error| storage_error(data_dir, "create", error))?;
-    let root = crate::storage_center::active(data_dir, crate::storage_center::Area::Instances)?;
-    fs::create_dir_all(&root).map_err(|error| storage_error(&root, "create", error))?;
+    let root = if let Some((_, _, binding)) = candidate {
+        binding.pack_root(data_dir)?.to_owned()
+    } else {
+        let root = crate::storage_center::active(data_dir, crate::storage_center::Area::Instances)?;
+        fs::create_dir_all(&root).map_err(|error| storage_error(&root, "create", error))?;
+        root
+    };
     // A candidate's minimal document must appear all at once, already private
     // and owned by its durable task. No extracted payload goes into this tempdir.
     let draft = candidate
@@ -1417,7 +1422,7 @@ fn create_inner(
         }
     };
     let id = candidate
-        .map(|(id, _)| id)
+        .map(|(id, _, _)| id)
         .unwrap_or_else(|| {
             dir.file_name()
                 .and_then(|name| name.to_str())
@@ -1485,7 +1490,7 @@ fn create_inner(
         install_revision: 0,
         last_install: None,
         pack_candidate: candidate
-            .map(|(_, task)| pack_candidate::State::Preparing { task: task.into() }),
+            .map(|(_, task, _)| pack_candidate::State::Preparing { task: task.into() }),
         created_unix_ms: now,
         updated_unix_ms: now,
     };
@@ -1500,8 +1505,8 @@ fn create_inner(
         let _ = fs::remove_dir_all(&dir);
         return Err(storage_error(&file, "write", error));
     }
-    if candidate.is_some() {
-        let reserved = root.join(&document.id);
+    if let Some((_, _, binding)) = candidate {
+        let reserved = binding.pack_root(data_dir)?.join(&document.id);
         match fs::symlink_metadata(&reserved) {
             Ok(_) => return Err(invalid_argument("候选实例目录已存在，不覆盖。")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

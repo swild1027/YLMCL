@@ -1844,7 +1844,16 @@ async fn verify_part(
 #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
 fn interrupt(point: &str) {
     if std::env::var_os("YLMCL_TXN_TEST_CRASH").as_deref() == Some(point.as_ref()) {
-        std::process::exit(73);
+        // A pack installation commits its private candidate before the
+        // game revision. Fault tests can target the latter independently.
+        static HIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let nth = std::env::var("YLMCL_TXN_TEST_NTH")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(1);
+        if HIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 == nth {
+            std::process::exit(73);
+        }
     }
 }
 

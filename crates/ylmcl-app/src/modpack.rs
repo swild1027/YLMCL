@@ -549,8 +549,9 @@ async fn import_plan(
         .owned_instance()
         .unwrap_or_else(|| instances::pack_candidate::id(&job.id));
     // Persist ownership before creating even the empty candidate directory.
+    let binding_root = job.pack_root(data_dir)?;
     job.remember_instance(&id)?;
-    let existing = instances::pack_candidate::load(data_dir, &id)?;
+    let existing = instances::pack_candidate::load(data_dir, &id, &binding_root)?;
     if let Some(existing) = existing {
         if existing.document.source.id != format!("{format}-{pack_sha1}")
             || existing.game_version()? != plan.minecraft
@@ -561,7 +562,7 @@ async fn import_plan(
         }
         let scope = crate::runtime::SessionScope::for_instance(&existing);
         job.reserve_scope(&service.coordination, scope)?;
-        let existing = instances::pack_candidate::recover(existing, &job.id).await?;
+        let existing = instances::pack_candidate::recover(existing, &job.id, &binding_root).await?;
         let ready = match instances::pack_candidate::prepared(&existing, &input)? {
             Some(counts) => Some(counts),
             None => reserve::committed_import(
@@ -607,6 +608,7 @@ async fn import_plan(
         data_dir,
         &job.id,
         &id,
+        &binding_root,
         CreateInstanceRequest {
             name,
             version: plan.minecraft.clone(),
