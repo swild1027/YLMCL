@@ -513,13 +513,14 @@ pub(crate) fn collect_rows(
     data_dir: &Path,
     instance_id: &str,
 ) -> Result<ListLocalModsResponse, CommandError> {
-    collect_rows_with(data_dir, instance_id, false)
+    collect_rows_with(data_dir, instance_id, false, None)
 }
 
-fn collect_rows_with(
+pub(crate) fn collect_rows_with(
     data_dir: &Path,
     instance_id: &str,
     use_index: bool,
+    observed: Option<&[ResourceReceipt]>,
 ) -> Result<ListLocalModsResponse, CommandError> {
     let dirs = resource_install::resource_root(data_dir, instance_id)?;
     let root = dirs.root;
@@ -529,7 +530,14 @@ fn collect_rows_with(
     let cache = (use_index && disk.len() >= 16)
         .then(|| ylmcl_storage::jar_index::JarIndex::open(&data_dir.join("cache/jars")))
         .flatten();
-    let mut receipts = mod_receipts(data_dir, instance_id, &root);
+    let mut receipts = match observed {
+        Some(all) => all
+            .iter()
+            .filter(|r| is_mod_receipt(r))
+            .map(|r| (r.relative_path.to_ascii_lowercase(), r.clone()))
+            .collect(),
+        None => mod_receipts(data_dir, instance_id, &root),
+    };
     let prefix = relative_mods_prefix(&root, &writable);
     let inputs: Vec<_> = disk
         .into_iter()
@@ -805,7 +813,7 @@ impl AppService {
         request: ListLocalModsRequest,
     ) -> Result<ListLocalModsResponse, CommandError> {
         let data = self.require_data_dir()?;
-        collect_rows_with(data, &request.instance_id, true)
+        collect_rows_with(data, &request.instance_id, true, None)
     }
 
     /// Enable or disable one row. A managed row goes through the existing
@@ -1324,7 +1332,14 @@ impl AppService {
 
         let resume_for =
             installed.with_file_name(format!(".ylmcl-update-{}.staged", row_id(&relative)));
-        let staged = self.stage_resource_file(job, &file, &resume_for).await?;
+        let staged = if file.sha1.eq_ignore_ascii_case(&old.sha1) {
+            if file.size != old.size_bytes {
+                return Err(invalid_argument("同摘要发行文件的长度与安装记录不符"));
+            }
+            None
+        } else {
+            Some(self.stage_resource_file(job, &file, &resume_for).await?)
+        };
         let next = ResourceReceipt {
             version_id: file.version_id,
             file_id: candidate_request.file_id,

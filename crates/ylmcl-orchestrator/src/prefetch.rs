@@ -192,7 +192,7 @@ impl InstallOrchestrator {
                         .await;
                     let blob = result.as_ref().ok().and_then(|r| match &r.input {
                         StagingInput::Cache(blob) => Some(blob.clone()),
-                        StagingInput::Local(_) => None,
+                        StagingInput::Local(_) | StagingInput::Donor(_) => None,
                     });
                     let _ = tx.send(result);
                     let Some(blob) = blob else {
@@ -318,6 +318,15 @@ impl InstallOrchestrator {
                 continue;
             }
             let sha = asset.hash_hex();
+            if asset.size.is_some_and(|n| n >= 1024 * 1024)
+                && self
+                    .config
+                    .asset_object_sources
+                    .hint(&sha, asset.size)
+                    .is_some()
+            {
+                continue;
+            }
             let (tx, rx) = oneshot::channel();
             {
                 let mut guard = shared.lock().unwrap();
@@ -464,6 +473,9 @@ impl InstallOrchestrator {
                 continue;
             }
 
+            if self.planned_donor(file, plan).is_some() {
+                continue;
+            }
             let spec = ylmcl_download::DownloadSpec::new(
                 file.sources.iter().map(|source| source.url.clone()),
                 hex.clone(),

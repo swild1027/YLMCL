@@ -375,7 +375,7 @@ pub(crate) fn publish_resource(
     game_dir: &Path,
     placement: Placement<'_>,
     next: &ResourceReceipt,
-    staged: tempfile::TempPath,
+    staged: Option<tempfile::TempPath>,
 ) -> Result<(), CommandError> {
     next.validate()?;
     if !valid_receipt_key(&next.receipt_id) {
@@ -396,6 +396,10 @@ pub(crate) fn publish_resource(
                 error.to_string(),
             ))
         }
+    }
+    let unchanged = matches!(placement,Placement::Replace(previous) if previous.sha1.eq_ignore_ascii_case(&next.sha1));
+    if staged.is_none() && !unchanged {
+        return Err(CommandError::invalid_argument("缺少已验证的资源文件"));
     }
     let previous = match placement {
         Placement::New { previous } => previous,
@@ -418,6 +422,7 @@ pub(crate) fn publish_resource(
     } else {
         write_pending_install(data_dir, next)?;
     }
+    let staged = staged.expect("new bytes require a stage");
     let put = match placement {
         Placement::New { .. } => staged.persist_noclobber(&installed).map_err(|error| {
             CommandError::new(
@@ -896,7 +901,7 @@ impl AppService {
             game_dir,
             Placement::New { previous },
             &receipt,
-            staging,
+            Some(staging),
         )?;
         Ok(ResourceInstallResponse {
             instance_id: receipt.instance_id.clone(),
@@ -1695,7 +1700,8 @@ impl AppService {
         extension: &str,
     ) -> Result<(PathBuf, ylmcl_download::lock::BlobLock), CommandError> {
         let data_dir = self.require_data_dir()?;
-        let downloads = data_dir.join("acquisition").join("downloads");
+        let downloads =
+            crate::storage_center::active(data_dir, crate::storage_center::Area::Transport)?;
         std::fs::create_dir_all(&downloads).map_err(|error| {
             CommandError::new(
                 ErrorCode::InstallFailed,

@@ -387,10 +387,15 @@ pub struct DownloadRuntime {
     limiter: watch::Sender<Option<Arc<RateLimiter>>>,
     next_task: Arc<AtomicU64>,
     maintenance: Arc<Mutex<CacheMaintenance>>,
+    replacement_check: Option<crate::gc::ReplacementCheck>,
     library: Option<Arc<crate::materials::MaterialLibrary>>,
 }
 
 impl DownloadRuntime {
+    pub fn with_replacement_check(mut self, check: Option<crate::gc::ReplacementCheck>) -> Self {
+        self.replacement_check = check;
+        self
+    }
     pub fn with_material_library(mut self, library: Option<PathBuf>) -> Self {
         self.library = library
             .map(crate::materials::MaterialLibrary::new)
@@ -436,9 +441,11 @@ impl DownloadRuntime {
         {
             return;
         }
+        let check = self.replacement_check.clone();
         let owner = Arc::downgrade(&self.maintenance);
         maintenance.worker = Some(tokio::task::spawn_blocking(move || {
-            let result = crate::gc::collect_cache(&cache, &policy, &keep, SystemTime::now());
+            let result =
+                crate::gc::collect_cache(&cache, &policy, &keep, SystemTime::now(), check.as_ref());
             match &result {
                 Ok(report) if !report.skipped_in_use => {
                     if let Some(owner) = owner.upgrade() {
@@ -484,6 +491,7 @@ impl DownloadRuntime {
             limiter: watch::Sender::new(None),
             next_task: Arc::new(AtomicU64::new(0)),
             maintenance: Arc::new(Mutex::new(CacheMaintenance::default())),
+            replacement_check: None,
             library: None,
         };
         runtime.configure(config)?;

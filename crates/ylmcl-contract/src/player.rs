@@ -188,6 +188,8 @@ pub struct InstallCost {
     pub cache_bytes: u64,
     /// Indexed donor bytes, not an assertion that a removable disk is still attached.
     pub estimated_donor_bytes: u64,
+    /// Object-store path and length only. Execution verifies the actual bytes.
+    pub estimated_local_bytes: u64,
     pub estimated_network_bytes: u64,
     pub unknown_sizes: usize,
     pub unresolved: Vec<String>,

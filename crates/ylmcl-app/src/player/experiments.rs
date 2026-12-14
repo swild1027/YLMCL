@@ -338,16 +338,21 @@ impl AppService {
         let data = self.require_data_dir()?;
         let _ = instances::load(data, instance)?;
         let mut found = Vec::new();
-        for row in fs::read_dir(instances::instances_root(data)).map_err(error)? {
-            let row = row.map_err(error)?;
-            if !row.file_name().to_string_lossy().starts_with("trial-") {
+        for root in crate::storage_center::roots(data, crate::storage_center::Area::Trials)? {
+            if !root.try_exists().map_err(error)? {
                 continue;
             }
-            let p = row.path().join("trial.json");
-            if p.is_file() {
-                let info: TrialInfo = read_json(&p)?;
-                if info.spec.instance_id == instance {
-                    found.push(info);
+            for row in fs::read_dir(root).map_err(error)? {
+                let row = row.map_err(error)?;
+                if !row.file_name().to_string_lossy().starts_with("trial-") {
+                    continue;
+                }
+                let p = row.path().join("trial.json");
+                if p.is_file() {
+                    let info: TrialInfo = read_json(&p)?;
+                    if info.spec.instance_id == instance {
+                        found.push(info);
+                    }
                 }
             }
         }
@@ -371,11 +376,15 @@ impl AppService {
                 &serde_json::to_vec(&(&spec.instance_id, &spec.request_id)).map_err(error)?
             )
         );
-        let target = instances::instances_root(data).join(&id);
+        let parent = crate::storage_center::active(data, crate::storage_center::Area::Trials)?;
+        let target = parent.join(&id);
         let _request =
             ylmcl_storage::FileLease::acquire_exclusive(&data.join("trial-locks").join(&id))
                 .map_err(error)?;
-        if target.try_exists().map_err(error)? {
+        if crate::storage_center::instance_dir(data, &id)
+            .try_exists()
+            .map_err(error)?
+        {
             let old = self.trial(&id)?;
             if old.spec != spec {
                 return Err(invalid("试验编号已经用于不同的条件。"));
@@ -395,7 +404,7 @@ impl AppService {
         } else {
             Some(self.stopped(&environment)?)
         };
-        let temp = tempfile::tempdir_in(data).map_err(error)?;
+        let temp = tempfile::tempdir_in(parent.parent().unwrap_or(data)).map_err(error)?;
         let dst = temp.path().join("game");
         fs::create_dir(&dst).map_err(error)?;
         let src = environment.game_dir();
@@ -608,6 +617,7 @@ impl AppService {
         }
         instances::trial_document(&environment, temp.path(), &id, &folder)?;
         let mut staged = instances::LoadedInstance {
+            profile: data.into(),
             dir: temp.path().to_owned(),
             document: read_json(&temp.path().join("instance.json"))?,
         };
@@ -645,7 +655,7 @@ impl AppService {
             created_ms: now(),
         };
         save(&temp.path().join("trial.json"), &info)?;
-        fs::create_dir_all(instances::instances_root(data)).map_err(error)?;
+        fs::create_dir_all(&parent).map_err(error)?;
         fs::rename(temp.path(), target).map_err(error)?;
         Ok(info)
     }

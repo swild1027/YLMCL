@@ -35,6 +35,7 @@ mod credentials;
 mod curseforge;
 mod environment;
 mod export;
+pub mod storage_center;
 pub use export::migration::selection as export_selection;
 mod install;
 pub mod install_events;
@@ -312,6 +313,9 @@ impl AppService {
         let download_runtime =
             ylmcl_download::DownloadRuntime::new(&install::file_download_config(&config)?)
                 .map_err(|error| CommandError::new(ErrorCode::NetworkFailed, error.to_string()))?
+                .with_replacement_check(material_sources::replacement_check(
+                    config.data_dir.as_deref(),
+                ))
                 .with_material_library(
                     config
                         .data_dir

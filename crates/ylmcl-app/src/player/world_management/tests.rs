@@ -96,6 +96,10 @@ fn fixture() -> (
 #[tokio::test]
 async fn persistent_candidate_is_independent_selected_and_launchable() {
     let (_t, app, a, b) = fixture();
+    let other = tempfile::tempdir().unwrap();
+    let new_root = app
+        .set_future_storage(crate::storage_center::Area::Instances, Some(other.path()))
+        .unwrap();
     let rows = app.worlds(&a.id).unwrap();
     assert_eq!(rows[0].level.as_ref().unwrap().name, "Demo");
     let dest = Destination::Playable {
@@ -107,6 +111,7 @@ async fn persistent_candidate_is_independent_selected_and_launchable() {
         .unwrap();
     assert!(app.apply_world_copy(&p, false).await.is_err());
     let result = app.apply_world_copy(&p, true).await.unwrap();
+    assert!(result.path.starts_with(new_root));
     assert!(app.instance(&result.instance_id).unwrap().installed);
     let accounts = app.create_offline_account("OtherPlayer").unwrap();
     let other = &accounts.accounts[0];

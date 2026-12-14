@@ -107,6 +107,11 @@ impl Settings {
                         .ok_or_else(|| {
                             CommandError::invalid_argument("game_dir must not be empty")
                         })?;
+                    crate::storage_center::check_path(
+                        config.data_dir.as_deref(),
+                        crate::storage_center::Area::Target,
+                        target,
+                    )?;
                     prepare_setting_directory(target, "target_dir")?
                 } else {
                     std::path::absolute(game_dir).unwrap_or_else(|_| game_dir.clone())
@@ -156,11 +161,21 @@ impl Settings {
         // is created and probed here; an existing cache is never moved or
         // deleted, and a running job keeps the path it started with.
         let cache = if let Some(cache) = request.cache.clone() {
+            crate::storage_center::check_path(
+                config.data_dir.as_deref(),
+                crate::storage_center::Area::Cache,
+                &cache,
+            )?;
             Some(cache)
         } else if let Some(cache_dir) = persisted
             .as_ref()
             .and_then(|settings| settings.download.cache_dir.as_deref())
         {
+            crate::storage_center::check_path(
+                config.data_dir.as_deref(),
+                crate::storage_center::Area::Cache,
+                cache_dir,
+            )?;
             Some(prepare_setting_directory(cache_dir, "cache_dir")?)
         } else {
             config.cache.clone()
@@ -324,8 +339,13 @@ async fn prepare(
     preview_scratch: Option<&Path>,
 ) -> Result<PreparedInstall, CommandError> {
     let mut orchestrator_config = config.orchestrator_config(settings);
+    let mut game_sources = vec![];
+    let mut local_first = false;
     if let Some(data) = config.data_dir.clone() {
-        orchestrator_config.asset_object_sources = tokio::task::spawn_blocking(move || {
+        let destination = settings.root.clone();
+        let cache = settings.cache.clone();
+        let (objects, roots, prefer) = tokio::task::spawn_blocking(move || {
+            let mut roots = Vec::new();
             // Donors are optional. A damaged registry must not make a valid
             // installation impossible or hide an error in its own target.
             let mut dirs = crate::version_pools::registered_paths(&data).unwrap_or_else(|e| {
@@ -333,15 +353,64 @@ async fn prepare(
                 vec![]
             });
             match crate::instances::load_registry(&data) {
-                Ok(registry) => dirs.extend(registry.instances.iter().map(|i| i.game_dir())),
+                Ok(mut registry) => {
+                    registry
+                        .instances
+                        .sort_by_key(|i| std::cmp::Reverse(i.document.updated_unix_ms));
+                    for i in registry.instances {
+                        let path = i.game_dir();
+                        if path == destination {
+                            continue;
+                        }
+                        if roots.len() < 8
+                            && !i.is_local()
+                            && i.document.install_revision > 0
+                            && i.dir.file_name() == Some(std::ffi::OsStr::new(i.id()))
+                            && path == i.dir.join("game")
+                        {
+                            // Do not grant implicit donor status through a reparse point.
+                            if let Some(real) = i
+                                .dir
+                                .parent()
+                                .and_then(|r| r.canonicalize().ok())
+                                .map(|root| root.join(i.id()).join("game"))
+                                .filter(|p| path.canonicalize().ok().as_ref() == Some(p))
+                            {
+                                roots.push(real);
+                            }
+                        }
+                        dirs.push(path);
+                    }
+                }
                 Err(e) => {
                     ylmcl_storage::diagnostic!("cannot read instance asset roots: {}", e.message)
                 }
             }
-            ylmcl_download::materials::AssetObjectSources::from_game_dirs(dirs)
+            let volume = |p: &Path| ylmcl_storage::directory_identity(p).ok().flatten();
+            let mut prefer = false;
+            if !roots.is_empty() {
+                if let Some((target, cas)) =
+                    volume(&destination).zip(cache.as_deref().and_then(volume))
+                {
+                    prefer = !target.same_volume(cas);
+                    if prefer {
+                        roots.sort_by_cached_key(|p| {
+                            !volume(p).is_some_and(|v| v.same_volume(target))
+                        });
+                    }
+                }
+            }
+            (
+                ylmcl_download::materials::AssetObjectSources::from_game_dirs(dirs),
+                roots,
+                prefer,
+            )
         })
         .await
         .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
+        orchestrator_config.asset_object_sources = objects;
+        game_sources = roots;
+        local_first = prefer;
     }
     let download = runtime
         .manager(orchestrator_config.download.clone())
@@ -497,7 +566,8 @@ async fn prepare(
         download: download.clone(),
     });
     Ok(PreparedInstall {
-        orchestrator: InstallOrchestrator::new(download, Arc::new(sidecars), orchestrator_config),
+        orchestrator: InstallOrchestrator::new(download, Arc::new(sidecars), orchestrator_config)
+            .with_game_sources(game_sources, local_first),
         input: InstallInput { plan, instance },
         installer,
     })
@@ -602,7 +672,7 @@ pub(crate) async fn quote_plan(
     service: &AppService,
     request: StartInstallRequest,
     components: Vec<InstanceComponent>,
-) -> Result<(ylmcl_core::InstallPlan, PathBuf, bool), CommandError> {
+) -> Result<(ylmcl_core::InstallPlan, PathBuf, bool, InstallOrchestrator), CommandError> {
     let instance = match &request.target {
         ylmcl_contract::InstallDestination::Instance { instance_id } => Some(
             crate::instances::load(service.require_data_dir()?, instance_id)?,
@@ -631,7 +701,12 @@ pub(crate) async fn quote_plan(
     let cache = settings
         .cache
         .unwrap_or_else(|| settings.root.join(".ylmcl-download-cache"));
-    Ok((ready.input.plan, cache, ready.installer.is_some()))
+    Ok((
+        ready.input.plan,
+        cache,
+        ready.installer.is_some(),
+        ready.orchestrator,
+    ))
 }
 
 /// Resolve the installer Java and run one verified installer to its staging
@@ -1084,9 +1159,17 @@ impl crate::AppService {
         job: Option<&Job>,
     ) -> Result<Option<PathBuf>, CommandError> {
         if let Some(cache) = job.and_then(Job::pinned_cache) {
+            if let Some(path) = &cache {
+                crate::storage_center::check_path(
+                    self.config.data_dir.as_deref(),
+                    crate::storage_center::Area::Cache,
+                    path,
+                )?;
+            }
             return Ok(cache);
         }
-        self.config
+        let resolved = self
+            .config
             .data_dir
             .as_deref()
             .map(crate::instances::launcher_settings)
@@ -1097,7 +1180,15 @@ impl crate::AppService {
             .transpose()
             .map_err(|error| {
                 CommandError::invalid_argument(format!("invalid cache directory: {error}"))
-            })
+            })?;
+        if let Some(path) = &resolved {
+            crate::storage_center::check_path(
+                self.config.data_dir.as_deref(),
+                crate::storage_center::Area::Cache,
+                path,
+            )?;
+        }
+        Ok(resolved)
     }
 }
 

@@ -264,6 +264,13 @@ impl Store {
         self.repo.config().id.to_hex().to_string()
     }
     pub fn catalog(&self) -> Result<Catalog> {
+        Ok(Catalog {
+            repository: self.id(),
+            points: self.points()?,
+            bytes: size(&self.path)?,
+        })
+    }
+    fn points(&self) -> Result<Vec<Point>> {
         let repository = self.id();
         let points = records(&self.repo)?
             .into_iter()
@@ -276,11 +283,7 @@ impl Store {
                 packed: s.summary.unwrap().data_added_packed,
             })
             .collect();
-        Ok(Catalog {
-            repository,
-            points,
-            bytes: size(&self.path)?,
-        })
+        Ok(points)
     }
     pub fn check(&self) -> Result<()> {
         bounded(|| {

@@ -39,6 +39,18 @@ struct CacheUseInner {
 }
 
 impl CacheUse {
+    /// Pinned read for a caller with an independent alternative to a cache fill.
+    pub async fn verified_blob(&self, key: &str, size: Option<u64>) -> Option<CachedArtifact> {
+        let digest = FileHash::sha1(key).normalized().ok()?;
+        let path = self.root().join(format!("{}.blob", digest.value));
+        verified_hashes(&path, &digest, size, None).await?;
+        self.note_verified_hit(digest.value).await;
+        Some(CachedArtifact {
+            path,
+            _cache: self.clone(),
+        })
+    }
+
     fn root(&self) -> &Path {
         &self.0.root
     }
@@ -189,6 +201,39 @@ impl DownloadManager {
         cancel: &CancelToken,
     ) -> Result<(), DownloadError> {
         let abort = self.abort_handle();
+        #[cfg(windows)]
+        if let Some(expected) = integrity
+            .expected_sha1()
+            .filter(|sha| sha.size().is_some_and(|n| n >= 1024 * 1024))
+            .cloned()
+        {
+            let path = destination.to_owned();
+            let file = source.into_std().await;
+            let (file, cloned) = tokio::task::spawn_blocking(move || {
+                let staged = ylmcl_storage::try_verified_clone(&file, &path, &expected);
+                (file, staged)
+            })
+            .await
+            .map_err(|e| StorageError::Io {
+                op: "prepare_cache_clone",
+                path: destination.into(),
+                source: std::io::Error::other(e),
+            })?;
+            if let Some(temp) = cloned? {
+                if !cancel.ready().await {
+                    return Err(DownloadError::Cancelled {
+                        url: "cache".into(),
+                    });
+                }
+                tokio::select! {
+                    biased;
+                    _=abort.wait()=>return Err(DownloadError::CircuitOpen{url:"cache".into()}),
+                    _=cancel.wait()=>return Err(DownloadError::Cancelled{url:"cache".into()}),
+                    result=ylmcl_storage::atomic::publish_staged(temp,destination)=>return Ok(result?),
+                }
+            }
+            source = tokio::fs::File::from_std(file);
+        }
         let mut copy = AtomicFile::create(destination, integrity).await?;
         tokio::select! {
             biased;

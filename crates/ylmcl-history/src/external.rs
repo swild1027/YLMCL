@@ -386,6 +386,10 @@ impl Write for Sink {
 }
 impl Store {
     pub fn ingest(&self, view: &Verified, prior: Option<&Point>) -> Result<Catalog> {
+        self.capture_archive(view, prior)?;
+        self.catalog()
+    }
+    fn capture_archive(&self, view: &Verified, prior: Option<&Point>) -> Result<()> {
         if !view.can_ingest() {
             return Err("仅可收录独立的世界归档，外部仓库直接复用".into());
         }
@@ -394,8 +398,8 @@ impl Store {
         if source.starts_with(&dest) || dest.starts_with(&source) {
             return Err("来源与历史仓库不可重叠".into());
         }
-        let current = self.catalog()?;
-        if current.points.iter().any(|p| {
+        let current = self.points()?;
+        if current.iter().any(|p| {
             matches!(&p.record.evidence, Evidence::ArchiveV1(v) if v.source_hash == view.proof.source_hash
                 // Snapshots own retention independently. Restic deduplicates the data.
                 && v.automatic == view.proof.automatic)
@@ -451,8 +455,7 @@ impl Store {
                 last_played: None,
             },
         };
-        stream::capture(self, view, record)?;
-        self.catalog()
+        stream::capture(self, view, record)
     }
 }
 

@@ -31,6 +31,7 @@ pub mod jar_index;
 pub mod json;
 pub mod lease;
 mod materialize;
+pub use materialize::try_verified_clone;
 pub mod revision;
 
 pub use atomic::{write_atomic, write_atomic_blocking, write_json_atomic_blocking};

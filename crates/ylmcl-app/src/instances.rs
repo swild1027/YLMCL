@@ -41,6 +41,17 @@ const GAME_COMPONENT: &str = "game";
 
 /// Recognize instance metadata in another YLMCL data directory during discovery.
 pub(crate) fn is_instance_directory(dir: &Path) -> bool {
+    if dir
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|v| v.to_str())
+        .is_some_and(|name| {
+            name.starts_with("YLMCL-Instances-") || name.starts_with("YLMCL-Trials-")
+        })
+        && dir.join(INSTANCE_FILE).is_file()
+    {
+        return true;
+    }
     dir.parent()
         .filter(|parent| {
             parent
@@ -167,9 +178,7 @@ pub(crate) fn independent_document(
 }
 
 pub(crate) fn managed_game_dir(data_dir: &Path, id: &str) -> PathBuf {
-    instances_root(data_dir)
-        .join(id)
-        .join(default_game_dir_name())
+    crate::storage_center::instance_dir(data_dir, id).join(default_game_dir_name())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +221,7 @@ pub(crate) struct StoredInstance {
 
 #[derive(Debug, Clone)]
 pub(crate) struct LoadedInstance {
+    pub(crate) profile: PathBuf,
     pub(crate) dir: PathBuf,
     pub(crate) document: StoredInstance,
 }
@@ -233,10 +243,7 @@ impl LoadedInstance {
     }
 
     pub(crate) fn data_dir(&self) -> &Path {
-        self.dir
-            .parent()
-            .and_then(Path::parent)
-            .expect("instance directory is under the data directory")
+        &self.profile
     }
 
     pub(crate) fn game_dir(&self) -> PathBuf {
@@ -664,7 +671,7 @@ pub(crate) fn instances_root(data_dir: &Path) -> PathBuf {
 /// retry create a second instance with the same name. The id must be one plain
 /// segment, so the removal can never escape the instances root, and a missing
 /// directory is already the desired state.
-pub(crate) fn remove_fresh(data_dir: &Path, instance_id: &str) -> std::io::Result<()> {
+pub(crate) fn remove_fresh(data_dir: &Path, instance_id: &str, game: &Path) -> std::io::Result<()> {
     let plain = !instance_id.is_empty()
         && instance_id.len() <= 64
         && instance_id != "."
@@ -678,7 +685,17 @@ pub(crate) fn remove_fresh(data_dir: &Path, instance_id: &str) -> std::io::Resul
             format!("{instance_id:?} is not a plain instance id"),
         ));
     }
-    match fs::remove_dir_all(instances_root(data_dir).join(instance_id)) {
+    // Resolve only the registration returned by this creation, never a
+    // similarly named instance that became visible after a root changed.
+    let dir = game.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let roots = crate::storage_center::roots(data_dir, crate::storage_center::Area::Instances)
+        .map_err(|e| std::io::Error::other(e.message))?;
+    if !roots.iter().any(|root| root.join(instance_id) == dir)
+        || dir.join(default_game_dir_name()) != game
+    {
+        return Err(std::io::Error::other("创建路径已变化，保留原件"));
+    }
+    match fs::remove_dir_all(dir) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -879,7 +896,7 @@ pub(crate) fn register_local_version(
     let now = now_unix_ms();
     let _document = crate::version_settings::lock(data_dir, &id)?;
     let document = if file.is_file() {
-        let current = load_instance_dir(&dir).map_err(|error| {
+        let current = load_instance_dir(data_dir, &dir).map_err(|error| {
             invalid_argument(format!("{}: {}", error.path.display(), error.message))
         })?;
         if current.document.components == components {
@@ -919,7 +936,11 @@ pub(crate) fn register_local_version(
     let bytes = serde_json::to_vec_pretty(&document)
         .map_err(|error| storage_error(&file, "encode", error))?;
     write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
-    Ok(LoadedInstance { dir, document })
+    Ok(LoadedInstance {
+        profile: data_dir.into(),
+        dir,
+        document,
+    })
 }
 
 pub(crate) fn local_delete_path(instance: &LoadedInstance) -> Result<PathBuf, CommandError> {
@@ -1011,7 +1032,11 @@ pub(crate) fn remove_managed_version_contents(
     confirmed: &Path,
     lock: &Path,
 ) -> Result<(), CommandError> {
-    let root = instances_root(instance.data_dir());
+    let root =
+        crate::storage_center::roots(instance.data_dir(), crate::storage_center::Area::Instances)?
+            .into_iter()
+            .find(|r| r.join(instance.id()) == instance.dir)
+            .ok_or_else(|| invalid_argument("实例目录不再属于当前资料区"))?;
     let registration = instance
         .dir
         .canonicalize()
@@ -1113,7 +1138,7 @@ fn ensure_no_local_version_references(pool: &Path, folder: &str) -> Result<(), C
 }
 
 // ARCH-BOUNDARY: one current persisted shape. Reads have no repair/migration side effects.
-fn load_instance_dir(dir: &Path) -> Result<LoadedInstance, InstanceIssue> {
+fn load_instance_dir(data_dir: &Path, dir: &Path) -> Result<LoadedInstance, InstanceIssue> {
     let file = dir.join(INSTANCE_FILE);
     let bytes =
         fs::read(&file).map_err(|error| issue(&file, format!("cannot read instance: {error}")))?;
@@ -1137,6 +1162,7 @@ fn load_instance_dir(dir: &Path) -> Result<LoadedInstance, InstanceIssue> {
     }
     validate_layout(&document.layout).map_err(|message| issue(&file, message))?;
     Ok(LoadedInstance {
+        profile: data_dir.into(),
         dir: dir.to_path_buf(),
         document,
     })
@@ -1157,20 +1183,31 @@ fn registry_with_selection(data_dir: &Path) -> Registry {
 pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
     let root = instances_root(data_dir);
     let mut registry = registry_with_selection(data_dir);
-    let entries = match fs::read_dir(&root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(registry),
-        Err(error) => return Err(storage_error(&root, "read instances", error)),
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect();
+    let mut dirs = Vec::new();
+    let folders = crate::storage_center::roots(data_dir, crate::storage_center::Area::Instances)
+        .unwrap_or_else(|e| {
+            registry
+                .issues
+                .push(issue(data_dir.join("storage-locations.json"), e.message));
+            vec![root.clone()]
+        });
+    for folder in folders {
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(storage_error(&folder, "read instances", error)),
+        };
+        dirs.extend(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir()),
+        );
+    }
     dirs.sort();
     let mut by_id = HashMap::<String, usize>::new();
     for dir in dirs {
-        match load_instance_dir(&dir) {
+        match load_instance_dir(data_dir, &dir) {
             Ok(mut instance) => {
                 match pack_candidate::visible(&instance) {
                     Ok(true) => {}
@@ -1352,7 +1389,7 @@ fn create_inner(
         }
     }
     fs::create_dir_all(data_dir).map_err(|error| storage_error(data_dir, "create", error))?;
-    let root = instances_root(data_dir);
+    let root = crate::storage_center::active(data_dir, crate::storage_center::Area::Instances)?;
     fs::create_dir_all(&root).map_err(|error| storage_error(&root, "create", error))?;
     // A candidate's minimal document must appear all at once, already private
     // and owned by its durable task. No extracted payload goes into this tempdir.
@@ -1360,7 +1397,7 @@ fn create_inner(
         .map(|_| {
             tempfile::Builder::new()
                 .prefix(".pack-draft-")
-                .tempdir_in(data_dir)
+                .tempdir_in(root.parent().unwrap_or(data_dir))
         })
         .transpose()
         .map_err(|error| storage_error(data_dir, "stage pack candidate", error))?;
@@ -1473,6 +1510,7 @@ fn create_inner(
         fs::rename(&dir, &reserved)
             .map_err(|e| storage_error(&reserved, "publish private candidate", e))?;
         return Ok(LoadedInstance {
+            profile: data_dir.into(),
             dir: reserved,
             document,
         });
@@ -1488,15 +1526,19 @@ fn create_inner(
         Err(_) => {}
     }
 
-    Ok(LoadedInstance { dir, document })
+    Ok(LoadedInstance {
+        profile: data_dir.into(),
+        dir,
+        document,
+    })
 }
 
 pub(crate) fn load(data_dir: &Path, id: &str) -> Result<LoadedInstance, CommandError> {
     if !valid_instance_id(id) {
         return Err(invalid_argument(format!("invalid instance id: {id}")));
     }
-    let expected = instances_root(data_dir).join(id);
-    if let Ok(instance) = load_instance_dir(&expected) {
+    let expected = crate::storage_center::instance_dir(data_dir, id);
+    if let Ok(instance) = load_instance_dir(data_dir, &expected) {
         if instance.id() == id {
             return if pack_candidate::visible(&instance)? {
                 Ok(instance)
@@ -1566,6 +1608,7 @@ pub(crate) fn rename(
     let file = loaded.instance_file();
     write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
     Ok(LoadedInstance {
+        profile: loaded.profile.clone(),
         dir: loaded.dir,
         document,
     }
@@ -1733,6 +1776,7 @@ pub(crate) fn update_config(
     let file = loaded.instance_file();
     write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
     Ok(LoadedInstance {
+        profile: loaded.profile.clone(),
         dir: loaded.dir,
         document,
     }
@@ -1833,6 +1877,7 @@ pub(crate) fn set_loader(
     let file = loaded.instance_file();
     write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
     let updated = LoadedInstance {
+        profile: loaded.profile.clone(),
         dir: loaded.dir.clone(),
         document,
     };

@@ -25,6 +25,10 @@ pub struct FileState {
     pub allocated: Option<u64>,
 }
 
+/// Shared read-only metadata observation, without the write exclusion used for publication.
+pub fn observe_usage(path: &Path) -> io::Result<FileState> {
+    CheckedFile(file_identity::open(path, false)?).state()
+}
 pub struct CheckedFile(fs::File);
 
 impl CheckedFile {

@@ -647,9 +647,7 @@ pub(crate) const COVER_PATHS: &[&str] = &[
 ];
 
 pub(crate) fn pack_cover(data_dir: &Path, id: &str) -> PathBuf {
-    instances::instances_root(data_dir)
-        .join(id)
-        .join("pack-cover.png")
+    crate::storage_center::instance_dir(data_dir, id).join("pack-cover.png")
 }
 
 pub(crate) fn local_cover_file(dir: &Path) -> Option<PathBuf> {

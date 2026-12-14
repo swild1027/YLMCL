@@ -187,7 +187,7 @@ impl AppService {
                     // use case must prevent. The instance was created by this
                     // call and holds no player data yet, so undo it and keep
                     // the failure as the answer.
-                    return Err(match instances::remove_fresh(&data_dir, &created.id) {
+                    return Err(match instances::remove_fresh(&data_dir, &created.id,&created.game_dir) {
                         Ok(()) => error,
                         Err(rollback) => CommandError::new(
                             ErrorCode::InstallFailed,

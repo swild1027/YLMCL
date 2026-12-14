@@ -44,6 +44,7 @@ struct HeldBody {
 }
 
 struct MockServer {
+    payload: Arc<std::sync::atomic::AtomicU64>,
     base: String,
     routes: Arc<Mutex<HashMap<String, Route>>>,
     task: JoinHandle<()>,
@@ -54,19 +55,23 @@ impl MockServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let routes = Arc::new(Mutex::new(HashMap::new()));
+        let payload = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let bytes = payload.clone();
         let task_routes = Arc::clone(&routes);
         let task = tokio::spawn(async move {
             loop {
                 let Ok((socket, _)) = listener.accept().await else {
                     break;
                 };
+                let payload = bytes.clone();
                 let routes = Arc::clone(&task_routes);
                 tokio::spawn(async move {
-                    let _ = handle(socket, routes).await;
+                    let _ = handle(socket, payload, routes).await;
                 });
             }
         });
         Self {
+            payload,
             base: format!("http://{address}"),
             routes,
             task,
@@ -125,6 +130,7 @@ impl Drop for MockServer {
 
 async fn handle(
     mut socket: TcpStream,
+    payload: Arc<std::sync::atomic::AtomicU64>,
     routes: Arc<Mutex<HashMap<String, Route>>>,
 ) -> std::io::Result<()> {
     let mut buffer = Vec::new();
@@ -175,6 +181,9 @@ async fn handle(
         gate.release.notified().await;
     }
     socket.write_all(&body).await?;
+    if matches!(path.as_str(), "/client" | "/lib") {
+        payload.fetch_add(body.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
     socket.flush().await
 }
 
@@ -2989,3 +2998,106 @@ mod task_commit_boundary;
 #[cfg(all(feature = "fault-lab", debug_assertions))]
 #[path = "support/pack_publication.rs"]
 mod pack_publication;
+
+#[tokio::test]
+
+async fn donor_business_probe() {
+    use std::{fs, sync::atomic::Ordering, time::Instant};
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let client = vec![33; 128 << 10];
+    let lib = vec![44; 32 << 10];
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&version_document(&server, "/client", &index_document())).unwrap();
+    for (path, body) in [("/client", &client), ("/lib", &lib)] {
+        let f = if path == "/client" {
+            &mut doc["downloads"]["client"]
+        } else {
+            &mut doc["libraries"][0]["downloads"]["artifact"]
+        };
+        f["sha1"] = json!(sha1_hex(body));
+        f["size"] = json!(body.len());
+        server.set(path, body.clone());
+    }
+    server.set("/version.json", serde_json::to_vec(&doc).unwrap());
+    let mut cfg = instance_config(&server, dir.path(), false, true);
+    let cache = dir.path().join("cache");
+    cfg.cache = Some(cache.clone());
+    let svc = AppService::new(cfg).unwrap();
+    let create = |name: &str| {
+        svc.create_instance(CreateInstanceRequest::new(name, VERSION))
+            .unwrap()
+    };
+    let a = create("source");
+    let external = match std::env::var_os("YLMCL_DONOR_TEST_PARENT") {
+        Some(parent) => tempfile::tempdir_in(parent).unwrap(),
+        None => tempfile::tempdir().unwrap(),
+    };
+    let routed = svc
+        .set_future_storage(
+            ylmcl_app::storage_center::Area::Instances,
+            Some(external.path()),
+        )
+        .unwrap();
+    let b = create("recipient");
+    assert!(b.game_dir.starts_with(routed));
+    let jar = format!("versions/{VERSION}/{VERSION}.jar");
+    let install = |id: String| {
+        let svc = &svc;
+        async move {
+            let job = svc.start_instance_install(&id).unwrap();
+            assert!(matches!(
+                svc.wait(&job.job_id).await.unwrap(),
+                JobOutcome::Succeeded(_)
+            ));
+        }
+    };
+    install(a.id.clone()).await;
+    fs::remove_file(cache.join(format!("{}.blob", sha1_hex(OBJECT)))).unwrap();
+    let blobs = [&client, &lib].map(|v| cache.join(format!("{}.blob", sha1_hex(v))));
+    for blob in &blobs {
+        fs::remove_file(blob).unwrap();
+    }
+    let quote = svc
+        .player_tool(ylmcl_contract::player::PlayerRequest::GameCost {
+            version: VERSION.into(),
+            game_dir: b.game_dir.clone(),
+            components: vec![],
+        })
+        .await
+        .unwrap();
+    let ylmcl_contract::player::PlayerResult::Cost(cost) = quote else {
+        panic!()
+    };
+    assert_eq!(cost.estimated_network_bytes, 0);
+    assert!(cost.estimated_donor_bytes >= (client.len() + lib.len()) as u64);
+    for (label, id) in [("other", &b.id), ("warm", &b.id)] {
+        server.payload.store(0, Ordering::Relaxed);
+
+        let start = Instant::now();
+        install(id.clone()).await;
+        let elapsed = start.elapsed();
+
+        assert_eq!(server.payload.load(Ordering::Relaxed), 0);
+        let stored: u64 = blobs
+            .iter()
+            .filter_map(|f| fs::metadata(f).ok())
+            .map(|m| m.len())
+            .sum();
+        println!(
+            "{label} network={} blob={stored} elapsed={elapsed:?}",
+            server.payload.load(Ordering::Relaxed)
+        );
+    }
+    assert_eq!(server.payload.load(Ordering::Relaxed), 0);
+    assert!(blobs.iter().all(|f| !f.exists()));
+    fs::write(b.game_dir.join(&jar), b"local").unwrap();
+    assert_eq!(fs::read(a.game_dir.join(&jar)).unwrap(), client);
+    fs::write(a.game_dir.join(&jar), vec![1; client.len()]).unwrap();
+    fs::write(&blobs[1], vec![0; lib.len()]).unwrap();
+    let c = create("bad");
+    install(c.id.clone()).await;
+    assert_eq!(server.payload.load(Ordering::Relaxed), client.len() as u64);
+    assert_eq!(fs::read(c.game_dir.join(&jar)).unwrap(), client);
+}

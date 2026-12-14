@@ -27,6 +27,7 @@ enum Tab {
     Window,
     Download,
     Maintenance,
+    Storage,
 }
 use editor::Kind;
 pub(crate) use editor::{Editor, LaunchOptionsSaved};
@@ -454,6 +455,7 @@ impl Render for Workspace {
             (Tab::Game, "游戏默认值"),
             (Tab::Window, "启动器窗口"),
             (Tab::Download, "下载"),
+            (Tab::Storage,"存储中心"),
             (Tab::Maintenance, "通知与维护"),
         ] {
             nav = nav.child(
@@ -461,6 +463,9 @@ impl Render for Workspace {
                     if s.tab != t {
                         if let Some(x) = &s.extra {
                             x.update(cx, |v, cx| v.leave(cx))
+                        }
+                        if s.tab==Tab::Storage {
+                            for (_,editor) in &s.editors {editor.update(cx,|e,cx|e.refresh_unchanged(cx));}
                         }
                         if t == Tab::Maintenance {
                             s.notices.update(cx, |n, cx| n.prepare(w, cx));
@@ -507,9 +512,12 @@ impl Render for Workspace {
                     .overflow_y_scroll()
                     .child(section(cx).child(self.prefs.clone())),
             ),
+            Tab::Storage=>{
+                let e=self.extra(cx);
+                e.update(cx,|s,cx|s.locations(cx));
+                body.child(div().id("storage-scroll").min_h_0().flex_1().overflow_y_scroll().child(e))
+            }
             Tab::Maintenance => {
-                let e = self.extra(cx);
-                e.update(cx, |s, cx| s.locations(cx));
                 let backup = self.backup(cx);
                 let media = self
                     .media_import
@@ -537,8 +545,7 @@ impl Render for Workspace {
                                 .gap_3()
                                 .child(self.notices.clone())
                                 .child(backup)
-                                .child(media)
-                                .child(e),
+                                .child(media),
                         ),
                 )
             }

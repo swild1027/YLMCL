@@ -7,9 +7,13 @@ use crate::cache::cache_use_lease_path;
 
 mod review;
 pub use review::{
-    apply_cache_cleanup, review_cache, CacheCleanup, CacheCleanupResult, CacheOccupancy,
-    CacheReview, LogicalFiles,
+    apply_cache_cleanup, apply_with_sources, review_cache, review_with_sources, CacheCleanup,
+    CacheCleanupResult, CacheOccupancy, CacheReview, LogicalFiles,
 };
+
+/// Invoked only under capacity pressure. Advisory, never permission to delete.
+pub type ReplacementCheck =
+    std::sync::Arc<dyn Fn(&[(String, u64)]) -> HashSet<String> + Send + Sync>;
 
 /// How long a cache entry may sit unused, and how large the cache may grow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +77,7 @@ pub async fn gc_download_cache(
     let cache = cache.to_path_buf();
     let policy = policy.clone();
     let keep = keep.clone();
-    tokio::task::spawn_blocking(move || collect_cache(&cache, &policy, &keep, now))
+    tokio::task::spawn_blocking(move || collect_cache(&cache, &policy, &keep, now, None))
         .await
         .map_err(std::io::Error::other)?
 }
@@ -83,6 +87,7 @@ pub(crate) fn collect_cache(
     policy: &CacheGcPolicy,
     keep: &HashSet<String>,
     now: SystemTime,
+    check: Option<&ReplacementCheck>,
 ) -> Result<GcReport, std::io::Error> {
     let mut report = GcReport::default();
     match fs::metadata(cache) {
@@ -122,7 +127,7 @@ pub(crate) fn collect_cache(
     };
     let uses = crate::access::AccessTimes::load(cache, now)?;
     let mut remaining = scan.candidates.len();
-    for_each_policy_candidate(scan.candidates, policy, keep, now, |candidate| {
+    for_each_policy_candidate(scan.candidates, policy, keep, now, check, |candidate| {
         if !still_candidate(candidate, &uses)? {
             return Ok(false);
         }
@@ -213,6 +218,7 @@ fn for_each_policy_candidate(
     policy: &CacheGcPolicy,
     keep: &HashSet<String>,
     now: SystemTime,
+    check: Option<&ReplacementCheck>,
     mut evict: impl FnMut(&Candidate) -> std::io::Result<bool>,
 ) -> std::io::Result<()> {
     let mut total = 0u64;
@@ -228,10 +234,37 @@ fn for_each_policy_candidate(
         remaining.push(candidate);
     }
     if total > policy.max_bytes {
-        remaining.sort_unstable_by(|left, right| {
-            left.mtime
-                .cmp(&right.mtime)
-                .then_with(|| left.path.cmp(&right.path))
+        // Give very recent fills and verified hits a reinstall window. Among
+        // older entries reclaim verified replaceable bytes before unique ones.
+        let recent = |c: &Candidate| {
+            now.duration_since(c.mtime).unwrap_or_default() < Duration::from_secs(86400)
+        };
+        let covered = check
+            .map(|check| {
+                let mut batch: Vec<_> = remaining
+                    .iter()
+                    .filter(|c| c.completed && !recent(c) && !keep.contains(&c.sha))
+                    .map(|c| (c.sha.clone(), c.bytes))
+                    .collect();
+                batch.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                batch.truncate(512);
+                if batch.is_empty() {
+                    HashSet::new()
+                } else {
+                    check(&batch)
+                }
+            })
+            .unwrap_or_default();
+        remaining.sort_unstable_by(|a, b| {
+            let tier = |c: &Candidate| {
+                (
+                    recent(c),
+                    !(c.completed && covered.contains(&c.sha)),
+                    c.completed && c.mtime > c.modified,
+                    c.mtime,
+                )
+            };
+            tier(a).cmp(&tier(b)).then_with(|| a.path.cmp(&b.path))
         });
         for candidate in remaining {
             if total <= policy.max_bytes {
@@ -497,6 +530,49 @@ mod tests {
         assert_eq!(report.kept, 2);
     }
 
+    #[tokio::test]
+    async fn pressure_prefers_replaceable_content_and_buffers_recent_installs() {
+        let dir = cache_dir();
+        let now = SystemTime::now();
+        for (key, age) in [('a', 5), ('b', 3), ('c', 0)] {
+            write_file(
+                &dir.path().join(format!("{}.blob", sha(key))),
+                &[0; 8],
+                now - Duration::from_secs(age * 86400),
+            );
+        }
+        let check: ReplacementCheck = std::sync::Arc::new(|_| HashSet::from([sha('b'), sha('c')]));
+        let policy = CacheGcPolicy {
+            max_bytes: 16,
+            ..Default::default()
+        };
+        collect_cache(dir.path(), &policy, &HashSet::new(), now, Some(&check)).unwrap();
+        assert!(!dir.path().join(format!("{}.blob", sha('b'))).exists());
+        assert!(dir.path().join(format!("{}.blob", sha('a'))).exists());
+        assert!(dir.path().join(format!("{}.blob", sha('c'))).exists());
+    }
+    #[tokio::test]
+    async fn budget_keeps_verified_repeat_use_over_new_single_fill() {
+        let dir = cache_dir();
+        let now = SystemTime::now();
+        let reused = dir.path().join(format!("{}.blob", sha('a')));
+        let once = dir.path().join(format!("{}.blob", sha('b')));
+        write_file(&reused, &[0; 8], now - Duration::from_secs(7 * 86400));
+        crate::access::mark(dir.path(), &sha('a'), now - Duration::from_secs(3600)).unwrap();
+        write_file(&once, &[0; 8], now);
+        gc_download_cache(
+            dir.path(),
+            &CacheGcPolicy {
+                max_bytes: 8,
+                ..Default::default()
+            },
+            &HashSet::new(),
+            now,
+        )
+        .await
+        .unwrap();
+        assert!(reused.exists() && !once.exists());
+    }
     #[tokio::test]
     async fn capacity_evicts_oldest_non_kept_files_first() {
         let dir = cache_dir();

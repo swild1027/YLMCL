@@ -244,6 +244,10 @@ async fn java_acquisition_publishes_reuses_and_protects_lifecycle() {
         ..Default::default()
     })
     .unwrap();
+    let extra = tempfile::tempdir().unwrap();
+    let home = service
+        .set_future_storage(crate::storage_center::Area::Java, Some(extra.path()))
+        .unwrap();
     let r = release(&bytes, serve(bytes.clone()).await);
     let (first, second) = tokio::join!(
         acquire(&service, r.clone(), data),
@@ -258,15 +262,14 @@ async fn java_acquisition_publishes_reuses_and_protects_lifecycle() {
         Some(r.id.clone())
     );
     // The one-shot source is gone; a second acquire must use the publication.
-    let orphan = java::root(data)
-        .join("staging")
-        .join(&r.id)
-        .join("interrupted");
+    assert!(installed.path.starts_with(&home));
+    service
+        .set_future_storage(crate::storage_center::Area::Java, None)
+        .unwrap();
+    let orphan = home.join("staging").join(&r.id).join("interrupted");
     std::fs::create_dir_all(&orphan).unwrap();
     std::fs::write(orphan.join("partial"), b"unpublished").unwrap();
-    let orphan_download = java::root(data)
-        .join("staging")
-        .join(format!("download-{}", r.id));
+    let orphan_download = home.join("staging").join(format!("download-{}", r.id));
     std::fs::create_dir_all(&orphan_download).unwrap();
     std::fs::write(orphan_download.join("archive.zip"), b"interrupted").unwrap();
     assert_eq!(

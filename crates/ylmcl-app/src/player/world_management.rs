@@ -438,14 +438,19 @@ impl AppService {
                 }
                 no_overlap(&base.game_dir(), data)?;
                 no_overlap(&origin, data)?;
-                let stage = tempfile::tempdir_in(data).map_err(error)?;
+                let parent =
+                    crate::storage_center::active(data, crate::storage_center::Area::Instances)?;
+                fs::create_dir_all(&parent).map_err(error)?;
+                no_overlap(&origin, &parent)?;
+                no_overlap(&base.game_dir(), &parent)?;
+                let stage = tempfile::tempdir_in(parent.parent().unwrap_or(data)).map_err(error)?;
                 let (dst, version) = stage_environment(&base, &root, stage.path())?;
                 if inspect_files(&origin, world, extras, Some(&dst))?.0 != plan.digest
                     || inspect_files(&origin, world, extras, None)?.0 != plan.digest
                 {
                     return Err(invalid("世界或附带资料已改变，请重新预览"));
                 }
-                let parent = instances::instances_root(data);
+
                 let id = instances::new_instance_id(&parent);
                 instances::independent_document(
                     &base,

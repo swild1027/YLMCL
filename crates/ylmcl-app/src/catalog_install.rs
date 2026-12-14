@@ -596,7 +596,7 @@ mod tests {
         .unwrap();
         let mut request = ylmcl_contract::StartInstallRequest::new("1.10.2", data.join("game"));
         request.source_mode = Some(ylmcl_contract::SourceMode::Official);
-        let (_, _, runs_installer) = crate::install::quote_plan(
+        let (_, _, runs_installer, _) = crate::install::quote_plan(
             &service,
             request,
             vec![ylmcl_contract::InstanceComponent {

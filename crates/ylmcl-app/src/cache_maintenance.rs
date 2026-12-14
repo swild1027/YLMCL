@@ -28,10 +28,14 @@ impl AppService {
         let Some(path) = self.configured_file_cache(None)? else {
             return Ok(None);
         };
-        let review =
-            ylmcl_download::gc::review_cache(path.clone(), mode, self.config.cache_gc.clone())
-                .await
-                .map_err(maintenance_error)?;
+        let review = ylmcl_download::gc::review_with_sources(
+            path.clone(),
+            mode,
+            self.config.cache_gc.clone(),
+            crate::material_sources::replacement_check(self.config.data_dir.as_deref()),
+        )
+        .await
+        .map_err(maintenance_error)?;
         Ok(Some(SharedCacheReview { path, mode, review }))
     }
 
@@ -43,11 +47,12 @@ impl AppService {
         let Some(path) = self.configured_file_cache(None)? else {
             return Ok(None);
         };
-        ylmcl_download::gc::apply_cache_cleanup(
+        ylmcl_download::gc::apply_with_sources(
             path,
             mode,
             self.config.cache_gc.clone(),
             confirmation,
+            crate::material_sources::replacement_check(self.config.data_dir.as_deref()),
         )
         .await
         .map(Some)

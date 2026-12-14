@@ -1,0 +1,635 @@
+//! Machine-local placement rules. Never import authority from a pack or a settings backup.
+use crate::{instances, AppService};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+use ylmcl_contract::CommandError;
+use ylmcl_storage::{deployment::Identity, directory_identity, FileLease};
+type Result<T> = std::result::Result<T, CommandError>;
+fn err(e: impl std::fmt::Display) -> CommandError {
+    CommandError::invalid_argument(e.to_string())
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum Area {
+    Instances,
+    Trials,
+    Java,
+    Transport,
+    Cache,
+    Target,
+    History,
+}
+use Area::*;
+impl Area {
+    fn default_path(self, data: &Path) -> Option<PathBuf> {
+        Some(match self {
+            Instances | Trials => instances::instances_root(data),
+            Java => crate::java::root(data),
+            Transport => data.join("acquisition/downloads"),
+            Cache => data.join("cache"),
+            Target | History => return None,
+        })
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Instances => "游戏实例",
+            Trials => "诊断试跑",
+            Java => "受管 Java",
+            Transport => "整合包传输暂存",
+            Cache => "共享下载缓存",
+            Target => "独立安装目录",
+            History => "自主历史库",
+        }
+    }
+    pub fn detail(self) -> &'static str {
+        match self {
+            Instances => {
+                "新实例及长期副本。存档、日志、配置与主动保留的修复材料随实例保存，缓存清理不触及。"
+            }
+            Trials => "试验模板和运行副本。保留对照记录，不作为下载缓存清理。",
+            Java => "运行环境与安装暂存。卸载请用 Java 管理，先检查游戏引用。",
+            Transport => "在线整合包的临时容器。任务完成后释放，不含主动保留的原包。",
+            Cache => "按摘要复用。清理后可能需要重新下载，进行中的任务仍使用受理时的位置。",
+            History => "新建世界历史时可用。原仓库仍可从世界历史直接打开，整理须解锁并逐项确认。",
+            Target => "未指定目录的独立安装使用。已有游戏不会移动或重新登记。",
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Location {
+    path: PathBuf,
+    id: Identity,
+}
+impl Location {
+    fn valid(&self, kind: Area) -> bool {
+        self.path.is_absolute()
+            && self
+                .path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.starts_with(&format!("YLMCL-{kind:?}-")))
+            && directory_identity(&self.path).ok().flatten() == Some(self.id)
+            && self.path.canonicalize().is_ok_and(|real| real == self.path)
+    }
+}
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layout {
+    current: BTreeMap<Area, Location>,
+    prior: BTreeMap<Area, Vec<Location>>,
+    legacy: BTreeMap<Area, Vec<PathBuf>>,
+}
+fn load(data: &Path) -> Result<Layout> {
+    let path = data.join("storage-locations.json");
+    match fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() && m.len() < 1024 * 1024 => {
+            serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Layout::default()),
+        _ => Err(err("本机存储位置记录不可读，已保留原件")),
+    }
+}
+impl Layout {
+    fn registered(&self, kind: Area) -> impl Iterator<Item = &Location> {
+        self.current
+            .get(&kind)
+            .into_iter()
+            .chain(self.prior.get(&kind).into_iter().flatten())
+    }
+}
+/// The ordinary download settings remain authoritative. A dedicated
+/// directory selected here must still be the same directory on retry.
+pub(crate) fn check_path(data: Option<&Path>, kind: Area, path: &Path) -> Result<()> {
+    if let Some(data) = data.filter(|_| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("YLMCL-"))
+    }) {
+        if let Some(loc) = load(data)?.registered(kind).find(|l| l.path == path) {
+            if !loc.valid(kind) {
+                return Err(err("存储目录离线或身份已改变，请核对原位置。"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn active(data: &Path, kind: Area) -> Result<PathBuf> {
+    match load(data)?.current.get(&kind) {
+        Some(loc) if loc.valid(kind) => Ok(loc.path.clone()),
+        Some(loc) => Err(err(format!(
+            "{} 已离线或目录身份改变，请检查存储中心",
+            loc.path.display()
+        ))),
+        None => kind.default_path(data).ok_or_else(|| err("未指定位置")),
+    }
+}
+pub(crate) fn roots(data: &Path, kind: Area) -> Result<Vec<PathBuf>> {
+    let layout = load(data)?;
+    let mut list: Vec<_> = kind.default_path(data).into_iter().collect();
+    for area in [kind]
+        .into_iter()
+        .chain((kind == Instances).then_some(Trials))
+    {
+        list.extend(
+            layout
+                .registered(area)
+                .filter(|l| l.valid(area))
+                .map(|l| l.path.clone()),
+        );
+    }
+    Ok(list)
+}
+pub(crate) fn instance_dir(data: &Path, id: &str) -> PathBuf {
+    let default = instances::instances_root(data).join(id);
+    if default.exists() {
+        return default;
+    }
+    roots(data, Instances)
+        .unwrap_or_default()
+        .into_iter()
+        .skip(1)
+        .map(|root| root.join(id))
+        .find(|path| path.exists())
+        .unwrap_or(default)
+}
+
+impl AppService {
+    /// Keep locally opened vault paths, never passwords or
+    /// permission to restore, subscribe or clean them.
+    pub fn remember_history_location(&self, store: &ylmcl_history::Store) -> Result<()> {
+        let data = self.require_data_dir()?;
+        let path = store.path().canonicalize().map_err(err)?;
+        let _lease = FileLease::try_acquire(&data.join("storage-locations.lock"), false)
+            .map_err(err)?
+            .ok_or_else(|| err("正在设置存储位置"))?;
+        let mut layout = load(data)?;
+        if layout
+            .registered(History)
+            .any(|l| path.starts_with(&l.path))
+        {
+            return Ok(());
+        }
+        let history = layout.legacy.entry(History).or_default();
+        if history.contains(&path) {
+            return Ok(());
+        }
+        history.push(path);
+        let bytes = serde_json::to_vec_pretty(&layout).map_err(err)?;
+        if bytes.len() >= 1024 * 1024 {
+            return Err(err("位置记录已达上限"));
+        }
+        ylmcl_storage::write_atomic_blocking(data.join("storage-locations.json"), &bytes)
+            .map_err(err)
+    }
+    pub fn history_destination(&self) -> Result<Option<PathBuf>> {
+        let data = self.require_data_dir()?;
+        let layout = load(data)?;
+        Ok(layout
+            .current
+            .get(&History)
+            .filter(|l| l.valid(History))
+            .map(|l| l.path.clone()))
+    }
+    /// Reserve a new dedicated child only. The selected parent and all prior
+    /// roots keep their contents and their ownership.
+    pub fn set_future_storage(&self, kind: Area, parent: Option<&Path>) -> Result<PathBuf> {
+        let data = self.require_data_dir()?;
+        fs::create_dir_all(data).map_err(err)?;
+        let _lease = FileLease::try_acquire(&data.join("storage-locations.lock"), false)
+            .map_err(err)?
+            .ok_or_else(|| err("存储位置正在修改"))?;
+        let mut layout = load(data)?;
+        let old = instances::launcher_settings(data)?;
+        let mut next = old.clone();
+        let prior = match kind {
+            Cache => old.download.cache_dir.clone(),
+            Target => old.download.target_dir.clone(),
+            _ => None,
+        };
+        if let Some(path) = prior {
+            let paths = layout.legacy.entry(kind).or_default();
+            if !paths.contains(&path) {
+                paths.push(path)
+            }
+        }
+        let loc = if let Some(base) = parent {
+            if !base.is_absolute() {
+                return Err(err("请选择已有的绝对目录"));
+            }
+            let base = base.canonicalize().map_err(err)?;
+            if layout
+                .legacy
+                .get(&History)
+                .into_iter()
+                .flatten()
+                .any(|p| base.starts_with(p))
+            {
+                return Err(err("不能在历史库内建立其他存储区"));
+            }
+            let profile = data.canonicalize().map_err(err)?;
+            if base.starts_with(&profile)
+                || [Instances, Trials, Java, Cache, Target, Transport, History]
+                    .into_iter()
+                    .any(|area| layout.registered(area).any(|l| base.starts_with(&l.path)))
+            {
+                return Err(err("请选择资料区和受管目录以外的位置"));
+            }
+            if crate::version_pools::registered_paths(data)?
+                .iter()
+                .any(|root| root.canonicalize().is_ok_and(|r| base.starts_with(r)))
+                || base.ancestors().any(|dir| {
+                    dir.join("level.dat").is_file()
+                        || dir.join("server.properties").is_file()
+                        || dir.join("snapshots").is_dir() && dir.join("keys").is_dir()
+                })
+            {
+                return Err(err("不能在游戏、世界、服务器或历史库内建立存储区"));
+            }
+            let dir = tempfile::Builder::new()
+                .prefix(&format!("YLMCL-{kind:?}-"))
+                .tempdir_in(base)
+                .map_err(err)?;
+            let path = dir.path().canonicalize().map_err(err)?;
+            let id = directory_identity(&path)
+                .map_err(err)?
+                .ok_or_else(|| err("无法识别目标目录"))?;
+            let _ = dir.keep();
+            Some(Location { path, id })
+        } else {
+            None
+        };
+        let path = loc.as_ref().map(|l| l.path.clone());
+        if let Some(prev) = layout.current.remove(&kind) {
+            layout.prior.entry(kind).or_default().push(prev)
+        }
+        if let Some(loc) = loc {
+            layout.current.insert(kind, loc);
+        }
+        let bytes = serde_json::to_vec_pretty(&layout).map_err(err)?;
+        if bytes.len() >= 1024 * 1024 {
+            return Err(err("位置记录已达上限"));
+        }
+        ylmcl_storage::write_atomic_blocking(data.join("storage-locations.json"), &bytes)
+            .map_err(err)?;
+        if matches!(kind, Cache | Target) {
+            if kind == Cache {
+                next.download.cache_dir = path.clone()
+            } else {
+                next.download.target_dir = path.clone()
+            }
+            self.set_launcher_settings_if_unchanged(
+                ylmcl_contract::SetLauncherSettingsRequest { settings: next },
+                Some(&old),
+            )?;
+        }
+        Ok(path.or_else(|| kind.default_path(data)).unwrap_or_default())
+    }
+}
+
+#[derive(Clone)]
+pub struct StorageLocation {
+    pub area: Option<Area>,
+    pub label: String,
+    pub path: PathBuf,
+    pub detail: &'static str,
+    pub previous: bool,
+    pub online: bool,
+    filter: Filter,
+}
+#[derive(Clone, Copy)]
+enum Filter {
+    All,
+    Cache,
+    Games,
+    Trials,
+}
+#[derive(Default, Debug)]
+pub struct Usage {
+    pub files: u64,
+    pub logical: u64,
+    pub allocated: Option<u64>,
+    pub shared: u64,
+    pub skipped: u64,
+}
+impl StorageLocation {
+    /// Explicit, per-location inventory; never enumerate the profile or an entire volume.
+    pub fn measure(&self) -> Result<Usage> {
+        if !self.online || self.path.parent().is_none() {
+            return Err(err("此位置不能直接统计"));
+        }
+        let mut stats = Usage {
+            allocated: Some(0),
+            ..Default::default()
+        };
+        let mut linked = std::collections::HashSet::new();
+        let mut todo = vec![self.path.clone()];
+        while let Some(dir) = todo.pop() {
+            if directory_identity(&dir).ok().flatten().is_none() {
+                stats.skipped += 1;
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                stats.skipped += 1;
+                continue;
+            };
+            for item in entries {
+                let Ok(entry) = item else {
+                    stats.skipped += 1;
+                    continue;
+                };
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if dir == self.path {
+                    match self.filter {
+                        Filter::Games if name.starts_with("trial-") => continue,
+                        Filter::Trials if !name.starts_with("trial-") => continue,
+                        Filter::Cache
+                            if !name.split_once('.').is_some_and(|(key, ext)| {
+                                key.len() == 40
+                                    && key.bytes().all(|b| b.is_ascii_hexdigit())
+                                    && matches!(
+                                        ext,
+                                        "blob"
+                                            | "blob.part"
+                                            | "blob.part.meta"
+                                            | "part"
+                                            | "part.meta"
+                                    )
+                            }) =>
+                        {
+                            continue
+                        }
+                        _ => {}
+                    }
+                }
+                let path = entry.path();
+                let Ok(m) = fs::symlink_metadata(&path) else {
+                    stats.skipped += 1;
+                    continue;
+                };
+                if crate::player::is_link(&m) {
+                    stats.skipped += 1;
+                    continue;
+                }
+                if m.is_dir() {
+                    if !matches!(self.filter, Filter::Cache) {
+                        todo.push(path)
+                    }
+                    continue;
+                }
+                if !m.is_file() {
+                    stats.skipped += 1;
+                    continue;
+                }
+                stats.files += 1;
+                stats.logical = stats.logical.saturating_add(m.len());
+                if let Ok(state) = ylmcl_storage::deployment::observe_usage(&path) {
+                    if state.links > 1 {
+                        stats.shared += 1;
+                        if !linked.insert(state.id) {
+                            continue;
+                        }
+                    }
+                    stats.allocated = stats
+                        .allocated
+                        .zip(state.allocated)
+                        .and_then(|(a, b)| a.checked_add(b));
+                } else {
+                    stats.allocated = None
+                }
+            }
+        }
+        Ok(stats)
+    }
+}
+impl AppService {
+    pub fn storage_locations(&self) -> Result<Vec<StorageLocation>> {
+        let data = self.require_data_dir()?;
+        let layout = load(data)?;
+        let download = instances::launcher_settings(data)?.download;
+        let mut rows = vec![];
+        for area in [Cache, Instances, Trials, Java, Transport, Target, History] {
+            let default = area.default_path(data);
+            let chosen = match area {
+                Cache => download
+                    .cache_dir
+                    .clone()
+                    .or_else(|| self.config.cache.clone()),
+                Target => download.target_dir.clone(),
+                _ => layout.current.get(&area).map(|l| l.path.clone()),
+            }
+            .or_else(|| default.clone())
+            .unwrap_or_default();
+            let mut seen = std::collections::BTreeSet::new();
+            for path in std::iter::once(chosen.clone())
+                .chain(default)
+                .chain(layout.registered(area).map(|l| l.path.clone()))
+                .chain(layout.legacy.get(&area).into_iter().flatten().cloned())
+            {
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+                let previous = path != chosen;
+                let online = path.is_dir()
+                    && layout
+                        .registered(area)
+                        .find(|l| l.path == path)
+                        .is_none_or(|l| l.valid(area));
+                let filter = match area {
+                    Cache => Filter::Cache,
+                    Trials => Filter::Trials,
+                    Instances => Filter::Games,
+                    _ => Filter::All,
+                };
+                rows.push(StorageLocation {
+                    area: Some(area),
+                    label: area.label().into(),
+                    path,
+                    detail: area.detail(),
+                    previous,
+                    online,
+                    filter,
+                });
+            }
+        }
+        let mut add = |label: &str, path: PathBuf, detail: &'static str| {
+            rows.push(StorageLocation {
+                area: None,
+                label: label.into(),
+                online: path.is_dir(),
+                path,
+                detail,
+                previous: false,
+                filter: Filter::All,
+            });
+        };
+        for (name, rel, reason) in [
+            (
+                "受管共享池",
+                "managed-sharing",
+                "仅显式授权的共享。锚点与实例可能引用同一文件，请在实例共享管理中解除。",
+            ),
+            (
+                "下载任务记录",
+                "acquisition/tasks",
+                "用于恢复任务，保留任务受理时的缓存位置。",
+            ),
+            (
+                "资源收据",
+                "acquisition/receipts",
+                "用于识别来源、依赖和玩家选择，不随缓存回收。",
+            ),
+            (
+                "图像缓存",
+                "cache/rasters",
+                "界面素材，独立于发行文件缓存。",
+            ),
+            (
+                "Mod 解析索引",
+                "cache/jars",
+                "按需重建的描述信息，不含原始 Mod。",
+            ),
+            (
+                "历史来源设置",
+                "history-sources",
+                "只含本机归档策略。历史仓库在世界历史中单独选择和管理。",
+            ),
+            (
+                "服主套件资料",
+                "server-suite/data",
+                "包含服主登记及备份。服务目录和外部数据库由服主独立管理。",
+            ),
+        ] {
+            add(name, data.join(rel), reason)
+        }
+        // The following paths are parts of an instance, never extra cache occupancy.
+        if let Ok(registry) = instances::load_registry(data) {
+            for i in registry
+                .instances
+                .iter()
+                .filter(|i| !i.is_local() && !i.id().starts_with("trial-"))
+            {
+                let materials = i.dir.join("pack-materials");
+                if materials.is_dir() {
+                    add(
+                        &format!("{} · 修复材料", i.document.name),
+                        materials,
+                        "已计入游戏实例。含发行清单及按选择留存的原包和材料，下载缓存清理不触及。",
+                    )
+                }
+                let logs = i.game_dir().join(".ylmcl/logs");
+                if logs.is_dir() {
+                    add(
+                        &format!("{} · 启动日志", i.document.name),
+                        logs,
+                        "已计入游戏实例。随实例保存，用于回看运行记录。",
+                    )
+                }
+            }
+        }
+        for path in crate::version_pools::registered_paths(data)? {
+            add(
+                "外部版本根",
+                path,
+                "由玩家管理，修改登记不会迁移游戏或回收空间。",
+            )
+        }
+        Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn measure_distinguishes_logical_bytes_and_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("payload");
+        fs::write(&file, vec![1; 32768]).unwrap();
+        let row = StorageLocation {
+            area: None,
+            label: "sample".into(),
+            path: dir.path().into(),
+            detail: "",
+            previous: false,
+            online: true,
+            filter: Filter::All,
+        };
+        let one = row.measure().unwrap();
+        fs::hard_link(&file, dir.path().join("alias")).unwrap();
+        let two = row.measure().unwrap();
+        assert_eq!(two.logical, 65536);
+        assert_eq!(two.shared, 2);
+        assert_eq!(one.allocated, two.allocated);
+        println!(
+            "same file: logical={} allocated={:?}",
+            two.logical, two.allocated
+        );
+    }
+    #[test]
+    fn new_roots_preserve_old_instances_and_reject_replaced_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("profile");
+        let svc = AppService::new(crate::AppConfig {
+            data_dir: Some(data.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        let new = |name: &str| {
+            svc.create_instance(ylmcl_contract::CreateInstanceRequest::new(name, "1.20.1"))
+        };
+        let old = new("old").unwrap();
+        fs::write(old.game_dir.join("proof"), "old").unwrap();
+        assert!(svc
+            .set_future_storage(Instances, Some(&old.game_dir))
+            .is_err());
+        let first = svc
+            .set_future_storage(Instances, Some(temp.path()))
+            .unwrap();
+        let middle = new("middle").unwrap();
+        assert!(middle.game_dir.starts_with(&first));
+        fs::write(middle.game_dir.join("proof"), "middle").unwrap();
+        let second = svc
+            .set_future_storage(Instances, Some(temp.path()))
+            .unwrap();
+        assert!(new("new").unwrap().game_dir.starts_with(&second));
+        assert_eq!(svc.list_instances().unwrap().instances.len(), 3);
+        for i in [&old, &middle] {
+            assert_eq!(svc.instance(&i.id).unwrap().game_dir, i.game_dir);
+            assert_eq!(
+                fs::read_to_string(i.game_dir.join("proof")).unwrap(),
+                i.name
+            );
+        }
+        let rows = svc.storage_locations().unwrap();
+        assert!(rows
+            .iter()
+            .any(|r| r.previous && r.path == first && r.measure().unwrap().logical > 0));
+        fs::rename(&second, temp.path().join("offline")).unwrap();
+        fs::create_dir(&second).unwrap();
+        assert!(new("must stop").is_err());
+        assert_eq!(fs::read_dir(&second).unwrap().count(), 0);
+        svc.set_future_storage(Instances, None).unwrap();
+        assert!(new("default")
+            .unwrap()
+            .game_dir
+            .starts_with(data.join("instances")));
+        for kind in [Cache, Java, Transport, Trials, Target, History] {
+            let location = svc.set_future_storage(kind, Some(temp.path())).unwrap();
+            assert!(svc
+                .storage_locations()
+                .unwrap()
+                .iter()
+                .any(|r| r.area == Some(kind) && !r.previous && r.path == location));
+            svc.set_future_storage(kind, None).unwrap();
+            assert!(svc
+                .storage_locations()
+                .unwrap()
+                .iter()
+                .any(|r| r.previous && r.path == location));
+        }
+    }
+}

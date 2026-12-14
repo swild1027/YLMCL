@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs::File, io, path::Path};
 
 /// Physical identity, not content evidence or permission to mutate a path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Identity {
     volume: u64,
     id: [u8; 16],

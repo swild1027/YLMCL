@@ -132,6 +132,7 @@ fn plan(
     policy: &CacheGcPolicy,
     uses: &crate::access::AccessTimes,
     now: SystemTime,
+    check: Option<&ReplacementCheck>,
 ) -> io::Result<Plan> {
     let scan = scan(cache, uses)?;
     let mut occupancy = CacheOccupancy {
@@ -146,12 +147,17 @@ fn plan(
         CacheCleanup::Completed => {
             selected.extend(scan.candidates.into_iter().filter(|c| c.completed))
         }
-        CacheCleanup::Policy => {
-            for_each_policy_candidate(scan.candidates, policy, &HashSet::new(), now, |candidate| {
+        CacheCleanup::Policy => for_each_policy_candidate(
+            scan.candidates,
+            policy,
+            &HashSet::new(),
+            now,
+            check,
+            |candidate| {
                 selected.push(candidate.clone());
                 Ok(true)
-            })?
-        }
+            },
+        )?,
     }
     selected.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let mut cleanup = CacheOccupancy::default();
@@ -209,6 +215,14 @@ pub async fn review_cache(
     mode: CacheCleanup,
     policy: CacheGcPolicy,
 ) -> io::Result<CacheReview> {
+    review_with_sources(cache, mode, policy, None).await
+}
+pub async fn review_with_sources(
+    cache: PathBuf,
+    mode: CacheCleanup,
+    policy: CacheGcPolicy,
+    check: Option<ReplacementCheck>,
+) -> io::Result<CacheReview> {
     tokio::task::spawn_blocking(move || {
         let _lease = match maintenance_scope(&cache)? {
             Scope::Uninitialized => return Ok(CacheReview::Uninitialized),
@@ -217,7 +231,7 @@ pub async fn review_cache(
         };
         let now = SystemTime::now();
         let uses = crate::access::AccessTimes::load(&cache, now)?;
-        let plan = plan(&cache, mode, &policy, &uses, now)?;
+        let plan = plan(&cache, mode, &policy, &uses, now, check.as_ref())?;
         Ok(CacheReview::Ready {
             occupancy: plan.occupancy,
             cleanup: plan.cleanup,
@@ -236,6 +250,15 @@ pub async fn apply_cache_cleanup(
     policy: CacheGcPolicy,
     reviewed: String,
 ) -> io::Result<CacheCleanupResult> {
+    apply_with_sources(cache, mode, policy, reviewed, None).await
+}
+pub async fn apply_with_sources(
+    cache: PathBuf,
+    mode: CacheCleanup,
+    policy: CacheGcPolicy,
+    reviewed: String,
+    check: Option<ReplacementCheck>,
+) -> io::Result<CacheCleanupResult> {
     tokio::task::spawn_blocking(move || {
         let _lease = match maintenance_scope(&cache)? {
             Scope::Uninitialized => return Ok(CacheCleanupResult::Uninitialized),
@@ -244,7 +267,7 @@ pub async fn apply_cache_cleanup(
         };
         let now = SystemTime::now();
         let uses = crate::access::AccessTimes::load(&cache, now)?;
-        let plan = plan(&cache, mode, &policy, &uses, now)?;
+        let plan = plan(&cache, mode, &policy, &uses, now, check.as_ref())?;
         if plan.confirmation.as_deref() != Some(&reviewed) {
             return Ok(CacheCleanupResult::ReviewChanged);
         }

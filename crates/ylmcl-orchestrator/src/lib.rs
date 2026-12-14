@@ -711,6 +711,8 @@ type CommitAdmission = dyn Fn() -> futures_util::future::BoxFuture<'static, Resu
 
 #[derive(Clone)]
 pub struct InstallOrchestrator {
+    game_sources: Arc<Vec<PathBuf>>,
+    local_first: bool,
     before_managed_publication: Option<Arc<PublicationCheckpoint>>,
     commit_admission: Option<Arc<CommitAdmission>>,
     download: DownloadManager,
@@ -732,9 +734,70 @@ impl InstallOrchestrator {
             config,
             installer_artifacts: Arc::default(),
             processor_products: None,
+            game_sources: Default::default(),
+            local_first: false,
             before_managed_publication: None,
             commit_admission: None,
         }
+    }
+
+    pub fn with_game_sources(mut self, roots: Vec<PathBuf>, local_first: bool) -> Self {
+        self.local_first = local_first;
+        self.game_sources = Arc::new(roots);
+        self
+    }
+
+    /// Same bounded hints for quoting, prefetch and final staging. A match
+    /// only authorizes a verified private write, never a link or mutation.
+    pub fn planned_donor(
+        &self,
+        file: &ylmcl_core::PlannedFile,
+        plan: &InstallPlan,
+    ) -> Option<PathBuf> {
+        let ChecksumRef::Sha1 { hex } = &file.checksum else {
+            return None;
+        };
+        if file.role == FileRole::AssetObject {
+            return self.config.asset_object_sources.hint(hex, file.size);
+        }
+        let target = file.path(&plan.layout);
+        self.game_donor(
+            file.role,
+            target.strip_prefix(&plan.layout.root_game_dir).ok()?,
+            file.size,
+        )
+    }
+
+    fn stage_donor(&self, entry: &Entry) -> Option<PathBuf> {
+        if entry.role == FileRole::AssetObject && entry.size.is_some_and(|n| n >= 1024 * 1024) {
+            return self
+                .config
+                .asset_object_sources
+                .hint(entry.sha.as_str(), entry.size);
+        }
+        self.game_donor(entry.role, &entry.relative, entry.size)
+    }
+    fn game_donor(&self, role: FileRole, relative: &Path, size: Option<u64>) -> Option<PathBuf> {
+        let root = match role {
+            FileRole::Library | FileRole::NativeArchive => "libraries",
+            FileRole::ClientJar => "versions",
+            _ => return None,
+        };
+        if !relative.starts_with(root)
+            || ensure_relative_safe(relative).is_err()
+            || !relative.extension()?.eq_ignore_ascii_case("jar")
+        {
+            return None;
+        }
+        self.game_sources.iter().find_map(|base| {
+            let path = base.join(relative);
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            if !meta.is_file() || size.is_some_and(|len| len != meta.len()) {
+                return None;
+            }
+            let resolved = path.canonicalize().ok()?;
+            (resolved == path).then_some(path)
+        })
     }
 
     /// Bind a durable task to the exact proposed revision before any file is published.
@@ -1591,7 +1654,14 @@ impl InstallOrchestrator {
         let natives_final = plan.layout.natives_dir.clone();
         let native_started = timing.as_ref().map(|_| Instant::now());
         let (native_publication, native_downloads) = self
-            .prepare_native_tree(&plan, &sidecars, &view, &cache_reader, options)
+            .prepare_native_tree(
+                &plan,
+                &sidecars,
+                &view,
+                &cache_reader,
+                options,
+                transaction_slot.as_ref().expect("transaction open"),
+            )
             .await?;
         if let (Some(timing), Some(started)) = (&timing, native_started) {
             InstallTiming::add(&timing.natives_nanos, started);
@@ -2056,6 +2126,7 @@ impl InstallOrchestrator {
         inventory: &InventoryView<'_>,
         cache: &CacheUse,
         options: &InstallOptions,
+        transaction: &ylmcl_storage::InstallTransaction,
     ) -> Result<(natives::Publication, u64), OrchestratorError> {
         let archives = plan
             .natives
@@ -2106,13 +2177,18 @@ impl InstallOrchestrator {
             .items
             .iter()
             .filter_map(|item| {
-                if item.disposition != Disposition::Skip(SkipReason::AlreadyValid) {
-                    return None;
-                }
                 let InventoryEntry::File(entry) = &item.entry else {
                     return None;
                 };
-                (entry.role == FileRole::NativeArchive).then_some((&entry.sha, &entry.target))
+                if entry.role != FileRole::NativeArchive {
+                    return None;
+                }
+                let path = if item.disposition == Disposition::Skip(SkipReason::AlreadyValid) {
+                    entry.target.clone()
+                } else {
+                    transaction.staged_material(&entry.relative)?
+                };
+                Some((&entry.sha, path))
             })
             .collect();
         let mut downloaded = 0;
@@ -2350,6 +2426,30 @@ impl InstallOrchestrator {
                             }
                             Err(error) => Err(OrchestratorError::TaskPanicked(error.to_string())),
                         }
+                    } else if let Some(path) = self.stage_donor(&entry) {
+                        let cached = if self.local_first
+                            && path
+                                .parent()
+                                .and_then(|p| ylmcl_storage::directory_identity(p).ok().flatten())
+                                .zip(
+                                    ylmcl_storage::directory_identity(&inventory.paths.root)
+                                        .ok()
+                                        .flatten(),
+                                )
+                                .is_some_and(|(a, b)| a.same_volume(b))
+                        {
+                            None
+                        } else {
+                            cache.verified_blob(entry.sha.as_str(), entry.size).await
+                        };
+                        let input = cached
+                            .map(StagingInput::Cache)
+                            .unwrap_or(StagingInput::Donor(path));
+                        Ok(Fetched {
+                            input,
+                            downloaded_bytes: 0,
+                            source: None,
+                        })
                     } else {
                         self.fetch_into_cache(
                             cache,
@@ -2422,6 +2522,44 @@ impl InstallOrchestrator {
                     .followers
                     .remove(&entry.id)
                     .unwrap_or_default();
+                // A bad or vanished hint has no transaction entry. Rejoin the
+                // regular acquisition path including its flight and cache locks.
+                let mut staged = false;
+                let fetched = if let Ok(candidate) = &fetched {
+                    if matches!(candidate.input, StagingInput::Donor(_)) {
+                        match self
+                            .stage_from_cache(
+                                transaction_slot.as_mut().expect("transaction open"),
+                                candidate,
+                                &entry,
+                                options,
+                            )
+                            .await
+                        {
+                            Ok(()) => {
+                                staged = true;
+                                fetched
+                            }
+                            Err(OrchestratorError::Storage(
+                                StorageError::ChecksumMismatch { .. }
+                                | StorageError::SizeMismatch { .. }
+                                | StorageError::Io {
+                                    op: "open_material_source" | "read_source",
+                                    ..
+                                },
+                            )) => {
+                                check_cancelled(options)?;
+                                self.fetch_into_cache(cache, &entry, options, flights, timing, None)
+                                    .await
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    } else {
+                        fetched
+                    }
+                } else {
+                    fetched
+                };
                 match fetched {
                     Ok(fetched) => {
                         if let Some(report) = &fetched.source {
@@ -2441,13 +2579,15 @@ impl InstallOrchestrator {
                             });
                         }
                         let start = timing.as_ref().map(|_| Instant::now());
-                        self.stage_from_cache(
-                            transaction_slot.as_mut().expect("transaction open"),
-                            &fetched,
-                            &entry,
-                            options,
-                        )
-                        .await?;
+                        if !staged {
+                            self.stage_from_cache(
+                                transaction_slot.as_mut().expect("transaction open"),
+                                &fetched,
+                                &entry,
+                                options,
+                            )
+                            .await?;
+                        }
                         for index in dependents {
                             check_cancelled(options)?;
                             let copy = control.inventory.items[index]
@@ -2689,13 +2829,14 @@ struct Fetched {
 enum StagingInput {
     Cache(CachedArtifact),
     Local(PathBuf),
+    Donor(PathBuf),
 }
 
 impl StagingInput {
     fn path(&self) -> &Path {
         match self {
             Self::Cache(artifact) => artifact.path(),
-            Self::Local(path) => path,
+            Self::Local(path) | Self::Donor(path) => path,
         }
     }
 }

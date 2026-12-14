@@ -167,6 +167,9 @@ impl Cycle {
     }
     /// Process one feed per turn. Oldest first to give imminent rotation priority.
     pub fn turn(&mut self, s: &Store) -> Result<()> {
+        self.turn_catalog(s).map(drop)
+    }
+    pub fn turn_catalog(&mut self, s: &Store) -> Result<Catalog> {
         self.validate(s)?;
         let mut p = self.policy.clone();
         let len = p.feeds.len();
@@ -175,14 +178,15 @@ impl Cycle {
             .find(|i| p.feeds[*i].enabled)
         else {
             self.report = "没有启用的自动来源".into();
-            return Ok(());
+            return s.catalog();
         };
         p.next = (i + 1) % len;
         let feed = p.feeds[i].clone();
         let r = receive(s, &feed, &mut p);
         self.save(s, p)?;
-        self.report = format!("{} · {}", feed.folder.display(), r?);
-        Ok(())
+        let (message, catalog) = r?;
+        self.report = format!("{} · {}", feed.folder.display(), message);
+        Ok(catalog)
     }
 }
 fn check_folder(s: &Store, path: &Path) -> Result<()> {
@@ -204,11 +208,10 @@ fn stamp(path: &Path) -> Result<(SystemTime, u64, String)> {
     let t = m.modified().map_err(err)?;
     Ok((t, m.len(), key((path, m.len(), t))?))
 }
-fn receive(s: &Store, f: &Feed, p: &mut Policy) -> Result<String> {
+fn receive(s: &Store, f: &Feed, p: &mut Policy) -> Result<(String, Catalog)> {
     check_folder(s, &f.folder)?;
-    let mut c = s.catalog()?;
-    let known: BTreeSet<_> = c
-        .points
+    let points = s.points()?;
+    let known: BTreeSet<_> = points
         .iter()
         .filter_map(receipt)
         .filter(|r| r.feed == f.id)
@@ -305,7 +308,7 @@ fn receive(s: &Store, f: &Feed, p: &mut Policy) -> Result<String> {
                 stamp: k,
                 bytes: n,
             });
-            c = s.ingest(&v, None)?;
+            s.capture_archive(&v, None)?;
             Ok(())
         };
         match attempt() {
@@ -317,20 +320,21 @@ fn receive(s: &Store, f: &Feed, p: &mut Policy) -> Result<String> {
             }
         }
     }
-    let equivalent: u64 = c
-        .points
+    let points = if added > 0 { s.points()? } else { points };
+    let bytes = super::super::size(s.path())?;
+    let equivalent: u64 = points
         .iter()
         .filter_map(receipt)
         .filter(|r| r.feed == f.id)
         .map(|r| r.bytes)
         .fold(0, u64::saturating_add);
-    let diff = i128::from(equivalent) - i128::from(total) - i128::from(c.bytes);
+    let diff = i128::from(equivalent) - i128::from(total) - i128::from(bytes);
     let comparison = if diff > 0 {
         format!("少 {diff}")
     } else {
         format!("多 {}", -diff)
     };
-    Ok(format!("新增 {added} · 待复查 {waiting} · 跳过 {skipped} · 目录 ZIP {total} 字节 + 全库 {} 字节，共 {} 字节。相对单独保存该来源在库自动点对应 ZIP（{equivalent} 字节），当前{comparison} 字节，含其他点与目录内未收录包。{}",c.bytes,total.saturating_add(c.bytes),first.unwrap_or_default()))
+    Ok((format!("新增 {added} · 待复查 {waiting} · 跳过 {skipped} · 目录 ZIP {total} 字节 + 全库 {} 字节，共 {} 字节。相对单独保存该来源在库自动点对应 ZIP（{equivalent} 字节），当前{comparison} 字节，含其他点与目录内未收录包。{}",bytes,total.saturating_add(bytes),first.unwrap_or_default()),Catalog{repository:s.id(),points,bytes}))
 }
 
 #[derive(Clone, PartialEq, Eq)]

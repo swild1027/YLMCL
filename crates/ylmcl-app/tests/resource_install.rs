@@ -1268,6 +1268,7 @@ async fn an_update_with_identical_bytes_only_changes_the_receipt() {
         .unwrap();
     fixture.app.apply_local_mod_update(request).await.unwrap();
     drop(locked);
+    assert_eq!(fixture.source.hits(UPDATE_ROUTE), 0);
     assert_eq!(std::fs::read(installed).unwrap(), OLD_MOD);
     assert_eq!(fixture.current_receipt().file_id, "ver-002");
 }

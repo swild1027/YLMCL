@@ -108,8 +108,18 @@ impl MaterialLookup {
 #[derive(Clone, Debug, Default)]
 pub struct AssetObjectSources(Option<Arc<ObjectStores>>);
 
-#[derive(Clone, Debug, Default)]
-pub struct InstalledArtifacts(Option<Arc<InstalledIndex>>);
+type Discovery =
+    std::sync::LazyLock<InstalledArtifacts, Box<dyn FnOnce() -> InstalledArtifacts + Send + Sync>>;
+#[derive(Clone, Default)]
+pub struct InstalledArtifacts(Option<Arc<InstalledIndex>>, Option<Arc<Discovery>>);
+
+impl std::fmt::Debug for InstalledArtifacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstalledArtifacts")
+            .field("deferred", &self.1.is_some())
+            .finish_non_exhaustive()
+    }
+}
 
 #[derive(Debug)]
 struct InstalledIndex {
@@ -124,9 +134,37 @@ struct InstalledArtifact {
 }
 
 impl InstalledArtifacts {
+    /// One optional receipt lookup shared by every actual miss in the batch.
+    pub fn deferred(load: impl FnOnce() -> Self + Send + Sync + 'static) -> Self {
+        Self(
+            None,
+            Some(Arc::new(std::sync::LazyLock::new(Box::new(load)))),
+        )
+    }
+    fn resolved(&self) -> &Self {
+        self.1.as_deref().map_or(self, |lazy| &**lazy)
+    }
+
+    pub fn hint(&self, hash: &ylmcl_storage::FileHash, size: u64) -> Option<PathBuf> {
+        self.resolved()
+            .0
+            .as_ref()?
+            .paths
+            .get(hash)?
+            .iter()
+            .find_map(|c| {
+                let meta = fs::symlink_metadata(&c.path).ok()?;
+                (meta.is_file()
+                    && crate::access::ordinary(&meta)
+                    && meta.len() == size
+                    && c.path.canonicalize().ok()? == c.path)
+                    .then(|| c.path.clone())
+            })
+    }
     /// A discovery hint, not proof the donor still exists or is usable.
     pub fn has_candidate(&self, key: &ylmcl_storage::FileHash) -> bool {
-        self.0
+        self.resolved()
+            .0
             .as_ref()
             .is_some_and(|index| index.paths.contains_key(key))
     }
@@ -162,12 +200,15 @@ impl InstalledArtifacts {
                 }
             }
         }
-        Self((!by_sha.is_empty()).then(|| {
-            Arc::new(InstalledIndex {
-                paths: by_sha,
-                readers: tokio::sync::Semaphore::new(4),
-            })
-        }))
+        Self(
+            (!by_sha.is_empty()).then(|| {
+                Arc::new(InstalledIndex {
+                    paths: by_sha,
+                    readers: tokio::sync::Semaphore::new(4),
+                })
+            }),
+            None,
+        )
     }
 }
 
@@ -178,6 +219,18 @@ struct ObjectStores {
 }
 
 impl AssetObjectSources {
+    pub fn hint(&self, sha: &str, size: Option<u64>) -> Option<PathBuf> {
+        let sha = ylmcl_storage::FileHash::sha1(sha).normalized().ok()?.value;
+        self.0.as_ref()?.roots.iter().find_map(|root| {
+            let path = root.join(&sha[..2]).join(&sha);
+            let meta = fs::symlink_metadata(&path).ok()?;
+            (meta.is_file()
+                && size.is_none_or(|n| meta.len() == n)
+                && path.canonicalize().ok()? == path)
+                .then_some(path)
+        })
+    }
+
     pub fn from_game_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Self {
         let mut roots = Vec::new();
         for dir in dirs {
@@ -251,6 +304,17 @@ impl crate::DownloadManager {
         q: Assembly<'_>,
         token: &crate::CancelToken,
     ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
+        let resolved;
+        let sources = if let Some(hit) = sources.1.as_deref().and_then(std::sync::LazyLock::get) {
+            hit
+        } else if let Some(lazy) = sources.1.clone() {
+            resolved = tokio::task::spawn_blocking(move || (**lazy).clone())
+                .await
+                .unwrap_or_default();
+            &resolved
+        } else {
+            sources
+        };
         let Some(index) = &sources.0 else {
             return Ok(None);
         };

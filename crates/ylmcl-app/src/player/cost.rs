@@ -97,7 +97,7 @@ impl AppService {
         request: ylmcl_contract::StartInstallRequest,
         components: Vec<ylmcl_contract::InstanceComponent>,
     ) -> Result<InstallCost> {
-        let (mut plan, cache, has_processors) =
+        let (mut plan, cache, has_processors, orchestrator) =
             crate::install::quote_plan(self, request, components).await?;
         let mut unresolved = Vec::new();
         if let Some(index) = plan.asset_index.clone() {
@@ -149,7 +149,35 @@ impl AppService {
             let mut q = Quote::new(&service, Some(cache))?;
             q.result.unresolved = unresolved;
             for file in plan.download_files() {
+                if file.role == ylmcl_core::FileRole::AssetObject {
+                    if let (Some(sha), Some(size)) = (digest(&file), file.size) {
+                        let key = sha.to_ascii_lowercase();
+                        if q.seen.contains(&key) {
+                            continue;
+                        }
+                        let target = file.path(&plan.layout);
+                        if Some(target)
+                            .into_iter()
+                            .chain(q.cache.as_ref().map(|c| c.join(format!("{key}.blob"))))
+                            .any(|path| {
+                                fs::symlink_metadata(path)
+                                    .is_ok_and(|m| m.is_file() && !is_link(&m) && m.len() == size)
+                            })
+                        {
+                            q.seen.insert(key);
+                            q.result.materials += 1;
+                            add_bytes(&mut q.result.estimated_local_bytes, size)?;
+                            continue;
+                        }
+                    }
+                }
+                let before = q.result.estimated_network_bytes;
                 q.add(digest(&file), file.size, Some(&file.path(&plan.layout)))?;
+                let remaining = q.result.estimated_network_bytes - before;
+                if remaining > 0 && orchestrator.planned_donor(&file, &plan).is_some() {
+                    q.result.estimated_network_bytes -= remaining;
+                    add_bytes(&mut q.result.estimated_donor_bytes, remaining)?;
+                }
             }
             Ok(q.result)
         })
@@ -187,14 +215,36 @@ impl AppService {
                 plan
             }
         };
+        let cache = service.configured_file_cache(None)?;
+        let hints = service
+            .installed_artifact_sources(
+                plan.files
+                    .iter()
+                    .filter_map(|f| ylmcl_storage::FileHash::new(&f.hash_format, &f.hash).ok()),
+                cache.as_deref(),
+                None,
+                Path::new(""),
+            )
+            .await;
         tokio::task::spawn_blocking(move || {
-            let mut q = Quote::new(&service, service.configured_file_cache(None)?)?;
+            let mut q = Quote::new(&service, cache)?;
             for f in plan.files {
+                let before = q.result.estimated_network_bytes;
                 q.add(
                     (f.hash_format == "sha1").then_some(f.hash.as_str()),
                     f.size,
                     None,
                 )?;
+                let remaining = q.result.estimated_network_bytes - before;
+                if remaining > 0
+                    && f.size.is_some_and(|n| {
+                        ylmcl_storage::FileHash::new(&f.hash_format, &f.hash)
+                            .is_ok_and(|key| hints.hint(&key, n).is_some())
+                    })
+                {
+                    q.result.estimated_network_bytes -= remaining;
+                    add_bytes(&mut q.result.estimated_donor_bytes, remaining)?;
+                }
             }
             Ok(q.result)
         })
@@ -209,10 +259,13 @@ impl AppService {
         let job = crate::job::Job::new("quote-pack".into(), dir.into(), "查看整合包清单".into());
         let (file, extension, _) = self.resolve_pack_release(&job, &request).await?;
         let (archive, _lock) = self.stage_pack_archive(&job, &file, extension).await?;
+        // Only remove the transport container under its claim, never the
+        // player's retained archive or the separately leased cache blob.
+        let container = tempfile::TempPath::try_from_path(&archive).map_err(error)?;
         let mut quote = self.pack_cost(&archive).await?;
         quote.unresolved.push(format!(
             "为核对成员清单已取得发行包（{} 字节）；不重复计入剩余下载量。",
-            std::fs::metadata(archive).map_err(error)?.len()
+            std::fs::metadata(&container).map_err(error)?.len()
         ));
         Ok(quote)
     }

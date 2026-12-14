@@ -79,24 +79,34 @@ impl Panel {
                 files
                     .run(move || {
                         cycle.report.clear();
+                        let mut updated = None;
                         let result = match op {
                             Operation::Subscribe(generic) => cycle
                                 .subscribe(&store, &path.unwrap(), generic)
-                                .and_then(|_| cycle.turn(&store)),
+                                .and_then(|_| {
+                                    cycle.turn_catalog(&store).map(|c| updated = Some(c))
+                                }),
                             Operation::Toggle(i) => cycle.toggle(&store, i),
                             Operation::Forget(i) => cycle.forget_source(&store, i),
                             Operation::Pin => selected
                                 .as_ref()
                                 .ok_or("未选择记录".to_string())
                                 .and_then(|p| cycle.pin(&store, p)),
-                            Operation::Run => cycle.turn(&store),
+                            Operation::Run => cycle.turn_catalog(&store).map(|c| updated = Some(c)),
                             Operation::Apply => review
                                 .as_ref()
                                 .ok_or("请重新预览".to_string())
                                 .and_then(|r| cycle.apply(&store, r)),
                             _ => unreachable!(),
                         };
-                        Ok::<_, String>(Some((cycle, store.catalog()?, result)))
+                        Ok::<_, String>(Some((
+                            cycle,
+                            match updated {
+                                Some(c) => c,
+                                None => store.catalog()?,
+                            },
+                            result,
+                        )))
                     })
                     .await?
             }

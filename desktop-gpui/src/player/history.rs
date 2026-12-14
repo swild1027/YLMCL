@@ -52,6 +52,7 @@ impl Action {
     }
 }
 struct Panel {
+    history_base: Option<PathBuf>,
     svc: Arc<AppService>,
     files: FileWork,
     owner: Option<WeakEntity<Desktop>>,
@@ -127,6 +128,7 @@ fn show(
             }
         });
         Panel {
+            history_base: None,
             svc,
             files,
             owner,
@@ -197,6 +199,14 @@ impl Panel {
         self.message = None;
         self.output = None;
         if !matches!(a, Action::Open | Action::Check | Action::Extract) && self.confirm != Some(a) {
+            if a == Action::Create {
+                self.history_base = self
+                    .svc
+                    .history_destination()
+                    .ok()
+                    .flatten()
+                    .filter(|p| !p.join("YLMCL-History").exists());
+            }
             self.confirm = Some(a);
             cx.notify();
             return;
@@ -221,11 +231,14 @@ impl Panel {
         }
         let prompt = match a {
             Action::Open => Some("选择历史仓库目录"),
-            Action::Create => Some("选择父目录，将新建 YLMCL-History"),
+            Action::Create if self.history_base.is_none() => {
+                Some("选择父目录，将新建 YLMCL-History")
+            }
             Action::Export => Some("选择父目录，将新建 YLMCL-Portable"),
             Action::Extract => Some("选择父目录，将新建 Recovered-World"),
             _ => None,
         };
+        let history_base = self.history_base.clone();
         let choose = prompt.map(|p| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: false,
@@ -249,7 +262,8 @@ impl Panel {
         let owner = self.owner.clone();
         cx.spawn(async move |view, cx| {
             let work = async move {
-                let mut path = PathBuf::new();
+                let routed = a == Action::Create && history_base.is_some();
+                let mut path = history_base.unwrap_or_default();
                 if let Some(rx) = choose {
                     let Some(p) = rx
                         .await
@@ -265,6 +279,12 @@ impl Panel {
                     .run(move || -> Result<Outcome, String> {
                         if matches!(a, Action::Open | Action::Create) {
                             if a == Action::Create {
+                                if routed
+                                    && svc.history_destination().map_err(|e| e.message)?.as_ref()
+                                        != Some(&path)
+                                {
+                                    return Err("历史库目标目录已改变，请重新确认".into());
+                                }
                                 path.push("YLMCL-History")
                             }
                             let path = svc.history_path(&path, a == Action::Create)?;
@@ -273,6 +293,7 @@ impl Panel {
                                 history::create(&path, &password)?;
                             }
                             let (repo, mut items) = Store::browse(&path, &password)?;
+                            let _ = svc.remember_history_location(&repo);
                             let mut cycle = svc
                                 .history_preferences()
                                 .and_then(|base| Cycle::open(&repo, &base));
@@ -280,10 +301,13 @@ impl Panel {
                                 && !skip_auto
                                 && c.feeds().iter().any(|f| f.enabled)
                             {
-                                if let Err(e) = c.turn(&repo) {
-                                    c.report = format!("自动接收未完成：{e}");
-                                }
-                                items = repo.catalog()?;
+                                items = match c.turn_catalog(&repo) {
+                                    Ok(updated) => updated,
+                                    Err(e) => {
+                                        c.report = format!("自动接收未完成：{e}");
+                                        repo.catalog()?
+                                    }
+                                };
                             }
                             return Ok(Outcome::Opened(Arc::new(repo), items, cycle));
                         }
@@ -473,6 +497,17 @@ impl Render for Panel {
                 } else {
                     "迁出全部已发布历史 · 新仓库独立加密"
                 });
+                if a == Action::Create
+                    && let Some(path) = &self.history_base
+                {
+                    d = d.child(muted(
+                        format!(
+                            "按存储中心设置，新建于 {}",
+                            path.join("YLMCL-History").display()
+                        ),
+                        cx,
+                    ));
+                }
                 d = self.credentials(d, true, cx);
             } else if matches!(a, Action::Restore | Action::Play) {
                 if let (Some(p), Some((_, _, Some(i)))) = (self.current(), &self.world) {

@@ -1,7 +1,7 @@
 //! An import candidate is private until its metadata transaction commits.
 //! A prepared package is visible but is not an installed game; the existing
 //! installation Revision owns that later decision.
-use super::{instances_root, invalid_argument, storage_error, LoadedInstance, INSTANCE_FILE};
+use super::{invalid_argument, storage_error, LoadedInstance, INSTANCE_FILE};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, path::Path};
 use ylmcl_contract::{CommandError, CreateInstanceRequest, PackUpdateBinding, PlatformPackOrigin};
@@ -56,8 +56,10 @@ pub(crate) fn load(data: &Path, id: &str) -> Result<Option<LoadedInstance>, Comm
     if !super::valid_instance_id(id) {
         return Err(invalid_argument("任务的候选实例 ID 无效。"));
     }
-    let root = instances_root(data);
-    let dir = root.join(id);
+    let dir = crate::storage_center::instance_dir(data, id);
+    let root = dir
+        .parent()
+        .ok_or_else(|| invalid_argument("无效的实例根目录"))?;
     match fs::symlink_metadata(&dir) {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => return Err(invalid_argument("候选实例目录不是普通目录。")),
@@ -69,13 +71,13 @@ pub(crate) fn load(data: &Path, id: &str) -> Result<Option<LoadedInstance>, Comm
         .map_err(|e| storage_error(&dir, "resolve", e))?;
     let expected = root
         .canonicalize()
-        .map_err(|e| storage_error(&root, "resolve", e))?
+        .map_err(|e| storage_error(root, "resolve", e))?
         .join(id);
     if resolved != expected {
         return Err(invalid_argument("候选实例目录已重定向，保留原文件。"));
     }
     let instance =
-        super::load_instance_dir(&dir).map_err(|issue| invalid_argument(issue.message))?;
+        super::load_instance_dir(data, &dir).map_err(|issue| invalid_argument(issue.message))?;
     if instance.id() != id {
         return Err(invalid_argument("候选实例与任务记录不一致。"));
     }

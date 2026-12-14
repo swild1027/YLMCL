@@ -62,102 +62,114 @@ impl AppService {
         if wanted.is_empty() {
             return Default::default();
         }
-        let (cache, preferred, destination) = (
-            cache.map(Path::to_owned),
-            preferred.map(str::to_owned),
-            destination.to_owned(),
-        );
-        tokio::task::spawn_blocking(move || {
-            // Presence only avoids work discovering a donor. The cache reader,
-            // not this observation, decides whether the cached file is valid.
-            let wanted: BTreeSet<_> = wanted
-                .into_iter()
-                .filter(|key| {
-                    key.algorithm != HashAlgorithm::Sha1
-                        || !cache.as_ref().is_some_and(|cache| {
-                            cache.join(format!("{}.blob", key.value)).is_file()
-                        })
-                })
-                .collect();
-            if wanted.is_empty() {
-                return InstalledArtifacts::default();
-            }
-            let Ok(mut registry) = instances::load_registry(&data) else {
-                return Default::default();
-            };
-            registry.instances.sort_by_key(|i| {
-                (
-                    Some(i.id()) != preferred.as_deref(),
-                    std::cmp::Reverse(i.document.updated_unix_ms),
-                )
-            });
-            let games: BTreeMap<_, _> = registry
-                .instances
-                .iter()
-                .filter_map(|i| {
-                    let root = i.game_dir();
-                    (root != destination).then(|| (i.id().to_owned(), root))
-                })
-                .take(MAX_ROOTS)
-                .collect();
-            let sha1: BTreeSet<_> = wanted
-                .iter()
-                .filter(|key| key.algorithm == HashAlgorithm::Sha1)
-                .map(|key| key.value.clone())
-                .collect();
-            let mut known = if sha1.is_empty() {
+        let (preferred, destination) = (preferred.map(str::to_owned), destination.to_owned());
+        let lookup = move || discover(&data, &wanted, preferred.as_deref(), &destination);
+        if cache.is_some() {
+            return InstalledArtifacts::deferred(lookup);
+        }
+        tokio::task::spawn_blocking(lookup)
+            .await
+            .unwrap_or_else(|failure| {
+                ylmcl_storage::diagnostic!("installed material lookup unavailable: {failure}");
                 Default::default()
-            } else {
-                crate::resource_install::resource_donor_hints(&data, &games, &sha1)
-            };
-            let mut roots = Vec::new();
-            for i in registry
-                .instances
-                .into_iter()
-                .filter(|i| games.contains_key(i.id()))
-            {
-                let mut hints = crate::modpack::donor_hints(&i, &wanted);
-                hints.extend(
-                    known
-                        .remove(i.id())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|(sha, path)| (FileHash::sha1(sha), path)),
-                );
-                let game = i.game_dir();
-                hints.extend(crate::addons::donor_hints(&game, &wanted));
-                if !sha1.is_empty() {
-                    if let Ok(Some(materials)) =
-                        ylmcl_storage::revision::current_materials(&game, i.id())
-                    {
-                        hints.extend(
-                            materials
-                                .into_iter()
-                                .filter(|(path, material)| {
-                                    material.owned
-                                        && sha1.contains(&material.sha1)
-                                        && (path.starts_with("libraries/")
-                                            || path.starts_with("versions/")
-                                                && path.ends_with(".jar"))
-                                })
-                                .map(|(path, material)| {
-                                    (FileHash::sha1(material.sha1), path.into())
-                                }),
-                        );
-                    }
-                }
-                if !hints.is_empty() {
-                    roots.push((i.game_dir(), hints));
-                }
-            }
-            InstalledArtifacts::from_receipts(roots)
-        })
-        .await
-        .unwrap_or_else(|failure| {
-            ylmcl_storage::diagnostic!("installed material lookup unavailable: {failure}");
-            Default::default()
-        })
+            })
     }
+}
+
+fn discover(
+    data: &Path,
+    wanted: &BTreeSet<FileHash>,
+    preferred: Option<&str>,
+    destination: &Path,
+) -> InstalledArtifacts {
+    let Ok(mut registry) = instances::load_registry(data) else {
+        return Default::default();
+    };
+    registry.instances.sort_by_key(|i| {
+        (
+            Some(i.id()) != preferred,
+            std::cmp::Reverse(i.document.updated_unix_ms),
+        )
+    });
+    let games: BTreeMap<_, _> = registry
+        .instances
+        .iter()
+        .filter_map(|i| {
+            let root = i.game_dir();
+            (root != destination).then(|| (i.id().to_owned(), root))
+        })
+        .take(MAX_ROOTS)
+        .collect();
+    let sha1: BTreeSet<_> = wanted
+        .iter()
+        .filter(|key| key.algorithm == HashAlgorithm::Sha1)
+        .map(|key| key.value.clone())
+        .collect();
+    let mut known = if sha1.is_empty() {
+        Default::default()
+    } else {
+        crate::resource_install::resource_donor_hints(data, &games, &sha1)
+    };
+    let mut roots = Vec::new();
+    for i in registry
+        .instances
+        .into_iter()
+        .filter(|i| games.contains_key(i.id()))
+    {
+        let mut hints = crate::modpack::donor_hints(&i, wanted);
+        hints.extend(
+            known
+                .remove(i.id())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(sha, path)| (FileHash::sha1(sha), path)),
+        );
+        let game = i.game_dir();
+        hints.extend(crate::addons::donor_hints(&game, wanted));
+        if !sha1.is_empty() {
+            if let Ok(Some(materials)) = ylmcl_storage::revision::current_materials(&game, i.id()) {
+                hints.extend(
+                    materials
+                        .into_iter()
+                        .filter(|(path, material)| {
+                            material.owned
+                                && sha1.contains(&material.sha1)
+                                && (path.starts_with("libraries/")
+                                    || path.starts_with("versions/") && path.ends_with(".jar"))
+                        })
+                        .map(|(path, material)| (FileHash::sha1(material.sha1), path.into())),
+                );
+            }
+        }
+        if !hints.is_empty() {
+            roots.push((i.game_dir(), hints));
+        }
+    }
+    InstalledArtifacts::from_receipts(roots)
+}
+pub(crate) fn replacement_check(
+    data: Option<&Path>,
+) -> Option<ylmcl_download::gc::ReplacementCheck> {
+    let data = data?.to_owned();
+    Some(std::sync::Arc::new(move |files| {
+        let wanted = files.iter().map(|(sha, _)| FileHash::sha1(sha)).collect();
+        let donors = discover(&data, &wanted, None, Path::new(""));
+        // Cap verification per pressure sweep. Unchecked files remain unknown.
+        let mut budget = 64u64 << 20;
+        files
+            .iter()
+            .filter_map(|(sha, n)| {
+                let path = donors.hint(&FileHash::sha1(sha), *n)?;
+                budget = budget.checked_sub(*n)?;
+                let mut source = ylmcl_storage::deployment::CheckedFile::open(&path).ok()?;
+                let state = source.state().ok()?;
+                if state.links != 1 || state.len != *n {
+                    return None;
+                }
+                (source.sha1().ok()? == *sha).then(|| sha.clone())
+            })
+            .collect()
+    }))
 }
 
 #[cfg(test)]
@@ -228,8 +240,17 @@ mod tests {
             .unwrap();
         tx.commit_retained().await.unwrap().cleanup().await.unwrap();
 
+        let check = replacement_check(Some(&area.path().join("data"))).unwrap();
+        let candidates = vec![(sha.clone(), bytes.len() as u64)];
+        assert!(check(&candidates).contains(&sha));
+        std::fs::write(root.join(path), vec![0; bytes.len()]).unwrap();
+        assert!(!check(&candidates).contains(&sha));
+        std::fs::write(root.join(path), bytes).unwrap();
         let target = area.path().join("recipient.jar");
         let cache = area.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let damaged = cache.join(format!("{sha}.blob"));
+        std::fs::write(&damaged, vec![0; bytes.len()]).unwrap();
         let hint = app
             .installed_artifact_sources([FileHash::sha1(&sha)], Some(&cache), None, &target)
             .await;
@@ -260,7 +281,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), bytes);
-        assert!(!cache.join(format!("{sha}.blob")).exists());
+        assert_eq!(std::fs::read(damaged).unwrap(), vec![0; bytes.len()]);
         std::fs::write(target, b"independent edit").unwrap();
         assert_eq!(std::fs::read(root.join(path)).unwrap(), bytes);
     }

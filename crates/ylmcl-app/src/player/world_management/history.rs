@@ -203,8 +203,22 @@ impl AppService {
             .map_err(|e| e.message)?
             .writable;
         separate(store.path(), &root)?;
-        let stage =
-            tempfile::tempdir_in(if playable { data } else { &root }).map_err(|e| e.to_string())?;
+        let parent = if playable {
+            let p = crate::storage_center::active(data, crate::storage_center::Area::Instances)
+                .map_err(|e| e.message)?;
+            fs::create_dir_all(&p).map_err(|e| e.to_string())?;
+            no_overlap(&base.game_dir(), &p).map_err(|e| e.message)?;
+            separate(store.path(), &p)?;
+            p
+        } else {
+            root.clone()
+        };
+        let stage = tempfile::tempdir_in(if playable {
+            parent.parent().unwrap_or(data)
+        } else {
+            &root
+        })
+        .map_err(|e| e.to_string())?;
         let (world, dest, id) = if playable {
             if !base.is_installed() {
                 return Err("请先安装所选候选环境".into());
@@ -212,7 +226,7 @@ impl AppService {
             no_overlap(&base.game_dir(), data).map_err(|e| e.message)?;
             let (dst, version) =
                 stage_environment(&base, &root, stage.path()).map_err(|e| e.message)?;
-            let parent = instances::instances_root(data);
+
             let id = instances::new_instance_id(&parent);
             instances::independent_document(
                 &base,

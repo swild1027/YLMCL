@@ -11,6 +11,24 @@ pub(crate) enum Prepared {
     },
 }
 
+/// Prepare a private, independently writable, verified cache publication.
+/// The caller retains its source lease and owns the atomic rename.
+pub fn try_verified_clone(
+    source: &File,
+    target: &Path,
+    expected: &ExpectedSha1,
+) -> Result<Option<tempfile::TempPath>, StorageError> {
+    #[cfg(windows)]
+    {
+        Ok(windows::clone(source, target, expected, None)?.map(|(temp, _)| temp))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (source, target, expected);
+        Ok(None)
+    }
+}
+
 pub(crate) fn prepare(
     source: &Path,
     target: &Path,

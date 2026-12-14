@@ -369,6 +369,14 @@ impl InstallTransaction {
         &self.target_root
     }
 
+    /// Only expose material already admitted to this transaction, for
+    /// read-only consumers that verify it again (e.g. native extraction).
+    pub fn staged_material(&self, relative: &Path) -> Option<PathBuf> {
+        self.staged_paths
+            .contains(relative)
+            .then(|| self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative))
+    }
+
     /// Scratch area on the staging volume.
     ///
     /// Callers that must materialise intermediate files (for example unpacking

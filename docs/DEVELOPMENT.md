@@ -1,5 +1,7 @@
 # 开发与验证
 
+[存储中心、材料复用及隔离验收](research/STAGE5D-1.md)
+
 ## 干净检出：Windows x64
 
 安装 Visual Studio C++ Build Tools（MSVC 与 Windows SDK）、Rust **1.100.0**、Node **24** 和 Python **3**。Node 与 Python 用于工程检查、夹具和回放脚本；GPUI 与根工作区的日常编译不要求 pnpm、WebView2 或安装 Tauri。首次恢复锁定依赖需要网络或已填充的本地包缓存，不需要项目作者的本机目录、账号或签名私钥。

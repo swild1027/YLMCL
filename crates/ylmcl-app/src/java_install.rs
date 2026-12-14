@@ -156,16 +156,24 @@ impl AppService {
         };
         // The artifact lease proves no other installer owns this staging slot.
         // Reclaim an interrupted attempt before reusing or publishing its JVM.
-        let staging_root = java::root(data).join("staging");
+        let roots = crate::storage_center::roots(data, crate::storage_center::Area::Java)?;
+        let home = match roots
+            .into_iter()
+            .find(|base| base.join("runtimes").join(&release.id).exists())
+        {
+            Some(existing) => existing,
+            None => crate::storage_center::active(data, crate::storage_center::Area::Java)?,
+        };
+        let staging_root = home.join("staging");
         let scratch_root = staging_root.join(&release.id);
         let download_name = format!("download-{}", release.id);
         let download_root = staging_root.join(&download_name);
         for abandoned in [&scratch_root, &download_root] {
             if abandoned.exists() {
-                remove_tomb(data, abandoned)?;
+                remove_tomb(&home, abandoned)?;
             }
         }
-        let destination = java::root(data).join("runtimes").join(&release.id);
+        let destination = home.join("runtimes").join(&release.id);
         if destination.exists() {
             let dir = destination.clone();
             let id = release.id.clone();
@@ -338,11 +346,19 @@ impl AppService {
                 .ok_or_else(|| {
                     CommandError::invalid_argument("该 Java 正在安装或使用，请结束相关操作后重试。")
                 })?;
-            let tomb = java::root(&data)
-                .join("staging")
-                .join(format!("remove-{id}"));
-            if !java::root(&data).join("runtimes").join(&id).exists() && tomb.exists() {
-                return remove_tomb(&data, &tomb);
+            let mut homes = crate::storage_center::roots(&data, crate::storage_center::Area::Java)?
+                .into_iter()
+                .filter(|base| {
+                    base.join("runtimes").join(&id).exists()
+                        || base.join("staging").join(format!("remove-{id}")).exists()
+                });
+            let home = homes.next().ok_or_else(|| error("未找到该受管 Java"))?;
+            if homes.next().is_some() {
+                return Err(error("多个位置包含此 Java，未卸载"));
+            }
+            let tomb = home.join("staging").join(format!("remove-{id}"));
+            if !home.join("runtimes").join(&id).exists() && tomb.exists() {
+                return remove_tomb(&home, &tomb);
             }
             let managed = java::receipts(&data)?
                 .into_iter()
@@ -369,8 +385,7 @@ impl AppService {
                     "该 Java 仍有运行中的进程，请退出游戏或安装器后再卸载。",
                 ));
             }
-            let owned_root =
-                std::fs::canonicalize(java::root(&data).join("runtimes")).map_err(error)?;
+            let owned_root = std::fs::canonicalize(home.join("runtimes")).map_err(error)?;
             let resolved = std::fs::canonicalize(&dir).map_err(error)?;
             if resolved.parent() != Some(owned_root.as_path())
                 || resolved.file_name() != Some(std::ffi::OsStr::new(&id))
@@ -381,19 +396,19 @@ impl AppService {
             // stays in staging and cannot masquerade as an installed runtime.
             std::fs::create_dir_all(tomb.parent().unwrap()).map_err(error)?;
             if tomb.exists() {
-                remove_tomb(&data, &tomb)?;
+                remove_tomb(&home, &tomb)?;
             }
             std::fs::rename(&dir, &tomb).map_err(error)?;
             drop(_inventory);
-            remove_tomb(&data, &tomb)?;
+            remove_tomb(&home, &tomb)?;
             Ok(())
         })
         .await
         .map_err(error)?
     }
 }
-fn remove_tomb(data: &Path, tomb: &Path) -> Result<(), CommandError> {
-    let staging = std::fs::canonicalize(java::root(data).join("staging")).map_err(error)?;
+fn remove_tomb(home: &Path, tomb: &Path) -> Result<(), CommandError> {
+    let staging = std::fs::canonicalize(home.join("staging")).map_err(error)?;
     let target = std::fs::canonicalize(tomb).map_err(error)?;
     if target.parent() != Some(staging.as_path())
         || std::fs::symlink_metadata(tomb)

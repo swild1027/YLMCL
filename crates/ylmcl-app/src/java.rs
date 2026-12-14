@@ -386,26 +386,28 @@ pub(crate) fn read_receipt(dir: &Path, id: &str) -> Result<Receipt, String> {
     Ok(receipt)
 }
 pub(crate) fn receipts(data: &Path) -> Result<Vec<Managed>, CommandError> {
-    let dirs = match std::fs::read_dir(root(data).join("runtimes")) {
-        Ok(v) => v,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(error(e)),
-    };
     let mut out = Vec::new();
-    for entry in dirs {
-        let entry = entry.map_err(error)?;
-        if !entry.file_type().map_err(error)?.is_dir() {
-            continue;
-        }
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
+    for base in crate::storage_center::roots(data, crate::storage_center::Area::Java)? {
+        let dirs = match std::fs::read_dir(base.join("runtimes")) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(error(e)),
         };
-        if crate::java_install::validate_id(&id).is_err() {
-            continue;
+        for entry in dirs {
+            let entry = entry.map_err(error)?;
+            if !entry.file_type().map_err(error)?.is_dir() {
+                continue;
+            }
+            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if crate::java_install::validate_id(&id).is_err() {
+                continue;
+            }
+            let dir = entry.path();
+            let receipt = read_receipt(&dir, &id);
+            out.push(Managed { dir, id, receipt });
         }
-        let dir = entry.path();
-        let receipt = read_receipt(&dir, &id);
-        out.push(Managed { dir, id, receipt });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)
@@ -719,9 +721,12 @@ pub(crate) fn runtime_lease(
     path: &Path,
 ) -> Result<Option<JavaRuntimeLease>, CommandError> {
     let Some(data) = data else { return Ok(None) };
-    let managed_root = key(&root(data).join("runtimes"));
     let resolved = key(path);
-    let Ok(relative) = resolved.strip_prefix(&managed_root) else {
+    let managed = crate::storage_center::roots(data, crate::storage_center::Area::Java)?;
+    let Some(relative) = managed
+        .iter()
+        .find_map(|base| resolved.strip_prefix(key(&base.join("runtimes"))).ok())
+    else {
         let lock_path = external_lease_path(data, &resolved);
         let lease = acquire_external_lease(&lock_path, true)?;
         if !path.is_file() {

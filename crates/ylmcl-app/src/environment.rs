@@ -63,8 +63,8 @@ impl ResolvedEnvironment {
     ) -> Result<Self, CommandError> {
         let data = service.require_data_dir()?;
         let game = instances::load(data, id)?;
-        let contents = mods::collect_rows(data, id)?;
         let receipts = resource_install::instance_receipts(data, id, &game.game_dir());
+        let contents = mods::collect_rows_with(data, id, false, Some(&receipts))?;
         let receipts: BTreeMap<_, _> = receipts.iter().map(|r| (&r.relative_path, r)).collect();
         let mut snapshot = profile(&game);
         let platform = ylmcl_core::environment::platform_mod_ids(
