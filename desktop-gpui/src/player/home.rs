@@ -526,10 +526,13 @@ impl Desktop {
                             )
                             .child(
                                 on_art(Button::new("first-library"), artwork, cx)
-                                    .label("查看本机版本")
+                                    .label("找回已有游戏")
                                     .h(px(44.))
                                     .child(glyph(IconName::ChevronRight))
-                                    .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        s.discovery.update(cx,|d,cx|d.show_search(cx));
+                                        s.open_library(w, cx)
+                                    })),
                             ),
                     )
             })

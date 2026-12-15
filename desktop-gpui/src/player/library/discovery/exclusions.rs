@@ -57,32 +57,6 @@ impl Discovery {
                 })
         });
     }
-
-    pub(super) fn confirm_deep(&self, w: &mut Window, cx: &mut Context<Self>) {
-        let owner = cx.weak_entity();
-        let restore = w.focused(cx);
-        w.open_dialog(cx, move |d, w, cx| {
-            let action = owner.clone();
-            let restore = restore.clone();
-            d.centered().title("在固定磁盘上查找 Minecraft 目录")
-                .w((w.viewport_size().width - px(36.)).min(px(500.)))
-                .child(div().flex().flex_col().gap_4()
-                    .child(div().text_color(cx.theme().muted_foreground).child(
-                        "先检查已知目录，再查找本机固定磁盘上的其它游戏目录。深度扫描只提供候选，不自动加入版本库；扫描时可以继续使用启动器。"
-                    ))
-                    .child(div().flex().flex_wrap().justify_end().gap_2()
-                        .child(Button::new("dismiss-deep-version-scan").ghost().label("取消")
-                            .on_click(|_, w, cx| w.close_dialog(cx)))
-                        .child(Button::new("confirm-deep-version-scan").primary().label("开始深度扫描")
-                            .on_click(move |_, w, cx| {
-                                w.close_dialog(cx);
-                                let _ = action.update(cx, |s, cx| s.start(true, cx));
-                            }))))
-                .on_close(move |_, w, cx| if let Some(f) = restore.clone() {
-                    w.defer(cx, move |w, cx| f.focus(w, cx))
-                })
-        });
-    }
 }
 
 impl Exclusions {

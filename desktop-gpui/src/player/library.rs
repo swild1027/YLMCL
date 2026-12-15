@@ -129,6 +129,7 @@ impl Desktop {
                 .into_any_element()
             }
             Some(Item::Unregistered(entry)) => row_view::unregistered(entry, cx).into_any_element(),
+            Some(Item::Empty) if self.discovery.read(cx).searching() => div().into_any_element(),
             Some(Item::Empty) => {
                 let filtering = self.only_favorites
                     || !self.library_search.read(cx).value().is_empty()
@@ -187,7 +188,8 @@ impl Desktop {
 
     fn library_header(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        let total = self.shelf.as_ref().map(|s| s.rows.len());
+        let total = self.shelf.as_ref().map(|s| s.rows.len()).filter(|n|*n>0);
+        let searching=self.discovery.read(cx).searching();
         let quick = ui::row()
             .flex_wrap()
             .child(
@@ -232,7 +234,7 @@ impl Desktop {
                         "同一个版本也可以有几份独立配置。点击游戏名称就能管理它。",
                         "首页会记住上次打开的游戏。也可以在更多操作里手动指定。游戏目录和存档是否共用取决于隔离设置。",cx)))
                 .child(quick))
-            .child(ui::panel(cx).px_4().py_3().gap_2().child(ui::row().gap_4()
+            .child(ui::panel(cx).px_4().py_3().gap_2().when(!searching,|panel|panel.child(ui::row().gap_4()
                 .child(div().min_w_0().flex_1().child(Input::new(&self.library_search)
                     .id("library-search").aria_label("搜索实例库").prefix(ui::icon(IconName::Search)).h(px(38.))))
                 .child(Checkbox::new("library-compact").label("紧凑列表").checked(self.compact_rows())
@@ -243,7 +245,7 @@ impl Desktop {
                 .child(Button::new("library-refresh").ghost().icon(ui::icon(IconName::RefreshCw)).accessibility_label("刷新")
                     .tooltip("重新读取游戏和已登记目录").on_click(cx.listener(|s,_,_,cx|{
                         s.refresh_player(None);s.read_pools(cx);cx.notify()
-                    }))))
+                    })))))
                 .child(self.discovery.clone()))
     }
 }

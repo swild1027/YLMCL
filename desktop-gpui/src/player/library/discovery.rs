@@ -1,4 +1,6 @@
 mod exclusions;
+mod picker_scope;
+mod results;
 mod view;
 
 use crate::{
@@ -14,8 +16,9 @@ use std::{
 };
 use ylmcl_app::AppService;
 use ylmcl_contract::{
-    AddVersionRootRequest, CancelVersionScanRequest, ListVersionPoolsResponse,
-    StartVersionScanRequest, VersionPoolKind, VersionPoolSnapshot, VersionScanStatus,
+    AddVersionRootRequest, CancelVersionScanRequest, GameLayout, GameLocation, GameSearchReport,
+    GameSearchRequest, ListVersionPoolsResponse, VersionPoolKind, VersionPoolSnapshot,
+    VersionScanStatus,
 };
 
 const ALL: &str = "all";
@@ -26,6 +29,7 @@ pub(crate) struct IsolatedPreview;
 impl Global for IsolatedPreview {}
 
 pub(crate) enum Changed {
+    Import,
     Filter,
     Registry,
     Added,
@@ -53,7 +57,12 @@ pub(crate) struct Discovery {
     ignored_candidates: Option<String>,
     show_preview_pools: bool,
     watching: Option<Task<()>>,
-    candidates: Vec<PathBuf>,
+    report: GameSearchReport,
+    candidates: Vec<GameLocation>,
+    find: Entity<component::input::InputState>,
+    _find_change: Subscription,
+    matching: Vec<usize>,
+    location_filter: results::Filter,
     candidate_scroll: UniformListScrollHandle,
     tools: crate::disclosure::Disclosure,
     issues: crate::disclosure::Disclosure,
@@ -73,6 +82,14 @@ impl Discovery {
             s.rebuild_members();
             cx.emit(Changed::Filter);
             cx.notify();
+        });
+        let find = cx
+            .new(|cx| component::input::InputState::new(w, cx).placeholder("筛选名称、版本或位置"));
+        let find_change = cx.subscribe(&find, |s: &mut Self, _, e, cx| {
+            if matches!(e, component::input::InputEvent::Change) {
+                s.narrow_results(cx, true);
+                cx.notify();
+            }
         });
         let mut this = Self {
             service,
@@ -95,6 +112,11 @@ impl Discovery {
             ignored_candidates: None,
             show_preview_pools: false,
             watching: None,
+            report: Default::default(),
+            find,
+            _find_change: find_change,
+            matching: Vec::new(),
+            location_filter: Default::default(),
             candidates: Vec::new(),
             candidate_scroll: Default::default(),
             tools: Default::default(),
@@ -118,7 +140,7 @@ impl Discovery {
                     return Ok(Some(status.scan_id));
                 }
                 if boot.should_auto_scan {
-                    let started = service.start_version_scan(StartVersionScanRequest::default())?;
+                    let started = service.start_game_search(GameSearchRequest::Common)?;
                     return Ok(Some(started.scan_id));
                 }
                 Ok(None)
@@ -170,7 +192,7 @@ impl Discovery {
                             snapshot.active_scan = None;
                             s.snapshot = Some(snapshot);
                             s.sync_source(w, cx);
-                            s.rebuild_candidates();
+                            s.rebuild_candidates(cx);
                         }
                         Err(e) => s.pool_error = Some(e),
                     }
@@ -217,18 +239,33 @@ impl Discovery {
         .detach();
     }
 
-    fn start(&mut self, deep: bool, cx: &mut Context<Self>) {
-        if self.scan_id.is_some() {
+    pub(crate) fn searching(&self) -> bool {
+        self.tools.open()
+    }
+    pub(crate) fn show_search(&mut self, cx: &mut Context<Self>) {
+        if !self.tools.open() {
+            self.tools.toggle(cx.reduce_motion());
+            cx.notify();
+        }
+    }
+
+    fn start(&mut self, request: GameSearchRequest, cx: &mut Context<Self>) {
+        if self.scan_id.is_some() || self.busy {
             return;
         }
+        use crate::resource_policy::Mode;
+        let workers = match Mode::selected(cx) {
+            Mode::Economy => 2,
+            Mode::Balanced => 8,
+            Mode::Performance => 12,
+        };
         self.run(
             cx,
-            move |service| {
-                service.start_version_scan(StartVersionScanRequest {
-                    include_fixed_volumes: deep,
-                })
+            move |service| service.start_game_search_with_limit(request, workers),
+            |s, started, w, cx| {
+                s.find.update(cx, |i, cx| i.set_value("", w, cx));
+                s.follow(started.scan_id, cx);
             },
-            |s, started, _, cx| s.follow(started.scan_id, cx),
         );
     }
 
@@ -238,6 +275,10 @@ impl Discovery {
         }
         self.scan_id = Some(id.clone());
         self.scan = None;
+        self.report = Default::default();
+        self.matching.clear();
+        self.location_filter = Default::default();
+        self.candidate_scroll = Default::default();
         self.show_preview_pools = false;
         self.candidates.clear();
         let service = self.service.clone();
@@ -253,10 +294,11 @@ impl Discovery {
                 s.cancelling = false;
                 s.watching = None;
                 match result {
-                    Ok(()) => {
+                    Ok(()) if s.report.request.is_none() => {
                         s.refresh(cx);
                         cx.emit(Changed::Registry);
                     }
+                    Ok(()) => {}
                     Err(e) => s.error = Some(e),
                 }
                 cx.notify();
@@ -286,7 +328,17 @@ impl Discovery {
         );
     }
 
-    fn pick_root(&mut self, cx: &mut Context<Self>) {
+    fn pick_root(&mut self, search: bool, cx: &mut Context<Self>) {
+        #[cfg(all(windows, feature = "ui-replay"))]
+        if search && let Some(folder) = cx.try_global::<SearchFixture>() {
+            self.start(
+                GameSearchRequest::Folder {
+                    root: folder.0.clone(),
+                },
+                cx,
+            );
+            return;
+        }
         if self.busy {
             return;
         }
@@ -297,7 +349,14 @@ impl Discovery {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择 Minecraft 游戏目录".into()),
+            prompt: Some(
+                if search {
+                    "在这个文件夹里查找游戏"
+                } else {
+                    "选择含有 versions 的 Minecraft 游戏目录"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |panel, cx| {
             let result = prompt
@@ -309,7 +368,11 @@ impl Discovery {
                 match result {
                     Ok(Some(paths)) => {
                         if let Some(path) = paths.into_iter().next() {
-                            s.add(path, cx);
+                            if search {
+                                s.start(GameSearchRequest::Folder { root: path }, cx)
+                            } else {
+                                s.add(path, None, cx)
+                            }
                         }
                     }
                     Ok(None) => {}
@@ -321,13 +384,22 @@ impl Discovery {
         .detach();
     }
 
-    fn add(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn add(&mut self, path: PathBuf, scan: Option<String>, cx: &mut Context<Self>) {
         self.run(
             cx,
-            move |service| service.add_version_root(AddVersionRootRequest { path }),
+            move |service| match scan {
+                Some(id) => service.accept_game_search_result(&id, path),
+                None => service.add_version_root(AddVersionRootRequest { path }),
+            },
             |s, snapshot, w, cx| {
                 let id = snapshot.pool.pool_id.clone();
-                let label = snapshot.pool.name.clone();
+                let label = results::root_label(&snapshot.pool.root, &snapshot.pool.name);
+                let total = snapshot.versions.len();
+                let ready = snapshot
+                    .versions
+                    .iter()
+                    .filter(|v| v.instance_id.is_some())
+                    .count();
                 s.selected = if snapshot.pool.kind == VersionPoolKind::Managed {
                     MANAGED.into()
                 } else {
@@ -337,8 +409,19 @@ impl Discovery {
                 current.pools.retain(|pool| pool.pool.pool_id != id);
                 current.pools.push(snapshot);
                 s.sync_source(w, cx);
-                s.rebuild_candidates();
-                s.notice = Some(format!("已载入「{label}」。"));
+                s.rebuild_candidates(cx);
+                s.notice = Some(if ready == total {
+                    format!(
+                        "已接入「{label}」· {total} 个版本。文件保留在原处，启动时核对运行条件。"
+                    )
+                } else {
+                    format!(
+                        "已读取「{label}」。{total} 个版本中有 {ready} 个已接入，其余请查看原因。"
+                    )
+                });
+                if s.tools.open() {
+                    s.tools.toggle(cx.reduce_motion());
+                }
                 s.refresh(cx);
                 cx.emit(Changed::Added);
             },
@@ -349,6 +432,8 @@ impl Discovery {
         self.ignored_candidates = self.scan.as_ref().map(|s| s.scan_id.clone());
         self.show_preview_pools = false;
         self.candidates.clear();
+        self.matching.clear();
+        self.report = Default::default();
         self.snapshot = None;
         self.selected = ALL.into();
         self.sync_source(w, cx);
@@ -370,7 +455,7 @@ impl Discovery {
                 .map(|p| {
                     Choice::new(
                         &p.pool.pool_id,
-                        &p.pool.name,
+                        results::root_label(&p.pool.root, &p.pool.name),
                         p.pool.root.display().to_string(),
                     )
                 }),
@@ -429,25 +514,49 @@ impl Discovery {
         }
     }
 
-    fn rebuild_candidates(&mut self) {
-        let committed = self
+    fn rebuild_candidates(&mut self, cx: &mut Context<Self>) {
+        let mut seen = self
             .pools()
             .map(|p| comparison_path(&p.pool.root))
             .collect::<HashSet<_>>();
-        let mut seen = HashSet::new();
-        self.candidates = self
-            .scan
-            .iter()
-            .filter(|s| self.ignored_candidates.as_ref() != Some(&s.scan_id))
-            .flat_map(|s| &s.candidates)
-            .filter(|path| {
-                let key = comparison_path(path);
-                !committed.contains(&key) && seen.insert(key)
-            })
-            .cloned()
-            .collect();
+        let mut visible = std::mem::take(&mut self.candidates);
+        // Do not move a result out from under the pointer as more disks report.
+        visible.retain(|v| seen.insert(comparison_path(&v.root)));
+        if let Some(scan) = &self.scan
+            && self.ignored_candidates.as_ref() != Some(&scan.scan_id)
+        {
+            for found in &self.report.locations {
+                if seen.insert(comparison_path(&found.root)) {
+                    self.candidates.push(found.clone());
+                }
+            }
+            // Compatibility with an older task that only reports standard roots.
+            if self.report.request.is_none() {
+                for path in &scan.candidates {
+                    if seen.insert(comparison_path(path)) {
+                        self.candidates.push(GameLocation {
+                            root: path.clone(),
+                            layout: GameLayout::Versions,
+                            name: None,
+                            minecraft: None,
+                            versions: 0,
+                            review: false,
+                        });
+                    }
+                }
+            }
+        }
+        self.candidates.sort_by_key(results::priority);
+        visible.append(&mut self.candidates);
+        self.candidates = visible;
+        self.narrow_results(cx, false);
     }
 }
+
+#[cfg(all(windows, feature = "ui-replay"))]
+pub(crate) struct SearchFixture(pub PathBuf);
+#[cfg(all(windows, feature = "ui-replay"))]
+impl Global for SearchFixture {}
 
 fn empty_snapshot() -> ListVersionPoolsResponse {
     ListVersionPoolsResponse {
@@ -480,22 +589,26 @@ async fn follow_scan(
         drop(changes.borrow_and_update());
         let service = service.clone();
         let key = id.to_owned();
-        let status = files
-            .run(move || service.version_scan_status(&key))
+        let snapshot = files
+            .run(move || service.game_search_status(&key))
             .await?
             .map_err(|e| e.message)?;
+        let status = snapshot.scan;
+        let has_results = !snapshot.report.locations.is_empty();
         let terminal = status.state.is_terminal();
         let new_pools = panel
             .update(cx, |s, cx| {
                 let new_pools = status.pools.len() != s.scan.as_ref().map_or(0, |p| p.pools.len());
-                let new_candidates =
-                    status.candidates.len() != s.scan.as_ref().map_or(0, |p| p.candidates.len());
+                let new_candidates = status.candidates.len()
+                    != s.scan.as_ref().map_or(0, |p| p.candidates.len())
+                    || snapshot.report.locations.len() != s.report.locations.len();
+                s.report = snapshot.report;
                 if new_pools {
                     s.show_preview_pools = true;
                 }
                 s.scan = Some(status);
                 if new_pools || new_candidates {
-                    s.rebuild_candidates();
+                    s.rebuild_candidates(cx);
                 }
                 cx.notify();
                 new_pools
@@ -521,7 +634,7 @@ async fn follow_scan(
         // Progress and candidates can arrive in bursts. Read one full
         // snapshot for the burst; idle does not schedule reads or frames.
         cx.background_executor()
-            .timer(Duration::from_millis(250))
+            .timer(Duration::from_millis(if has_results { 180 } else { 45 }))
             .await;
     }
 }

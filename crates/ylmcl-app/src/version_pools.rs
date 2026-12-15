@@ -7,6 +7,7 @@
 //! instead of being registered a second time.
 
 mod artwork;
+pub(crate) mod discovery;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -18,7 +19,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ylmcl_contract::{
-    AddVersionRootRequest, CommandError, ErrorCode, InstanceComponent, LocalVersionEntry,
+    AddVersionRootRequest, CommandError, ErrorCode, GameLayout, GameLocation, GameSearchReport,
+    GameSearchRequest, GameSearchStatus, InstanceComponent, LocalVersionEntry,
     StartVersionScanRequest, VersionCategory, VersionCover, VersionCoverKind, VersionIssue,
     VersionIssueCode, VersionPoolIssue, VersionPoolKind, VersionPoolSnapshot, VersionPoolSummary,
     VersionScanScope, VersionScanState, VersionScanStatus,
@@ -32,36 +34,6 @@ const POOLS_FILE: &str = "version-pools.json";
 const POOLS_SCHEMA_VERSION: u32 = 1;
 /// Inherited chains are short; the bound also stops a malformed cycle.
 const MAX_CHAIN: usize = 8;
-/// The Windows plan is single-way enumeration; this bounds a runaway tree
-/// without cutting normal `.minecraft` layouts (they sit 2-4 levels down).
-const MAX_DEPTH: usize = 10;
-/// Directory names cut from the deep walk. Assets, libraries and saves live
-/// under a confirmed root, so a whole tree must not be scanned through them.
-const SKIP_DIRS: &[&str] = &[
-    "$recycle.bin",
-    "system volume information",
-    "windows",
-    "program files",
-    "program files (x86)",
-    "programdata",
-    "node_modules",
-    ".git",
-    "target",
-    "assets",
-    "libraries",
-    "natives",
-    "logs",
-    "saves",
-    "crash-reports",
-    "versions",
-    ".gradle",
-    ".m2",
-    ".cache",
-    ".ylmcl",
-    "test-tmp",
-];
-const SCAN_CHECK_INTERVAL: u64 = 64;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PoolDocument {
     schema_version: u32,
@@ -1006,6 +978,7 @@ fn loader_version(kind: LoaderKind, minecraft: &str, chain: &[&VersionDocument])
 /// The background scan task. Starting another scan while this one runs
 /// attaches to the same task instead of spawning a second enumerator.
 pub(crate) struct ScanTask {
+    pub(crate) worker_limit: usize,
     pub(crate) id: String,
     cancel: AtomicBool,
     progress: Mutex<ScanProgress>,
@@ -1021,6 +994,8 @@ struct ScanProgress {
     directories_visited: u64,
     pools: Vec<VersionPoolSnapshot>,
     candidates: Vec<PathBuf>,
+    report: GameSearchReport,
+    identities: std::collections::HashMap<PathBuf, discovery::OriginId>,
     issues: Vec<VersionPoolIssue>,
     error: Option<String>,
 }
@@ -1029,6 +1004,7 @@ impl ScanTask {
     pub(crate) fn new(id: String, include_fixed_volumes: bool) -> Self {
         Self {
             id,
+            worker_limit: 8,
             cancel: AtomicBool::new(false),
             changed: tokio::sync::watch::Sender::new(()),
             progress: Mutex::new(ScanProgress {
@@ -1044,6 +1020,8 @@ impl ScanTask {
                 directories_visited: 0,
                 pools: Vec::new(),
                 candidates: Vec::new(),
+                report: GameSearchReport::default(),
+                identities: Default::default(),
                 issues: Vec::new(),
                 error: None,
             }),
@@ -1051,7 +1029,22 @@ impl ScanTask {
     }
 
     pub(crate) fn status(&self) -> VersionScanStatus {
-        let progress = self.progress.lock().unwrap();
+        self.snapshot(&self.progress.lock().unwrap())
+    }
+
+    pub(crate) fn set_request(&self, request: Option<GameSearchRequest>) {
+        self.progress.lock().unwrap().report.request = request;
+    }
+
+    pub(crate) fn game_status(&self) -> GameSearchStatus {
+        let p = self.progress.lock().unwrap();
+        GameSearchStatus {
+            scan: self.snapshot(&p),
+            report: p.report.clone(),
+        }
+    }
+
+    fn snapshot(&self, progress: &ScanProgress) -> VersionScanStatus {
         VersionScanStatus {
             scan_id: self.id.clone(),
             state: progress.state,
@@ -1093,8 +1086,22 @@ impl ScanTask {
         self.changed.send_replace(());
     }
 
-    fn push_candidate(&self, path: PathBuf) {
-        self.progress.lock().unwrap().candidates.push(path);
+    fn push_candidate(&self, found: GameLocation) {
+        let identity = (found.layout == GameLayout::Versions)
+            .then(|| discovery::origin_id(&found.root))
+            .flatten();
+        let mut progress = self.progress.lock().unwrap();
+        if self.cancelled() || progress.state.is_terminal() {
+            return;
+        }
+        if let Some(identity) = identity {
+            progress.identities.insert(found.root.clone(), identity);
+        }
+        if found.layout == GameLayout::Versions {
+            progress.candidates.push(found.root.clone());
+        }
+        progress.report.locations.push(found);
+        drop(progress);
         self.changed.send_replace(());
     }
 
@@ -1106,7 +1113,7 @@ impl ScanTask {
     fn set_current(&self, path: &Path, visited: u64) {
         let mut progress = self.progress.lock().unwrap();
         progress.current = Some(path.to_string_lossy().into_owned());
-        progress.directories_visited = visited;
+        progress.directories_visited = progress.directories_visited.max(visited);
         drop(progress);
         self.changed.send_replace(());
     }
@@ -1120,7 +1127,11 @@ impl ScanTask {
         if progress.state.is_terminal() {
             return;
         }
-        progress.state = state;
+        progress.state = if state == VersionScanState::Completed && self.cancelled() {
+            VersionScanState::Cancelled
+        } else {
+            state
+        };
         progress.finished_unix_ms = Some(now_unix_ms());
         progress.current = None;
         progress.directories_visited = directories_visited;
@@ -1130,27 +1141,41 @@ impl ScanTask {
     }
 }
 
-/// Spawn the one enumerator. It owns no service reference: it reads roots,
-/// classifies them into the task, and persists confirmed roots.
+/// One task per service. New location searches are read-only. Older callers
+/// retain their known-root refresh and registration semantics.
 pub(crate) fn spawn_scan(
     task: Arc<ScanTask>,
     data_dir: PathBuf,
     managed: Vec<(String, String, PathBuf)>,
     include_fixed_volumes: bool,
-
+    search: Option<GameSearchRequest>,
     register: RegisterFn,
 ) {
     let worker_task = Arc::clone(&task);
     match std::thread::Builder::new()
         .name("ylmcl-version-scan".to_string())
         .spawn(move || {
-            run_scan(
-                worker_task,
-                data_dir,
-                managed,
-                include_fixed_volumes,
-                register,
-            )
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(request) = search {
+                    discovery::search(&worker_task, &data_dir, managed, request);
+                } else {
+                    run_scan(
+                        worker_task.clone(),
+                        data_dir,
+                        managed,
+                        include_fixed_volumes,
+                        register,
+                    );
+                }
+            }));
+            if result.is_err() {
+                let visited = worker_task.progress.lock().unwrap().directories_visited;
+                worker_task.finish(
+                    VersionScanState::Failed,
+                    Some("查找意外中断。已找到的游戏仍可查看。".into()),
+                    visited,
+                );
+            }
         }) {
         Ok(_) => {}
         Err(error) => task.finish(
@@ -1180,8 +1205,7 @@ fn run_scan(
     let registered = document.roots;
     let registered_keys: HashSet<String> =
         registered.iter().map(|root| path_key(&root.path)).collect();
-    let mut managed_keys: HashSet<String> =
-        managed.iter().map(|(_, _, root)| path_key(root)).collect();
+    let managed_keys: HashSet<String> = managed.iter().map(|(_, _, root)| path_key(root)).collect();
     let mut found: Vec<PathBuf> = Vec::new();
     // Known roots first: registered roots and the conventional Minecraft
     // locations. Launcher-managed instance game directories are never walked.
@@ -1225,28 +1249,12 @@ fn run_scan(
     }
 
     if include_fixed_volumes && !task.cancelled() {
-        managed_keys.insert(path_key(&data_dir));
-        #[cfg(windows)]
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            let staging = PathBuf::from(local_app_data).join("YLMCL");
-            if staging.join("dev-builds").is_dir() {
-                managed_keys.insert(path_key(&staging));
-            }
-        }
-        for drive in fixed_drives() {
-            if task.cancelled() {
-                break;
-            }
-            walk_root(
-                &task,
-                &drive,
-                0,
-                &mut visited,
-                &mut visited_keys,
-                &managed_keys,
-                &exclusions,
-            );
-        }
+        let mut blocked: Vec<_> = managed.iter().map(|(_, _, root)| root.clone()).collect();
+        blocked.extend(registered.iter().map(|r| r.path.clone()));
+        blocked.extend(found.iter().cloned());
+        blocked.extend(document.excluded_roots);
+        blocked.push(data_dir.clone());
+        visited = discovery::volumes(&task, fixed_drives(), blocked, visited);
     }
 
     if let Err(error) = persist_roots(&data_dir, &found) {
@@ -1273,107 +1281,42 @@ fn classify_discovered_root(root: &Path) -> Result<ClassifiedPool, VersionPoolIs
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn walk_root(
-    task: &Arc<ScanTask>,
-    dir: &Path,
-    depth: usize,
-    visited: &mut u64,
-    visited_keys: &mut HashSet<String>,
-    managed_keys: &HashSet<String>,
-    exclusions: &RootExclusions,
-) {
-    if depth > MAX_DEPTH || task.cancelled() {
-        return;
-    }
-    let key = path_key(dir);
-    if managed_keys.contains(&key) || exclusions.contains(dir) || !visited_keys.insert(key) {
-        return;
-    }
-    *visited += 1;
-    if (*visited).is_multiple_of(SCAN_CHECK_INTERVAL) {
-        task.set_current(dir, *visited);
-    }
-    if is_game_root(dir) {
-        // Discovery is not consent to add a backup or test fixture to the library.
-        task.push_candidate(dir.to_path_buf());
-        // A game root's own subtrees (assets, libraries, saves) are irrelevant.
-        return;
-    }
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) => {
-            // Unreadable locations are skipped; the deep scan keeps going.
-            if depth == 0 {
-                task.push_issue(VersionPoolIssue {
-                    path: dir.to_path_buf(),
-                    message: format!("cannot read volume root: {error}"),
-                });
-            }
-            return;
-        }
-    };
-    for entry in entries.flatten() {
-        if task.cancelled() {
-            return;
-        }
-        let path = entry.path();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        // Junctions/symlinks are skipped so one tree cannot loop or escape.
-        if file_type.is_symlink() || !file_type.is_dir() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if SKIP_DIRS.contains(&name.as_str())
-            || (matches!(name.as_str(), "cache" | ".ylmcl-download-cache")
-                && ylmcl_download::is_download_cache(&path))
-            || (name == "fixtures" && dir.join("Cargo.toml").is_file())
-            || instances::is_instance_directory(&path)
-        {
-            continue;
-        }
-        walk_root(
-            task,
-            &path,
-            depth + 1,
-            visited,
-            visited_keys,
-            managed_keys,
-            exclusions,
-        );
-        if task.cancelled() {
-            return;
-        }
-    }
-}
-
 #[cfg(windows)]
-fn fixed_drives() -> Vec<PathBuf> {
+fn drive_kind(letter: u8) -> u32 {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetDriveTypeW(root_path_name: *const u16) -> u32;
     }
+    let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    // SAFETY: the drive root is NUL terminated and remains live through the call.
+    unsafe { GetDriveTypeW(root.as_ptr()) }
+}
+
+#[cfg(windows)]
+pub(crate) fn fixed_drives() -> Vec<PathBuf> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+    }
     const DRIVE_FIXED: u32 = 3;
     let mut drives = Vec::new();
+    // The mask avoids touching missing drive letters. GetDriveTypeW
+    // distinguishes local disks before any enumeration.
+    // SAFETY: no pointer arguments, returns a bit mask.
+    let mask = unsafe { GetLogicalDrives() };
     for letter in b'A'..=b'Z' {
-        let root = format!("{}:\\", letter as char);
-        if fs::metadata(&root).is_err() {
+        if mask & (1 << (letter - b'A')) == 0 {
             continue;
         }
-        let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
-        // Safety: the buffer is a valid NUL-terminated wide string.
-        let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
-        if kind == DRIVE_FIXED {
-            drives.push(PathBuf::from(root));
+        if drive_kind(letter) == DRIVE_FIXED {
+            drives.push(PathBuf::from(format!("{}:\\", letter as char)));
         }
     }
     drives
 }
 
 #[cfg(not(windows))]
-fn fixed_drives() -> Vec<PathBuf> {
+pub(crate) fn fixed_drives() -> Vec<PathBuf> {
     // The first package baseline is Windows; other platforms only do the
     // known-root pass instead of claiming a deep scan they did not run.
     Vec::new()
@@ -1754,20 +1697,12 @@ mod tests {
         );
         write(&root.join("versions/1.20.1/1.20.1.jar"), "jar");
         let task = Arc::new(ScanTask::new("scan-deep".to_string(), true));
-        let mut visited = 0;
-        let mut seen = HashSet::new();
-        let managed = HashSet::new();
-        for _ in 0..2 {
-            walk_root(
-                &task,
-                temp.path(),
-                0,
-                &mut visited,
-                &mut seen,
-                &managed,
-                &RootExclusions::default(),
-            );
-        }
+        discovery::volumes(
+            &task,
+            vec![temp.path().to_owned(), temp.path().to_owned()],
+            Vec::new(),
+            0,
+        );
         let status = task.status();
         assert_eq!(status.candidates, [root]);
         assert!(status.pools.is_empty());
@@ -1799,15 +1734,7 @@ mod tests {
         );
 
         let task = Arc::new(ScanTask::new("scan-pruned".to_string(), true));
-        walk_root(
-            &task,
-            base,
-            0,
-            &mut 0,
-            &mut HashSet::new(),
-            &HashSet::new(),
-            &RootExclusions::default(),
-        );
+        discovery::volumes(&task, vec![base.to_owned()], Vec::new(), 0);
         assert_eq!(task.status().candidates, [player_root]);
     }
 
@@ -2101,7 +2028,14 @@ mod tests {
         let mut changes = task.changes();
         assert!(!changes.has_changed().unwrap());
         task.set_current(Path::new("candidate"), 25);
-        task.push_candidate(PathBuf::from("candidate"));
+        task.push_candidate(GameLocation {
+            root: PathBuf::from("candidate"),
+            layout: GameLayout::Versions,
+            name: None,
+            minecraft: None,
+            versions: 1,
+            review: false,
+        });
         assert!(changes.has_changed().unwrap());
         drop(changes.borrow_and_update());
         assert!(!changes.has_changed().unwrap());

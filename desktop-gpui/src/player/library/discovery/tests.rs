@@ -208,6 +208,11 @@ async fn library_discovery_deep_scan_confirmation_and_candidate_consent_are_sepa
         w.click("dismiss-deep-version-scan", cx)
     })
     .unwrap();
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find("dismiss-deep-version-scan").is_none()
+    })
+    .await;
+
     assert!(app.list_version_pools().unwrap().active_scan.is_none());
 
     // Feed a completed candidate observation, not a disk-wide scan of the
@@ -227,7 +232,7 @@ async fn library_discovery_deep_scan_confirmation_and_candidate_consent_are_sepa
                 error: None,
                 candidates: vec![candidate.clone(), candidate.clone()],
             });
-            s.rebuild_candidates();
+            s.rebuild_candidates(cx);
             assert_eq!(s.candidates.len(), 1);
             cx.notify();
         })
@@ -235,11 +240,17 @@ async fn library_discovery_deep_scan_confirmation_and_candidate_consent_are_sepa
     assert!(app.list_version_pools().unwrap().pools.is_empty());
     let button: SharedString = format!("accept-library-candidate:{}", candidate.display()).into();
     cx.wait_for(window.into(), WAIT, |w, _| {
-        w.try_find(button.clone()).is_some()
+        w.try_find(button.clone())
+            .is_some_and(|b| b.visible() && b.disabled() != Some(true))
     })
     .await;
-    cx.update_window(window.into(), |_, w, cx| w.click(button.clone(), cx))
-        .unwrap();
+    cx.update_window(window.into(), |_, w, cx| {
+        let bounds = w.find(button.clone()).bounds();
+        let panel = w.find("library-candidates-panel").bounds();
+        assert!(panel.contains(&bounds.center()));
+        w.click(button.clone(), cx);
+    })
+    .unwrap();
     cx.wait_for(window.into(), WAIT, |w, _| {
         w.try_find(button.clone()).is_none() && w.try_find("library-directory-notice").is_some()
     })

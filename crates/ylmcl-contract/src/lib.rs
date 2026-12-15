@@ -93,7 +93,8 @@ pub use settings::{
 };
 pub use versions::{
     validate_memory_mb, AddVersionRootRequest, CancelVersionScanRequest, CancelVersionScanResponse,
-    DeleteLocalVersionRequest, DeleteLocalVersionResponse, GameWindow, GcSetting,
+    DeleteLocalVersionRequest, DeleteLocalVersionResponse, GameLayout, GameLocation,
+    GameSearchReport, GameSearchRequest, GameSearchStatus, GameWindow, GcSetting,
     GetVersionSettingsRequest, HostMemoryCapacity, JavaSelection, JvmPolicy, LaunchDefaults,
     ListVersionPoolsResponse, LocalVersionDeletePreview, LocalVersionDeletePreviewRequest,
     LocalVersionEntry, MemorySetting, ProcessPriority, SetVersionSettingsRequest,

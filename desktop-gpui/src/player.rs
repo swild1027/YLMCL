@@ -278,7 +278,9 @@ pub fn subtitle(item: &InstanceSummary) -> String {
         .join(" · ")
 }
 pub fn state_label(item: &InstanceSummary) -> &'static str {
-    if item.installed {
+    if item.installed && item.source.id == "local-version" {
+        "本机版本"
+    } else if item.installed {
         "已安装"
     } else {
         "待安装"

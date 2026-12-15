@@ -1,0 +1,41 @@
+//! Replaces only the system folder picker in the opt-in replay profile.
+//! Every path below is created here. No local account or external game.
+use std::fs;
+
+pub(super) fn example(player: bool) -> gpui_kit::Result<Option<tempfile::TempDir>> {
+    if !player || std::env::var("YLMCL_REPLAY_LIBRARY").as_deref() != Ok("recovery") {
+        return Ok(None);
+    }
+    let root = tempfile::Builder::new().prefix("ylmcl-games-").tempdir()?;
+    let write = |path: &str, data: &str| -> std::io::Result<()> {
+        let p = root.path().join(path);
+        fs::create_dir_all(p.parent().unwrap())?;
+        fs::write(p, data)
+    };
+    for (name, version, complete) in [
+        ("白桦林", "1.21.1", true),
+        ("旧硬盘/夜航", "1.20.1", false),
+        ("备份/海岛工坊", "1.12.2", true),
+    ] {
+        let folder = format!("{name}/.minecraft/versions/{version}/{version}");
+        write(&format!("{folder}.json"),&serde_json::json!({"id":version,"type":"release","mainClass":"net.minecraft.client.main.Main"}).to_string())?;
+        if complete {
+            write(&format!("{folder}.jar"), "non-executable fixture")?;
+        }
+    }
+    write("Prism/instances/苔原/instance.cfg", "name=苔原")?;
+    write(
+        "Prism/instances/苔原/mmc-pack.json",
+        r#"{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.4"}]}"#,
+    )?;
+    write(
+        "CurseForge/绿野/minecraftinstance.json",
+        r#"{"gameVersion":"1.19.2","name":"绿野","baseModLoader":{"name":"forge"}}"#,
+    )?;
+    write("远行者/options.txt", "")?;
+    fs::create_dir_all(root.path().join("远行者/saves"))?;
+    fs::create_dir_all(root.path().join("远行者/resourcepacks"))?;
+    // A build product with the same two directory names is not a version.
+    write("unrelated/versions/fake/fake.json", r#"{"id":"fake"}"#)?;
+    Ok(Some(root))
+}

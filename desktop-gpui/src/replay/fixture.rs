@@ -87,7 +87,7 @@ impl Fixture {
             None
         };
         let games: &[(&str, &str)] = match variant.as_str() {
-            "empty" => &[],
+            "empty" | "recovery" => &[],
             "installed" => &[
                 ("云杉溪谷", "1.21.1"),
                 ("日落群岛", "1.20.1"),
@@ -150,7 +150,7 @@ impl Fixture {
         }
         if matches!(
             variant.as_str(),
-            "empty" | "installed" | "twins" | "one" | "storage"
+            "empty" | "recovery" | "installed" | "twins" | "one" | "storage"
         ) {
             return Ok(Self {
                 service,

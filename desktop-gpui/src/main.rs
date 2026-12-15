@@ -363,6 +363,15 @@ impl Desktop {
             |s: &mut Self, _, change: &player::library::discovery::Changed, cx| {
                 use player::library::discovery::Changed;
                 match change {
+                    Changed::Import => {
+                        let win = s.window;
+                        let owner = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            let _ = win.update(cx, |_, w, cx| owner.update(cx, |s, cx| {
+                                if s.page == Page::Library { s.import_pack(w, cx); }
+                            }));
+                        });
+                    }
                     Changed::Registry => s.refresh_player(None),
                     Changed::Added => {
                         s.only_favorites = false;

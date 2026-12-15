@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use ylmcl_contract::{
     AddVersionRootRequest, CancelVersionScanRequest, CancelVersionScanResponse, CommandError,
-    DeleteLocalVersionRequest, DeleteLocalVersionResponse, GetVersionSettingsRequest,
-    InstanceComponent, ListVersionPoolsResponse, LocalVersionDeletePreview,
-    LocalVersionDeletePreviewRequest, MemorySetting, SetVersionSettingsRequest,
-    StartVersionScanRequest, StartVersionScanResponse, VersionCategory, VersionCover,
-    VersionCoverKind, VersionMemoryPreview, VersionPoolSnapshot, VersionScanBootstrapResponse,
-    VersionScanStatus, VersionSettingsOverrides, VersionSettingsResponse,
+    DeleteLocalVersionRequest, DeleteLocalVersionResponse, GameSearchRequest, GameSearchStatus,
+    GetVersionSettingsRequest, InstanceComponent, ListVersionPoolsResponse,
+    LocalVersionDeletePreview, LocalVersionDeletePreviewRequest, MemorySetting,
+    SetVersionSettingsRequest, StartVersionScanRequest, StartVersionScanResponse, VersionCategory,
+    VersionCover, VersionCoverKind, VersionMemoryPreview, VersionPoolSnapshot,
+    VersionScanBootstrapResponse, VersionScanStatus, VersionSettingsOverrides,
+    VersionSettingsResponse,
 };
 
 use crate::{instances, runtime, version_pools, version_settings, AppService};
@@ -213,6 +214,42 @@ impl AppService {
         request: StartVersionScanRequest,
     ) -> Result<StartVersionScanResponse, CommandError> {
         version_pools::validate_start_request(&request)?;
+        self.begin_version_scan(request.include_fixed_volumes, None, 8)
+    }
+
+    /// Fixed, local volumes only. The UI only submits letters the caller selected.
+    pub fn game_search_disks(&self) -> Vec<PathBuf> {
+        version_pools::fixed_drives()
+    }
+
+    /// Discovery itself never registers an instance, even for common locations.
+    pub fn start_game_search(
+        &self,
+        request: GameSearchRequest,
+    ) -> Result<StartVersionScanResponse, CommandError> {
+        self.start_game_search_with_limit(request, 8)
+    }
+
+    /// The resource policy is a ceiling, not a request for a resident pool.
+    pub fn start_game_search_with_limit(
+        &self,
+        request: GameSearchRequest,
+        worker_limit: usize,
+    ) -> Result<StartVersionScanResponse, CommandError> {
+        let request = version_pools::discovery::validate(request)?;
+        self.begin_version_scan(
+            matches!(request, GameSearchRequest::Disks { .. }),
+            Some(request),
+            worker_limit,
+        )
+    }
+
+    fn begin_version_scan(
+        &self,
+        deep: bool,
+        search: Option<GameSearchRequest>,
+        worker_limit: usize,
+    ) -> Result<StartVersionScanResponse, CommandError> {
         let data_dir = self.require_data_dir()?.to_path_buf();
         let managed = version_pools::managed_roots(&data_dir)?;
         let mut guard = self.version_scan.lock().unwrap();
@@ -225,20 +262,14 @@ impl AppService {
             }
         }
         let id = scan_id();
-        let task = Arc::new(version_pools::ScanTask::new(
-            id.clone(),
-            request.include_fixed_volumes,
-        ));
+        let mut task = version_pools::ScanTask::new(id.clone(), deep);
+        task.worker_limit = worker_limit.clamp(1, 12);
+        let task = Arc::new(task);
+        task.set_request(search.clone());
         *guard = Some(Arc::clone(&task));
         drop(guard);
         let register = local_version_registrar(data_dir.clone(), Arc::clone(&self.coordination));
-        version_pools::spawn_scan(
-            task,
-            data_dir,
-            managed,
-            request.include_fixed_volumes,
-            register,
-        );
+        version_pools::spawn_scan(task, data_dir, managed, deep, search, register);
         Ok(StartVersionScanResponse {
             scan_id: id,
             reused: false,
@@ -264,6 +295,22 @@ impl AppService {
     /// Incremental state for the current or most recently finished scan.
     pub fn version_scan_status(&self, scan_id: &str) -> Result<VersionScanStatus, CommandError> {
         Ok(self.version_scan_task(scan_id)?.status())
+    }
+
+    /// A stale result cannot be used to register another installation at
+    /// the same path. Ordinary manual selection still has its own entry.
+    pub fn accept_game_search_result(
+        &self,
+        scan_id: &str,
+        root: PathBuf,
+    ) -> Result<VersionPoolSnapshot, CommandError> {
+        self.version_scan_task(scan_id)?.check_location(&root)?;
+        self.add_version_root(AddVersionRootRequest { path: root })
+    }
+
+    /// Both projections come from the same lock and scan generation.
+    pub fn game_search_status(&self, scan_id: &str) -> Result<GameSearchStatus, CommandError> {
+        Ok(self.version_scan_task(scan_id)?.game_status())
     }
 
     /// Coalesced wakeups for native observers. Subscribe before reading the

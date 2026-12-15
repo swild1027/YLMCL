@@ -1,6 +1,7 @@
 //! Opt-in development driver. It starts the real shell on a disposable profile.
 mod agent;
 mod fixture;
+mod game_search;
 mod operator;
 mod motion;
 mod native;
@@ -467,6 +468,8 @@ fn run_session(args: Args) -> Result<()> {
     let mut sample = if matches!(args.scene, Scene::AgentOperator) {
         operator::Sample::open(data.path(), &fixture.service)?
     }else {None};
+    let games = game_search::example(matches!(args.scene, Scene::AgentPlayer))?;
+    let folder = games.as_ref().map(|dir| dir.path().to_owned());
     let fixture_ms = fixture_started.elapsed().as_millis();
     let (scene, capture) = (args.scene, args.capture);
     let agent_output = args.output.clone();
@@ -485,6 +488,9 @@ fn run_session(args: Args) -> Result<()> {
         .with_quit_mode(QuitMode::Explicit)
         .with_assets(art::Art)
         .run(move |cx| {
+            if let Some(dir) = folder {
+                cx.set_global(crate::player::library::discovery::SearchFixture(dir));
+            }
             let opened = workbench.open(
                 matches!(
                     scene,

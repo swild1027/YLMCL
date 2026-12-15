@@ -194,6 +194,58 @@ pub struct VersionPoolIssue {
     pub message: String,
 }
 
+/// A player-initiated, read-only search. The older StartVersionScanRequest
+/// remains the refresh/registration API for existing integrations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum GameSearchRequest {
+    Common,
+    Disks { roots: Vec<PathBuf> },
+    Folder { root: PathBuf },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameLayout {
+    /// A local versions/<id>/<id>.json tree. Only this can be sent to add_version_root.
+    Versions,
+    Prism,
+    CurseForge,
+    AtLauncher,
+    Modrinth,
+    /// The version store is a link or placeholder. Its target was not read.
+    IndirectVersions,
+    /// Game content alone cannot establish a release, loader or launch plan.
+    GameData,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameLocation {
+    pub root: PathBuf,
+    pub layout: GameLayout,
+    pub name: Option<String>,
+    pub minecraft: Option<String>,
+    /// Recognizable version descriptors, independent of launch readiness.
+    pub versions: usize,
+    pub review: bool,
+}
+
+/// Additional evidence for native discovery. No session or persisted index.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameSearchReport {
+    pub request: Option<GameSearchRequest>,
+    pub locations: Vec<GameLocation>,
+    pub unreadable: u64,
+    pub links_skipped: u64,
+    pub pruned: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameSearchStatus {
+    pub scan: VersionScanStatus,
+    pub report: GameSearchReport,
+}
+
 /// What a scan walks. A known-root pass always runs; fixed volumes are the
 /// opt-in deep pass described by the local-versions plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,7 +288,7 @@ impl VersionScanScope {
     }
 }
 
-/// A known-root pass runs first; `include_fixed_volumes` adds the single-way
+/// A known-root pass runs first; `include_fixed_volumes` adds the parallel
 /// deep enumeration. Starting a scan while one runs attaches to the same task.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartVersionScanRequest {
