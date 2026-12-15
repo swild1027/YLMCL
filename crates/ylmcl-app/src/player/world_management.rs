@@ -202,6 +202,40 @@ impl AppService {
         self.world_listing(id).map(|(worlds, _)| worlds)
     }
     /// Keep the ownership decision from the same directory resolution as the list.
+    /// Display-only data for the selected world. Opening the library does
+    /// not decode every save icon. Missing or unusual artwork never blocks a save.
+    pub fn world_icon_png(&self, id: &str, name: &str) -> Option<Vec<u8>> {
+        use std::io::Read;
+        const LIMIT: u64 = 256 * 1024;
+        let dir = folder(self, id, name).ok()?;
+        let path = checked_under(&dir, Path::new("icon.png")).ok()?;
+        let acceptable = |meta: &fs::Metadata| {
+            meta.is_file() && crate::version_pools::discovery::ordinary(meta) && meta.len() <= LIMIT
+        };
+        if !acceptable(&fs::symlink_metadata(&path).ok()?) {
+            return None;
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0020_0000);
+        }
+        let file = options.open(path).ok()?;
+        if !acceptable(&file.metadata().ok()?) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > LIMIT || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
+            return None;
+        }
+        let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+        let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
+        (width == height && (1..=512).contains(&width)).then_some(bytes)
+    }
+
     pub fn world_listing(&self, id: &str) -> Result<(Vec<World>, bool)> {
         let dirs = resource_install::resource_root(self.require_data_dir()?, id)?;
         normal(&dirs.root)?;

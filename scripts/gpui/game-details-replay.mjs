@@ -76,7 +76,22 @@ try {
   await shot("overview");
   await click("世界");
   await wait("export-world");
+  await wait("selected-world-icon");
   await shot("worlds");
+  const pickWorld=()=>call("click",{target:{by:"label",name:"选择世界"}});
+  await pickWorld();
+  await click("option-Snowcap Copy");
+  await wait("selected-world-icon",true);
+  await wait("selected-world-art");
+  await call("resize",{width:900,height:620});
+  await shot("world-namesake");
+  const visibleCopy=await find("preview-playable");
+  assert(visibleCopy&&visibleCopy.bounds.y+visibleCopy.bounds.height<=620,"copy should fit the compact window");
+  await pickWorld();
+  await click("option-Snowcap");
+  await wait("selected-world-icon");
+  await shot("world-compact");
+  await call("resize",{width:1120,height:790});
   for (const [target,what] of [["preview-world-only","world-copy"],["preview-playable","playable-copy"]]){
     await click(target);
     await wait("commit-world");

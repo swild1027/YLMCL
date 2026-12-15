@@ -656,7 +656,8 @@ impl Manage {
     }
 }
 impl Render for Manage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement {
+        let compact=window.viewport_size().height<px(696.);
         let t = cx.theme();
         let row = &self.row;
         let mut body = ui::column().w_full().gap_4();
@@ -872,16 +873,18 @@ impl Render for Manage {
                         .any(|r| r.instance.id == row.instance.id && r.instance.installed)
                 })
         });
+        let ribbon_height=px(if compact {78.}else{92.});
         let banner = ui::row()
+            .h(ribbon_height)
             .w_full()
             .relative()
             .overflow_hidden()
             .gap_4()
             .flex_shrink_0()
-            .p(px(14.))
+            .p(px(if compact {10.}else{14.}))
             .bg(t.secondary)
             .rounded(px(14.))
-            .children(self.landscape.read(cx).instance_ribbon(t.secondary))
+            .children(self.landscape.read(cx).instance_ribbon(t.secondary,ribbon_height))
             .child(
                 Button::new("back-instance")
                     .ghost()
@@ -906,7 +909,7 @@ impl Render for Manage {
             )
             .child(
                 img(row.art.clone())
-                    .size(px(64.))
+                    .size(px(if compact{49.}else{64.}))
                     .object_fit(ObjectFit::Contain)
                     .flex_shrink_0(),
             )
@@ -1015,7 +1018,7 @@ impl Render for Manage {
         ui::column()
             .size_full()
             .min_h_0()
-            .gap_3()
+            .gap(px(if compact{8.}else{12.}))
             .child(banner)
             .child(tabs)
             .child(

@@ -138,6 +138,28 @@ impl Fixture {
                             dir.join("level.dat"),
                             crate::player::library::HISTORY_LEVEL,
                         )?;
+                        if folder == "Snowcap" {
+                            // The second namesake deliberately has no art.
+                            let icon = image::RgbImage::from_fn(64, 64, |x, y| {
+                                let a = (x as i32 - 19).unsigned_abs();
+                                let b = (x as i32 - 48).unsigned_abs();
+                                let ridge = (11 + a * 5 / 7).min(20 + b * 3 / 4);
+                                image::Rgb(if y > 47 {
+                                    [41, 89, 105]
+                                } else if y > 40 {
+                                    [38, 69, 68]
+                                } else if y >= ridge + 6 {
+                                    [68, 100, 125]
+                                } else if y >= ridge {
+                                    [243, 249, 254]
+                                } else if (x as i32 - 48).abs() < 6 && (y as i32 - 12).abs() < 6 {
+                                    [255, 238, 183]
+                                } else {
+                                    [122, 186, 222]
+                                })
+                            });
+                            icon.save(dir.join("icon.png"))?;
+                        }
                     }
                 }
                 selected = Some(item.id);

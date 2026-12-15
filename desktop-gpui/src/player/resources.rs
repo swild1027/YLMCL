@@ -1011,52 +1011,34 @@ impl Resources {
             if !self.feed.selected(ix) {
                 continue;
             }
-            if let Some((0, e)) = &lane.issue {
-                page = page.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .min_w_0().flex_1().child(format!("{}：{e}", self.feed.providers()[ix].label())),
-                        )
-                        .child(
-                            Button::new(("retry-source", ix))
-                                .ghost()
-                                .label("重试")
-                                .on_click(cx.listener(move |s, _, _, cx| s.load_lane(ix, 0, cx))),
-                        ),
-                );
+            if let Some((0, issue)) = &lane.issue {
                 let provider = self.feed.providers()[ix];
-                if provider.legacy().is_none() {
-                    page = page.child(
-                        div().child(
-                            Button::new(("catalog-site-fallback", ix))
-                                .ghost()
-                                .label(format!("打开 {} 官网", provider.label()))
-                                .on_click(move |_, _, cx| cx.open_url(provider.website())),
-                        ),
-                    );
+                let title=if provider==CatalogProvider::CurseForge && (issue.contains("API key") || issue.contains("CurseForge 凭据")) {
+                    "CurseForge 暂未连接，检查访问设置后可以重试。".to_string()
+                }else{
+                    format!("{} · {issue}",provider.label())
+                };
+                let mut partial=ui::row().w_full().gap_2()
+                    .child(ui::icon(IconName::Info).text_color(muted))
+                    .child(ui::note(title,cx).min_w_0().flex_1().truncate());
+                if provider==CatalogProvider::CurseForge {
+                    partial=partial.child(Button::new("curseforge-settings").ghost()
+                        .label("访问设置").accessibility_label("CurseForge 设置")
+                        .tooltip(format!("{issue}\n打开 CurseForge 访问设置。"))
+                        .on_click(cx.listener(|s,_,w,cx|{
+                            let _=s.owner.update(cx,|d,cx|{
+                                d.show_preferences(w,cx);
+                                if let Some(p)=&d.settings_page{p.update(cx,|s,cx|s.community_settings(cx))}
+                            });
+                        })));
+                }else if provider.legacy().is_none(){
+                    partial=partial.child(Button::new(("catalog-site-fallback",ix)).ghost()
+                        .label(format!("打开 {} 官网",provider.label()))
+                        .on_click(move|_,_,cx|cx.open_url(provider.website())));
                 }
-                if provider == CatalogProvider::CurseForge {
-                    page = page.child(
-                        div().child(
-                            Button::new("curseforge-settings")
-                                .outline()
-                                .label("CurseForge 设置")
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    let _ = s.owner.update(cx, |d, cx| {
-                                        d.show_preferences(w, cx);
-                                        if let Some(p) = &d.settings_page {
-                                            p.update(cx, |s, cx| s.community_settings(cx))
-                                        }
-                                    });
-                                })),
-                        ),
-                    )
-                }
+                page=page.child(partial.child(Button::new(("retry-source",ix)).ghost()
+                    .label("重试").tooltip(format!("{}\n仅重新查找 {} 的结果。",issue,provider.label()))
+                    .on_click(cx.listener(move|s,_,_,cx|s.load_lane(ix,0,cx)))));
             }
             if lane.page.is_none() && lane.pending() {
                 page = page.child(

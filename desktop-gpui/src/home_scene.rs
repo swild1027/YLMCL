@@ -620,7 +620,7 @@ impl HomeScene {
         })
     }
 
-    pub(crate) fn instance_ribbon(&self, surface: Hsla) -> Option<Div> {
+    pub(crate) fn instance_ribbon(&self, surface: Hsla, height:Pixels) -> Option<Div> {
         let mut framing = self
             .config
             .as_ref()
@@ -631,12 +631,12 @@ impl HomeScene {
         framing.fit = Fit::Cover;
         framing.dim = 0;
         let art = if let Some(active) = &self.active {
-            framed_image(active.image.clone(), framing)
-                .size_full()
+            framed_image(active.image.clone(), framing, true)
+                .w_full().h(height)
                 .into_any_element()
         } else {
             img(self.valley.as_ref()?.clone())
-                .size_full()
+                .min_w_0().min_h_0().h(height).flex_1().rounded_r(px(14.))
                 .object_fit(ObjectFit::Cover)
                 .into_any_element()
         };
@@ -644,12 +644,12 @@ impl HomeScene {
             div()
                 .absolute()
                 .top_0()
-                .bottom_0()
+                .h(height)
                 .right_0()
                 .w(relative(0.52))
-                .overflow_hidden()
+                .flex().items_stretch().overflow_hidden()
                 .child(art)
-                .child(div().absolute().inset_0().bg(linear_gradient(
+                .child(div().absolute().inset_0().rounded_r(px(14.)).bg(linear_gradient(
                     90.,
                     linear_color_stop(surface, 0.),
                     linear_color_stop(surface.opacity(opacity), 1.),
@@ -1295,10 +1295,10 @@ fn place(frame: Bounds<Pixels>, size: Size<Pixels>, framing: Framing) -> Bounds<
 }
 
 fn picture(image: Arc<RenderImage>, framing: Framing, height: Pixels) -> impl IntoElement {
-    framed_image(image, framing).w_full().h(height)
+    framed_image(image, framing, false).w_full().h(height)
 }
 
-fn framed_image(image: Arc<RenderImage>, framing: Framing) -> impl IntoElement + Styled {
+fn framed_image(image: Arc<RenderImage>, framing: Framing, ribbon:bool) -> impl IntoElement + Styled {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
@@ -1308,10 +1308,15 @@ fn framed_image(image: Arc<RenderImage>, framing: Framing) -> impl IntoElement +
             let pixels = image.size(0);
             let size = size(px(pixels.width.0 as f32), px(pixels.height.0 as f32));
             let target = place(bounds, size, framing);
-            window.paint_quad(fill(bounds, cx.theme().background));
+            let (clip,corners)=if ribbon{
+                (bounds,Corners{top_right:px(14.),bottom_right:px(14.),..Default::default()})
+            }else{
+                window.paint_quad(fill(bounds, cx.theme().background));
+                (target,Default::default())
+            };
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 if let Err(e) =
-                    window.paint_image(target, target, Default::default(), image.clone(), 0, false)
+                    window.paint_image(clip, target, corners, image.clone(), 0, false)
                 {
                     ylmcl_storage::diagnostic!("home scene not painted: {e}");
                 }

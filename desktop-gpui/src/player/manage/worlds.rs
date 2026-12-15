@@ -5,6 +5,7 @@ use crate::{
     settings::{muted, section, title},
     transfers::bytes,
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Input, InputState},
@@ -45,6 +46,8 @@ pub(super) struct Panel {
     _subs: Vec<Subscription>,
     input: Entity<InputState>,
     folder: Option<String>,
+    icon: Option<Arc<RenderImage>>,
+    icon_epoch: u64,
     target: String,
     extras: BTreeSet<String>,
     list: Option<List>,
@@ -70,38 +73,54 @@ fn describe(i: &InstanceSummary) -> String {
         .collect::<Vec<_>>()
         .join(" · ")
 }
-fn info(w: &World) -> String {
-    match &w.level {
-        Ok(l) => {
-            let time = l
-                .last_played
-                .and_then(chrono::DateTime::from_timestamp_millis)
-                .map(|d| {
-                    d.with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d %H:%M")
-                        .to_string()
-                })
-                .unwrap_or_else(|| "未知".into());
-            let mode = if l.hardcore == Some(true) {
-                "极限"
-            } else {
-                match l.mode {
-                    Some(0) => "生存",
-                    Some(1) => "创造",
-                    Some(2) => "冒险",
-                    Some(3) => "旁观",
-                    _ => "未知模式",
-                }
-            };
-            let version = l
-                .version
-                .as_ref()
-                .and_then(|v| v.name.clone())
-                .or_else(|| l.data_version.map(|n| format!("数据版本 {n}")))
-                .unwrap_or_else(|| "未记录版本".into());
-            format!("{mode} · {version} · 最后游玩 {time}")
-        }
-        Err(e) => format!("无法识别 level.dat，可打开目录或导出原始文件。{e}"),
+fn info(world: &World) -> String {
+    let Ok(level) = &world.level else {
+        return "无法读取存档信息，可以打开目录或导出原始文件。".into();
+    };
+    let mut facts = Vec::new();
+    if level.hardcore == Some(true) {
+        facts.push("极限模式".into());
+    } else if let Some(mode) = level.mode.and_then(|m| match m {
+        0 => Some("生存模式"),
+        1 => Some("创造模式"),
+        2 => Some("冒险模式"),
+        3 => Some("旁观模式"),
+        _ => None,
+    }) {
+        facts.push(mode.into());
+    }
+    if let Some(name) = level
+        .version
+        .as_ref()
+        .and_then(|v| v.name.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        facts.push(format!("Minecraft {name}"));
+    }
+    if let Some(time) = level
+        .last_played
+        .and_then(chrono::DateTime::from_timestamp_millis)
+    {
+        facts.push(format!(
+            "上次游玩 {}",
+            time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+        ));
+    }
+    if facts.is_empty() {
+        "存档未记录游戏版本和上次游玩时间".into()
+    } else {
+        facts.join("  ·  ")
+    }
+}
+
+fn world_details(world: &World) -> String {
+    let path = world.path.display();
+    match &world.level {
+        Ok(l) => l.data_version.map_or_else(
+            || path.to_string(),
+            |number| format!("{path}\n存档数据版本 {number}"),
+        ),
+        Err(e) => format!("{path}\n无法读取 level.dat。{e}"),
     }
 }
 impl Panel {
@@ -113,6 +132,7 @@ impl Panel {
             cx.subscribe(&worlds, |s: &mut Self, _, e: &Confirm, cx| {
                 if s.busy.is_none() {
                     s.folder = (!e.0.is_empty()).then(|| e.0.clone());
+                    s.update_icon(cx);
                     s.clear(cx)
                 }
             }),
@@ -123,6 +143,12 @@ impl Panel {
                 }
             }),
         ];
+        cx.on_release(|panel: &mut Panel, cx| {
+            if let Some(image) = panel.icon.take() {
+                cx.defer(move |cx| cx.drop_image(image, None));
+            }
+        })
+        .detach();
         let mut s = Self {
             id: id.clone(),
             target: id,
@@ -135,6 +161,8 @@ impl Panel {
             _subs: subs,
             input: cx.new(|cx| InputState::new(w, cx).placeholder("留空自动命名")),
             folder: None,
+            icon: None,
+            icon_epoch: 0,
             extras: BTreeSet::new(),
             list: None,
             busy: None,
@@ -146,6 +174,34 @@ impl Panel {
         s.load(cx);
         s
     }
+    fn update_icon(&mut self, cx: &mut Context<Self>) {
+        self.icon_epoch += 1;
+        let epoch = self.icon_epoch;
+        if let Some(old) = self.icon.take() {
+            cx.defer(move |cx| cx.drop_image(old, None));
+        }
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        let id = self.id.clone();
+        let app = self.service.clone();
+        let work = self.files.run(move || {
+            let png = app.world_icon_png(&id, &folder)?;
+            crate::catalog_art::world_preview(&png)
+        });
+        cx.spawn(async move |panel, cx| {
+            if let Ok(Some(icon)) = work.await {
+                let _ = panel.update(cx, |s, cx| {
+                    if epoch == s.icon_epoch {
+                        s.icon = Some(icon);
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.review = None;
         self.result = None;
@@ -191,6 +247,7 @@ impl Panel {
                         }
                         s.extras.retain(|n| l.extras.contains(n));
                         s.list = Some(l);
+                        s.update_icon(cx);
                     }
                     Ok(Done::Ready(plan)) => {
                         s.accepted = false;
@@ -417,7 +474,11 @@ impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy.is_some();
         let frozen = busy || self.review.is_some();
-        let mut d = ui::column().gap_4().max_w(px(1280.));
+        let compact = w.viewport_size().height < px(696.);
+        let edge = if compact { 60. } else { 72. };
+        let mut d = ui::column()
+            .gap(px(if compact { 11. } else { 16. }))
+            .max_w(px(1280.));
         let mut bar=row().child(ui::section("单人世界"))
             .child(ui::explain("world-history-guide","世界与历史",
                 "游戏里的世界会随游玩不断改变。历史库保存你选择的时刻。",
@@ -616,7 +677,15 @@ impl Render for Panel {
             })
             .unwrap_or_else(|| "所选游戏已不在列表中，请重新选择".to_owned());
         if let Some(plan) = &self.review {
-            let mut p = ui::panel(cx).child(ui::section("确认操作范围")).children(
+            let label = match &**plan {
+                Pending::Import(_) => "将世界导入当前游戏",
+                Pending::Export(_) => "导出一份世界存档",
+                Pending::Copy(r) => match r.destination() {
+                    Destination::World { .. } => "复制到已有游戏",
+                    Destination::Playable { .. } => "创建独立游戏副本",
+                },
+            };
+            let mut p = ui::panel(cx).child(ui::section(label)).children(
                 list.targets
                     .iter()
                     .find(|item| item.id == self.id)
@@ -649,21 +718,57 @@ impl Render for Panel {
                 }
                 Pending::Copy(r) => {
                     require = r.cross_instance();
+                    let selected = self
+                        .folder
+                        .as_ref()
+                        .and_then(|folder| list.worlds.iter().find(|i| &i.folder == folder));
+                    let from = selected
+                        .map(|i| {
+                            i.level
+                                .as_ref()
+                                .map_or_else(|_| i.folder.clone(), |l| l.name.clone())
+                        })
+                        .unwrap_or_else(|| "不带世界".to_owned());
                     p = p
-                        .child(muted(
-                            format!(
-                                "源世界：{} · 世界与附带资料 {} 个文件 · {}",
-                                self.folder.as_deref().unwrap_or("不复制世界"),
-                                r.files(),
-                                bytes(r.bytes())
-                            ),
-                            cx,
-                        ))
-                        .child(muted(format!("目标环境：{which}"), cx));
+                        .child(
+                            ui::row()
+                                .gap_3()
+                                .when_some(self.icon.as_ref(), |d, icon| {
+                                    d.child(img(icon.clone()).size(px(52.)).rounded(px(9.)))
+                                })
+                                .child(
+                                    ui::column()
+                                        .flex_1()
+                                        .gap_1()
+                                        .child(
+                                            ui::row().child(ui::section(from).truncate()).children(
+                                                self.folder.as_ref().map(|name| {
+                                                    ui::tag(name.clone(), cx.theme().primary)
+                                                }),
+                                            ),
+                                        )
+                                        .child(ui::note(
+                                            format!(
+                                                "世界与附带资料 · {} 个文件 · {}",
+                                                r.files(),
+                                                bytes(r.bytes())
+                                            ),
+                                            cx,
+                                        )),
+                                ),
+                        )
+                        .child(
+                            ui::row()
+                                .child(
+                                    ui::icon(assets::IconName::ArrowRight)
+                                        .text_color(cx.theme().primary),
+                                )
+                                .child(ui::note(format!("目标游戏　{which}"), cx)),
+                        );
                     match r.destination() {
                         Destination::World { folder, extras } => {
                             p = p
-                                .child(format!("在目标的 saves 下新增 {folder}，不覆盖已有文件。"));
+                                .child(format!("将新增存档文件夹「{folder}」，不会覆盖已有世界。"));
                             if !extras.is_empty() {
                                 p = p.child(format!(
                                     "同时新增资料：{}",
@@ -673,14 +778,14 @@ impl Render for Panel {
                             "确认复制世界"
                         }
                         Destination::Playable { name, extras } => {
-                            let detail = "复制候选版本、库、资源、Mod、配置、脚本、资源包和光影。保存来源离线身份，启动时可选当前账号，不搬其他世界、账号、实例启动命令和自定义参数。缺失依赖仍需补齐。";
+                            let detail = "副本包含目标版本、依赖库、资源、模组、配置、脚本、资源包和光影。沿用来源离线身份，启动时也可使用当前账号。其他世界、账号、启动命令和自定义参数不会复制。缺少的依赖仍需补齐。";
                             let included = if extras.is_empty() {
                                 "无".into()
                             } else {
                                 extras.iter().cloned().collect::<Vec<_>>().join("、")
                             };
                             p = p
-                                .child(format!("创建普通实例「{name}」"))
+                                .child(format!("新游戏名称　{name}"))
                                 .child(muted(detail, cx))
                                 .child(muted(format!("从来源附带：{included}"), cx));
                             "确认创建长期副本"
@@ -729,7 +834,7 @@ impl Render for Panel {
                         }
                     },
                 ),
-                i.folder.clone(),
+                info(i),
             )
         }));
         picker::sync(
@@ -740,43 +845,89 @@ impl Render for Panel {
             cx,
         );
         let mut card = ui::panel(cx)
+            .gap_3()
+            .p_4()
+            .when(compact, |d| d.py_2().gap_2())
             .child(
                 ui::row()
-                    .child(ui::icon(assets::IconName::Map).text_color(cx.theme().primary))
+                    .w_full()
                     .child(ui::section("选择世界"))
-                    .child(ui::note(format!("共 {} 个", list.worlds.len()), cx)),
-            )
-            .child(
-                Field::new(&self.worlds)
-                    .accessibility_label("选择世界")
-                    .disabled(busy),
+                    .child(ui::note(format!("共 {} 个", list.worlds.len()), cx))
+                    .child(div().flex_1())
+                    .child(
+                        div().w(relative(0.50)).min_w_0().child(
+                            Field::new(&self.worlds)
+                                .accessibility_label("选择世界")
+                                .disabled(busy),
+                        ),
+                    ),
             );
         if let Some(i) = current {
             let path = i.path.join("level.dat");
-            card = card
-                .child(
-                    ui::row()
-                        .flex_wrap()
-                        .child(ui::tag(i.folder.clone(), cx.theme().primary))
-                        .child(ui::note(info(i), cx)),
+            let label = i
+                .level
+                .as_ref()
+                .map_or_else(|_| i.folder.clone(), |l| l.name.clone());
+            let art = if let Some(icon) = &self.icon {
+                div()
+                    .id("selected-world-icon")
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label("当前存档图标")
+                    .child(
+                        img(icon.clone())
+                            .rounded(px(10.))
+                            .size(px(edge))
+                            .object_fit(ObjectFit::Contain),
+                    )
+            } else {
+                div().id("selected-world-art").test_support().child(
+                    img(crate::art::landmark(&i.folder))
+                        .size(px(edge))
+                        .object_fit(ObjectFit::Contain),
                 )
-                .child(
-                    row()
-                        .child(
-                            Button::new("world-folder")
-                                .outline()
-                                .label("打开世界目录")
-                                .tooltip(i.path.display().to_string())
-                                .on_click(move |_, _, cx| cx.reveal_path(&path)),
-                        )
-                        .child(
-                            Button::new("export-world")
-                                .outline()
-                                .label("导出世界…")
-                                .disabled(busy || list.shared)
-                                .on_click(cx.listener(|s, _, _, cx| s.preview("export", cx))),
-                        ),
-                );
+            };
+            card = card.child(
+                ui::row()
+                    .gap_4()
+                    .py_1()
+                    .child(art.flex_shrink_0())
+                    .child(
+                        ui::column()
+                            .min_w_0()
+                            .flex_1()
+                            .gap_2()
+                            .child(
+                                ui::row()
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(21.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child(label),
+                                    )
+                                    .child(ui::tag(i.folder.clone(), cx.theme().primary)),
+                            )
+                            .child(ui::note(info(i), cx)),
+                    )
+                    .child(
+                        Button::new("world-folder")
+                            .ghost()
+                            .icon(ui::icon(assets::IconName::FolderOpen))
+                            .accessibility_label("打开世界目录")
+                            .tooltip(format!("打开世界目录\n{}", world_details(i)))
+                            .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                    )
+                    .child(
+                        Button::new("export-world")
+                            .outline()
+                            .label("导出世界…")
+                            .disabled(busy || list.shared)
+                            .on_click(cx.listener(|s, _, _, cx| s.preview("export", cx))),
+                    ),
+            );
         } else if list.worlds.is_empty() && !list.shared {
             card = ui::panel(cx).child(ui::row().gap_4()
                 .child(img(crate::art::landmark(&self.id)).size(px(78.)).object_fit(ObjectFit::Contain))
@@ -799,7 +950,7 @@ impl Render for Panel {
                             i.name,
                             if i.id == self.id { "（当前）" } else { "" }
                         ),
-                        format!("{} · {}", describe(i), i.id),
+                        format!("{} · {}", describe(i), i.game_dir.display()),
                     )
                 })
                 .collect(),
@@ -807,19 +958,18 @@ impl Render for Panel {
             w,
             cx,
         );
-        let mut copy=ui::panel(cx).child(ui::row().child(ui::section("复制世界与游戏"))
+        let mut copy=ui::panel(cx).p_4().when(compact,|d|d.py_2().gap_2()).child(ui::row()
+            .child(ui::section("复制世界与游戏"))
             .child(ui::explain("copy-guide","长期副本",
-                "想试新版又怕影响原世界？可以复制游戏环境，带上选中的世界。",
-                "长期副本是独立游戏，可继续游玩和修改。只想把存档放到已有游戏里时，选择仅复制世界。两条路径都会先预览。",cx)))
-            .child(ui::note(if current.is_some() {
-                "选择接收游戏。可以只复制世界，也可以用目标版本另建一份可玩的游戏。"
-            }else{
-                "还没有选择世界。新建长期副本时只复制所选游戏环境和明确勾选的资料。"
-            },cx))
-            .child(ui::row().child(div().min_w_0().flex_1().child(Field::new(&self.targets)
-                .accessibility_label("选择候选实例").disabled(busy)))
-                .child(div().min_w_0().flex_1().child(Input::new(&self.input).id("world-copy-name").aria_label("副本名称").disabled(busy))))
-            .child(ui::note(format!("接收环境　{which}"),cx));
+                "想试新版又怕影响原世界？可以用另一个版本建立副本，带上选中的世界。",
+                "仅复制世界会向已有游戏添加存档。新建长期副本会创建独立游戏，保留原件。两个操作都可以先预览。",cx)))
+            .child(ui::row().gap_4()
+                .child(ui::column().flex_1().gap_1().child(ui::note("目标游戏",cx))
+                    .child(Field::new(&self.targets).accessibility_label("选择候选实例").disabled(busy)))
+                .child(ui::column().flex_1().gap_1().child(ui::note("副本名称",cx))
+                    .child(Input::new(&self.input).id("world-copy-name").aria_label("副本名称").disabled(busy))))
+            .child(ui::note(if current.is_some(){format!("将使用 {which}。仅复制世界时，存档会放进这份游戏。")}
+                else{"未选择世界。只复制目标游戏的运行环境和明确勾选的资料。".into()},cx));
         if !list.extras.is_empty() {
             let mut extras = row();
             for (idx, name) in list.extras.iter().enumerate() {
@@ -853,7 +1003,7 @@ impl Render for Panel {
         let valid = current.is_none_or(|i| i.level.is_ok());
         let installed = target.is_some_and(|i| i.installed);
         if !installed {
-            copy = copy.child(muted("请先安装候选实例，再创建完整副本。", cx));
+            copy = copy.child(muted("先安装目标游戏，即可创建可游玩的副本。", cx));
         }
         d.child(
             copy.child(

@@ -478,6 +478,12 @@ fn read_raster(path: PathBuf) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// World previews use a single local PNG bounded to 512 square by the
+/// service. Reuse the thumbnail decoder without opening a network gallery.
+pub(crate) fn world_preview(bytes:&[u8])->Option<Arc<RenderImage>>{
+    decode_thumb(bytes,&AtomicBool::new(true),&Mutex::new(()))
+}
+
 fn decode_thumb(buf: &[u8], live: &AtomicBool, large: &Mutex<()>) -> Option<Arc<RenderImage>> {
     use image::ImageDecoder;
     if !live.load(Ordering::Acquire) {

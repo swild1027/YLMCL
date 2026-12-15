@@ -580,3 +580,30 @@ fn received_world_retains_sidecars_without_injecting_them_into_playable_copy() {
     assert_eq!(fs::read(saved.path.join("level.dat")).unwrap(), LEVEL);
     assert_eq!(fs::read(dest.join("world/level.dat")).unwrap(), LEVEL);
 }
+
+#[test]
+fn selected_world_art_is_local_bounded_and_optional() {
+    let (_t, app, a, b) = fixture();
+    let dir = a.game_dir.join("saves/花园");
+    let icon = dir.join("icon.png");
+    let before = fs::read(dir.join("level.dat")).unwrap();
+    assert!(app.world_icon_png(&a.id, "花园").is_none());
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 64, 64);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[85; 64 * 64 * 3]).unwrap();
+    }
+    fs::write(&icon, &png).unwrap();
+    assert_eq!(app.world_icon_png(&a.id, "花园"), Some(png.clone()));
+    assert!(app.world_icon_png(&b.id, "花园").is_none());
+    assert!(app.world_icon_png(&a.id, "../花园").is_none());
+    png[16..20].copy_from_slice(&8192u32.to_be_bytes());
+    assert!(fs::write(&icon, png).is_ok());
+    assert!(app.world_icon_png(&a.id, "花园").is_none());
+    fs::write(icon, vec![0u8; 256 * 1024 + 1]).unwrap();
+    assert!(app.world_icon_png(&a.id, "花园").is_none());
+    assert_eq!(fs::read(dir.join("level.dat")).unwrap(), before);
+    assert_eq!(app.world_listing(&a.id).unwrap().0.len(), 1);
+}

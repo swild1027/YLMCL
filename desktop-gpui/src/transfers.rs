@@ -166,6 +166,7 @@ fn show_download_completions(
             let task_id = (completed.len() == 1).then(|| newest.task_id.clone());
             w.push_notification(
                 Notification::success(text)
+                    .placement(Anchor::BottomRight)
                     .id::<DownloadNotice>()
                     .title(title)
                     .on_click(move |_, w, cx| {
