@@ -719,6 +719,7 @@ impl Driver {
                                 "task_reads": desktop.transfers.as_ref().map(|v| v.read(cx).reads),
                                 "detail_reads": desktop.transfers.as_ref().map(|v| v.read(cx).detail_reads),
                                 "library": desktop.library_rows.populated(),
+                                "inventory": desktop.portrait.read(cx).inventory_cached(),
                                 "valley": desktop.home_scene.read(cx).cached_valley(cx),
                                 "transfers": desktop.transfers.as_ref().is_some_and(|t| t.read(cx).cached()),
                                 "gallery": crate::catalog_art::existing(cx).is_some_and(|g| g.read(cx).resident()),

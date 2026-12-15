@@ -149,9 +149,7 @@ impl Portrait {
         self.revision += 1;
         let rev = self.revision;
         self.error = None;
-        if let Some(old) = self.inventory.borrow_mut().release() {
-            retire_image(old, cx)
-        }
+        self.release_inventory(cx);
         if let Some(old) = self.skin.take() {
             retire_image(old.face.clone(), cx)
         }
@@ -197,6 +195,7 @@ impl Portrait {
         cx.notify()
     }
     fn install_skin(&mut self, skin: Skin, cx: &mut Context<Self>) {
+        self.release_inventory(cx);
         self.model_slim = skin.slim;
         if let Some(old) = self.skin.replace(Arc::new(skin)) {
             retire_image(old.face.clone(), cx)
@@ -217,9 +216,8 @@ impl Portrait {
             {
                 self.native = None;
             }
-            if let Some(old) = self.inventory.borrow_mut().release() {
-                retire_image(old, cx)
-            }
+            // Stop live work immediately. The existing page retention
+            // policy owns just the most recent inventory surface.
             self.painted = None;
             self.desired = None;
             if let Some(frame) = self.frame.take() {
@@ -228,6 +226,16 @@ impl Portrait {
         }
         cx.notify()
     }
+    pub(crate) fn inventory_cached(&self) -> bool {
+        self.inventory.borrow().current().is_some()
+    }
+
+    pub(crate) fn release_inventory(&mut self, cx: &mut Context<Self>) {
+        if let Some(old) = self.inventory.borrow_mut().release() {
+            retire_image(old, cx);
+        }
+    }
+
     pub fn current_frame(&self) -> Option<Arc<RenderImage>> {
         if self.wardrobe {
             self.frame.clone()
@@ -432,7 +440,11 @@ impl Portrait {
     }
     #[cfg(all(windows,feature="ui-replay"))]
     pub(crate) fn inventory_probe(&self)->serde_json::Value {
-        self.inventory.borrow().probe()
+        if self.visible && !self.wardrobe {
+            self.inventory.borrow().probe()
+        } else {
+            serde_json::Value::Null
+        }
     }
 
     fn spec(bounds: Bounds<Pixels>, point: Point<Pixels>, window: &Window, cx: &App) -> FrameSpec {

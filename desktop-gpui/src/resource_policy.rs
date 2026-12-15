@@ -68,6 +68,7 @@ pub(super) struct Retention {
     diagnostics: Option<Instant>,
     console: Option<Instant>,
     artwork: Option<Instant>,
+    inventory: Option<Instant>,
     backdrop: Option<Instant>,
     backdrop_cold: bool,
 }
@@ -175,6 +176,19 @@ impl Desktop {
             )
         {
             op.update(cx, |op, _| op.release_tail());
+        }
+        if expired(
+            &mut r.inventory,
+            hidden(Page::Player) && self.portrait.read(cx).inventory_cached(),
+            now,
+            if self.page == Page::Operator {
+                Duration::ZERO
+            } else {
+                grace
+            },
+            &mut next,
+        ) {
+            self.portrait.update(cx, |p, cx| p.release_inventory(cx));
         }
         let scene_visible =
             !parked && matches!(self.page, Page::Player | Page::Manage | Page::Settings);

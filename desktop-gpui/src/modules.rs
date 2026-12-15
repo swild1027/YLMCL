@@ -297,7 +297,7 @@ impl Render for Modules {
         let t = cx.theme();
         let mut body=crate::ui::column().gap_4().p(px(17.))
             .child(crate::ui::row().gap_3()
-                .child(img(crate::command_core::still()).size(px(62.)).rounded(px(11.)).flex_shrink_0())
+                .child(img(crate::command_core::still_icon()).size(px(62.)).rounded(px(11.)).flex_shrink_0())
                 .child(crate::ui::column().flex_1().gap_1()
                     .child(crate::ui::section("服主控制台"))
                     .child(crate::ui::tag(if self.enabled{"套件已启用"}else if self.ready{"尚未启用"}else{"正在检查"},t.primary))))

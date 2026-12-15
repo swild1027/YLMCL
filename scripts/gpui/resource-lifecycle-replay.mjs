@@ -35,26 +35,32 @@ async function choose(label, mode) {
 }
 try {
   await call({op:"resize",width:1060,height:740});
-  await expect({mode:"balanced", valley:true});
+  await expect({mode:"balanced", valley:true, inventory:true});
+  await click("game-catalog");
+  await expect({inventory:true});
+  await click("player");
+  await expect({inventory:true});
   await settings();
   await call({op:"screenshot"});
   await choose("节约","economy");
   await click("instance-library");
-  await expect({library:true,valley:false});
+  await expect({library:true,valley:false,inventory:false});
   await click("download-tasks");
   await expect({library:false,transfers:true});
   await click("player");
-  await expect({transfers:false,valley:true});
+  await expect({transfers:false,valley:true,inventory:true});
   await call({op:"pause",ms:500});
   await call({op:"screenshot"});
   await settings();
   await choose("性能","performance");
+  await click("player");
+  await expect({inventory:true});
   await click("instance-library");
   await expect({library:true});
   await click("download-tasks");
-  await expect({library:true,transfers:true});
+  await expect({library:true,transfers:true,inventory:true});
   await call({op:"preview_memory_pressure"});
-  await expect({mode:"performance", library:false,transfers:true,valley:false});
+  await expect({mode:"performance", library:false,transfers:true,valley:false,inventory:false});
   await click("instance-library");
   await expect({mode:"performance",library:true});
   await settings();
@@ -65,7 +71,7 @@ try {
   await expect({library:true,valley:true});
   for (let i = 0; i < 6; i++) await call({op:"pause",ms:5000});
   await expect({library:false,valley:true});
-  console.log("PASS resource settings, scene eviction/return, pressure and idle deadline");
+  console.log("PASS resource settings, inventory and scene eviction/return, pressure and idle deadline");
 } finally {
   await app.close();
 }

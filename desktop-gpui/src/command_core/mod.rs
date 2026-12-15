@@ -45,7 +45,7 @@ pub(crate) fn still() -> Arc<Image> {
         .clone()
 }
 
-fn still_icon() -> Arc<Image> {
+pub(crate) fn still_icon() -> Arc<Image> {
     static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
     IMAGE
         .get_or_init(|| {
