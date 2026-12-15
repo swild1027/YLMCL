@@ -1,5 +1,6 @@
 import { verifyStartupDefaultsWindow } from "./startup-defaults-window.mjs";
 import {verifyRepairJourney} from "./repair-journey-window.mjs";
+import { withTestWindow } from "./window-fixture.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -14,7 +15,9 @@ if (![exe, jdk, scratch].every((v) => v && path.isAbsolute(v)))
   throw Error("Expected absolute launcher, JDK and scratch paths");
 assert.ok(["close", "keep", "early-exit", "slow"].includes(mode));
 const exec = promisify(execFile);
-const dir = await fs.mkdtemp(path.join(scratch, "game-window-"));
+await withTestWindow(scratch, runWindow);
+
+async function runWindow(dir) {
 const source = path.join(dir, "pack");
 const base = path.join(source, "Client/.minecraft/versions/base");
 await fs.mkdir(base, { recursive: true });
@@ -131,10 +134,14 @@ const child = spawn(
     stdio: "ignore",
   },
 );
+const closedHost = new Promise((done) => child.once("close", done));
+let launchError;
+child.once("error", (error) => { launchError = error; });
 async function until(read, label) {
   const deadline=performance.now()+45000;
   let lastError;
   while(performance.now()<deadline) {
+    if (launchError) throw launchError;
     if (child.exitCode !== null) throw Error("Launcher exited during " + label);
     try {
       const value=await read();
@@ -421,5 +428,9 @@ try {
   console.log(dir, report);
 } finally {
   ws?.close();
-  child.kill();
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill();
+  }
+  await closedHost;
+}
 }

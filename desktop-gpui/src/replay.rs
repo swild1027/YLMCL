@@ -459,6 +459,8 @@ fn run_session(args: Args) -> Result<()> {
     let data = tempfile::Builder::new()
         .prefix("ylmcl-ui-replay-")
         .tempdir()?;
+    // Quarantine only this disposable profile, including an interrupted run.
+    fs::write(data.path().join(".ylmcl-test-root"), [])?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()

@@ -91,7 +91,7 @@ impl Discovery {
                     "选择磁盘",
                     "更全面地查找",
                 )
-                .tooltip("只在选中的本机固定磁盘上深入查找。可边找边用，随时停止。")
+                .tooltip("只查所选固定磁盘，跳过已标记的测试资料。需要检查测试目录时，请直接选择文件夹。")
                 .on_click(cx.listener(|s, _, _, cx| s.confirm_deep(cx))),
             )
     }
@@ -122,7 +122,7 @@ impl Discovery {
                 VersionScanState::Failed => "没有完成查找".into(),
             };
             let details = format!(
-                "已查看 {} 个文件夹 · {} 个位置无法读取 · 跳过 {} 个链接或占位项 · 略过 {} 个无关或排除目录",
+                "已查看 {} 个文件夹 · {} 个位置无法读取 · 跳过 {} 个链接或占位项 · 略过 {} 个系统、测试或其他排除目录",
                 scan.directories_visited,
                 self.report.unreadable,
                 self.report.links_skipped,

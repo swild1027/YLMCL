@@ -1,6 +1,6 @@
 use super::{
-    probe::{self, Marks},
     Visit,
+    probe::{self, Marks},
 };
 use rayon::Scope;
 use std::{
@@ -90,7 +90,21 @@ pub(super) fn list(v: &Visit, dir: &Path, top: bool) -> Option<Listing> {
             .file_type()
             .map(|t| (t.is_dir(), t.is_dir() || t.is_file()));
         match kind {
-            Ok((dir, true)) => listing.entry(entry.file_name(), dir),
+            Ok((is_dir, true)) => {
+                let name = entry.file_name();
+                // Only a dedicated test sentinel suppresses an entire tree.
+                // No extra open/stat for ordinary directories. A user's folder
+                // named "archive", "test" or "backup" is still a valid lead.
+                if !v.explicit_folder
+                    && !is_dir
+                    && dir.parent().is_some()
+                    && name.eq_ignore_ascii_case(".ylmcl-test-root")
+                {
+                    v.pruned.fetch_add(1, Relaxed);
+                    return None;
+                }
+                listing.entry(name, is_dir);
+            }
             Ok((_, false)) => {
                 if entry.file_name().eq_ignore_ascii_case("versions") {
                     listing.marks.indirect_versions = true;

@@ -7,16 +7,16 @@ mod tests;
 mod walk;
 
 use super::{
-    fixed_drives, invalid_argument, read_document, CommandError, GameLocation, GameSearchRequest,
-    ScanTask, VersionPoolIssue, VersionScanState,
+    CommandError, GameLocation, GameSearchRequest, ScanTask, VersionPoolIssue, VersionScanState,
+    fixed_drives, invalid_argument, read_document,
 };
 use std::{
     collections::HashSet,
     fs,
     path::{Component, Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering::Relaxed},
         Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
     },
     time::Instant,
 };
@@ -193,6 +193,9 @@ impl Boundaries {
 struct Visit<'a> {
     task: &'a ScanTask,
     blocked: Boundaries,
+    // Choosing a folder is a direct request to inspect that location, even
+    // when a test harness has kept a receipt there. User exclusions still win.
+    explicit_folder: bool,
     reported: Mutex<HashSet<String>>,
     visited: AtomicU64,
     unreadable: AtomicU64,
@@ -221,6 +224,7 @@ impl<'a> Visit<'a> {
         Self {
             task,
             blocked: boundaries,
+            explicit_folder: false,
             reported: Mutex::default(),
             visited: AtomicU64::new(visited),
             unreadable: AtomicU64::new(0),
@@ -305,7 +309,8 @@ pub(super) fn search(
         }
         GameSearchRequest::Disks { roots } => volumes(task, roots, blocked, 0),
         GameSearchRequest::Folder { root } => {
-            let visit = Visit::new(task, blocked, 0);
+            let mut visit = Visit::new(task, blocked, 0);
+            visit.explicit_folder = true;
             if visit.blocked.covers(&root) {
                 task.finish(
                     VersionScanState::Failed,

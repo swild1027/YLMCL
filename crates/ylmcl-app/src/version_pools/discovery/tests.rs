@@ -16,17 +16,19 @@ fn profile_version_walk() {
     let mut v = Visit::new(&task, vec![], 0);
     let started = Instant::now();
     let (first, elapsed) = thread::scope(|s| {
-        let monitor = s.spawn(|| loop {
-            {
-                let p = task.progress.lock().unwrap();
-                if !p.report.locations.is_empty() {
-                    return Some(started.elapsed().as_secs_f64() * 1000.);
+        let monitor = s.spawn(|| {
+            loop {
+                {
+                    let p = task.progress.lock().unwrap();
+                    if !p.report.locations.is_empty() {
+                        return Some(started.elapsed().as_secs_f64() * 1000.);
+                    }
+                    if p.state.is_terminal() {
+                        return None;
+                    }
                 }
-                if p.state.is_terminal() {
-                    return None;
-                }
+                thread::sleep(std::time::Duration::from_millis(1));
             }
-            thread::sleep(std::time::Duration::from_millis(1));
         });
         if std::env::var_os("YLMCL_BENCH_NO_QUICK").is_none() {
             quick::pass(&mut v, Some(&roots));
@@ -103,6 +105,45 @@ fn search_folder(service: &AppService, root: &Path) -> GameSearchStatus {
         std::thread::sleep(std::time::Duration::from_millis(4));
     }
 }
+#[test]
+fn test_tree_markers_apply_to_broad_passes_but_do_not_take_away_folder_access() {
+    let t = TempDir::new().unwrap();
+    let root = t.path().join("locations");
+    let marked = root.join("Minecraft-verify");
+    let sibling = root.join("archive/test/backup/玩家");
+    let sub = marked.join("nested/.minecraft");
+    standard(&marked);
+    standard(&sub);
+    standard(&sibling);
+    write(&marked.join(".ylmcl-test-root"), "");
+    let task = ScanTask::new("area".into(), true);
+    let mut visit = Visit::new(&task, vec![], 0);
+    quick::pass(&mut visit, Some(std::slice::from_ref(&root)));
+    assert!(task.game_status().report.locations.is_empty());
+    walk::all(&visit, vec![root.clone()], 2);
+    let locations = task.game_status().report.locations;
+    assert_eq!(locations.len(), 1);
+    assert_eq!(locations[0].root, sibling);
+    let app = service(&t.path().join("owner"));
+    assert_eq!(search_folder(&app, &marked).report.locations.len(), 2);
+    app.set_version_discovery_exclusions(vec![sub]).unwrap();
+    let request = search_folder(&app, &marked);
+    assert_eq!(request.report.locations.len(), 1);
+    assert_eq!(request.report.locations[0].root, marked);
+}
+
+#[test]
+fn a_folder_named_like_the_marker_is_still_a_folder() {
+    let t = TempDir::new().unwrap();
+    let game = t.path().join("user");
+    standard(&game);
+    fs::create_dir(game.join(".ylmcl-test-root")).unwrap();
+    let task = ScanTask::new("area".into(), true);
+    let visit = Visit::new(&task, vec![], 0);
+    walk::all(&visit, vec![game.clone()], 1);
+    assert_eq!(task.game_status().report.locations[0].root, game);
+}
+
 #[test]
 fn distinguishes_native_versions_foreign_profiles_and_content_without_registering() {
     let t = TempDir::new().unwrap();
@@ -192,9 +233,10 @@ fn distinguishes_native_versions_foreign_profiles_and_content_without_registerin
     assert_eq!(fs::read(data.join("version-pools.json")).unwrap(), before);
     assert!(app.list_instances().unwrap().instances.is_empty());
     for target in [prism, root.join("excluded/a"), t.path().join("other disk")] {
-        assert!(app
-            .accept_game_search_result(&s.scan.scan_id, target)
-            .is_err());
+        assert!(
+            app.accept_game_search_result(&s.scan.scan_id, target)
+                .is_err()
+        );
     }
     let pool = app
         .accept_game_search_result(&s.scan.scan_id, deep.clone())
@@ -218,32 +260,39 @@ fn replacing_the_directory_or_its_version_store_invalidates_the_result() {
     let first = search_folder(&app, &parent);
     fs::rename(game.join("versions"), t.path().join("held-versions")).unwrap();
     standard(&game);
-    assert!(app
-        .accept_game_search_result(&first.scan.scan_id, game.clone())
-        .is_err());
+    assert!(
+        app.accept_game_search_result(&first.scan.scan_id, game.clone())
+            .is_err()
+    );
     let second = search_folder(&app, &parent);
-    assert!(app
-        .accept_game_search_result(&first.scan.scan_id, game.clone())
-        .is_err());
+    assert!(
+        app.accept_game_search_result(&first.scan.scan_id, game.clone())
+            .is_err()
+    );
     fs::rename(&game, t.path().join("held-game")).unwrap();
     standard(&game);
-    assert!(app
-        .accept_game_search_result(&second.scan.scan_id, game)
-        .is_err());
+    assert!(
+        app.accept_game_search_result(&second.scan.scan_id, game)
+            .is_err()
+    );
     assert!(app.list_version_pools().unwrap().pools.is_empty());
 }
 
 #[test]
 fn scopes_are_explicit_and_never_expand_an_empty_selection() {
     assert!(validate(GameSearchRequest::Disks { roots: vec![] }).is_err());
-    assert!(validate(GameSearchRequest::Disks {
-        roots: vec![PathBuf::from("not-a-disk")]
-    })
-    .is_err());
-    assert!(validate(GameSearchRequest::Folder {
-        root: "relative".into()
-    })
-    .is_err());
+    assert!(
+        validate(GameSearchRequest::Disks {
+            roots: vec![PathBuf::from("not-a-disk")]
+        })
+        .is_err()
+    );
+    assert!(
+        validate(GameSearchRequest::Folder {
+            root: "relative".into()
+        })
+        .is_err()
+    );
     let root = TempDir::new().unwrap();
     let a = root.path().join("a");
     let b = root.path().join("b");
@@ -301,8 +350,10 @@ fn child_and_version_links_do_not_escape_the_search() {
         GameLayout::IndirectVersions
     );
     assert_eq!(status.report.links_skipped, 3);
-    assert!(validate(GameSearchRequest::Folder {
-        root: root.join("elsewhere")
-    })
-    .is_err());
+    assert!(
+        validate(GameSearchRequest::Folder {
+            root: root.join("elsewhere")
+        })
+        .is_err()
+    );
 }

@@ -7,6 +7,7 @@ pub(super) fn example(player: bool) -> gpui_kit::Result<Option<tempfile::TempDir
         return Ok(None);
     }
     let root = tempfile::Builder::new().prefix("ylmcl-games-").tempdir()?;
+    fs::write(root.path().join(".ylmcl-test-root"), [])?;
     let write = |path: &str, data: &str| -> std::io::Result<()> {
         let p = root.path().join(path);
         fs::create_dir_all(p.parent().unwrap())?;
