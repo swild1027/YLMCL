@@ -94,6 +94,7 @@ pub struct Workspace {
     pub(super) reviewed: bool,
     pub(super) follow: bool,
     pub(super) scroll: UniformListScrollHandle,
+    pub(super) intro: std::cell::OnceCell<crate::art::SkyPreview>,
     pub(super) core: Entity<crate::command_core::Core>,
     pub(super) modules: Entity<crate::modules::Modules>,
     pub(super) notice: Option<Result<String, String>>,
@@ -249,6 +250,7 @@ impl Workspace {
             follow: true,
             scroll: UniformListScrollHandle::new(),
             modules,
+            intro: Default::default(),
             core: cx.new(|_| crate::command_core::Core::new()),
             notice: None,
             read_error: None,
@@ -280,6 +282,7 @@ impl Workspace {
     }
 
     pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.release_intro(cx);
         self.core.update(cx,|core,_|core.leave());
         if let Some(work) = &self.workshop {
             work.suspend(cx)

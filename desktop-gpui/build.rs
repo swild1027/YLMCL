@@ -23,10 +23,11 @@ fn main() {
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     theme_tokens(&output);
     biome_art::generate(&output);
-    // These two built-in skies share a 3:1 aspect ratio. An uncompressed
+    // The built-in skies share a 3:1 aspect ratio. An uncompressed
     // first paint avoids blocking on a second decoder or reading user art.
     for (file, source) in [
         ("dawn", "assets/daybreak.webp"),
+        ("night", "assets/observatory.webp"),
         ("valley", "../frontend/src/assets/taiga-valley.webp"),
     ] {
         println!("cargo:rerun-if-changed={source}");

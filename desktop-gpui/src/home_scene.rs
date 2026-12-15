@@ -238,7 +238,7 @@ pub(crate) struct HomeScene {
     at_home: bool,
     pending_visit: bool,
     valley: Option<Arc<Image>>,
-    preview: Arc<std::sync::OnceLock<Arc<RenderImage>>>,
+    preview: crate::art::SkyPreview,
     classic: bool,
     sample: Sample,
 }
@@ -592,18 +592,12 @@ impl HomeScene {
         self.valley.as_ref().map(|valley| {
             let preview = self.preview.clone();
             let classic = self.classic;
-            let image = valley.with_preview(move || {
-                preview.get_or_init(|| {
-                    let pixels = if classic {
-                        include_bytes!(concat!(env!("OUT_DIR"), "/valley.bgra"))
-                    } else {
-                        include_bytes!(concat!(env!("OUT_DIR"), "/dawn.bgra"))
-                    };
-                    let rgba = image::RgbaImage::from_raw(384,128,pixels.to_vec())
-                        .expect("fixed first-paint dimensions");
-                    Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))
-                }).clone()
-            });
+            let pixels=if classic {
+                include_bytes!(concat!(env!("OUT_DIR"),"/valley.bgra"))
+            }else{
+                include_bytes!(concat!(env!("OUT_DIR"),"/dawn.bgra"))
+            };
+            let image = valley.with_preview(move || crate::art::first_sky(&preview,pixels));
             div()
                 .relative()
                 .w_full()

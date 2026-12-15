@@ -666,6 +666,14 @@ impl Desktop {
                 }
                 _ => {}
             }
+            if (self.page == Page::Operator) != (next == Page::Operator) {
+                let handle = self.window;
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, w, _| {
+                        w.set_window_title(session_window::title(next == Page::Operator));
+                    });
+                });
+            }
             self.page = next;
             self.selected_at = None;
             self.portrait.update(cx, |p,cx| p.set_visible(next==Page::Player && !self.account_overlay,cx));
@@ -1294,7 +1302,7 @@ impl Workbench {
         session_window::init(cx);
         view::install_theme(Page::Player, cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
-        let mut options = session_window::options(WindowBounds::Windowed(bounds));
+        let mut options = session_window::options(WindowBounds::Windowed(bounds), start_operator);
         configure(&mut options);
         open_window(options, cx, move |window, cx| {
             cx.new(|cx| {

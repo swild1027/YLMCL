@@ -6,6 +6,7 @@ impl Workspace {
         let mut body = crate::ui::column().gap_4();
         if self.rows.is_empty() && self.detached.is_none() && !self.import.open {
             body = body.child(super::shell::panorama(
+                self,
                 216.,
                 "服主套件已就绪",
                 "接入你的第一台服务器",

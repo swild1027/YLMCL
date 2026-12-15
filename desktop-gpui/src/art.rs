@@ -64,6 +64,24 @@ assets::icon_assets!(
         RotateCcw
     ]
 );
+/// The small built-in render is owned by the surface that may paint it.
+/// Decode the full WebP through GPUI and retire both with the visible scene.
+pub(crate) type SkyPreview =
+    std::sync::Arc<std::sync::OnceLock<std::sync::Arc<gpui_kit::RenderImage>>>;
+
+pub(crate) fn first_sky(
+    preview: &SkyPreview,
+    bytes: &'static [u8; 384 * 128 * 4],
+) -> std::sync::Arc<gpui_kit::RenderImage> {
+    preview
+        .get_or_init(|| {
+            let rgba = image::RgbaImage::from_raw(384, 128, bytes.to_vec())
+                .expect("fixed first-paint dimensions");
+            std::sync::Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(rgba)]))
+        })
+        .clone()
+}
+
 /// Only add the launcher glyphs used in addition to the Kit's behavior icons.
 pub struct Art;
 impl AssetSource for Art {

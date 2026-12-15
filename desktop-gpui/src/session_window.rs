@@ -21,12 +21,16 @@ pub struct Parked(
 );
 impl Global for Parked {}
 
-pub fn options(bounds: WindowBounds) -> WindowOptions {
+pub(super) fn title(operator: bool) -> &'static str {
+    if operator { "YLMCL · 服主控制台" } else { "YLMCL · Minecraft 启动器" }
+}
+
+pub fn options(bounds: WindowBounds, operator: bool) -> WindowOptions {
     let mut options = component::TitleBar::window_options();
     options.window_bounds = Some(bounds);
     options.window_min_size = Some(size(px(900.), px(620.)));
     if let Some(bar) = &mut options.titlebar {
-        bar.title = Some("YLMCL · Minecraft 启动器".into());
+        bar.title = Some(title(operator).into());
     }
     options
 }
@@ -167,7 +171,8 @@ fn open_saved_window(cx: &mut App) {
         return;
     };
     let retained_view = view.clone();
-    match open_window(options(bounds), cx, move |window, cx| {
+    let operator = view.read(cx).page == super::Page::Operator;
+    match open_window(options(bounds, operator), cx, move |window, cx| {
         view.update(cx, |v, cx| {
             v.window = window.window_handle();
             v.bind_window_observers(window, cx);

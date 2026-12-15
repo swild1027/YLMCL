@@ -17,12 +17,34 @@ pub(super) fn scene() -> Arc<Image> {
         .clone()
 }
 
+impl Workspace {
+    pub(in crate::server) fn release_intro(&mut self, cx: &mut Context<Self>) {
+        if let Some(preview) = self.intro.take() {
+            cx.defer(move |cx| {
+                scene().evict_decoded(cx);
+                if let Some(p) = preview.get() {
+                    cx.drop_image(p.clone(), None);
+                }
+            });
+        }
+    }
+}
 pub(super) fn panorama(
+    workspace: &Workspace,
     height: f32,
     top: &'static str,
     heading: &'static str,
     detail: &'static str,
 ) -> Div {
+    let preview = workspace.intro.get_or_init(Default::default).clone();
+    let pixels = include_bytes!(concat!(env!("OUT_DIR"), "/night.bgra"));
+    // Usually the first read resolves into a real dashboard. Avoid decoding
+    // the full panorama for an introduction that only lives for one frame.
+    let art = if workspace.loading && !workspace.installed {
+        img(crate::art::first_sky(&preview, pixels))
+    } else {
+        img(scene().with_preview(move || crate::art::first_sky(&preview, pixels)))
+    };
     div()
         .w_full()
         .h(px(height))
@@ -32,8 +54,7 @@ pub(super) fn panorama(
         .rounded(px(17.))
         .bg(rgb(0x111e31))
         .child(
-            img(scene())
-                .size_full()
+            art.size_full()
                 .absolute()
                 .inset_0()
                 .rounded(px(17.))
@@ -424,6 +445,7 @@ impl Workspace {
         ui::column()
             .gap_5()
             .child(panorama(
+                self,
                 (width * 0.25).clamp(224., 350.),
                 "YLMCL  /  服主套件",
                 heading,

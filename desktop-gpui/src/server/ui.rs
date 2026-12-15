@@ -496,6 +496,8 @@ impl Render for Workspace {
         self.core
             .update(cx, |core, cx| core.update_scene(!deck, running, cx));
         let height = f32::from(w.viewport_size().height);
+        let welcome=self.tab==Tab::Library && self.rows.is_empty() && self.detached.is_none() && !self.import.open;
+        if self.installed && !welcome {self.release_intro(cx);}
         let mut content = div()
             .flex_1()
             .min_h_0()
@@ -506,12 +508,7 @@ impl Render for Workspace {
             .px(px(if compact { 20. } else { 30. }))
             .py(px(if compact { 15. } else { 20. }))
             .when(
-                !deck
-                    && self.installed
-                    && !(self.tab == Tab::Library
-                        && self.rows.is_empty()
-                        && self.detached.is_none()
-                        && !self.import.open),
+                !deck && self.installed && !welcome,
                 |d| d.child(self.header(cx)),
             );
         if let Some(error) = self.read_error.as_ref().filter(|e| e.as_str() != NO_SUITE) {
