@@ -136,6 +136,9 @@ impl Rows {
         self.dirty = true;
     }
 
+    pub(crate) fn reveal(&mut self, id:String) {
+        self.restore(Anchor {key: Key::Instance(id), index:0,source:None,offset:px(0.)});
+    }
     pub fn start(&mut self) {
         self.restore(Anchor {
             key: Key::Header,

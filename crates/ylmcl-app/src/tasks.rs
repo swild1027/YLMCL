@@ -1138,6 +1138,9 @@ fn recipe_identity(recipe: &DownloadRecipe) -> (String, String, Option<String>) 
                 .unwrap_or_else(|| "在线目录整合包".into()),
             None,
         ),
+        DownloadRecipe::PreparePrismCopy(request) => {
+            ("pack_import".into(), request.name.clone(), None)
+        }
         DownloadRecipe::PreparePack(request) => (
             "pack_import".into(),
             request
@@ -1651,7 +1654,7 @@ impl Job {
     pub(crate) fn link_progress(&self, completed: u64, total: Option<u64>) {
         self.byte_progress("downloading", completed, total);
     }
-    fn byte_progress(&self, id: &str, completed: u64, total: Option<u64>) {
+    pub(crate) fn byte_progress(&self, id: &str, completed: u64, total: Option<u64>) {
         if let Some(stage) = self
             .stages
             .lock()
@@ -2108,6 +2111,9 @@ impl AppService {
             let started = self.start_install(request)?;
             return self.download_status(&started.job_id);
         }
+        if let DownloadRecipe::PreparePrismCopy(request) = &recipe {
+            crate::modpack::independent::validate(self.require_data_dir()?, request)?;
+        }
         if let DownloadRecipe::CatalogPack(request) = &recipe {
             crate::catalog_install::validate(&request.release)?;
         }
@@ -2156,6 +2162,7 @@ impl AppService {
                         | DownloadRecipe::OnlinePack(_)
                         | DownloadRecipe::CatalogPack(_)
                         | DownloadRecipe::PreparePack(_)
+                        | DownloadRecipe::PreparePrismCopy(_)
                         | DownloadRecipe::PrepareOnlinePack(_)
                 ) {
                     task_job.resume_prepared_pack(&service).await?
@@ -2165,7 +2172,9 @@ impl AppService {
                 let imported = if let Some(imported) = ready {
                     if matches!(
                         &recipe,
-                        DownloadRecipe::PreparePack(_) | DownloadRecipe::PrepareOnlinePack(_)
+                        DownloadRecipe::PreparePack(_)
+                            | DownloadRecipe::PrepareOnlinePack(_)
+                            | DownloadRecipe::PreparePrismCopy(_)
                     ) {
                         return completed(imported);
                     }
@@ -2191,6 +2200,12 @@ impl AppService {
                         }
                         DownloadRecipe::CatalogPack(request) => {
                             crate::catalog_install::prepare(&service, &task_job, request).await?
+                        }
+                        DownloadRecipe::PreparePrismCopy(request) => {
+                            return completed(
+                                crate::modpack::independent::import(&service, &task_job, request)
+                                    .await?,
+                            );
                         }
                         DownloadRecipe::PreparePack(request) => {
                             let result = crate::modpack::import_local(

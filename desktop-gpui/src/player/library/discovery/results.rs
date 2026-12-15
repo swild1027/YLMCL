@@ -324,6 +324,12 @@ impl Discovery {
                 .disabled(self.busy)
                 .on_click(cx.listener(move |s, _, _, cx| s.add(root.clone(), scan.clone(), cx))),
             );
+        } else if item.layout == GameLayout::Prism {
+            let item = item.clone();
+            row=row.child(Button::new(SharedString::from(format!("copy-prism:{path}"))).outline()
+                .label("预览导入").tooltip("从这份 Prism 或 MultiMC 实例创建独立副本。先核对内容与空间，确认后再复制。")
+                .disabled(self.busy)
+                .on_click(cx.listener(move|s,_,w,cx|s.review_prism(&item,w,cx))));
         } else {
             let item = item.clone();
             row = row.child(
@@ -338,6 +344,10 @@ impl Discovery {
     }
 
     fn show_location(&self, item: &GameLocation, w: &mut Window, cx: &mut Context<Self>) {
+        if item.layout == GameLayout::Prism {
+            self.review_prism(item, w, cx);
+            return;
+        }
         let item = item.clone();
         let restore = w.focused(cx);
         let owner = cx.weak_entity();

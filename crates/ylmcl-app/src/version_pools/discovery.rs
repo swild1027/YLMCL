@@ -21,21 +21,37 @@ use std::{
     time::Instant,
 };
 
-pub(super) type OriginId = (
-    ylmcl_storage::deployment::Identity,
-    ylmcl_storage::deployment::Identity,
-);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OriginId {
+    Versions(
+        ylmcl_storage::deployment::Identity,
+        ylmcl_storage::deployment::Identity,
+    ),
+    Prism(ylmcl_storage::deployment::Identity),
+}
 
-pub(super) fn origin_id(dir: &Path) -> Option<OriginId> {
-    let root = ylmcl_storage::directory_identity(dir).ok()??;
-    let versions = ylmcl_storage::directory_identity(&dir.join("versions")).ok()??;
-    Some((root, versions))
+pub(super) fn origin_id(dir: &Path, layout: ylmcl_contract::GameLayout) -> Option<OriginId> {
+    use ylmcl_contract::GameLayout::*;
+    match layout {
+        Versions => Some(OriginId::Versions(
+            ylmcl_storage::directory_identity(dir).ok()??,
+            ylmcl_storage::directory_identity(&dir.join("versions")).ok()??,
+        )),
+        Prism => Some(OriginId::Prism(
+            ylmcl_storage::directory_identity(dir).ok()??,
+        )),
+        _ => None,
+    }
 }
 
 impl ScanTask {
-    pub(crate) fn check_location(&self, dir: &Path) -> Result<(), CommandError> {
+    pub(crate) fn check_location(
+        &self,
+        dir: &Path,
+        layout: ylmcl_contract::GameLayout,
+    ) -> Result<(), CommandError> {
         let saved = self.progress.lock().unwrap().identities.get(dir).copied();
-        if saved.is_none() || !ordinary_path(dir) || origin_id(dir) != saved {
+        if saved.is_none() || !ordinary_path(dir) || origin_id(dir, layout) != saved {
             return Err(invalid_argument(
                 "游戏目录已移动、被替换或无法核对。请重新查找，或手动选择实际目录。",
             ));
@@ -93,7 +109,7 @@ pub(crate) fn validate(request: GameSearchRequest) -> Result<GameSearchRequest, 
     }
 }
 
-fn local_absolute(path: &Path) -> bool {
+pub(crate) fn local_absolute(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::path::Prefix;
@@ -111,7 +127,7 @@ fn local_absolute(path: &Path) -> bool {
     path.is_absolute()
 }
 
-fn ordinary(meta: &fs::Metadata) -> bool {
+pub(crate) fn ordinary(meta: &fs::Metadata) -> bool {
     if crate::player::is_link(meta) {
         return false;
     }
@@ -126,7 +142,7 @@ fn ordinary(meta: &fs::Metadata) -> bool {
     }
     true
 }
-fn ordinary_path(path: &Path) -> bool {
+pub(crate) fn ordinary_path(path: &Path) -> bool {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component);

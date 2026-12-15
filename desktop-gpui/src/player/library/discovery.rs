@@ -1,5 +1,6 @@
 mod exclusions;
 mod picker_scope;
+mod prism_copy;
 mod results;
 mod view;
 
@@ -30,6 +31,7 @@ impl Global for IsolatedPreview {}
 
 pub(crate) enum Changed {
     Import,
+    CopyStarted(String),
     Filter,
     Registry,
     Added,
@@ -237,6 +239,15 @@ impl Discovery {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn return_to_games(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.open() {
+            self.tools.toggle(cx.reduce_motion());
+        }
+        self.notice = None;
+        self.select_source(ALL.into(), w, cx);
+        cx.notify();
     }
 
     pub(crate) fn searching(&self) -> bool {

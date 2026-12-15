@@ -304,8 +304,21 @@ impl AppService {
         scan_id: &str,
         root: PathBuf,
     ) -> Result<VersionPoolSnapshot, CommandError> {
-        self.version_scan_task(scan_id)?.check_location(&root)?;
+        self.version_scan_task(scan_id)?
+            .check_location(&root, ylmcl_contract::GameLayout::Versions)?;
         self.add_version_root(AddVersionRootRequest { path: root })
+    }
+
+    /// Preview a discovered desktop instance without staging files or adding a task.
+    pub fn preview_prism_copy(
+        &self,
+        scan_id: &str,
+        root: &Path,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<ylmcl_contract::PrismCopyPreview, CommandError> {
+        self.version_scan_task(scan_id)?
+            .check_location(root, ylmcl_contract::GameLayout::Prism)?;
+        crate::modpack::independent::preview(self.require_data_dir()?, root, cancelled)
     }
 
     /// Both projections come from the same lock and scan generation.

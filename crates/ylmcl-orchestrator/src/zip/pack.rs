@@ -71,9 +71,11 @@ fn open_source(path: &Path) -> Result<File, String> {
 pub struct VerifiedPackSource(File);
 impl VerifiedPackSource {
     fn fingerprint(path: &Path) -> Result<(Self, String), String> {
-        use sha1::{Digest, Sha1};
+        Self::fingerprint_file(open_source(path)?)
+    }
+    fn fingerprint_file(file: File) -> Result<(Self, String), String> {
         use std::io::Seek;
-        let mut file = BufReader::with_capacity(256 * 1024, open_source(path)?);
+        let mut file = BufReader::with_capacity(256 * 1024, file);
         if !file
             .get_ref()
             .metadata()
@@ -107,7 +109,15 @@ impl PackArchive {
     /// Bind preview and publication to the same opened source, not a
     /// second lookup of a filename which can be rebound.
     pub fn open_fingerprinted(path: &Path) -> Result<Self, String> {
-        let (source, sha1) = VerifiedPackSource::fingerprint(path)?;
+        Self::from_snapshot(open_source(path)?)
+    }
+
+    /// Import a local snapshot without publishing a named temporary archive.
+    /// The same private handle is hashed and subsequently read by ZipArchive.
+    pub fn from_snapshot(mut file: File) -> Result<Self, String> {
+        use std::io::Seek;
+        file.rewind().map_err(|error| error.to_string())?;
+        let (source, sha1) = VerifiedPackSource::fingerprint_file(file)?;
         let mut archive = source.into_archive()?;
         archive.source_sha1 = Some(sha1);
         Ok(archive)

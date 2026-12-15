@@ -26,6 +26,7 @@ use ylmcl_contract::{
 pub enum TaskNav {
     Return,
     Home(String),
+    Library(String),
     Manage(String, bool),
     Launch(String),
     Diagnostics(String),
@@ -946,6 +947,15 @@ impl Render for Transfers {
                                 cx.emit(TaskNav::Launch(launch.clone()))
                             })),
                     )
+                }
+                if detail.kind=="pack_import" {
+                    let key=id.clone();
+                    controls=controls.child(
+                        Button::new("find-imported-game").primary().h(px(38.)).label("在游戏库查看")
+                            .icon(ui::icon(Glyph::Gamepad2))
+                            .tooltip("副本已保存在本机。可以在游戏库继续安装，不会自动启动。")
+                            .on_click(cx.listener(move |_,_,_,cx|cx.emit(TaskNav::Library(key.clone()))))
+                    );
                 }
                 let mod_result = detail.kind == "mod_update"
                     || detail

@@ -35,6 +35,7 @@ mod atlauncher;
 mod client;
 mod ftb;
 mod hmcl;
+pub(crate) mod independent;
 mod lineage;
 mod packwiz;
 pub(crate) mod prism;
@@ -424,6 +425,49 @@ async fn import_curseforge_manifest<'a>(
     .await
 }
 
+fn check_import_layout(
+    policy: ylmcl_core::IsolationPolicy,
+    mod_capable: bool,
+    existing_client: bool,
+) -> Result<(), CommandError> {
+    // An imported pack's overrides are written before the install root (and
+    // therefore the isolated writable directory) is known. Applying an
+    // isolating policy here would silently split user data, so refuse instead
+    // of guessing. Any undecidable policy is refused for the same reason.
+    let layout = if existing_client {
+        // Existing clients already carry their writable directory layout.
+        Ok(false)
+    } else {
+        policy.resolve(IsolationFacts {
+            mod_capable,
+            release: None,
+        })
+    };
+    match layout {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "the launcher isolation policy {policy} would put the imported pack in an \
+                     isolated writable directory, but its overrides are copied before the install \
+                     root is known; choose Off for this import, or create and install the instance explicitly"
+                ),
+            ));
+        }
+        Err(error) => {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "the launcher isolation policy {policy} cannot be applied to an imported \
+                     pack: {error}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn import_plan(
     service: &AppService,
     job: &crate::job::Job,
@@ -502,42 +546,11 @@ async fn import_plan(
         source: Some(format.into()),
     });
 
-    // An imported pack's overrides are written before the install root (and
-    // therefore the isolated writable directory) is known. Applying an
-    // isolating policy here would silently split user data, so refuse instead
-    // of guessing. Any undecidable policy is refused for the same reason.
-    let policy = instances::launcher_isolation_policy(data_dir)?;
-    let layout = if matches!(source, PackFormat::Client) {
-        // Existing clients already carry their writable directory layout.
-        Ok(false)
-    } else {
-        policy.resolve(IsolationFacts {
-            mod_capable: loader_component.is_some(),
-            release: None,
-        })
-    };
-    match layout {
-        Ok(false) => {}
-        Ok(true) => {
-            return Err(CommandError::new(
-                ErrorCode::InvalidArgument,
-                format!(
-                    "the launcher isolation policy {policy} would put the imported pack in an \
-                     isolated writable directory, but its overrides are copied before the install \
-                     root is known; choose Off for this import, or create and install the instance explicitly"
-                ),
-            ));
-        }
-        Err(error) => {
-            return Err(CommandError::new(
-                ErrorCode::InvalidArgument,
-                format!(
-                    "the launcher isolation policy {policy} cannot be applied to an imported \
-                     pack: {error}"
-                ),
-            ));
-        }
-    }
+    check_import_layout(
+        instances::launcher_isolation_policy(data_dir)?,
+        loader_component.is_some(),
+        matches!(source, PackFormat::Client),
+    )?;
 
     job.checkpoint().await?;
     let input = instances::pack_candidate::Input {

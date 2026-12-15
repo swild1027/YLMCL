@@ -14,12 +14,42 @@ pub enum DownloadRecipe {
     OnlinePack(OnlinePackDownloadRequest),
     CatalogPack(CatalogPackDownloadRequest),
     PreparePack(ImportModpackRequest),
+    PreparePrismCopy(PrismCopyRequest),
     PrepareOnlinePack(ModpackInstallRequest),
     Resource(ResourceInstallRequest),
     ModUpdate(ModUpdateApplyRequest),
     Url(UrlDownloadRequest),
     Java(crate::JavaInstallRequest),
     JavaAuto { major: i32 },
+}
+
+/// A user-confirmed snapshot. Credentials, launch commands and file lists
+/// are never part of a durable task record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrismCopyRequest {
+    pub source: std::path::PathBuf,
+    pub destination: std::path::PathBuf,
+    pub name: String,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrismCopyPreview {
+    pub name: String,
+    pub minecraft: Option<String>,
+    pub loader: Option<String>,
+    pub files: u64,
+    pub bytes: u64,
+    pub worlds: u64,
+    pub mods: u64,
+    pub excluded: u64,
+    /// Source category, file count and logical bytes, without personal filenames.
+    pub groups: std::collections::BTreeMap<String, (u64, u64)>,
+    pub temporary_bytes: u64,
+    pub available_bytes: Option<u64>,
+    pub problem: Option<String>,
+    pub warnings: Vec<String>,
+    pub request: Option<PrismCopyRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -363,6 +363,9 @@ impl Desktop {
             |s: &mut Self, _, change: &player::library::discovery::Changed, cx| {
                 use player::library::discovery::Changed;
                 match change {
+                    Changed::CopyStarted(id) => {
+                        s.observe_new_job(id.clone(), s.page == Page::Library, cx);
+                    }
                     Changed::Import => {
                         let win = s.window;
                         let owner = cx.weak_entity();
@@ -696,6 +699,13 @@ impl Desktop {
                                     s.refresh_player(Some(id))
                                 }
                                 Return => if s.page==Page::Transfers {s.return_from_tasks(w,cx)},
+                                Library(id) => {
+                                    s.only_favorites=false;
+                                    s.discovery.update(cx, |d,cx|d.return_to_games(w,cx));
+                                    s.open_library(w,cx);
+                                    s.library_rows.reveal(id.clone());
+                                    s.restore_library_focus(id,w,cx);
+                                }
                                 Game => s.open_catalog(w, cx),
                                 Import(path) => s.open_import(path, w, cx),
                                 Manage(id, mods) => s.manage(&id, mods, w, cx),

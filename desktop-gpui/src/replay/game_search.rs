@@ -23,7 +23,25 @@ pub(super) fn example(player: bool) -> gpui_kit::Result<Option<tempfile::TempDir
             write(&format!("{folder}.jar"), "non-executable fixture")?;
         }
     }
-    write("Prism/instances/苔原/instance.cfg", "name=苔原")?;
+    let config = if std::env::var("YLMCL_REPLAY_PRISM").as_deref() == Ok("command") {
+        "name=苔原\nOverrideCommands=true\nWrapperCommand=nonexistent-fixture-only"
+    } else {
+        "name=苔原"
+    };
+    write("Prism/instances/苔原/instance.cfg", config)?;
+    write(
+        "Prism/instances/苔原/.minecraft/mods/local.jar",
+        "fixture only",
+    )?;
+    write(
+        "Prism/instances/苔原/.minecraft/config/weather.toml",
+        "snow=true",
+    )?;
+    write(
+        "Prism/instances/苔原/.minecraft/saves/夜幕/level.dat",
+        "world",
+    )?;
+    write("Prism/instances/苔原/.minecraft/logs/latest.log", "skip")?;
     write(
         "Prism/instances/苔原/mmc-pack.json",
         r#"{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.4"}]}"#,

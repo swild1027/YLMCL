@@ -8,6 +8,26 @@ use super::{checked_overrides_prefix, LocalPack, MAX_INDEX_BYTES};
 use crate::instances::LoadedInstance;
 use crate::source::{validate_segment, ResolvedSource, PRISM_PACK_ADAPTER};
 
+/// A folder preview exposes only the same normalized metadata reads as the
+/// final archive. Both paths share component, command and patch validation.
+pub(super) trait Input {
+    fn names(&self) -> impl Iterator<Item = &str>;
+    fn read_optional(&mut self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String>;
+    fn read(&mut self, name: &str, limit: usize) -> Result<Vec<u8>, String> {
+        self.read_optional(name, limit)?
+            .ok_or_else(|| format!("缺少 {name}"))
+    }
+}
+
+impl Input for PackArchive {
+    fn names(&self) -> impl Iterator<Item = &str> {
+        PackArchive::names(self)
+    }
+    fn read_optional(&mut self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        PackArchive::read_optional(self, name, limit)
+    }
+}
+
 const MANIFEST: &str = "mmc-pack.json";
 const LAUNCH_PATCH_FILE: &str = "prism-launch-patch.json";
 
@@ -63,7 +83,7 @@ fn read_patch(
     built_in: bool,
     replaces_profile: bool,
     bytes: &[u8],
-    archive: &PackArchive,
+    archive: &impl Input,
     root: &str,
     mapped: &mut Vec<(String, String)>,
 ) -> Result<Patch, CommandError> {
@@ -183,7 +203,7 @@ fn normalize_prism_native(library: &mut Value) -> bool {
 
 fn map_local_library(
     library: &mut Value,
-    archive: &PackArchive,
+    archive: &impl Input,
     root: &str,
     mapped: &mut Vec<(String, String)>,
 ) -> Result<(), CommandError> {
@@ -378,7 +398,7 @@ struct Component {
     version: Option<String>,
 }
 
-pub(super) fn identify(archive: &mut PackArchive) -> Result<Option<LocalPack>, CommandError> {
+pub(super) fn identify(archive: &mut impl Input) -> Result<Option<LocalPack>, CommandError> {
     let manifest = {
         let mut manifests = archive
             .names()
@@ -459,7 +479,7 @@ pub(super) fn identify(archive: &mut PackArchive) -> Result<Option<LocalPack>, C
 }
 
 fn parse_manifest(
-    archive: &mut PackArchive,
+    archive: &mut impl Input,
     root: &str,
     bytes: &[u8],
     mapped: &mut Vec<(String, String)>,

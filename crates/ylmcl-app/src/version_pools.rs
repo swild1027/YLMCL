@@ -1087,9 +1087,7 @@ impl ScanTask {
     }
 
     fn push_candidate(&self, found: GameLocation) {
-        let identity = (found.layout == GameLayout::Versions)
-            .then(|| discovery::origin_id(&found.root))
-            .flatten();
+        let identity = discovery::origin_id(&found.root, found.layout);
         let mut progress = self.progress.lock().unwrap();
         if self.cancelled() || progress.state.is_terminal() {
             return;
