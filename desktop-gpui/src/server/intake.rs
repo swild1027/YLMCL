@@ -230,30 +230,13 @@ fn back(id: &'static str, label: &'static str) -> Button {
 }
 
 fn subtitle(text: impl Into<SharedString>) -> Div {
-    div()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(18.))
-        .child(text.into())
+    crate::ui::section(text)
 }
-
 fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_size(px(14.))
-        .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+    crate::ui::note(text, cx)
 }
-
 fn panel(cx: &App) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
+    crate::ui::panel(cx).w_full().p_4()
 }
 
 fn error(id: &'static str, text: &str, cx: &App) -> Stateful<Div> {
@@ -315,8 +298,8 @@ impl Render for Intake {
             })
             .flex()
             .flex_col()
-            .gap_4()
-            .pb_5()
+            .gap_3()
+            .pb_3()
             .child(
                 div().flex().child(
                     back("back-to-server-library", "返回我的服务器")

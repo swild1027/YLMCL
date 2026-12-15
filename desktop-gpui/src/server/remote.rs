@@ -474,28 +474,13 @@ fn intent() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 fn small(value: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(value.into())
+    crate::ui::note(value, cx)
 }
 fn heading(value: impl Into<SharedString>) -> Div {
-    div()
-        .text_lg()
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(value.into())
+    crate::ui::section(value)
 }
 fn surface(cx: &App) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded(cx.theme().radius)
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
+    crate::ui::panel(cx).w_full()
 }
 fn inline_notice(value: &Result<String, String>, cx: &App) -> Stateful<Div> {
     let text = match value {
@@ -595,11 +580,15 @@ impl Session {
                 })
         });
     }
-    fn status_card(&self, cx: &mut Context<Self>) -> Div {
+    fn status_card(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let connected = self.offline.is_none() && self.observed.is_some();
         let mut actions = div().flex().flex_wrap().gap_2().child(
             Button::new("panel-refresh")
                 .outline()
+                .h(px(40.))
+                .when(self.page == Page::Overview, |b| {
+                    b.bg(rgb(0x233241)).text_color(white())
+                })
                 .label(if self.offline.is_some() {
                     "重新连接"
                 } else {
@@ -612,21 +601,23 @@ impl Session {
                 })),
         );
         for (action, label, confirm) in [
-            ("start", "启动这台游戏服", "确认启动"),
-            ("restart", "重启这台游戏服", "确认重启"),
-            ("stop", "停止这台游戏服", "确认停止"),
+            ("start", "启动服务器", "确认启动"),
+            ("restart", "重启服务器", "确认重启"),
+            ("stop", "停止服务器", "确认停止"),
         ] {
             if self.allows(action) {
                 let button =
                     Button::new(action)
-                        .label(label)
+.h(px(40.)).label(label).accessibility_label(match action{
+  "start"=>"启动这台游戏服","stop"=>"停止这台游戏服",_=>"重启这台游戏服"
+})
                         .on_click(cx.listener(move |s, _, w, cx| {
                             if action == "start" {
                                 s.power(action, cx);
                             } else {
                                 s.confirm(
                                     format!("{label} · {}？", s.row.name),
-                                    "只对这个游戏实例生效，不会重启主机。",
+                                "将向管理面板发送请求，影响当前游戏实例。请先确认玩家和存档已妥善安排。",
                                     confirm,
                                     move |s, cx| s.power(action, cx),
                                     w,
@@ -637,7 +628,9 @@ impl Session {
                 actions = actions.child(if action == "start" {
                     button.primary()
                 } else {
-                    button.outline()
+                    button.outline().when(self.page == Page::Overview, |b| {
+                        b.bg(rgb(0x233241)).text_color(white())
+                    })
                 });
             }
         }
@@ -657,50 +650,92 @@ impl Session {
                     .format("%m/%d %H:%M:%S")
                     .to_string()
             });
-        surface(cx)
-            .child(small("实例状态", cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
+        let wide = w.viewport_size().width >= px(1080.);
+        let mut card = crate::ui::column().gap_2();
+        let deck = self.page == Page::Overview;
+        let status = if connected && self.observed.as_ref().is_some_and(|s| s.state == "running") {
+            0x83e9c2
+        } else if self.offline.is_some() {
+            0xffb582
+        } else {
+            0xc7d6e4
+        };
+        let muted = if deck {
+            rgb(0xc4d3e0).into()
+        } else {
+            cx.theme().muted_foreground
+        };
+        let ink = if deck {
+            rgb(status).into()
+        } else {
+            cx.theme().foreground
+        };
+        card=card.child(crate::ui::row().flex_wrap()
+            .child(heading(state).text_color(ink)
+                .id("panel-process-state").role(Role::Status).aria_label(state))
+            .children(self.observed.as_ref().and_then(|s|s.online)
+                .filter(|_|connected).map(|n|small(format!("{n} 人在线"),cx).text_color(muted)))
+            .child(crate::ui::explain("panel-state-help","远程运行状态","进程运行后，游戏服务还可能处在加载阶段。","面板接受请求后，控制台仍会等待新状态。连接中断时无法确认当前在线人数和游戏是否就绪。",cx)));
+        if deck {
+            card = card.child(
+                Button::new("overview")
+                    .p_0()
+                    .ghost()
+                    .w_full()
+                    .min_w_0()
+                    .justify_start()
+                    .h(px(if wide { 53. } else { 42. }))
+                    .accessibility_label(format!("{} · 运行概况", self.row.name))
+                    .tooltip(self.row.name.clone())
+                    .on_click(cx.listener(|s, _, _, cx| s.poll(cx)))
                     .child(
-                        heading(state)
-                            .id("panel-process-state")
-                            .role(Role::Status)
-                            .aria_label(state),
-                    )
-                    .children(
-                        self.observed
-                            .as_ref()
-                            .and_then(|s| s.online)
-                            .filter(|_| connected)
-                            .map(|n| small(format!("{n} 人在线"), cx)),
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_color(white())
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(if wide { 39. } else { 30. }))
+                            .line_height(px(if wide { 52. } else { 41. }))
+                            .child(self.row.name.clone()),
                     ),
-            )
-            .children(time.map(|t| {
+            );
+        }
+        card = card
+            .child(
                 small(
                     format!(
-                        "{} {t}",
-                        if connected {
-                            "状态快照"
-                        } else {
-                            "上次确认"
-                        }
+                        "远程面板    ·    {}{}",
+                        self.row.kind,
+                        time.map(|t| format!(
+                            "    ·    {} {t}",
+                            if connected {
+                                "状态快照"
+                            } else {
+                                "上次确认"
+                            }
+                        ))
+                        .unwrap_or_default()
                     ),
                     cx,
                 )
-            }))
-            .when(!self.row.panel.power, |d| {
-                d.child(small("未授权启停此实例。创建面板备份是独立权限。", cx))
-            })
+                .text_color(muted),
+            )
             .children(
                 self.offline
                     .as_ref()
-                    .map(|s| inline_notice(&Err(s.clone()), cx)),
+                    .map(|e| inline_notice(&Err(e.clone()), cx)),
             )
-            .child(actions)
+            .child(actions.mt_2());
+        if deck && let Some(owner) = self.owner.upgrade() {
+            super::ui::console_stage(
+                &owner.read(cx).core,
+                f32::from(w.viewport_size().width),
+                f32::from(w.viewport_size().height),
+                card,
+            )
+        } else {
+            surface(cx).child(card)
+        }
     }
     fn connection_actions(&self, cx: &mut Context<Self>) -> Div {
         surface(cx)
@@ -710,11 +745,16 @@ impl Session {
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .child(heading("面板连接"))
+                    .child(heading("连接与授权"))
                     .child(
                         Button::new("panel-manage")
                             .outline()
-                            .label("管理这条面板连接")
+                            .label(if self.managed {
+                                "收起连接选项"
+                            } else {
+                                "管理连接"
+                            })
+                            .accessibility_label("管理这条面板连接")
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.managed = !s.managed;
                                 cx.notify();
@@ -722,6 +762,26 @@ impl Session {
                     ),
             )
             .child(small(format!("{} · {}", self.row.kind, self.row.root), cx))
+            .child(
+                crate::ui::row()
+                    .flex_wrap()
+                    .child(crate::ui::tag(
+                        if self.row.panel.power {
+                            "已允许启停"
+                        } else {
+                            "未授权启停"
+                        },
+                        cx.theme().muted_foreground,
+                    ))
+                    .child(crate::ui::tag(
+                        if self.row.panel.backup_write {
+                            "已允许创建备份"
+                        } else {
+                            "未授权创建备份"
+                        },
+                        cx.theme().muted_foreground,
+                    )),
+            )
             .when(self.managed, |d| {
                 d.child(small("移除本地连接不会停服，也不会删除远端文件。", cx))
                     .child(
@@ -754,7 +814,7 @@ impl Session {
                                     .on_click(cx.listener(|s, _, w, cx| {
                                         s.confirm(
                                             format!("移除「{}」的连接？", s.row.name),
-                                            "只移除本机记录；远端实例和文件保持原状。",
+                                            "只移除本机记录。远端实例和文件保持原状。",
                                             "确认移除",
                                             Self::forget,
                                             w,
@@ -904,50 +964,19 @@ impl Session {
     }
 }
 impl Render for Session {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .pb_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .children(
-                [
-                    (Page::Overview, "panel-overview", "运行概况"),
-                    (
-                        Page::Logs,
-                        "panel-logs",
-                        if self.native_backup() {
-                            "日志文件"
-                        } else {
-                            "运行输出"
-                        },
-                    ),
-                    (Page::Config, "panel-config", "配置文件"),
-                    (Page::Backups, "panel-backups", "面板备份"),
-                ]
-                .into_iter()
-                .map(|(page, id, label)| {
-                    Button::new(id)
-                        .ghost()
-                        .label(label)
-                        .when(page == self.page, |b| b.bg(cx.theme().accent))
-                        .on_click(cx.listener(move |s, _, _, cx| s.go(page, cx)))
-                }),
-            );
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match self.page {
             Page::Overview => div()
                 .flex()
                 .flex_col()
                 .gap_4()
-                .child(self.status_card(cx))
+                .child(self.status_card(w, cx))
                 .child(self.connection_actions(cx)),
             Page::Logs => div()
                 .flex()
                 .flex_col()
                 .gap_4()
-                .child(self.status_card(cx))
+                .child(self.status_card(w, cx))
                 .child(self.logs(cx)),
             Page::Config => self.config_view(cx),
             Page::Backups => self.backup_view(cx),
@@ -958,11 +987,15 @@ impl Render for Session {
             .flex()
             .flex_col()
             .gap_4()
-            .child(tabs)
             .children(self.notice.as_ref().map(|r| inline_notice(r, cx)))
             .child(
                 div()
-                    .id("remote-panel-scroll")
+                    .id(match self.page {
+                        Page::Overview => "panel-overview-scroll",
+                        Page::Config => "panel-config-scroll",
+                        Page::Backups => "panel-backup-scroll",
+                        Page::Logs => "panel-log-scroll",
+                    })
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

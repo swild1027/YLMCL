@@ -100,12 +100,20 @@ pub(super) fn state_ink(status: &Status, cx: &App) -> Hsla {
 }
 
 impl Workspace {
-    pub(super) fn command_deck(&self) -> bool {
-        self.installed
-            && self.tab == Tab::Overview
-            && self.details.is_some()
-            && self.status.is_some()
-            && self.selected_row().is_some_and(|r| r.provider.is_none())
+    pub(super) fn command_deck(&self, cx: &App) -> bool {
+        if !self.installed || self.tab != Tab::Overview {
+            return false;
+        }
+        let Some(row) = self.selected_row() else {
+            return false;
+        };
+        if row.provider.is_some() {
+            return self
+                .remote
+                .as_ref()
+                .is_some_and(|view| view.read(cx).page() == crate::server::remote::Page::Overview);
+        }
+        self.details.is_some() && self.status.is_some()
     }
 
     pub(super) fn run_label(&self, i: &ContextInfo) -> String {
@@ -146,7 +154,12 @@ impl Workspace {
         let t = cx.theme();
         let global = self.tab.is_global();
         let heading = match self.tab {
-            Tab::Overview => "运行概况",
+            Tab::Overview => match self.remote.as_ref().map(|v| v.read(cx).page()) {
+                Some(crate::server::remote::Page::Config) => "配置文件",
+                Some(crate::server::remote::Page::Backups) => "面板备份",
+                Some(crate::server::remote::Page::Logs) => "运行输出",
+                _ => "运行概况",
+            },
             Tab::Terminal => "终端",
             Tab::Players => "玩家",
             Tab::Duty => "维护与交班",
@@ -214,7 +227,14 @@ impl Workspace {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(row.name.clone()),
                                     )
-                                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Overview, cx))),
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.goto(Tab::Overview, cx);
+                                        if let Some(panel) = &s.remote {
+                                            panel.update(cx, |v, cx| {
+                                                v.go(crate::server::remote::Page::Overview, cx)
+                                            });
+                                        }
+                                    })),
                             ),
                     )
                     .children(
@@ -296,7 +316,7 @@ impl Workspace {
                         .role(Role::Navigation)
                         .aria_label("工作区模式")
                         .gap_2()
-                        .when(!self.command_deck(), |b| {
+                        .when(!self.command_deck(cx), |b| {
                             b.child(crate::command_core::Core::badge(&self.core, 44.))
                         })
                         .when(global, |b| {

@@ -63,6 +63,7 @@ pub(in crate::server) struct Connect {
     reading: bool,
     writing: bool,
     issue: Option<String>,
+    discovered_empty: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -124,6 +125,9 @@ impl Connect {
             cx.notify();
         });
         let pick = cx.subscribe(&instance_picker, |s: &mut Self, _, e: &Confirm, cx| {
+            if s.chosen.as_deref().is_some_and(|id| id != e.0) {
+                s.clear_grants();
+            }
             s.chosen = Some(e.0.clone());
             cx.notify();
         });
@@ -152,6 +156,15 @@ impl Connect {
                 }
             }));
         }
+        for field in [&daemon, &instance] {
+            subscriptions.push(cx.subscribe(field, |s: &mut Self, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) && s.manual {
+                    s.issue = None;
+                    s.clear_grants();
+                    cx.notify();
+                }
+            }));
+        }
         Self {
             window: w.window_handle(),
             pipe,
@@ -175,10 +188,23 @@ impl Connect {
             reading: false,
             writing: false,
             issue: None,
+            discovered_empty: false,
             _subscriptions: subscriptions,
         }
     }
+    // A grant belongs to the target the person was looking at, not
+    // another panel selected before the form is submitted.
+    fn clear_grants(&mut self) {
+        if self.renew.is_none() {
+            self.power = false;
+            self.backup_write = false;
+        }
+    }
     fn reset(&mut self, cx: &mut Context<Self>) {
+        if self.chosen.is_some() || self.manual {
+            self.clear_grants()
+        }
+        self.discovered_empty = false;
         self.generation += 1;
         self.instances.clear();
         self.order.clear();
@@ -246,6 +272,7 @@ impl Connect {
                                 }
                             }
                             s.next = rows.next;
+                            s.discovered_empty = s.next.is_none() && s.instances.is_empty();
                             let options = s
                                 .order
                                 .iter()
@@ -358,8 +385,31 @@ impl Connect {
 
 impl Render for Connect {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::ui;
         let renew = self.renew.is_some();
-        let controls = div().flex().flex_col().gap_3().max_w(rems(35.));
+        let credentials = (renew || !self.base.read(cx).value().trim().is_empty())
+            && !self.key.read(cx).value().trim().is_empty();
+        let chosen = self.chosen.as_ref().and_then(|id| self.instances.get(id));
+        let manual_ready = self.manual
+            && !self.daemon.read(cx).value().trim().is_empty()
+            && !self.instance.read(cx).value().trim().is_empty();
+        let selected = renew || manual_ready || (!self.manual && chosen.is_some());
+        let target = if self.manual {
+            if manual_ready {
+                "已指定节点与实例".into()
+            } else {
+                "请填写节点与实例 ID".into()
+            }
+        } else if let Some(row) = self.renew.as_ref() {
+            row.name.clone()
+        } else {
+            chosen
+                .map(|v| v.name.clone())
+                .unwrap_or_else(|| "尚未选择实例".into())
+        };
+        let controls=ui::panel(cx).flex_1().min_w(px(360.)).gap_2()
+            .child(ui::row().child(ui::section(if renew{"更新连接"}else{"连接信息"}))
+               .child(ui::explain("panel-key-help","面板密钥","使用管理面板的网址和对应账号的密钥。只向你信任的面板提交密钥。","读取实例不会接管服务端。确认接入时还需要选择目标，后续操作同时受面板账号和右侧授权限制。",cx)));
         let controls = if let Some(row) = &self.renew {
             controls
                 .child(heading(row.name.clone()))
@@ -380,7 +430,7 @@ impl Render for Connect {
                         .gap_1()
                         .child(small("游戏管理面板", cx))
                         .child(
-                            div().w_64().h(rems(2.4)).child(
+                            div().w_full().h(px(38.)).child(
                                 Field::new(&self.provider_picker)
                                     .accessibility_label("游戏管理面板")
                                     .disabled(self.writing),
@@ -397,9 +447,9 @@ impl Render for Connect {
                 ))
                 .child(small(
                     if self.provider == Provider::Mcsm {
-                        "使用 MCSManager 面板账号的 API 密钥。地址是管理面板的网址，不是进服地址。"
+                        "使用管理面板的网址，填写 MCSManager 账号的 API 密钥。"
                     } else {
-                        "使用翼龙账号的 Client API 密钥，不需要 Application 管理密钥。"
+                        "请使用翼龙账号的 Client API 密钥。此处不需要 Application 管理密钥。"
                     },
                     cx,
                 ))
@@ -416,8 +466,11 @@ impl Render for Connect {
                                 } else {
                                     "读取可管理实例"
                                 })
-                                .disabled(self.reading || self.writing)
+                                .disabled(!credentials || self.reading || self.writing)
                                 .on_click(cx.listener(|s, _, _, cx| {
+                                    if s.manual {
+                                        s.clear_grants();
+                                    }
                                     s.manual = false;
                                     s.discover(1, cx);
                                 })),
@@ -434,6 +487,8 @@ impl Render for Connect {
                                     .disabled(self.writing)
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.manual = !s.manual;
+                                        s.clear_grants();
+                                        s.issue = None;
                                         cx.notify();
                                     })),
                             )
@@ -469,32 +524,45 @@ impl Render for Connect {
                     )
                 })
                 .when(self.manual, |d| {
-                    d.child(Self::entry(
-                        "节点 ID（daemonId）",
-                        &self.daemon,
-                        self.writing,
-                        false,
-                        cx,
-                    ))
-                    .child(Self::entry(
-                        "游戏实例 ID（uuid）",
-                        &self.instance,
-                        self.writing,
-                        false,
+                    d.child(
+                        ui::row()
+                            .items_start()
+                            .gap_3()
+                            .child(ui::column().flex_1().child(Self::entry(
+                                "节点 ID（daemonId）",
+                                &self.daemon,
+                                self.writing,
+                                false,
+                                cx,
+                            )))
+                            .child(ui::column().flex_1().child(Self::entry(
+                                "游戏实例 ID（uuid）",
+                                &self.instance,
+                                self.writing,
+                                false,
+                                cx,
+                            ))),
+                    )
+                })
+                .when(!self.manual && self.discovered_empty, |d| {
+                    d.child(ui::note(
+                        "没有读到可管理的实例。请核对账号授权或选择其他面板。",
                         cx,
                     ))
                 })
         };
-        surface(cx)
-            .child(controls)
+        let grants = ui::panel(cx)
+            .w(relative(0.421))
+            .min_w(px(290.))
+            .gap_3()
+            .child(ui::section("接入范围"))
+            .child(ui::note(target, cx))
             .child(
-                div()
+                ui::column()
+                    .gap_3()
+                    .pt_3()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .pt_3()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
                     .child(
                         Checkbox::new("panel-allow-power")
                             .label("允许启停这台实例")
@@ -507,7 +575,7 @@ impl Render for Connect {
                     )
                     .child(
                         Checkbox::new("panel-allow-backup")
-                            .label("允许在此实例创建面板备份或 ZIP 归档")
+                            .label("允许创建面板备份或 ZIP 归档")
                             .checked(self.backup_write)
                             .disabled(self.writing)
                             .on_click(cx.listener(|s, checked, _, cx| {
@@ -516,7 +584,11 @@ impl Render for Connect {
                             })),
                     )
                     .child(small(
-                        "仍受面板账号权限限制。验证和接入不会启动或重启实例。",
+                        if renew {
+                            "权限仍受面板账号限制，验证不会启停服务器。"
+                        } else {
+                            "切换目标请重新核对授权。接入不会启停服务器，操作仍受面板账号权限限制。"
+                        },
                         cx,
                     )),
             )
@@ -525,6 +597,19 @@ impl Render for Connect {
                     .as_ref()
                     .map(|e| inline_notice(&Err(e.clone()), cx)),
             )
+            .when(!credentials, |d| {
+                d.child(ui::note(
+                    if renew {
+                        "请输入新的面板密钥。"
+                    } else {
+                        "先填写面板网址与密钥。"
+                    },
+                    cx,
+                ))
+            })
+            .when(credentials && !selected && !self.manual, |d| {
+                d.child(ui::note("请先读取实例，选择要接入的服务器。", cx))
+            })
             .child(
                 div()
                     .flex()
@@ -540,13 +625,16 @@ impl Render for Connect {
                             } else {
                                 "验证并接入"
                             })
-                            .disabled(self.writing || self.reading)
+                            .h(px(39.))
+                            .disabled(self.writing || self.reading || !credentials || !selected)
                             .on_click(cx.listener(|s, _, _, cx| s.submit(cx))),
                     )
                     .child(
                         Button::new("panel-dismiss")
                             .outline()
                             .label("取消")
+                            .h(px(39.))
+                            .disabled(self.writing)
                             .on_click(cx.listener(|s, _, _, cx| {
                                 let owner = s.owner.clone();
                                 let renew = s.renew.is_some();
@@ -555,7 +643,14 @@ impl Render for Connect {
                                 });
                             })),
                     ),
-            )
+            );
+        ui::row()
+            .w_full()
+            .gap_4()
+            .items_start()
+            .flex_wrap()
+            .child(controls)
+            .child(grants)
     }
 }
 
@@ -588,6 +683,13 @@ mod tests {
             w.click("panel-allow-backup", cx);
             assert_eq!(w.find("panel-allow-power").checked(), Some(false));
             assert_eq!(w.find("panel-allow-backup").checked(), Some(true));
+            w.click("panel-allow-power", cx);
+            assert_eq!(w.find("panel-allow-power").checked(), Some(true));
+            assert_eq!(w.find("panel-allow-backup").checked(), Some(true));
+            w.click("panel-manual", cx);
+            assert_eq!(w.find("panel-allow-power").checked(), Some(false));
+            assert_eq!(w.find("panel-allow-backup").checked(), Some(false));
+            assert_eq!(w.find("panel-submit").disabled(), Some(true));
         })
         .unwrap();
     }

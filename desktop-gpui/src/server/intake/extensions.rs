@@ -91,7 +91,7 @@ impl Group {
     fn about(self) -> &'static str {
         match self {
             Self::Plugin => "给插件服添加命令、权限或管理工具，玩家通常不必另装插件。",
-            Self::Mod => "模组要与加载器匹配；有些玩法模组也需要玩家安装。",
+            Self::Mod => "请核对加载器。部分模组也需要玩家安装。",
             Self::Data => "这里只下载 ZIP，不会替你选择或改动任何世界。",
         }
     }
@@ -204,15 +204,24 @@ impl Explorer {
         }
         let on_art = cx.observe(&art, |s: &mut Intake, gallery, cx| {
             let e = &s.extensions;
-            if s.page == Some(Page::Resources)
-                && (e.saved
-                    || e.has_project()
-                    || e.art_range
-                        .clone()
-                        .filter_map(|i| e.feed.row(i))
-                        .filter_map(|(_, p)| p.icon_url.as_deref())
-                        .any(|url| gallery.read(cx).changed(url)))
-            {
+            let visible = if s.browsing_packs() {
+                Some(&s.packs.feed)
+            } else if s.page == Some(Page::Resources) {
+                if e.saved || e.has_project() {
+                    cx.notify();
+                    return;
+                }
+                Some(&e.feed)
+            } else {
+                None
+            };
+            if visible.is_some_and(|feed| {
+                e.art_range
+                    .clone()
+                    .filter_map(|i| feed.row(i))
+                    .filter_map(|(_, p)| p.icon_url.as_deref())
+                    .any(|url| gallery.read(cx).changed(url))
+            }) {
                 cx.notify();
             }
         });
@@ -324,6 +333,7 @@ impl Explorer {
 
 fn loader_label(value: &str) -> &str {
     match value {
+        "vanilla" => "原版",
         "paper" => "Paper",
         "spigot" => "Spigot",
         "bukkit" => "Bukkit",
@@ -711,21 +721,33 @@ impl Intake {
             && !self.extensions.has_project()
             && self.extensions.feed.observe(generation, viewport)
         {
-            let e = &mut self.extensions;
-            let warm = viewport.first.saturating_sub(1)..(viewport.end + 3).min(e.feed.len());
-            let visible = viewport.first..viewport.end;
-            let requested = visible
-                .clone()
-                .chain(warm.clone().filter(|i| !visible.contains(i)))
-                .filter_map(|i| {
-                    let (_, row) = e.feed.row(i)?;
-                    Some((row.icon_url.as_deref()?, visible.contains(&i)))
-                });
-            let id = cx.entity_id();
-            e.art.update(cx, |a, cx| a.set_viewport(id, requested, cx));
-            e.art_range = warm;
+            self.update_visible_badges(viewport, cx);
             self.prefetch_extensions(cx);
         }
+    }
+
+    // A single viewport belongs to this intake. Switching catalogue kind
+    // releases the old rows and cannot start a whole-page image sweep.
+    pub(super) fn update_visible_badges(&mut self, viewport: Viewport, cx: &mut Context<Self>) {
+        let feed = if self.browsing_packs() {
+            &self.packs.feed
+        } else {
+            &self.extensions.feed
+        };
+        let warm = viewport.first.saturating_sub(1)..(viewport.end + 3).min(feed.len());
+        let visible = viewport.first..viewport.end;
+        let requested = visible
+            .clone()
+            .chain(warm.clone().filter(|i| !visible.contains(i)))
+            .filter_map(|i| {
+                let (_, row) = feed.row(i)?;
+                Some((row.icon_url.as_deref()?, visible.contains(&i)))
+            });
+        let id = cx.entity_id();
+        self.extensions
+            .art
+            .update(cx, |a, cx| a.set_viewport(id, requested, cx));
+        self.extensions.art_range = warm;
     }
 
     pub(super) fn clear_extension_art(&mut self, cx: &mut Context<Self>) {

@@ -269,7 +269,7 @@ impl Session {
         } else {
             body = body.child(small(
                 if !self.row.panel.backup_write {
-                    "这条连接只查看备份。可在「管理这条面板连接」中单独授权。"
+                    "当前只允许查看。要创建备份，请到「概况」的「管理连接」里更新权限。"
                 } else if native {
                     "面板权限或剩余配额不足，不能创建备份。"
                 } else {

@@ -140,7 +140,6 @@ impl Workspace {
             return div();
         };
         let small = width < 1080. || height < 700.;
-        let edge = ((height - 56.) * 0.38).clamp(211., (width * 0.256).clamp(223., 341.));
         let status = match st.state.as_str() {
             "running" => 0x7ee6bc,
             "failed" => 0xff8b89,
@@ -153,10 +152,6 @@ impl Workspace {
         let title = row.name.clone();
         let mut words = ui::column()
             .relative()
-            .flex_1()
-            .justify_center()
-            .pl(px(if small { 24. } else { 38. }))
-            .py(px(if small { 16. } else { 21. }))
             .gap(px(if small { 6. } else { 10. }))
             .child(
                 ui::row()
@@ -246,25 +241,7 @@ impl Workspace {
                     .text_color(rgb(0xc1cfe1))
                     .bg(rgb(0x223141).opacity(0.49)),
             );
-        let deck = ui::row()
-            .w_full()
-            .relative()
-            .flex_shrink_0()
-            .min_h(px(edge + 10.))
-            .overflow_hidden()
-            .rounded(px(18.))
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(rgb(0x152333), 0.),
-                linear_color_stop(rgb(0x06080d), 0.63),
-            ))
-            .child(words.child(actions))
-            .child(
-                ui::row()
-                    .mr(px(if small { 24. } else { 45. }))
-                    .flex_shrink_0()
-                    .child(crate::command_core::Core::badge(&self.core, edge)),
-            );
+        let deck = super::console_stage(&self.core, width, height, words.child(actions));
         if !active {
             return deck;
         }

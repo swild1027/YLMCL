@@ -48,6 +48,43 @@ fn pair(label: &'static str, value: String, cx: &App) -> Div {
         .child(small(label, cx).w(px(92.)).flex_shrink_0())
         .child(div().flex_1().min_w_0().child(value))
 }
+/// Keep the selected server and all actions together. The decorative
+/// renderer is separate from the text carrying the actual service state.
+pub(in crate::server) fn console_stage(
+    core: &Entity<crate::command_core::Core>,
+    width: f32,
+    height: f32,
+    content: Div,
+) -> Div {
+    let small = width < 1080. || height < 700.;
+    let edge = ((height - 56.) * 0.38).clamp(211., (width * 0.256).clamp(223., 341.));
+    crate::ui::row()
+        .w_full()
+        .relative()
+        .flex_shrink_0()
+        .min_h(px(edge + 10.))
+        .overflow_hidden()
+        .rounded(px(18.))
+        .bg(linear_gradient(
+            90.,
+            linear_color_stop(rgb(0x152333), 0.),
+            linear_color_stop(rgb(0x06080d), 0.63),
+        ))
+        .child(
+            content
+                .flex_1()
+                .justify_center()
+                .pl(px(if small { 24. } else { 38. }))
+                .py(px(if small { 16. } else { 21. })),
+        )
+        .child(
+            crate::ui::row()
+                .mr(px(if small { 24. } else { 45. }))
+                .flex_shrink_0()
+                .child(crate::command_core::Core::badge(core, edge)),
+        )
+}
+
 fn nav_button(
     id: &'static str,
     label: &'static str,
@@ -66,7 +103,9 @@ fn nav_button(
         "workspace-preferences" => ("设置", "本机客户端、快捷命令和概况显示"),
         "operator-downloads-rail" => ("下载", "发现服务端资源、已下载的文件和建服任务"),
         "server-library" => ("服务器", "切换、创建和接入服务器"),
-        "panel-operations" => ("概况", "远程面板运行状态与日志"),
+        "panel-operations" => ("概况", "远程面板返回的进程状态"),
+        "panel-logs" => ("输出", "按需查看面板日志或最近运行输出"),
+        "panel-recovery" => ("备份", "查看面板备份与存档归档"),
         "panel-properties" => ("配置", "查看远程服务器配置文件"),
         _ => (label, label),
     };
@@ -254,46 +293,49 @@ impl Workspace {
         if self.selected_row().is_some_and(|r| r.provider.is_some()) {
             use super::remote::Page as RemotePage;
             let page = self.remote.as_ref().map(|s| s.read(cx).page());
-            let can_read = self
-                .remote
-                .as_ref()
-                .is_some_and(|s| s.read(cx).can_read_file());
-            for (key, label, icon, dest, shown) in [
+            let pterodactyl =
+                self.selected_row().and_then(|r| r.provider.as_deref()) == Some("pterodactyl");
+            for (key, label, icon, dest) in [
                 (
                     "panel-operations",
-                    "运行",
-                    Glyph::LayoutDashboard,
+                    "运行概况",
+                    Glyph::Activity,
                     RemotePage::Overview,
-                    true,
+                ),
+                (
+                    "panel-logs",
+                    if pterodactyl {
+                        "日志文件"
+                    } else {
+                        "运行输出"
+                    },
+                    Glyph::Terminal,
+                    RemotePage::Logs,
                 ),
                 (
                     "panel-properties",
                     "配置文件",
                     Glyph::Settings2,
                     RemotePage::Config,
-                    can_read,
                 ),
                 (
                     "panel-recovery",
-                    "备份",
+                    "面板备份",
                     Glyph::Archive,
                     RemotePage::Backups,
-                    true,
                 ),
             ] {
-                if shown {
-                    let current = page == Some(dest)
-                        || dest == RemotePage::Overview && page == Some(RemotePage::Logs);
-                    side = side.child(
-                        nav_button(key, label, icon, !self.tab.is_global() && current, cx)
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.goto(Tab::Overview, cx);
-                                if let Some(view) = &s.remote {
-                                    view.update(cx, |v, cx| v.go(dest, cx));
-                                }
-                            })),
-                    );
-                }
+                let current = page == Some(dest);
+                side = side.child(
+                    nav_button(key, label, icon, !self.tab.is_global() && current, cx).on_click(
+                        cx.listener(move |s, _, _, cx| {
+                            s.goto(Tab::Overview, cx);
+                            if let Some(view) = &s.remote {
+                                view.update(cx, |v, cx| v.go(dest, cx));
+                            }
+                        }),
+                    ),
+                );
             }
         } else if self.selected.is_some() {
             for (id, label, glyph, tab, active, blocked) in [
@@ -439,7 +481,7 @@ impl Render for Workspace {
         let width = f32::from(w.viewport_size().width);
         let rail = self.installed && !self.rows.is_empty();
         let compact = width < 1080.;
-        let deck = self.command_deck();
+        let deck = self.command_deck(cx);
         let height = f32::from(w.viewport_size().height);
         let mut content = div()
             .flex_1()

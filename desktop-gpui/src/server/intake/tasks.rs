@@ -238,19 +238,35 @@ impl Intake {
         }
         match self.tasks.rows.as_deref() {
             None if self.tasks.issue.is_none() => body.child(hint("正在读取建服任务…", cx)),
-            Some([]) => body
-                .child(hint(
-                    "还没有建服任务。创建原版、Paper 或整合包服后，进度和结果都会留在这里。",
-                    cx,
-                ))
-                .child(
-                    div().flex().child(
-                        Button::new("task-new")
-                            .primary()
-                            .label("新建服务端")
-                            .on_click(cx.listener(|s, _, _, cx| s.go(Tab::Create, cx))),
-                    ),
+            Some([]) => body.child(
+                panel(cx).child(
+                    crate::ui::row()
+                        .gap_4()
+                        .child(
+                            img(crate::art::island(0))
+                                .size(px(89.))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .child(
+                            crate::ui::column()
+                                .flex_1()
+                                .gap_1()
+                                .child(subtitle("还没有建服任务"))
+                                .child(hint(
+                                    "创建原版、Paper 或整合包服务器后，在这里查看进度和结果。",
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            Button::new("task-new")
+                                .primary()
+                                .icon(crate::ui::icon(Glyph::Plus))
+                                .h(px(40.))
+                                .label("新建服务端")
+                                .on_click(cx.listener(|s, _, _, cx| s.go(Tab::Create, cx))),
+                        ),
                 ),
+            ),
             Some(rows) => body.children(rows.iter().map(|j| self.job_entry(j, cx))),
             _ => body,
         }

@@ -1,14 +1,16 @@
 use super::*;
+use crate::{
+    catalog_feed,
+    catalog_selection::{self, Choice as SourceChoice, Scope as SourceScope},
+};
 use create::{Mode, version_field};
 use feed::{Feed, Viewport, ViewportProbe, source_name};
-use crate::{catalog_feed, catalog_selection::{self, Choice as SourceChoice, Scope as SourceScope}};
 use ylmcl_app::catalog_provider::{CatalogQuery, SERVER_PACK_PROVIDERS as SOURCES};
 
 const PACK_STRIDE: f32 = 80.;
 use ylmcl_contract::{
     AcquisitionAvailability as Availability, AcquisitionCategory, PageInfo, PageRequest,
-    ResourceFile, ResourceFilesRequest, ResourceProject, ResourceSource,
-    ServerPackChoice,
+    ResourceFile, ResourceFilesRequest, ResourceProject, ResourceSource, ServerPackChoice,
 };
 
 pub(super) fn title(project: &ResourceProject) -> &str {
@@ -56,7 +58,7 @@ pub(super) struct Packs {
     source_choice: SourceChoice,
     filter: Option<String>,
     term: String,
-    feed: Feed,
+    pub(super) feed: Feed,
     list: ListState,
     probe: ViewportProbe,
     detail: Option<Detail>,
@@ -113,10 +115,7 @@ impl Packs {
 
     pub(super) fn suspend(&mut self, cx: &mut App) {
         self.feed.suspend();
-        for p in [
-            &self.filter_picker,
-            &self.target_picker,
-        ] {
+        for p in [&self.filter_picker, &self.target_picker] {
             p.update(cx, |p, cx| p.close(cx));
         }
     }
@@ -208,9 +207,13 @@ impl Intake {
         {
             return;
         }
+        self.clear_extension_art(cx);
         self.packs.term = self.packs.search.read(cx).value().trim().to_owned();
         self.packs.return_row = None;
-        self.packs.feed.reset(self.packs.source_choice.effective(SOURCES), !self.packs.term.is_empty());
+        self.packs.feed.reset(
+            self.packs.source_choice.effective(SOURCES),
+            !self.packs.term.is_empty(),
+        );
         self.packs.list.reset(2);
         self.prefetch_packs(cx);
         cx.notify();
@@ -250,7 +253,11 @@ impl Intake {
 
     fn load_pack_lane(&mut self, i: usize, offset: u32, cx: &mut Context<Self>) {
         let service = self.service.clone();
-        let base = if self.packs.feed.selected_count() > 1 { 10 } else { 20 };
+        let base = if self.packs.feed.selected_count() > 1 {
+            10
+        } else {
+            20
+        };
         let Some(page) = self.packs.feed.page_request(i, offset, base, PACK_STRIDE) else {
             return;
         };
@@ -295,6 +302,7 @@ impl Intake {
 
     fn apply_pack_viewport(&mut self, generation: u64, viewport: Viewport, cx: &mut Context<Self>) {
         if self.browsing_packs() && self.packs.feed.observe(generation, viewport) {
+            self.update_visible_badges(viewport, cx);
             self.prefetch_packs(cx);
         }
     }
@@ -326,6 +334,7 @@ impl Intake {
             cx.focus_handle(),
         ));
         self.packs.suspend(cx);
+        self.clear_extension_art(cx);
         self.reset_terms();
         self.packs.detail = Some(Detail {
             source,
@@ -452,50 +461,61 @@ impl Intake {
     }
 
     fn pack_header(&self, cx: &Context<Self>) -> Div {
-        let filters = panel(cx).child(subtitle("搜索整合包")).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_end()
-                .gap_3()
-                .child(
-                    div()
-                        .min_w(px(180.))
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(hint("整合包名称", cx))
-                        .child(
-                            div()
-                                .h(px(38.))
-                                .child(Input::new(&self.packs.search).aria_label("整合包名称")),
-                        ),
+        let filters = crate::ui::row()
+            .w_full()
+            .items_end()
+            .gap_3()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(hint("整合包名称", cx))
+                    .child(
+                        div()
+                            .h(px(38.))
+                            .child(Input::new(&self.packs.search).aria_label("整合包名称")),
+                    ),
+            )
+            .child(if self.games.is_some() {
+                version_field(
+                    &self.packs.filter_picker,
+                    "适配 Minecraft 版本",
+                    "全部版本",
+                    "搜索筛选版本",
+                    cx,
                 )
-                .child(if self.games.is_some() {
-                    version_field(
-                        &self.packs.filter_picker,
-                        "适配 Minecraft 版本",
-                        "全部版本",
-                        "搜索筛选版本",
-                        cx,
-                    )
-                    .max_w(px(163.))
-                } else {
-                    div()
-                })
-                .child(
-                    Button::new("search-server-packs")
-                        .primary()
-                        .h(px(38.))
-                        .label("搜索")
-                        .on_click(cx.listener(|s, _, _, cx| s.start_pack_search(cx))),
-                ),
-        );
-        let mut body = div().flex().flex_col().gap_3().child(filters)
-            .child(catalog_selection::controls("server-pack-source", self.packs.source_choice,
-                SOURCES, SOURCES, Self::choose_pack_sources, cx))
-            .children(catalog_feed::search_status(&self.packs.feed, Self::cancel_pack_search, cx));
+                .w(px(194.))
+                .flex_shrink_0()
+            } else {
+                div()
+            })
+            .child(
+                Button::new("search-server-packs")
+                    .primary()
+                    .h(px(38.))
+                    .label("搜索")
+                    .on_click(cx.listener(|s, _, _, cx| s.start_pack_search(cx))),
+            );
+        let mut body = crate::ui::column()
+            .w_full()
+            .gap_2()
+            .child(filters)
+            .child(catalog_selection::controls(
+                "server-pack-source",
+                self.packs.source_choice,
+                SOURCES,
+                SOURCES,
+                Self::choose_pack_sources,
+                cx,
+            ))
+            .children(catalog_feed::search_status(
+                &self.packs.feed,
+                Self::cancel_pack_search,
+                cx,
+            ));
         if let Some(e) = &self.packs.manifest_issue {
             body = body.child(error("pack-manifest-error", e, cx)).child(
                 div().child(
@@ -513,7 +533,7 @@ impl Intake {
         &self,
         source: ResourceSource,
         p: &Arc<ResourceProject>,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
         let project = p.clone();
         let key = format!("{}:{}", source.id(), p.project_id);
@@ -525,6 +545,7 @@ impl Intake {
             .gap_4()
             .border_b_1()
             .border_color(cx.theme().border)
+            .child(self.project_badge(p.icon_url.as_deref(), title(p), px(42.), cx))
             .child(
                 div()
                     .flex_1()
@@ -595,6 +616,7 @@ impl Intake {
                         Button::new(("retry-pack-source", i))
                             .outline()
                             .label(format!("重试 {}", source_name(source)))
+                            .tooltip(format!("重试 {}\n{issue}", source_name(source)))
                             .on_click(
                                 cx.listener(move |s, _, _, cx| s.load_pack_lane(i, offset, cx)),
                             ),
@@ -606,7 +628,11 @@ impl Intake {
                             } else {
                                 "curseforge-packs-error"
                             },
-                            issue,
+                            if issue.contains("API key") {
+                                "当前构建无法访问这个来源。可选择其他来源。"
+                            } else {
+                                issue
+                            },
                             cx,
                         )
                         .truncate(),

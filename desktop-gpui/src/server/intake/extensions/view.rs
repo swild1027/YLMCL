@@ -9,7 +9,7 @@ impl Intake {
         } else if let Some(v) = &e.target.version {
             format!("{} · Minecraft {v}", loader_label(&e.target.kind))
         } else {
-            "可手动筛选 · 不直接写服".into()
+            "可手动筛选 · 只下载到本机".into()
         };
         let bar = div()
             .w_full()
@@ -32,13 +32,17 @@ impl Intake {
                             .size(px(17.))
                             .text_color(t.primary),
                     )
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(
-                        if e.target.name.is_empty() {
-                            "未选择服务器".into()
-                        } else {
-                            e.target.name.clone()
-                        },
-                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if e.target.name.is_empty() {
+                                "未选择服务器".into()
+                            } else {
+                                e.target.name.clone()
+                            }),
+                    )
                     .child(hint(scope, cx)),
             )
             .child(
@@ -198,9 +202,14 @@ impl Intake {
         let header = div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(groups)
-            .child(hint(e.group.about(), cx))
+            .gap_2()
+            .child(
+                crate::ui::row()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(groups)
+                    .child(hint(e.group.about(), cx).flex_1().min_w(px(212.))),
+            )
             .child(controls)
             .child(catalog_selection::controls(
                 "server-extension-source",
@@ -247,7 +256,7 @@ impl Intake {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .child(header)
             .child(
                 div()
@@ -293,57 +302,77 @@ impl Intake {
                         Self::apply_extension_viewport,
                     )),
             )
-            .children(
-                SOURCES
+            .when(e.feed.limited, |d| {
+                d.child(hint("本次浏览已达到容量上限，请缩小搜索范围。", cx))
+            })
+            .when(!e.feed.limited, |d| {
+                let status = SOURCES
                     .iter()
                     .copied()
                     .enumerate()
                     .filter(|(i, _)| e.feed.selected(*i))
-                    .map(|(i, source)| self.source_footer(i, source, cx)),
-            )
+                    .filter_map(|(i, source)| self.source_footer(i, source, cx))
+                    .collect::<Vec<_>>();
+                d.when(!status.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id("server-lane-notices")
+                            .flex_shrink_0()
+                            .max_h(px(81.))
+                            .overflow_y_scroll()
+                            .child(crate::ui::column().gap_1().children(status)),
+                    )
+                })
+            })
     }
 
-    fn source_footer(&self, i: usize, source: CatalogProvider, cx: &mut Context<Self>) -> Div {
+    fn source_footer(
+        &self,
+        i: usize,
+        source: CatalogProvider,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let lane = &self.extensions.feed.lanes[i];
-        let mut footer = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .h(px(36.))
-            .flex_shrink_0()
-            .overflow_hidden();
-        if self.extensions.feed.limited {
-            return footer.child(hint("本次浏览已达到容量上限，请缩小搜索范围。", cx));
-        }
+        let row = crate::ui::row().min_h(px(32.)).w_full();
         if lane.limited {
-            return footer.child(hint(format!("{} 已到来源浏览上限。", source.label()), cx));
+            return Some(row.child(hint(format!("{} 已到来源浏览上限。", source.label()), cx)));
         }
-        if let Some((offset, e)) = &lane.issue {
+        if let Some((offset, why)) = &lane.issue {
             let offset = *offset;
-            footer = footer
-                .child(error(
-                    if i == 0 {
-                        "modrinth-extension-error"
-                    } else {
-                        "curseforge-extension-error"
-                    },
-                    &format!("{} · {e}", source.label()),
-                    cx,
-                ))
-                .child(
-                    Button::new(("retry-server-source", i))
-                        .outline()
-                        .label("重试")
-                        .on_click(
-                            cx.listener(move |s, _, _, cx| s.load_extension_lane(i, offset, cx)),
-                        ),
-                );
-        } else if lane.pending() {
-            footer = footer.child(hint(format!("正在读取 {}…", source.label()), cx));
-        } else if lane.page.is_some_and(|p| !p.has_more) && lane.is_empty() {
-            footer = footer.child(hint(format!("{} 没有匹配的项目。", source.label()), cx));
+            let key = match source {
+                CatalogProvider::Modrinth => "modrinth-extension-error",
+                CatalogProvider::CurseForge => "curseforge-extension-error",
+                CatalogProvider::Hangar => "hangar-extension-error",
+                CatalogProvider::Spigot => "spigot-extension-error",
+                _ => "other-extension-error",
+            };
+            let text = if source == CatalogProvider::CurseForge && why.contains("API key") {
+                "CurseForge 访问密钥不可用。可改选其他来源。".to_owned()
+            } else {
+                format!("{} · {why}", source.label())
+            };
+            return Some(
+                row.child(error(key, &text, cx).flex_1().min_w_0().text_sm())
+                    .child(
+                        Button::new(("retry-server-source", i))
+                            .outline()
+                            .label("重试")
+                            .tooltip(format!("重试 {}\n{why}", source.label()))
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| {
+                                    s.load_extension_lane(i, offset, cx)
+                                }),
+                            ),
+                    ),
+            );
         }
-        footer
+        if lane.pending() {
+            return Some(row.child(hint(format!("正在读取 {}…", source.label()), cx)));
+        }
+        if lane.page.is_some_and(|p| !p.has_more) && lane.is_empty() {
+            return Some(row.child(hint(format!("{} 没有匹配的项目。", source.label()), cx)));
+        }
+        None
     }
 
     fn extension_project_row(
@@ -385,8 +414,8 @@ impl Intake {
                     .gap_3()
                     .p_3()
                     .border_1()
-                    .border_color(t.border)
-                    .rounded(px(8.))
+                    .border_color(t.border.opacity(0.61))
+                    .rounded(px(12.))
                     .bg(t.secondary)
                     .hover(|d| d.bg(t.button_hover))
                     .child(self.project_badge(p.icon_url.as_deref(), heading, px(46.), cx))
@@ -400,7 +429,9 @@ impl Intake {
                             .gap_1()
                             .child(
                                 div()
+                                    .text_size(px(16.))
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .line_clamp(2)
                                     .child(heading.to_owned()),
                             )
                             .children(original.map(|name| hint(name.to_owned(), cx)))
@@ -453,7 +484,7 @@ impl Intake {
         )
     }
 
-    pub(super) fn project_badge(
+    pub(in crate::server::intake) fn project_badge(
         &self,
         url: Option<&str>,
         name: &str,
@@ -463,7 +494,8 @@ impl Intake {
         let t = cx.theme().clone();
         let gallery = &self.extensions.art;
         let art = gallery.read(cx).loaded(url);
-        if (self.extensions.saved || self.extensions.has_project())
+        if self.page == Some(Page::Resources)
+            && (self.extensions.saved || self.extensions.has_project())
             && let Some(url) = url
             && !gallery.read(cx).knows(url)
         {

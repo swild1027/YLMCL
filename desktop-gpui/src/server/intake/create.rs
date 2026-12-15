@@ -224,6 +224,7 @@ impl Intake {
         }
         self.stop_read();
         self.packs.suspend(cx);
+        self.clear_extension_art(cx);
         self.create.close(cx);
         self.create.mode = mode;
         self.issue = None;
@@ -233,59 +234,83 @@ impl Intake {
     }
 
     pub(super) fn creation_view(&self, cx: &mut Context<Self>) -> Div {
-        let t = cx.theme().clone();
-        let tabs = div().w_full().flex().flex_wrap().gap_2().children(
+        let t = cx.theme();
+        let tabs = crate::ui::row().gap_3().w_full().flex_shrink_0().children(
             [
                 (
                     Mode::Vanilla,
                     "vanilla-mode",
                     "原版",
-                    "从 Minecraft 官方版本目录选择",
+                    "经典生存与创造",
+                    "从 Minecraft 官方版本目录选择正式版或快照。",
+                    0,
                 ),
                 (
                     Mode::Paper,
                     "paper-mode",
                     "Paper",
-                    "为 Bukkit 插件准备的服务端",
+                    "适合插件服",
+                    "只列出能取得 Paper 构建的正式版。",
+                    2,
                 ),
                 (
                     Mode::Packs,
                     "pack-mode",
                     "社区整合包",
-                    "浏览 Modrinth 和 CurseForge 的整合包",
+                    "从玩法出发",
+                    "浏览 Modrinth 和 CurseForge 上有服务端文件的整合包。",
+                    5,
                 ),
             ]
             .into_iter()
-            .map(|(mode, id, title, summary)| {
+            .map(|(mode, id, title, summary, help, art)| {
                 let active = self.create.mode == mode;
                 Button::new(id)
                     .ghost()
                     .accessibility_label(title)
+                    .tooltip(help)
                     .p_0()
-                    .h(px(73.))
-                    .min_w(px(174.))
+                    .h(px(82.))
                     .flex_1()
+                    .min_w_0()
+                    .toggled(active)
+                    .rounded(px(14.))
                     .child(
-                        div()
+                        crate::ui::row()
                             .size_full()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .items_start()
-                            .gap_1()
-                            .px_3()
-                            .rounded(px(7.))
+                            .gap_2()
+                            .px(px(15.))
+                            .rounded(px(14.))
                             .border_1()
-                            .border_color(if active { t.primary } else { t.border })
-                            .bg(if active { t.accent } else { t.secondary })
+                            .border_color(if active {
+                                t.primary
+                            } else {
+                                t.border.opacity(0.6)
+                            })
+                            .bg(if active {
+                                t.primary.opacity(0.11)
+                            } else {
+                                t.secondary
+                            })
                             .hover(|d| d.bg(t.button_hover))
                             .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(16.))
-                                    .child(title),
+                                crate::ui::column()
+                                    .flex_1()
+                                    .gap(px(3.))
+                                    .child(
+                                        div()
+                                            .text_size(px(18.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(title),
+                                    )
+                                    .child(hint(summary, cx).truncate()),
                             )
-                            .child(hint(summary, cx)),
+                            .child(
+                                img(crate::art::island(art))
+                                    .size(px(61.))
+                                    .object_fit(ObjectFit::Contain)
+                                    .flex_shrink_0(),
+                            ),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| s.choose_mode(mode, cx)))
             }),
@@ -301,8 +326,9 @@ impl Intake {
                     v.iter().any(|e| e.channel == Channel::Release)
                         && v.iter().any(|e| e.channel == Channel::Snapshot)
                 });
-            panel(cx)
-                .child(subtitle(mode.heading()))
+            let options=panel(cx).flex_1().w_auto().gap_3()
+                .child(crate::ui::row().child(subtitle(mode.heading()))
+                  .child(crate::ui::explain("build-selection","版本选择","新建服务器会在本机单独创建目录，现有服务器保持原样。","选择版本后，客户端也需要能与它配合。使用插件时还要核对核心类型和插件支持的版本。",cx)))
                 .when(self.waiting, |d| d.child(hint("正在读取可用版本…", cx)))
                 .when(!self.waiting && !available, |d| {
                     d.children(
@@ -336,7 +362,7 @@ impl Intake {
                                 "",
                                 cx,
                             )
-                            .max_w(px(240.)),
+.max_w(px(315.)),
                         )
                     })
                     .child(
@@ -354,8 +380,37 @@ impl Intake {
                             .and_then(|id| self.games.as_ref()?.iter().find(|v| &v.id == id))
                             .map(|v| hint(version_fact(v), cx)),
                     )
-                    .child(self.terms(version.is_some(), cx))
-                })
+                });
+            let receipt = crate::ui::panel(cx)
+                .w(relative(0.43))
+                .gap_3()
+                .child(subtitle("本次创建"))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.primary)
+                        .child(if available {
+                            format!(
+                                "{} · Minecraft {}",
+                                if mode == Mode::Vanilla {
+                                    "原版"
+                                } else {
+                                    "Paper"
+                                },
+                                version.map(String::as_str).unwrap_or("")
+                            )
+                        } else if self.waiting {
+                            "正在确认版本…".into()
+                        } else {
+                            "尚未选定版本".into()
+                        }),
+                )
+                .child(self.terms(available, cx));
+            crate::ui::row()
+                .items_start()
+                .gap_4()
+                .child(options)
+                .child(receipt)
         };
         div()
             .when(self.browsing_packs(), |d| d.flex_1().min_h_0())
@@ -367,22 +422,63 @@ impl Intake {
     }
 
     pub(super) fn terms(&self, ready: bool, cx: &mut Context<Self>) -> Div {
-        div().flex().flex_col().gap_3().pt_2()
-            .child(hint("在本机新目录创建，不改动已有服务器。提交后可在建服任务查看进度、暂停下载或请求停止。",cx))
-            .child(div().flex().flex_wrap().items_center().gap_2()
-                .child(Checkbox::new("server-eula").label("我同意 Minecraft EULA")
-                    .checked(self.create.accepted).disabled(self.writing)
-                    .on_click(cx.listener(|s, checked: &bool, _, cx| {
-                        s.create.accepted = *checked;
-                        cx.notify();
-                    })))
-                .child(Button::new("read-server-eula").outline().label("阅读 Minecraft EULA").on_click(|_, _, cx| cx.open_url("https://www.minecraft.net/eula")))
-                .child(Button::new("create-server-submit").primary()
-                    .label(if self.writing {"正在提交…"} else {"下载并创建"})
-                    .disabled(!ready || !self.create.accepted || self.writing)
-                    .on_click(cx.listener(|s, _, _, cx| s.submit(cx))))
-                .child(Button::new("create-check-tasks").outline().label("查看建服任务")
-                    .on_click(cx.listener(|s, _, _, cx| s.go(Tab::Tasks, cx)))))
+        crate::ui::column()
+            .gap_3()
+            .child(hint(
+                "创建到本机新目录。完成后由你开服，任务可在下载中心查看。",
+                cx,
+            ))
+            .child(
+                crate::ui::row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Checkbox::new("server-eula")
+                            .label("我同意 Minecraft EULA")
+                            .checked(self.create.accepted)
+                            .disabled(self.writing)
+                            .on_click(cx.listener(|s, checked: &bool, _, cx| {
+                                s.create.accepted = *checked;
+                                cx.notify()
+                            })),
+                    )
+                    .child(
+                        Button::new("read-server-eula")
+                            .ghost()
+                            .label("阅读条款")
+                            .p_0()
+                            .accessibility_label("阅读 Minecraft EULA")
+                            .icon(crate::ui::icon(Glyph::ArrowUpRight))
+                            .tooltip("在浏览器中阅读 Minecraft 最终用户许可协议")
+                            .on_click(|_, _, cx| cx.open_url("https://www.minecraft.net/eula")),
+                    ),
+            )
+            .child(
+                crate::ui::row()
+                    .flex_wrap()
+                    .pt_1()
+                    .child(
+                        Button::new("create-server-submit")
+                            .primary()
+                            .h(px(40.))
+                            .icon(crate::ui::icon(Glyph::Download))
+                            .label(if self.writing {
+                                "正在提交…"
+                            } else {
+                                "下载并创建"
+                            })
+                            .disabled(!ready || !self.create.accepted || self.writing)
+                            .on_click(cx.listener(|s, _, _, cx| s.submit(cx))),
+                    )
+                    .child(
+                        Button::new("create-check-tasks")
+                            .ghost()
+                            .h(px(40.))
+                            .label("查看建服任务")
+                            .tooltip("查看进度、暂停下载或请求停止。")
+                            .on_click(cx.listener(|s, _, _, cx| s.go(Tab::Tasks, cx))),
+                    ),
+            )
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {

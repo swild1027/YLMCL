@@ -169,21 +169,11 @@ impl Workspace {
         let import = &self.import;
         let locked = import.reading || self.writing;
         let t = cx.theme().clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .border_1()
-            .border_color(t.border)
-            .rounded(px(8.))
-            .bg(t.secondary)
-            .child(
-                div()
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("服务器所在目录"),
-            )
+        crate::ui::panel(cx)
+            .child(crate::ui::row()
+                .child(crate::ui::section("服务器所在目录"))
+                .child(crate::ui::explain("inspect-directory-guide","识别目录","选择包含开服程序的目录，读取世界、服务端类型和可用启动文件。","识别后还需要你确认接入。接入只登记这个目录，不会移动文件或启动服务端。",cx)))
+            .child(crate::ui::note("先识别目录，确认内容无误后再接入。原目录和文件位置不变。",cx))
             .child(
                 div()
                     .flex()
@@ -211,14 +201,14 @@ impl Workspace {
                                 t.muted_foreground
                             })
                             .child(import.path.as_ref().map_or_else(
-                                || "点击浏览选择服务端目录".into(),
+                                || "尚未选择目录".into(),
                                 |path| display_path(&path.to_string_lossy()).to_owned(),
                             )),
                     )
                     .child(
                         Button::new("browse-server")
                             .outline()
-                            .label("浏览目录")
+.label(if import.path.is_some(){"重新选择"}else{"选择目录"})
                             .disabled(locked)
                             .on_click(cx.listener(|s, _, _, cx| s.browse_import(cx))),
                     )
@@ -284,15 +274,13 @@ impl Workspace {
                                     .on_click(cx.listener(|s, _, _, cx| s.register_import(cx))),
                             ),
                     )
-                    .child(small(format!("世界：{}", list(&v.worlds)), cx))
-                    .child(small(
-                        format!("启动脚本：{}　JAR：{}", list(&v.scripts), list(&v.jars)),
-                        cx,
-                    ))
+                    .child(pair("世界",list(&v.worlds),cx))
+                    .child(pair("启动脚本",list(&v.scripts),cx))
+                    .child(pair("核心 JAR",list(&v.jars),cx))
                     .when(!v.managed && v.launch_jar.is_none(), |d| {
                         d.child(small("可先接入查看资料，再指定启动入口。", cx))
                     })
-                    .child(small("接入只登记目录。开服时核心、插件和 Mod 可用你的权限读写文件，请先核对来源。", cx))
+                    .child(crate::ui::message("接入只登记目录。开服时核心、插件和模组会得到你的文件访问权限，请先核对来源。",false,cx))
             }))
     }
 }
@@ -311,7 +299,7 @@ fn library_card(
         .accessibility_label(title)
         .h(px(138.))
         .tooltip(match id {
-            "new-server" => "选择版本和保存位置，先下载建服，完成后由你决定何时启动。",
+            "new-server" => "选择服务端类型和版本，下载到新目录。创建完成后由你开服。",
             "bring-server" => "选择本机目录，先查看识别结果再决定是否接入。",
             _ => "通过 MCSManager 或翼龙连接已有的面板实例。启停和备份需要另外授权。",
         })
