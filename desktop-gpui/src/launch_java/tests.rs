@@ -20,6 +20,17 @@ use ylmcl_contract::{
 async fn failed_java_download_keeps_recovery_bound_to_the_original_instance(
     cx: &mut TestAppContext,
 ) {
+    run_recovery(cx, false).await
+}
+
+#[gpui_kit::test]
+#[ignore = "requires an isolated Windows QA desktop and YLMCL_COMPAT_JDK (JDK 17)"]
+async fn a_confirmed_java_window_becomes_the_home_game(cx: &mut TestAppContext) {
+    assert_eq!(std::env::var("YLMCL_GAME_WINDOW_QA").as_deref(), Ok("1"));
+    run_recovery(cx, true).await
+}
+
+async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("profile");
     let target_dir = temp.path().join("test-game");
@@ -33,6 +44,18 @@ async fn failed_java_download_keeps_recovery_bound_to_the_original_instance(
             java.nio.file.Files.writeString(java.nio.file.Path.of("launch-proof"), "original target");
             if (java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments().contains("-Xmx768M"))
                 java.nio.file.Files.writeString(java.nio.file.Path.of("temporary-heap"), System.getProperty("java.home"));
+            if (java.nio.file.Files.isRegularFile(java.nio.file.Path.of("qa-window"))) {
+                var frame = new java.awt.Frame("YLMCL window witness");
+                java.awt.EventQueue.invokeAndWait(() -> {
+                    frame.setType(java.awt.Window.Type.UTILITY);
+                    frame.setAutoRequestFocus(false);
+                    frame.setFocusableWindowState(false);
+                    frame.setBounds(-30000, -30000, 420, 290);
+                    frame.setVisible(true);
+                });
+                Thread.sleep(2300);
+                java.awt.EventQueue.invokeAndWait(frame::dispose);
+            }
         }
     }"#).unwrap();
     let compile = |tool: &str, args: &[&std::ffi::OsStr]| {
@@ -231,8 +254,12 @@ async fn failed_java_download_keeps_recovery_bound_to_the_original_instance(
         let d = desktop.read(cx);
         assert_eq!(d.last_attempt.as_ref(), Some(&success.id));
         let panel = d.diagnostics.as_ref().unwrap().read(cx);
-        assert_eq!(panel.location(), (Some(target.clone()), Some(success.id.clone())));
-    }).unwrap();
+        assert_eq!(
+            panel.location(),
+            (Some(target.clone()), Some(success.id.clone()))
+        );
+    })
+    .unwrap();
     assert!(
         attempts
             .iter()
@@ -271,6 +298,9 @@ async fn failed_java_download_keeps_recovery_bound_to_the_original_instance(
     fs::write(metadata, doc.to_string()).unwrap();
     let saved = service.instance_presentation(&target).unwrap().0.settings;
     assert!(!target_dir.join("temporary-heap").exists());
+    if with_window {
+        fs::write(target_dir.join("qa-window"), b"synthetic").unwrap();
+    }
     cx.update_window(window.into(), |_, w, cx| {
         desktop.update(cx, |d, cx| {
             d.dispatch_once(
@@ -289,6 +319,28 @@ async fn failed_java_download_keeps_recovery_bound_to_the_original_instance(
     .unwrap();
     cx.wait_for(window.into(), wait, |_, cx| !desktop.read(cx).launching)
         .await;
+    let expected = if with_window { &target } else { &other };
+    let attempts = service.launch_attempts(&target).unwrap();
+    assert_eq!(
+        attempts.iter().any(|a| a
+            .observations
+            .iter()
+            .any(|o| o.stage == ylmcl_contract::LaunchStage::WindowReady)),
+        with_window
+    );
+    assert_eq!(
+        service
+            .launcher_state()
+            .unwrap()
+            .selected_instance_id
+            .as_ref(),
+        Some(expected)
+    );
+    cx.wait_for(window.into(), wait, |_, cx| {
+        let d = desktop.read(cx);
+        !d.player_busy && d.shelf.as_ref().and_then(|s| s.selected.as_ref()) == Some(expected)
+    })
+    .await;
     let actual = fs::read_to_string(target_dir.join("temporary-heap")).unwrap();
     assert_eq!(
         PathBuf::from(actual).canonicalize().unwrap(),

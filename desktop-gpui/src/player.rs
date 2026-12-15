@@ -8,6 +8,7 @@ pub mod manage;
 mod mods;
 mod moments;
 pub mod resources;
+pub(super) mod selection;
 use gpui_kit::{Image, ImageFormat};
 use std::{
     collections::HashMap,
@@ -80,6 +81,7 @@ impl Row {
         }
     }
 }
+#[derive(Clone)]
 pub struct Shelf {
     pub accounts: Result<ylmcl_contract::AccountsResponse, String>,
     pub login: Result<Option<ylmcl_contract::VersionLogin>, String>,
@@ -90,10 +92,11 @@ pub struct Shelf {
 
 pub async fn shelf(
     service: Arc<AppService>,
-    select: Option<String>,
+    select: Option<selection::Choice>,
     previous: Option<Arc<Vec<Row>>>,
 ) -> Result<Shelf, String> {
-    if let Some(id) = select {
+    if let Some(selection::Choice::Save(ref id)) = select {
+        let id = id.clone();
         let service = service.clone();
         tokio::task::spawn_blocking(move || {
             service.select_instance(SelectInstanceRequest { instance_id: id })
@@ -130,26 +133,24 @@ pub async fn shelf(
         }
         let mut rows: Vec<Row> = rows;
         distinguish_names(&mut rows);
-        let selected = list
-            .selected_instance_id
+        let selected = match select {
+            Some(selection::Choice::Preview(id)) if rows.iter().any(|r| r.instance.id == id) => {
+                Some(id)
+            }
+            _ => list.selected_instance_id,
+        };
+        let login = match selected
             .as_ref()
-            .or_else(|| rows.first().map(|r| &r.instance.id));
-        let login = selected
-            .map(|id| {
-                service
-                    .version_settings(&ylmcl_contract::GetVersionSettingsRequest {
-                        instance_id: id.clone(),
-                    })
-                    .map(|r| r.settings.login)
-                    .map_err(|e| e.message)
-            })
-            .transpose()
-            .map(Option::flatten);
+            .or_else(|| rows.first().map(|r| &r.instance.id))
+        {
+            Some(id) => selection::login_for(&service, id),
+            None => Ok(None),
+        };
         Shelf {
             accounts,
             login,
             rows: Arc::new(rows),
-            selected: list.selected_instance_id,
+            selected,
             issues: issues.into(),
         }
     })
@@ -366,16 +367,24 @@ mod tests {
             let b = service
                 .create_instance(CreateInstanceRequest::new("Second", "1.21.11"))
                 .unwrap();
-            let view = shelf(service.clone(), Some(b.id.clone()), None)
-                .await
-                .unwrap();
+            let view = shelf(
+                service.clone(),
+                Some(selection::Choice::Save(b.id.clone())),
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(view.rows.len(), 2);
             assert_eq!(view.selected.as_deref(), Some(b.id.as_str()));
             assert_ne!(a.id, b.id);
             assert!(
-                shelf(service.clone(), Some("missing-id".into()), None)
-                    .await
-                    .is_err()
+                shelf(
+                    service.clone(),
+                    Some(selection::Choice::Save("missing-id".into())),
+                    None
+                )
+                .await
+                .is_err()
             );
             drop(service);
             let reopened = Arc::new(AppService::new(config).unwrap());

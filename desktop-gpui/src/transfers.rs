@@ -941,7 +941,7 @@ impl Render for Transfers {
                             .label("启动游戏")
                             .h(px(38.))
                             .icon(ui::icon(Glyph::Play))
-                            .tooltip("启动任务对应的这份游戏，首页选择保持不变")
+                            .tooltip("启动刚安装的这份游戏。游戏窗口打开后，首页会记住它。")
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(TaskNav::Launch(launch.clone()))
                             })),
@@ -981,7 +981,7 @@ impl Render for Transfers {
                     Button::new("task-instance")
                         .outline()
                         .label("设为首页游戏")
-                        .tooltip("将这份游戏选为首页目标，暂不启动")
+                        .tooltip("下次打开启动器时先显示这份游戏。现在不启动。")
                         .on_click(
                             cx.listener(move |_, _, _, cx| cx.emit(TaskNav::Home(id.clone()))),
                         ),

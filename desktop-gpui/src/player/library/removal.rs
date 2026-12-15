@@ -83,6 +83,9 @@ impl Desktop {
     fn deleted_library_row(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         let next = self.library_rows.neighbor(id);
         self.registry_epoch += 1; // discard a read that began before deletion
+        if self.player_preview.as_deref() == Some(id) {
+            self.player_preview = None;
+        }
         if let Some(shelf) = &mut self.shelf {
             std::sync::Arc::make_mut(&mut shelf.rows).retain(|r| r.instance.id != id);
             if shelf.selected.as_deref() == Some(id) {

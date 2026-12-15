@@ -67,6 +67,7 @@ enum Event {
     RefreshShelf,
     Launch(String),
     SessionStarted(String),
+    GameOpened(Result<String, String>),
     #[cfg(windows)]
     Visible(u32, tokio::sync::oneshot::Sender<bool>, tokio::sync::oneshot::Sender<()>),
     ExitAfterLaunch,
@@ -135,6 +136,7 @@ struct Desktop {
     _badge_watch: Task<()>,
     transfers_sub: Option<Subscription>,
     player_pending: Option<Option<String>>,
+    player_preview: Option<String>,
     starting_install: bool,
     operator: Option<Entity<server::workspace::Workspace>>,
     operator_sub: Option<Subscription>,
@@ -301,6 +303,16 @@ impl Desktop {
                                     });
                                 }
                             }
+                            Event::GameOpened(result) => match result {
+                                Ok(id) => {
+                                    this.show_opened_game(id);
+                                }
+                                Err(error) => {
+                                    let _ = this.window.update(cx, |_, w, cx| {
+                                        w.push_notification(format!("游戏已打开，未能记住首页游戏。{error}"), cx)
+                                    });
+                                }
+                            },
                             Event::MissingJava(m) => this.accept_missing(*m, cx),
                             Event::GameDone(result) => {
                                 cx.defer(session_window::restore);
@@ -536,6 +548,7 @@ impl Desktop {
             _badge_watch: badge_watch,
             transfers_sub: None,
             player_pending: None,
+            player_preview: None,
             starting_install: false,
             operator: None,
             operator_sub: None,
@@ -591,27 +604,6 @@ impl Desktop {
                 .unwrap_or_else(|| s.player_focus.clone())
                 .focus(w, cx);
         }));
-    }
-    fn refresh_player(&mut self, id: Option<String>) {
-        if self.player_busy {
-            if id.is_some() || self.player_pending.is_none() {
-                self.player_pending = Some(id)
-            }
-            return;
-        }
-        self.player_busy = true;
-        let epoch = self.accounts_epoch;
-        let registry_epoch = self.registry_epoch;
-        let service = self.service.clone();
-        let previous = self.shelf.as_ref().map(|shelf| shelf.rows.clone());
-        let send = self.send.clone();
-        self.runtime.spawn(async move {
-            let _ = send.send(Event::Shelf(
-                epoch,
-                registry_epoch,
-                player::shelf(service, id, previous).await,
-            ));
-        });
     }
     fn home(&mut self, cx: &mut Context<Self>) {
         self.before_page(Page::Player, cx);
@@ -808,9 +800,9 @@ impl Desktop {
                         catalog::CatalogEvent::Open(id) => {
                             s.before_page(Page::Player, cx);
                             s.set_page(Page::Player, cx);
-                            s.refresh_player(Some(id.clone()))
+                            s.preview_game(id.clone())
                         }
-                        catalog::CatalogEvent::ManualCreated(id) => {
+                        catalog::CatalogEvent::ManualCreated => {
                             s.before_page(Page::Library, cx);
                             s.set_page(Page::Library, cx);
                             s.library_rows.start();
@@ -823,7 +815,7 @@ impl Desktop {
                                     })
                                 });
                             });
-                            s.refresh_player(Some(id.clone()));
+                            s.refresh_player(None);
                             s.read_pools(cx);
                         }
                         catalog::CatalogEvent::Changed => s.refresh_player(None),
@@ -1121,7 +1113,7 @@ async fn run_game(
             None => "游戏进程已退出，退出码未记录。".into(),
         }));
     }
-    let _ = send.send(Event::SessionStarted(intent.instance));
+    let _ = send.send(Event::SessionStarted(intent.instance.clone()));
     let observed = |stage| {
         if let (Some(id), Some(session)) = (&report.instance_id, &report.session_id)
             && let Err(e) = service.record_window_observation(id, session, stage)
@@ -1147,6 +1139,9 @@ async fn run_game(
             }
         }
         observed(LaunchStage::WindowReady);
+    player::selection::remember_opened(
+        &service, &intent.instance, report.instance_id.as_deref(), LaunchStage::WindowReady, send,
+    ).await;
         if policy != LaunchWindow::KeepOpen {
             if notice_started.is_none() && service.background_work_is_running() {
                 let _ = send.send(Event::BackgroundWorkContinues);
@@ -1173,7 +1168,13 @@ async fn run_game(
         }
     }
     #[cfg(not(windows))]
-    observed(LaunchStage::WindowDetectionUnavailable);
+    {
+        observed(LaunchStage::WindowDetectionUnavailable);
+        player::selection::remember_opened(
+            &service, &intent.instance, report.instance_id.as_deref(),
+            LaunchStage::WindowDetectionUnavailable, send,
+        ).await;
+    }
     finished.await.map_err(|_| "游戏进程监督已中断")?;
     Ok(Finish::Ended("游戏会话已结束".into()))
 }

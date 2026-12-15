@@ -144,7 +144,7 @@ impl Desktop {
                     .accessibility_label(label.clone())
                     .toggled(selected)
                     .tooltip(format!(
-                        "{}\n{}\n{}",
+                        "{}\n{}\n{}\n打开游戏后，首页会记住这份游戏。",
                         label,
                         detail,
                         item.game_dir.display()
@@ -199,7 +199,7 @@ impl Desktop {
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if !selected {
-                            s.refresh_player(Some(key.clone()));
+                            s.preview_game(key.clone());
                             cx.notify();
                         }
                     })),

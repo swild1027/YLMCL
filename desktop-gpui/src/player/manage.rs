@@ -949,7 +949,7 @@ impl Render for Manage {
                         .label("启动游戏")
                         .h(px(39.))
                         .min_w(px(124.))
-                        .tooltip("启动这份游戏，首页选择保持不变")
+                        .tooltip("游戏窗口打开后，首页会记住这份游戏。")
                         .on_click(cx.listener(|s, _, w, cx| {
                             let id = s.row.instance.id.clone();
                             crate::navigation::after_event(

@@ -106,7 +106,7 @@ impl Desktop {
                                 let what = if s.target.is_some() {
                                     "关联的客户端或启动身份"
                                 } else {
-                                    "任务关联的实例"
+                                    "这份游戏"
                                 };
                                 s.state = Start::Refused(format!("无法读取{what}：{e}"))
                             }
@@ -142,7 +142,7 @@ impl Desktop {
                 } else if join {
                     "启动本机客户端"
                 } else {
-                    "从下载任务启动游戏"
+                    "启动游戏"
                 })
                 .child(view.clone())
                 .on_close(move |_, _, cx| close.update(cx, |s, _| s.closed = true))
@@ -203,7 +203,7 @@ impl Render for LaunchPanel {
                 "仅核对当前实例，不会启动游戏或修改 Mod。"
             }
             Start::Reviewed => "请先查看差异。可以关闭处理，也可以仅本次继续尝试。",
-            Start::Checking => "正在核对任务关联的实例。",
+            Start::Checking => "正在核对版本和启动设置。",
             Start::Watching => launch.map_or("此启动记录已不在当前窗口。", |d| {
                 d.launch_message.as_str()
             }),

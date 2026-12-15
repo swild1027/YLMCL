@@ -117,7 +117,7 @@ impl Form {
         let svc = c.read(cx).service.clone();
         let task = c.read(cx).runtime.spawn_blocking(move || {
             svc.create_instance(req)
-                .map(|i| i.id)
+                .map(|_| ())
                 .map_err(|e| e.message)
         });
         self.busy = true;
@@ -127,9 +127,9 @@ impl Form {
         cx.spawn(async move |v, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             match r {
-                Ok(id) => {
+                Ok(()) => {
                     let _ = win.update(cx, |_, w, cx| w.close_dialog(cx));
-                    let _ = owner.update(cx, |_, cx| cx.emit(CatalogEvent::ManualCreated(id)));
+                    let _ = owner.update(cx, |_, cx| cx.emit(CatalogEvent::ManualCreated));
                 }
                 Err(e) => {
                     let _ = v.update(cx, |s, cx| {

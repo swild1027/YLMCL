@@ -230,7 +230,7 @@ impl Desktop {
                     .children(total.map(|n|ui::tag(format!("{n} 个游戏"),t.muted_foreground)))
                     .child(ui::explain("library-guide","游戏实例",
                         "同一个版本也可以有几份独立配置。点击游戏名称就能管理它。",
-                        "从这里启动不会改变首页选择。需要把它放到首页时，请打开右侧的更多操作。游戏目录和存档是否共用取决于隔离设置。",cx)))
+                        "首页会记住上次打开的游戏。也可以在更多操作里手动指定。游戏目录和存档是否共用取决于隔离设置。",cx)))
                 .child(quick))
             .child(ui::panel(cx).px_4().py_3().gap_2().child(ui::row().gap_4()
                 .child(div().min_w_0().flex_1().child(Input::new(&self.library_search)

@@ -31,7 +31,7 @@ const LANES: [(&str, &str); 3] = [
     ("neoforge", "NeoForge"),
 ];
 pub enum CatalogEvent {
-    ManualCreated(String),
+    ManualCreated,
     Changed,
     Open(String),
     Job(String),

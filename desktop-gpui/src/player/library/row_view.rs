@@ -263,6 +263,7 @@ impl Desktop {
             );
         }
         let owner = cx.weak_entity();
+        let can_set_home = !broken && (!selected || self.player_preview.is_some());
         let menu_id = id.clone();
         let menu_title = title.clone();
         actions = actions.child(
@@ -273,7 +274,7 @@ impl Desktop {
                 .accessibility_label(format!("{title} 的实例操作"))
                 .disabled(busy)
                 .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
-                    if !selected && !broken {
+                    if can_set_home {
                         let home = owner.clone();
                         let target = menu_id.clone();
                         menu = menu.item(PopupMenuItem::new("设为首页并前往").on_click(
