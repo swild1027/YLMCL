@@ -113,19 +113,8 @@ impl WindowsWindowInner {
                 let schedule_trim = self.state.renderer.borrow_mut().end_live_resize(
                     std::time::Duration::from_millis(SURFACE_TRIM_DELAY_MS.into()),
                 );
-                // WM_TIMER is low priority. Keep the settled frame at its true
-                // viewport and reclaim spare storage outside the mouse-up path.
-                if schedule_trim
-                    && unsafe {
-                        SetTimer(
-                            Some(handle),
-                            SURFACE_TRIM_TIMER_ID,
-                            SURFACE_TRIM_DELAY_MS,
-                            None,
-                        )
-                    } == 0
-                {
-                    self.handle_surface_trim(handle, true);
+                if schedule_trim {
+                    self.schedule_surface_trim(handle);
                 }
                 None
             }
@@ -286,12 +275,29 @@ impl WindowsWindowInner {
             should_resize_renderer = true;
         }
 
-        self.handle_size_change(new_size, scale_factor, should_resize_renderer);
+        self.handle_size_change(handle, new_size, scale_factor, should_resize_renderer);
         Some(0)
+    }
+
+    // One low-priority timer per HWND. Setting it again resets the
+    // deadline. Never wait for ResizeBuffers on the mouse-up path.
+    fn schedule_surface_trim(&self, handle: HWND) {
+        if unsafe {
+            SetTimer(
+                Some(handle),
+                SURFACE_TRIM_TIMER_ID,
+                SURFACE_TRIM_DELAY_MS,
+                None,
+            )
+        } == 0
+        {
+            self.handle_surface_trim(handle, true);
+        }
     }
 
     fn handle_size_change(
         &self,
+        handle: HWND,
         device_size: Size<DevicePixels>,
         scale_factor: f32,
         should_resize_renderer: bool,
@@ -299,13 +305,21 @@ impl WindowsWindowInner {
         let new_logical_size = device_size.to_pixels(scale_factor);
 
         self.state.logical_size.set(new_logical_size);
-        if should_resize_renderer
-            && let Err(e) = self.state.renderer.borrow_mut().resize(device_size)
-        {
-            log::error!("Failed to resize renderer, invalidating devices: {}", e);
-            self.state
-                .invalidate_devices
-                .store(true, std::sync::atomic::Ordering::Release);
+        if should_resize_renderer {
+            let result = self.state.renderer.borrow_mut().resize(
+                device_size,
+                std::time::Duration::from_millis(SURFACE_TRIM_DELAY_MS.into()),
+            );
+            match result {
+                Ok(true) => self.schedule_surface_trim(handle),
+                Ok(false) => {}
+                Err(e) => {
+                    log::error!("Failed to resize renderer, invalidating devices: {}", e);
+                    self.state
+                        .invalidate_devices
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
         }
         if let Some(mut callback) = self.state.callbacks.resize.take() {
             callback(new_logical_size, scale_factor);
@@ -339,7 +353,14 @@ impl WindowsWindowInner {
     }
 
     fn handle_timer_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
-        if wparam.0 == SURFACE_TRIM_TIMER_ID {
+        if wparam.0 == crate::directx_renderer::PRESENT_RETRY_ID {
+            let retry = self.state.renderer.borrow_mut().finish_pending_present();
+            if let Err(error) = retry {
+                log::error!("Failed to present resized frame: {error}");
+                self.state.invalidate_devices.store(true, Ordering::Release);
+            }
+            Some(0)
+        } else if wparam.0 == SURFACE_TRIM_TIMER_ID {
             self.handle_surface_trim(handle, false)
         } else if wparam.0 == SIZE_MOVE_LOOP_TIMER_ID {
             let mut runnables = self.main_receiver.clone().try_iter();
@@ -760,7 +781,8 @@ impl WindowsWindowInner {
         }
         // The IME context is per-thread. Only complete an existing composition
         // when leaving text input in the focused window.
-        if !ime_enabled && unsafe { GetFocus() } == handle
+        if !ime_enabled
+            && unsafe { GetFocus() } == handle
             && let Some(ctx) = ImeContext::get(handle)
         {
             unsafe {
@@ -978,7 +1000,7 @@ impl WindowsWindowInner {
                 // SetWindowPos may not send WM_SIZE for maximized windows in some cases,
                 // so we manually update the size to ensure proper rendering
                 let device_size = size(DevicePixels(width), DevicePixels(height));
-                self.handle_size_change(device_size, new_scale_factor, true);
+                self.handle_size_change(handle, device_size, new_scale_factor, true);
             }
         } else {
             // For non-maximized windows, use the suggested RECT from the system

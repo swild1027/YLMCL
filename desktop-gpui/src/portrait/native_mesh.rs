@@ -1,5 +1,4 @@
-//! The compositor owns the device and every
-//! submission; the wardrobe supplies source textures and geometry.
+//! The inventory and wardrobe share GPUI's device, each with a retained target.
 use anyhow::{Context, Result, ensure};
 use gpui_kit::{D3d11SurfaceSource, D3d11SurfaceView, DevicePixels, size};
 use std::sync::{
@@ -19,7 +18,7 @@ const MAX_VERTICES: usize = 450;
 
 pub struct MeshSources {
     pub skin: Arc<super::skin::Skin>,
-    pub nameplate: image::RgbaImage,
+    pub nameplate: Option<image::RgbaImage>,
 }
 
 #[derive(Default)]
@@ -68,20 +67,38 @@ impl NativeMeshFrame {
             }
             if slot.is_none() {
                 #[cfg(feature = "ui-replay")]
-                if std::env::var_os("YLMCL_WARDROBE_FORCE_NATIVE_FAILURE").is_some() {
+                if std::env::var_os(if self.sources.nameplate.is_some() {
+                    "YLMCL_WARDROBE_FORCE_NATIVE_FAILURE"
+                } else {
+                    "YLMCL_INVENTORY_FORCE_NATIVE_FAILURE"
+                })
+                .is_some()
+                {
                     anyhow::bail!("injected native portrait failure");
                 }
                 *slot = Some(Gpu::new(device)?);
                 #[cfg(feature = "ui-replay")]
-                eprintln!("wardrobe-native,compositor-device-reused");
+                eprintln!(
+                    "{}-native,compositor-device-reused",
+                    if self.sources.nameplate.is_some() {
+                        "wardrobe"
+                    } else {
+                        "inventory"
+                    }
+                );
             }
             slot.as_mut().unwrap().frame(self, ctx)
         })();
-        if result.is_err() {
+        if let Err(_reason) = &result {
             #[cfg(feature = "ui-replay")]
             eprintln!(
-                "wardrobe-native,render-error,{}",
-                result.as_ref().unwrap_err()
+                "{}-native,render-error,{}",
+                if self.sources.nameplate.is_some() {
+                    "wardrobe"
+                } else {
+                    "inventory"
+                },
+                _reason
             );
             if let Ok(mut slot) = self.session.gpu.lock() {
                 *slot = None;
@@ -121,7 +138,7 @@ impl D3d11SurfaceSource for NativeMeshFrame {
 struct Source {
     identity: Arc<MeshSources>,
     skin: ID3D11ShaderResourceView,
-    plate: ID3D11ShaderResourceView,
+    plate: Option<ID3D11ShaderResourceView>,
 }
 struct Target {
     size: (u32, u32),
@@ -235,6 +252,20 @@ impl Target {
         })
     }
 }
+/// Keep ordinary drags inside one allocation. Moving to a much lower DPI
+/// also relinquishes the old high-water mark without a timer or readback.
+fn inventory_capacity(current: Option<(u32, u32)>, want: (u32, u32)) -> (u32, u32) {
+    let axis = |old: u32, new: u32| {
+        if old >= new && old <= new * 2 {
+            old
+        } else {
+            new.next_multiple_of(64)
+        }
+    };
+    let (w, h) = current.unwrap_or_default();
+    (axis(w, want.0), axis(h, want.1))
+}
+
 impl Gpu {
     fn new(device: &ID3D11Device) -> Result<Self> {
         let mut vertex = None;
@@ -351,16 +382,25 @@ impl Gpu {
             self.source = Some(Source {
                 identity: frame.sources.clone(),
                 skin: uploaded(&self.device, &frame.sources.skin.pixels)?,
-                plate: uploaded(&self.device, &frame.sources.nameplate)?,
+                plate: frame
+                    .sources
+                    .nameplate
+                    .as_ref()
+                    .map(|p| uploaded(&self.device, p))
+                    .transpose()?,
             });
         }
-        if self
-            .target
-            .as_ref()
-            .is_none_or(|t| t.size != (frame.width, frame.height))
-        {
+        // The sprite samples the top left logical rectangle using the actual
+        // backing dimensions. Never stretch the player or quantize its pose.
+        let want = (frame.width, frame.height);
+        let capacity = if frame.sources.nameplate.is_none() {
+            inventory_capacity(self.target.as_ref().map(|t| t.size), want)
+        } else {
+            want
+        };
+        if self.target.as_ref().is_none_or(|t| t.size != capacity) {
             drop(self.target.take());
-            self.target = Some(Target::new(&self.device, frame.width, frame.height)?);
+            self.target = Some(Target::new(&self.device, capacity.0, capacity.1)?);
         }
         let t = self.target.as_ref().unwrap();
         let s = self.source.as_ref().unwrap();
@@ -407,8 +447,10 @@ impl Gpu {
             ctx.PSSetShader(&self.pixel, None);
             ctx.PSSetShaderResources(0, Some(&[Some(s.skin.clone())]));
             ctx.Draw(frame.body, 0);
-            if count > frame.body as usize {
-                ctx.PSSetShaderResources(0, Some(&[Some(s.plate.clone())]));
+            if count > frame.body as usize
+                && let Some(plate) = &s.plate
+            {
+                ctx.PSSetShaderResources(0, Some(&[Some(plate.clone())]));
                 ctx.OMSetDepthStencilState(&self.through, 0);
                 ctx.Draw(12, frame.body);
                 ctx.OMSetDepthStencilState(&self.less, 0);
@@ -422,5 +464,22 @@ impl Gpu {
         }
         self.drawn = Arc::downgrade(frame);
         Ok(t.colors.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inventory_capacity;
+    #[test]
+    fn inventory_keeps_texels_while_resizing_and_releases_large_targets() {
+        let mut cap = inventory_capacity(None, (219, 309));
+        assert_eq!(cap, (256, 320));
+        for n in 0..36 {
+            cap = inventory_capacity(Some(cap), (219 - n, 309 - n));
+            assert_eq!(cap, (256, 320));
+        }
+        let large = inventory_capacity(Some(cap), (681, 960));
+        assert_eq!(large, (704, 960));
+        assert_eq!(inventory_capacity(Some(large), (219, 309)), (256, 320));
     }
 }

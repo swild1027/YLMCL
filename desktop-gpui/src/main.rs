@@ -474,7 +474,7 @@ impl Desktop {
             notices::Panel::new(data.clone(), service.clone(), runtime.clone(), files.clone())
         });
         let update_panel = |target,cx:&mut Context<Self>|cx.new(|cx|releases::Panel::new(
-            data.clone(),service.clone(),runtime.clone(),modules.downgrade(),window.window_handle(),target,cx));
+            data.clone(),service.clone(),files.clone(),modules.downgrade(),window.window_handle(),target,cx));
         let launcher=update_panel(ylmcl_desktop_host::distribution::Target::Launcher,cx);
         let suite=update_panel(ylmcl_desktop_host::distribution::Target::Suite,cx);
         notices.update(cx,|p,_|p.official=Some(launcher));

@@ -18,7 +18,7 @@ use windows::{
             DirectWrite::*,
             Dxgi::{Common::*, *},
         },
-        UI::WindowsAndMessaging::GetClientRect,
+        UI::WindowsAndMessaging::{GetClientRect, KillTimer, SetTimer},
     },
     core::{HSTRING, Interface},
 };
@@ -29,6 +29,7 @@ use gpui::*;
 
 pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+pub(crate) const PRESENT_RETRY_ID: usize = 3;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
 pub(crate) struct FontInfo {
@@ -53,6 +54,8 @@ pub(crate) struct DirectXRenderer {
     height: u32,
     needs_initial_composition_size: bool,
     live_resize: bool,
+    retry_pending: bool,
+    last_size_change: Option<std::time::Instant>,
     trim_live_surface_at: Option<std::time::Instant>,
 
     /// Whether we want to skip drwaing due to device lost events.
@@ -204,6 +207,8 @@ impl DirectXRenderer {
             height: 1,
             needs_initial_composition_size: !disable_direct_composition,
             live_resize: false,
+            retry_pending: false,
+            last_size_change: None,
             trim_live_surface_at: None,
             skip_draws: false,
         })
@@ -272,16 +277,57 @@ impl DirectXRenderer {
         Some(())
     }
 
-    #[inline]
+    fn cancel_present_retry(&mut self) {
+        if std::mem::take(&mut self.retry_pending) {
+            // SAFETY: the renderer is owned by this HWND's window thread.
+            let _ = unsafe { KillTimer(Some(self.hwnd), PRESENT_RETRY_ID) };
+        }
+    }
+
+    pub(crate) fn finish_pending_present(&mut self) -> Result<()> {
+        if self.retry_pending {
+            self.cancel_present_retry();
+            if let Some(resources) = &self.resources {
+                // A failed non-blocking Present leaves the back buffer intact.
+                unsafe { resources.swap_chain.Present(0, DXGI_PRESENT(0)) }
+                    .ok()
+                    .context("Submitting last resized frame")?;
+            }
+        }
+        Ok(())
+    }
+
     fn present(&mut self) -> Result<()> {
-        let result = unsafe {
-            self.resources
-                .as_ref()
-                .expect("resources missing")
-                .swap_chain
-                .Present(0, DXGI_PRESENT(0))
-        };
-        result.ok().context("Presenting swap chain failed")
+        let chain = &self
+            .resources
+            .as_ref()
+            .context("missing render target")?
+            .swap_chain;
+        if self.trim_live_surface_at.is_some() {
+            // A DirectComposition burst can outrun the composition queue. Do
+            // not hold up the next WM_SIZE waiting for a stale intermediate
+            // frame. One timer submits the latest frame after input stops.
+            let outcome = unsafe { chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT) };
+            if outcome.is_ok() {
+                self.cancel_present_retry();
+                return Ok(());
+            }
+            if outcome == DXGI_ERROR_WAS_STILL_DRAWING {
+                if self.retry_pending {
+                    return Ok(());
+                }
+                if unsafe { SetTimer(Some(self.hwnd), PRESENT_RETRY_ID, 16, None) } != 0 {
+                    self.retry_pending = true;
+                    return Ok(());
+                }
+            } else if outcome != DXGI_ERROR_INVALID_CALL {
+                self.cancel_present_retry();
+                return outcome.ok().context("Presenting resized frame");
+            }
+        }
+        let outcome = unsafe { chain.Present(0, DXGI_PRESENT(0)) };
+        self.cancel_present_retry();
+        outcome.ok().context("Presenting swap chain failed")
     }
 
     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
@@ -292,6 +338,7 @@ impl DirectXRenderer {
     }
 
     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
+        self.cancel_present_retry();
         let disable_direct_composition = self.direct_composition.is_none();
 
         unsafe {
@@ -609,11 +656,14 @@ impl DirectXRenderer {
 
     pub(crate) fn begin_live_resize(&mut self) {
         self.live_resize = true;
+        self.last_size_change = None;
         self.trim_live_surface_at = None;
     }
 
     pub(crate) fn cancel_live_resize(&mut self) {
+        self.cancel_present_retry();
         self.live_resize = false;
+        self.last_size_change = None;
         self.trim_live_surface_at = None;
     }
 
@@ -642,22 +692,42 @@ impl DirectXRenderer {
         self.trim_live_surface_at = None;
         let needs_trim = self.needs_surface_trim();
         if needs_trim {
-            self.resize_surface(self.width, self.height)?;
+            self.last_size_change = None;
+            self.resize_surface(self.width, self.height, false)?;
         }
         Ok(Some(needs_trim))
     }
 
-    pub(crate) fn resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {
+    /// Snapping, layout utilities and DPI changes can send consecutive
+    /// WM_SIZE without entering Win32's modal sizing loop. Keep the first
+    /// change exact and coalesce only the backing storage of a burst.
+    pub(crate) fn resize(
+        &mut self,
+        new_size: Size<DevicePixels>,
+        quiet_period: std::time::Duration,
+    ) -> Result<bool> {
         if self.needs_initial_composition_size {
-            // Win32 can send WM_SIZE for CW_USEDEFAULT before initial placement.
-            // The window still tracks these messages for layout and DPI; only
-            // allocating GPU backing for the provisional size is deferred.
-            return Ok(());
+            return Ok(false);
         }
-        self.resize_surface(
-            new_size.width.0.max(1) as u32,
-            new_size.height.0.max(1) as u32,
-        )
+        let w = new_size.width.0.max(1) as u32;
+        let h = new_size.height.0.max(1) as u32;
+        if (w, h) == (self.width, self.height) {
+            return Ok(false);
+        }
+        let burst = if self.direct_composition.is_some() && !self.live_resize {
+            let now = std::time::Instant::now();
+            let previous = self.last_size_change.replace(now);
+            in_size_burst(previous, now, quiet_period)
+        } else {
+            false
+        };
+        self.resize_surface(w, h, self.live_resize || burst)?;
+        if !self.live_resize {
+            self.trim_live_surface_at = self
+                .needs_surface_trim()
+                .then(|| std::time::Instant::now() + quiet_period);
+        }
+        Ok(self.trim_live_surface_at.is_some())
     }
 
     pub(crate) fn size_initial_surface(&mut self) -> Result<()> {
@@ -670,19 +740,21 @@ impl DirectXRenderer {
         self.resize_surface(
             (rect.right - rect.left).max(1) as u32,
             (rect.bottom - rect.top).max(1) as u32,
+            false,
         )?;
         self.needs_initial_composition_size = false;
         Ok(())
     }
 
-    fn resize_surface(&mut self, width: u32, height: u32) -> Result<()> {
+    fn resize_surface(&mut self, width: u32, height: u32, reuse: bool) -> Result<()> {
+        self.cancel_present_retry();
         let previous = (self.width, self.height);
         self.width = width;
         self.height = height;
         let devices = self.devices.as_ref().context("devices missing")?;
         let resources = self.resources.as_mut().context("resources missing")?;
         let exact = (width, height);
-        let capacity = if self.live_resize && self.direct_composition.is_some() {
+        let capacity = if reuse && self.direct_composition.is_some() {
             live_capacity(resources.capacity, exact)
         } else {
             exact
@@ -1083,6 +1155,14 @@ impl DirectXRenderer {
     }
 }
 
+fn in_size_burst(
+    previous: Option<std::time::Instant>,
+    now: std::time::Instant,
+    quiet: std::time::Duration,
+) -> bool {
+    previous.is_some_and(|last| now.saturating_duration_since(last) < quiet)
+}
+
 /// Use existing capacity during a drag. Round just the growing axes, never
 /// change the viewport size, and don't round above the D3D11 texture limit.
 fn live_capacity(current: (u32, u32), new: (u32, u32)) -> (u32, u32) {
@@ -1104,7 +1184,21 @@ fn live_capacity(current: (u32, u32), new: (u32, u32)) -> (u32, u32) {
 
 #[cfg(test)]
 mod capacity_tests {
-    use super::live_capacity;
+    use super::{in_size_burst, live_capacity};
+
+    #[test]
+    fn only_adjacent_size_changes_share_a_reserve() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let quiet = Duration::from_millis(300);
+        assert!(!in_size_burst(None, start, quiet));
+        assert!(in_size_burst(
+            Some(start),
+            start + Duration::from_millis(16),
+            quiet
+        ));
+        assert!(!in_size_burst(Some(start), start + quiet, quiet));
+    }
 
     #[test]
     fn a_drag_does_not_reallocate_for_every_intermediate_extent() {

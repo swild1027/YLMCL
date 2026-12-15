@@ -1,5 +1,5 @@
 //! Official YLMCL updates are independent of the optional notice feed.
-use crate::modules::Modules;
+use crate::{file_work::FileWork, modules::Modules};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, WindowExt,
@@ -29,7 +29,7 @@ impl Default for Preferences {
 pub struct Panel {
     root: PathBuf,
     service: Arc<AppService>,
-    runtime: tokio::runtime::Handle,
+    files: FileWork,
     target: Target,
     modules: WeakEntity<Modules>,
     prefs: Preferences,
@@ -44,7 +44,7 @@ impl Panel {
     pub fn new(
         root: PathBuf,
         service: Arc<AppService>,
-        runtime: tokio::runtime::Handle,
+        files: FileWork,
         modules: WeakEntity<Modules>,
         win: AnyWindowHandle,
         target: Target,
@@ -53,7 +53,7 @@ impl Panel {
         let mut panel = Self {
             root,
             service,
-            runtime,
+            files,
             target,
             modules,
             win,
@@ -68,7 +68,7 @@ impl Panel {
             panel.busy = true;
             let file = panel.settings();
             let data = panel.root.clone();
-            let job = panel.runtime.spawn_blocking(move || {
+            let job = panel.files.run(move || {
                 let prefs = match std::fs::read(file) {
                     Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Preferences::default(),
@@ -77,7 +77,7 @@ impl Panel {
                 Ok((prefs, distribution::status(&data)))
             });
             cx.spawn(async move |view, cx| {
-                let prefs = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+                let prefs = job.await.and_then(|r| r);
                 let _ = view.update(cx, |s, cx| {
                     s.busy = false;
                     match prefs {
@@ -116,11 +116,11 @@ impl Panel {
     fn save(&mut self, p: Preferences, cx: &mut Context<Self>) {
         let path = self.settings();
         self.busy = true;
-        let task = self.runtime.spawn_blocking(move || {
+        let task = self.files.run(move || {
             ylmcl_storage::write_json_atomic_blocking(path, &p).map_err(|e| e.to_string())
         });
         cx.spawn(async move |view, cx| {
-            let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let r = task.await.and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
                 match r {
@@ -145,11 +145,14 @@ impl Panel {
         self.busy = true;
         self.message = "正在核对官方发行清单…".into();
         let (service, root, target) = (self.service.clone(), self.root.clone(), self.target);
-        let task = self.runtime.spawn(async move {
-            distribution::check(&service, &root, env!("CARGO_PKG_VERSION"), target).await
-        });
+        let files = self.files.clone();
         cx.spawn(async move |view, cx| {
-            let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let r = files
+                .run_async(async move {
+                    distribution::check(&service, &root, env!("CARGO_PKG_VERSION"), target).await
+                })
+                .await
+                .and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
                 match r {
@@ -197,18 +200,22 @@ impl Panel {
         .into();
         let (root, service) = (self.root.clone(), self.service.clone());
         let suite_only = !offer.launcher();
-        let task = if confirm {
-            self.runtime
-                .spawn_blocking(move || distribution::confirm(&service, &root, &offer))
-        } else {
-            self.runtime.spawn(async move {
-                distribution::download(&service, &root, &offer)
-                    .await
-                    .map(|()| "已校验下载文件，等待确认安装。".to_string())
-            })
-        };
+        let files = self.files.clone();
         cx.spawn(async move |view, cx| {
-            let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let result = if confirm {
+                files
+                    .run(move || distribution::confirm(&service, &root, &offer))
+                    .await
+            } else {
+                files
+                    .run_async(async move {
+                        distribution::download(&service, &root, &offer)
+                            .await
+                            .map(|()| "已校验下载文件，等待确认安装。".to_string())
+                    })
+                    .await
+            }
+            .and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
                 match result {

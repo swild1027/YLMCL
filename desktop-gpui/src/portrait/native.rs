@@ -1,7 +1,12 @@
 use super::native_mesh::{MeshSources, NativeMeshFrame, NativeMeshSession};
 use std::sync::Arc;
 
-use super::{font::nameplate, gpu::FrameSpec, mesh::vertices, skin::Skin};
+use super::{
+    font::nameplate,
+    gpu::FrameSpec,
+    mesh::{Camera, vertices},
+    skin::Skin,
+};
 
 pub fn enabled() -> bool {
     // The backend override belongs to this process. Don't query the
@@ -35,12 +40,11 @@ impl Preview {
         self.session.failed()
     }
     pub fn prepare(&mut self, skin: Arc<Skin>, spec: FrameSpec) {
-        if self
-            .inputs
-            .as_ref()
-            .is_none_or(|old| !Arc::ptr_eq(&skin, &old.skin))
-        {
-            let tag = nameplate(&skin.name);
+        if self.inputs.as_ref().is_none_or(|old| {
+            !Arc::ptr_eq(&skin, &old.skin)
+                || old.nameplate.is_some() != matches!(spec.camera, Camera::Wardrobe { .. })
+        }) {
+            let tag = matches!(spec.camera, Camera::Wardrobe { .. }).then(|| nameplate(&skin.name));
             self.inputs = Some(Arc::new(MeshSources {
                 skin,
                 nameplate: tag,
@@ -50,8 +54,10 @@ impl Preview {
         let aspect = spec.width as f32 / spec.height as f32;
         let mut mesh = vertices(sources.skin.slim, spec.layers, spec.camera, aspect);
         let body = mesh.len() as u32;
-        spec.camera
-            .append_label(sources.nameplate.width() as f32, aspect, &mut mesh);
+        if let Some(plate) = &sources.nameplate {
+            spec.camera
+                .append_label(plate.width() as f32, aspect, &mut mesh);
+        }
         self.frame = Some(Arc::new(NativeMeshFrame {
             session: self.session.clone(),
             sources,

@@ -11,7 +11,13 @@ with headroom on the axes that need it. The HWND clips the larger backing
 surface; layout, rendering and readback still use actual client pixels. After
 the gesture a low-priority timer trims to the settled size and presents once,
 outside the mouse-up path. A fresh gesture cancels pending reclamation.
-The non-composition path still uses exact-sized buffers.
+Frame size changes can also arrive without a modal sizing loop. For
+DirectComposition, a second resize inside the 300 ms quiet period reuses the
+same growth policy. A pending trim allows non-blocking Present. If DXGI
+reports that the queue is still busy, one low-priority retry per window
+submits the latest back buffer. A replacement buffer, device change, minimize
+or successful present cancels the pending retry. Outside this short window
+presentation is unchanged. The non-composition path uses exact-sized buffers.
 
 At startup the composition chain holds a 1×1 placeholder until Win32 applies
 initial placement. Initial size events still drive layout and DPI, but do not

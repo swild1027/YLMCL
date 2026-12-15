@@ -1,7 +1,6 @@
-//! Frame-local rendering for the small orthographic rail portrait. The mesh,
-//! lighting, atlas and layer depths are the same ones used by the wardrobe.
-//! At this size a native raster pass avoids scheduling a second GPU device,
-//! waiting on a readback fence and missing the window's composition deadline.
+//! Orthographic inventory view. Windows keeps the mesh on the compositor.
+//! A CPU raster is retained for non-Windows, fallback and a frozen poster
+//! behind an open account panel. No GPU readback on the input path.
 use super::{
     gpu::FrameSpec,
     mesh::{self, Camera, Vertex},
@@ -14,6 +13,8 @@ use std::sync::Arc;
 mod wardrobe_probe;
 #[derive(Default)]
 pub struct Surface {
+    #[cfg(windows)]
+    native: Option<super::native::Preview>,
     skin: Option<Arc<Skin>>,
     spec: Option<FrameSpec>,
     image: Option<Arc<RenderImage>>,
@@ -42,7 +43,78 @@ impl Surface {
             return serde_json::Value::Null;
         };
         serde_json::json!({"body":p.body,"head":p.head,"nod":p.nod,"pitch":p.pitch,
-            "width":width,"height":height,"renders":self.rendered})
+            "width":width,"height":height,"renders":self.rendered,
+            "backend":if self.image.is_some(){"raster"}else{"native"}})
+    }
+    pub fn cached(&self) -> bool {
+        self.spec.is_some()
+    }
+    pub fn poster(&self) -> Option<Arc<RenderImage>> {
+        if let Some(im) = self.current() {
+            return Some(im);
+        }
+        let mut still = Self::default();
+        still.update(self.skin.as_ref()?, self.spec?).ok()?;
+        still.current()
+    }
+    #[cfg(windows)]
+    pub(super) fn native_frame(
+        &mut self,
+        skin: &Arc<Skin>,
+        spec: FrameSpec,
+        view: &gpui_kit::WeakEntity<super::Portrait>,
+        cx: &mut gpui_kit::App,
+    ) -> Option<Arc<super::native_mesh::NativeMeshFrame>> {
+        use super::{native, native_mesh::NativeMeshSession};
+        if !native::enabled()
+            || self.image.is_some()
+            || !(1..=4096).contains(&spec.width)
+            || !(1..=4096).contains(&spec.height)
+        {
+            return None;
+        }
+        let renderer = self.native.get_or_insert_with(|| {
+            let (failure, signal) = tokio::sync::oneshot::channel();
+            let session = Arc::new(NativeMeshSession::new(move || {
+                let _ = failure.send(());
+            }));
+            let who = Arc::downgrade(&session);
+            let owner = view.clone();
+            cx.spawn(async move |cx| {
+                if signal.await.is_ok()
+                    && let Some(who) = who.upgrade()
+                {
+                    let _ = owner.update(cx, |s, cx| {
+                        if s.visible
+                            && !s.wardrobe
+                            && s.inventory
+                                .borrow()
+                                .native
+                                .as_ref()
+                                .is_some_and(|n| n.owns(&who))
+                        {
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+            native::Preview::new(session)
+        });
+        if renderer.failed() {
+            return None;
+        }
+        if self.spec != Some(spec) || self.skin.as_ref().is_none_or(|s| !Arc::ptr_eq(s, skin)) {
+            renderer.prepare(skin.clone(), spec);
+            self.skin = Some(skin.clone());
+            self.spec = Some(spec);
+            self.changed_at = Some(std::time::Instant::now());
+            #[cfg(feature = "ui-replay")]
+            {
+                self.rendered += 1;
+            }
+        }
+        renderer.frame()
     }
     pub fn current(&self) -> Option<Arc<RenderImage>> {
         self.image.clone()
@@ -57,7 +129,10 @@ impl Surface {
         skin: &Arc<Skin>,
         spec: FrameSpec,
     ) -> Result<Option<Arc<RenderImage>>, String> {
-        if self.spec == Some(spec) && self.skin.as_ref().is_some_and(|s| Arc::ptr_eq(s, skin)) {
+        if self.image.is_some()
+            && self.spec == Some(spec)
+            && self.skin.as_ref().is_some_and(|s| Arc::ptr_eq(s, skin))
+        {
             return Ok(None);
         }
         let Camera::Inventory(_) = spec.camera else {

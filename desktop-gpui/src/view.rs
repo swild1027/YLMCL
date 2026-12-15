@@ -39,33 +39,21 @@ fn brand_glyph(ink: Hsla) -> impl IntoElement {
                     bounds.origin.y + bounds.size.height * y / 32.,
                 )
             };
-            let mut mark = PathBuilder::fill();
-            mark.move_to(xy(2., 4.));
-            for (x, y) in [
-                (9., 4.),
-                (9., 12.),
-                (14., 12.),
-                (14., 18.),
-                (17., 18.),
-                (17., 12.),
-                (22., 12.),
-                (22., 4.),
-                (29., 4.),
-                (29., 16.),
-                (23., 16.),
-                (23., 22.),
-                (18., 22.),
-                (18., 31.),
-                (10., 31.),
-                (10., 22.),
-                (5., 22.),
-                (5., 16.),
-                (2., 16.),
+            // Exact horizontal spans of the original 30 × 32 mark. Sharing
+            // boundaries keeps adjacent rows aligned at fractional DPI and
+            // removes the title bar's dependency on a path-tile mask.
+            for (x1, y1, x2, y2) in [
+                (2., 4., 9., 12.),
+                (22., 4., 29., 12.),
+                (2., 12., 14., 16.),
+                (17., 12., 29., 16.),
+                (5., 16., 14., 18.),
+                (17., 16., 23., 18.),
+                (5., 18., 23., 22.),
+                (10., 22., 18., 31.),
             ] {
-                mark.line_to(xy(x, y));
+                window.paint_quad(fill(Bounds::from_corners(xy(x1, y1), xy(x2, y2)), ink));
             }
-            mark.close();
-            window.paint_path(mark.build().expect("fixed YLMCL mark"), ink)
         },
     )
     .size(px(21.))

@@ -1,4 +1,4 @@
-//! Vanilla 26.2 player boxes and orthographic inventory camera. Units and pivots
+//! Vanilla 26.3 player boxes and orthographic inventory camera. Units and pivots
 //! intentionally match the world model, not the sidebar's DPI or window size.
 use bytemuck::{Pod, Zeroable};
 
@@ -17,9 +17,12 @@ impl Pose {
         pitch: 0.,
     };
     pub fn follow(width: f32, height: f32, x: f32, y: f32) -> Self {
-        let scale = height / 70. * 40.;
-        let yaw = -((width * 0.5 - x) / scale).atan() * 20.;
-        let pitch = ((height * 0.5 - y) / scale).atan() * 20.;
+        // InventoryScreen in Java 26.3 uses a 70-unit viewport, a 40-unit
+        // distance and Math.atan(double), then casts each angle to float.
+        let gui_scale = height / 70.;
+        let angle = |offset: f32| (f64::from(offset / gui_scale / 40.).atan() as f32) * 20.;
+        let yaw = angle(x - width * 0.5);
+        let pitch = angle(height * 0.5 - y);
         Self {
             body: yaw,
             head: yaw,
@@ -290,20 +293,23 @@ mod tests {
     #[test]
     fn inventory_follows_pose_and_scale_on_both_sides_of_the_new_scene() {
         for h in [132., 156., 198.] {
-            let w=h*0.71;
-            let at=|x,y| Pose::follow(w,h,w*x,h*y);
-            assert_eq!(at(0.5,0.5),Pose::REST);
-            let above_left=at(-2.,-1.);
-            let below_right=at(3.,2.);
+            let w = h * 0.71;
+            let at = |x, y| Pose::follow(w, h, w * x, h * y);
+            assert_eq!(at(0.5, 0.5), Pose::REST);
+            let above_left = at(-2., -1.);
+            let below_right = at(3., 2.);
             assert!(above_left.body < 0. && above_left.pitch > 0.);
             assert!(below_right.body > 0. && below_right.pitch < 0.);
-            assert!((above_left.head+below_right.head).abs()<0.0001);
-            assert_eq!(above_left.body,above_left.head);
-            assert_eq!(above_left.nod,-above_left.pitch);
-            assert_eq!(above_left,Pose::follow(2.*w,2.*h,-4.*w,-2.*h));
-            for slim in [false,true] {
-                let lit=vertices(slim,true,Camera::Inventory(Pose::REST),0.71);
-                assert!(lit[0].tint[0]>0.82,"key light should reach the front face");
+            assert!((above_left.head + below_right.head).abs() < 0.0001);
+            assert_eq!(above_left.body, above_left.head);
+            assert_eq!(above_left.nod, -above_left.pitch);
+            assert_eq!(above_left, Pose::follow(2. * w, 2. * h, -4. * w, -2. * h));
+            for slim in [false, true] {
+                let lit = vertices(slim, true, Camera::Inventory(Pose::REST), 0.71);
+                assert!(
+                    lit[0].tint[0] > 0.82,
+                    "key light should reach the front face"
+                );
             }
         }
     }
@@ -320,5 +326,26 @@ mod tests {
             vertices(false, false, Camera::Inventory(Pose::REST), 1.).len(),
             216
         );
+    }
+}
+
+#[cfg(test)]
+mod inventory_26_3 {
+    use super::Pose;
+    #[test]
+    fn follows_the_gui_coordinate_curve_without_a_dead_zone_or_interpolation() {
+        for k in [1., 1.25, 1.5, 2., 3.] {
+            let point =
+                |dx: f32, dy: f32| Pose::follow(50. * k, 70. * k, (25. + dx) * k, (35. + dy) * k);
+            assert_eq!(point(0., 0.), Pose::REST);
+            let a = point(40., -40.);
+            assert!((a.body - 15.707964).abs() < 0.00001);
+            assert_eq!(a.body, a.head);
+            assert_eq!(a.pitch, -a.nod);
+            assert_eq!(a.body, a.pitch);
+            assert!(point(0.125, 0.).body > 0.);
+            assert!(point(0.25, 0.).body > point(0.125, 0.).body);
+            assert_eq!(point(-40., 40.).body, -a.body);
+        }
     }
 }

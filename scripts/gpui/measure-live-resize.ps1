@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$Output,
     [ValidateRange(24, 400)][int]$Steps = 96,
-    [switch]$Operator
+    [switch]$Operator,
+    # Layout managers and programmatic resizes do not enter the modal drag loop.
+    [switch]$Unbracketed
 )
 $ErrorActionPreference = 'Stop'
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
@@ -48,7 +50,7 @@ public static class LiveResizeMeasure {
     [DllImport("psapi", SetLastError=true)] static extern bool GetProcessMemoryInfo(
         IntPtr process, out Counters counters, uint bytes);
 
-    public static void Run(IntPtr window, IntPtr process, int steps, string file) {
+    public static void Run(IntPtr window, IntPtr process, int steps, string file, bool unbracketed) {
         var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try {
             if (!GetWindowRect(window, out var initial) || IsIconic(window))
@@ -78,7 +80,7 @@ public static class LiveResizeMeasure {
                 Record("resize", step, t.Elapsed.TotalMilliseconds);
             }
             Record("initial", -1, 0);
-            RunMessage(0x231); // WM_ENTERSIZEMOVE
+            if (!unbracketed) RunMessage(0x231); // WM_ENTERSIZEMOVE
             bool completedGesture = false;
             try {
                 for (int i = 0; i < steps; ++i) {
@@ -90,7 +92,9 @@ public static class LiveResizeMeasure {
                 Change(steps, w, h);
                 completedGesture = true;
             } finally {
-                if (completedGesture)
+                if (unbracketed)
+                    Record("finish", steps, 0);
+                else if (completedGesture)
                     Record("finish", steps, RunMessage(0x232)); // WM_EXITSIZEMOVE
                 else
                     SendMessageTimeout(window, 0x232, IntPtr.Zero, IntPtr.Zero, 2, 1000, out _);
@@ -133,7 +137,7 @@ try {
         [void][LiveResizeMeasure]::SetForegroundWindow($window)
     }
     Start-Sleep -Seconds 4
-    [LiveResizeMeasure]::Run($window, $proc.Handle, $Steps, (Join-Path $Output 'resize.csv'))
+    [LiveResizeMeasure]::Run($window, $proc.Handle, $Steps, (Join-Path $Output 'resize.csv'), $Unbracketed.IsPresent)
 } finally {
     if ($proc) {
         if (!$proc.HasExited -and $proc.CloseMainWindow()) { [void]$proc.WaitForExit(5000) }

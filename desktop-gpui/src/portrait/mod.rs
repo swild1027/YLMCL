@@ -15,9 +15,9 @@ mod wardrobe;
 
 /// Opt-in fixture input in an inactive window. Never relax the foreground
 /// requirement for the OS pointer or the outside-window sampler.
-#[cfg(all(windows,feature="ui-replay"))]
+#[cfg(all(windows, feature = "ui-replay"))]
 pub(crate) struct ReplayPointer(pub bool);
-#[cfg(all(windows,feature="ui-replay"))]
+#[cfg(all(windows, feature = "ui-replay"))]
 impl gpui_kit::Global for ReplayPointer {}
 
 use gpu::{FrameSpec, Renderer};
@@ -227,7 +227,7 @@ impl Portrait {
         cx.notify()
     }
     pub(crate) fn inventory_cached(&self) -> bool {
-        self.inventory.borrow().current().is_some()
+        self.inventory.borrow().cached()
     }
 
     pub(crate) fn release_inventory(&mut self, cx: &mut Context<Self>) {
@@ -240,7 +240,7 @@ impl Portrait {
         if self.wardrobe {
             self.frame.clone()
         } else {
-            self.inventory.borrow().current()
+            self.inventory.borrow().poster()
         }
     }
     pub fn clear_target(&mut self, cx: &mut Context<Self>) {
@@ -359,16 +359,14 @@ impl Portrait {
                     // of presenting a background result from an older input sample.
                     let mut pointer = outside.unwrap_or_else(|| window.mouse_position());
                     #[cfg(windows)]
-                    if window.is_window_active()
-                        && !window.is_window_hovered()
-                        && !cx.reduce_motion()
-                    {
+                    if window.is_window_active() && crate::preferences::follow_pointer(cx) {
                         if let Ok(Some(point)) = Self::foreground_position(window) {
                             pointer = point
                         }
-                        if view
-                            .read_with(cx, |s, _| s.visible && s.outside_task.is_none())
-                            .unwrap_or(false)
+                        if !window.is_window_hovered()
+                            && view
+                                .read_with(cx, |s, _| s.visible && s.outside_task.is_none())
+                                .unwrap_or(false)
                         {
                             let owner = view.clone();
                             window.defer(cx, move |window, cx| {
@@ -381,17 +379,14 @@ impl Portrait {
                     if let Some(skin) = &skin {
                         let spec = Self::spec(bounds, pointer, window, cx);
                         let mut surface = surface.borrow_mut();
-                        let result = surface.update(skin, spec).and_then(|old| {
-                            if let Some(image) = old {
-                                retire_image(image, cx)
-                            }
+                        let result = (|| -> Result<(), String> {
                             #[cfg(windows)]
-                            if window.is_window_active()
-                                && !window.is_window_hovered()
-                                && !cx.reduce_motion()
-                                && surface.moving()
-                            {
-                                window.request_animation_frame()
+                            if let Some(frame) = surface.native_frame(skin, spec, &view, cx) {
+                                window.paint_d3d11_surface(bounds, frame);
+                                return Ok(());
+                            }
+                            if let Some(image) = surface.update(skin, spec)? {
+                                retire_image(image, cx)
                             }
                             if let Some(image) = surface.current() {
                                 window
@@ -406,7 +401,15 @@ impl Portrait {
                                     .map_err(|e| e.to_string())?
                             }
                             Ok(())
-                        });
+                        })();
+                        #[cfg(windows)]
+                        if window.is_window_active()
+                            && !window.is_window_hovered()
+                            && crate::preferences::follow_pointer(cx)
+                            && surface.moving()
+                        {
+                            window.request_animation_frame()
+                        }
                         if let Err(e) = result {
                             let owner = view.clone();
                             cx.defer(move |cx| {
@@ -438,8 +441,8 @@ impl Portrait {
             .size_full(),
         )
     }
-    #[cfg(all(windows,feature="ui-replay"))]
-    pub(crate) fn inventory_probe(&self)->serde_json::Value {
+    #[cfg(all(windows, feature = "ui-replay"))]
+    pub(crate) fn inventory_probe(&self) -> serde_json::Value {
         if self.visible && !self.wardrobe {
             self.inventory.borrow().probe()
         } else {
@@ -450,9 +453,9 @@ impl Portrait {
     fn spec(bounds: Bounds<Pixels>, point: Point<Pixels>, window: &Window, cx: &App) -> FrameSpec {
         let width = f32::from(bounds.size.width);
         let height = f32::from(bounds.size.height);
-        let active=window.is_window_active();
-        #[cfg(all(windows,feature="ui-replay"))]
-        let active=active||cx.try_global::<ReplayPointer>().is_some_and(|m| m.0);
+        let active = window.is_window_active();
+        #[cfg(all(windows, feature = "ui-replay"))]
+        let active = active || cx.try_global::<ReplayPointer>().is_some_and(|m| m.0);
         let pose = if crate::preferences::follow_pointer(cx) && active && height > 0. {
             Pose::follow(
                 width,
@@ -532,16 +535,16 @@ impl Render for Portrait {
                         });
                     }
                     #[cfg(windows)]
-                    if let Some(frame) = &native_frame {
-                        if !frame.session.failed() {
-                            let size = size(
-                                DevicePixels(frame.width as i32),
-                                DevicePixels(frame.height as i32),
-                            );
-                            let visible =
-                                bounds.intersect(&ObjectFit::Contain.get_bounds(bounds, size));
-                            window.paint_d3d11_surface(visible, frame.clone());
-                        }
+                    if let Some(frame) = &native_frame
+                        && !frame.session.failed()
+                    {
+                        let size = size(
+                            DevicePixels(frame.width as i32),
+                            DevicePixels(frame.height as i32),
+                        );
+                        let visible =
+                            bounds.intersect(&ObjectFit::Contain.get_bounds(bounds, size));
+                        window.paint_d3d11_surface(visible, frame.clone());
                     }
                     let owner = view.clone();
                     window.on_mouse_event::<MouseUpEvent>(move |e, phase, _, cx| {
