@@ -729,6 +729,10 @@ impl Driver {
                             && let Some(view) = &desktop.resources {
                             value["catalog"] = view.read(cx).replay_status(w);
                         }
+                        if value["query"].as_str()==Some("player-stage") && desktop.page==Page::Player {
+                            let sky=desktop.home_scene.read(cx).current_valley();
+                            value["sky_ready"]=json!(sky.map(|image|image.prime_decode(cx)));
+                        }
                         return Ok(value);
                     }
                     Action::Click { target } => {

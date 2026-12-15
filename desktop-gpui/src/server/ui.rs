@@ -51,11 +51,60 @@ fn pair(label: &'static str, value: String, cx: &App) -> Div {
 fn nav_button(
     id: &'static str,
     label: &'static str,
-    icon: Glyph,
+    glyph: Glyph,
     selected: bool,
     cx: &App,
 ) -> Button {
-    crate::art::rail_item(id, label, icon, selected, cx)
+    let t = cx.theme();
+    let (word, hint) = match id {
+        "operations" => ("概况", "开停服、运行情况和本机入服"),
+        "terminal" => ("终端", "查看服务端输出与发送命令"),
+        "players" => ("玩家", "查询在线名单和玩家权限"),
+        "config-space" => ("配置", "配置文件、模组插件、待执行改动和启动参数"),
+        "backup-space" => ("备份", "世界回退点、整服备份和恢复"),
+        "duty" => ("交班", "维护记录、待办和运行诊断"),
+        "workspace-preferences" => ("设置", "本机客户端、快捷命令和概况显示"),
+        "operator-downloads-rail" => ("下载", "发现服务端资源、已下载的文件和建服任务"),
+        "server-library" => ("服务器", "切换、创建和接入服务器"),
+        "panel-operations" => ("概况", "远程面板运行状态与日志"),
+        "panel-properties" => ("配置", "查看远程服务器配置文件"),
+        _ => (label, label),
+    };
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .h(px(54.))
+        .p_0()
+        .rounded(px(11.))
+        .toggled(selected)
+        .accessibility_label(label)
+        .tooltip(hint)
+        .when(selected, |d| d.bg(t.primary.opacity(0.105)))
+        .child(
+            crate::ui::column()
+                .w_full()
+                .h_full()
+                .justify_center()
+                .items_center()
+                .gap(px(4.))
+                .text_color(if selected {
+                    t.primary
+                } else {
+                    t.muted_foreground
+                })
+                .child(Icon::from(glyph).size(px(19.)))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(16.))
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .child(word),
+                ),
+        )
 }
 impl Workspace {
     pub(super) fn goto(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -188,54 +237,20 @@ impl Workspace {
 
     fn sidebar(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let t = cx.theme();
-        let rail = if width >= 1150. { 211. } else { 182. };
-        let stage = (height - 548.).clamp(96., rail - 1.);
-        let tight = height < 685.;
-        let mut side =
-            div()
-                .w(px(rail))
-                .h_full()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap(px(if tight { 2. } else { 4. }))
-                .px(px(13.))
-                .pb(px(12.))
-                .bg(t.sidebar)
-                .border_r_1()
-                .border_color(t.border.opacity(0.65))
-                .child(
-                    div()
-                        .w(px(rail - 1.))
-                        .ml(px(-13.))
-                        .flex_shrink_0()
-                        .bg(rgb(0x06080d))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(crate::command_core::Core::badge(&self.core, stage))
-                        .child(div().w_full().h(px(if tight { 8. } else { 16. })).bg(
-                            linear_gradient(
-                                180.,
-                                linear_color_stop(rgb(0x06080d), 0.),
-                                linear_color_stop(t.sidebar, 1.),
-                            ),
-                        )),
-                )
-                .when(height >= 802., |d| {
-                    d.child(small("当前服务器", cx).pl_2().mb_1())
-                })
-                .child(
-                    div().w_full().h(px(43.)).flex_shrink_0().child(
-                        Select::new(&self.selector)
-                            .accessibility_label("当前服务器")
-                            .placeholder("选择服务器")
-                            .search_placeholder("查找服务器")
-                            .menu_width(px(320.))
-                            .disabled(self.writing || self.rows.is_empty()),
-                    ),
-                )
-                .child(div().h(px(1.)).mx_1().my_2().bg(t.border.opacity(0.68)));
+        let rail = if width >= 1150. { 96. } else { 82. };
+        let gap = ((height - 578.) / 17.).clamp(2., 12.);
+        let mut side = div()
+            .w(px(rail))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(gap))
+            .px(px(if rail > 90. { 12. } else { 8. }))
+            .py(px(if height <= 690. { 8. } else { 15. }))
+            .bg(t.sidebar)
+            .border_r_1()
+            .border_color(t.border.opacity(0.63));
         if self.selected_row().is_some_and(|r| r.provider.is_some()) {
             use super::remote::Page as RemotePage;
             let page = self.remote.as_ref().map(|s| s.read(cx).page());
@@ -424,6 +439,8 @@ impl Render for Workspace {
         let width = f32::from(w.viewport_size().width);
         let rail = self.installed && !self.rows.is_empty();
         let compact = width < 1080.;
+        let deck = self.command_deck();
+        let height = f32::from(w.viewport_size().height);
         let mut content = div()
             .flex_1()
             .min_h_0()
@@ -434,7 +451,12 @@ impl Render for Workspace {
             .px(px(if compact { 20. } else { 30. }))
             .py(px(if compact { 15. } else { 20. }))
             .when(
-                self.installed && !(self.tab == Tab::Library && self.rows.is_empty()),
+                !deck
+                    && self.installed
+                    && !(self.tab == Tab::Library
+                        && self.rows.is_empty()
+                        && self.detached.is_none()
+                        && !self.import.open),
                 |d| d.child(self.header(cx)),
             );
         if let Some(error) = self.read_error.as_ref().filter(|e| e.as_str() != NO_SUITE) {
@@ -537,7 +559,7 @@ impl Render for Workspace {
                             } else if tab == Tab::Preferences {
                                 self.preferences(cx)
                             } else {
-                                self.overview(width >= 1130., cx)
+                                self.overview(width, height, cx)
                             },
                         ),
                 ),
@@ -555,7 +577,7 @@ impl Render for Workspace {
                         crate::ui::column()
                             .child(section("选择要管理的服务器", cx))
                             .child(small(
-                                "从侧边栏切换，或打开「管理服务器」查看所有接入位置。",
+                                "从顶部切换服务器，或打开「管理服务器」查看所有接入位置。",
                                 cx,
                             ))
                     }),
@@ -572,7 +594,7 @@ impl Render for Workspace {
             .capture_key_down(
                 cx.listener(|s, e: &KeyDownEvent, _, cx| s.core.update(cx, |v, cx| v.key(e, cx))),
             )
-            .child(self.operator_bar(rail, cx))
+            .child(self.operator_bar(rail, width, cx))
             .child(
                 div()
                     .w_full()

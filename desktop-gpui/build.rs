@@ -23,6 +23,21 @@ fn main() {
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     theme_tokens(&output);
     biome_art::generate(&output);
+    // These two built-in skies share a 3:1 aspect ratio. An uncompressed
+    // first paint avoids blocking on a second decoder or reading user art.
+    for (file, source) in [
+        ("dawn", "assets/daybreak.webp"),
+        ("valley", "../frontend/src/assets/taiga-valley.webp"),
+    ] {
+        println!("cargo:rerun-if-changed={source}");
+        let full = image::open(source).expect("built-in landscape");
+        let mut small = full.thumbnail_exact(384, 128).into_rgba8();
+        for p in small.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+        std::fs::write(output.join(format!("{file}.bgra")), small.into_raw())
+            .expect("landscape preview");
+    }
     #[cfg(windows)]
     command_core::compile(&output);
     for key in ["modpack", "mod", "resourcepack", "shader", "datapack"] {

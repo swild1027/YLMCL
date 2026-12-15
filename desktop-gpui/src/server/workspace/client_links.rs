@@ -6,6 +6,7 @@ pub(in crate::server) struct InstalledClient {
     pub name: String,
     pub version: Option<String>,
     pub source: String,
+    pub island: usize,
 }
 
 struct Draft {
@@ -90,12 +91,16 @@ impl Workspace {
                 .await
                 .map_err(|e| e.message)
                 .map(|list| {
+                    let variants =
+                        crate::art::landmarks(list.instances.iter().map(|i| i.id.as_str()));
                     list.instances
                         .into_iter()
-                        .filter(|i| i.installed)
-                        .map(|i| {
+                        .zip(variants)
+                        .filter(|(i, _)| i.installed)
+                        .map(|(i, island)| {
                             let version = i.game_version().map(str::to_owned);
                             InstalledClient {
+                                island,
                                 id: i.id,
                                 name: i.name,
                                 source: i.source.id,

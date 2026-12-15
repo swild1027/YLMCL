@@ -37,11 +37,15 @@ await exercise("player", async (call, session) => {
   assert.equal(compact.elements.length, 1);
   assert.ok(compact.matching > 1 && compact.truncated);
   await call({ op: "wait_for", target:id("nav-back"), state:"disabled", timeout_ms:200 });
-  const home = await call({ op: "inspect" });
+  let home = await call({op:"inspect"});
   assert.equal(home.page, "home");
   assert.equal(home.active, false);
-  const search = home.elements.find((e) => e.label === "查找实例" && e.role === "TextInput");
-  assert.ok(search, "ready home exposes its real search input");
+  if(home.elements.some(e=>e.id==="toggle-shelf-filter")) {
+    await call({op:"click",target:id("toggle-shelf-filter")});
+    home=await call({op:"inspect"});
+  }
+  const search=home.elements.find(e=>e.label==="查找实例"&&e.role==="TextInput");
+  assert.ok(search,"home find opens the actual search field");
   await call({ op: "click", target: { by: "path", path: search.path } });
   await call({ op: "type", text: "林间" });
   await call({ op: "wait_for", target: label("岛屿建筑 · 回放样本", "Button"), absent: true, timeout_ms: 4000 });

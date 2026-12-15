@@ -282,7 +282,7 @@ impl Workspace {
                         .border_b_1()
                         .border_color(cx.theme().border)
                         .child(
-                            img(crate::art::landmark(&client.id))
+                            img(crate::art::island(client.island))
                                 .size(px(37.))
                                 .flex_shrink_0(),
                         )

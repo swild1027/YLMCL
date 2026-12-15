@@ -100,6 +100,48 @@ pub(super) fn state_ink(status: &Status, cx: &App) -> Hsla {
 }
 
 impl Workspace {
+    pub(super) fn command_deck(&self) -> bool {
+        self.installed
+            && self.tab == Tab::Overview
+            && self.details.is_some()
+            && self.status.is_some()
+            && self.selected_row().is_some_and(|r| r.provider.is_none())
+    }
+
+    pub(super) fn run_label(&self, i: &ContextInfo) -> String {
+        let current = self.status.as_ref();
+        let live = current.is_some_and(|s| !s.stopped());
+        let run = current
+            .filter(|_| live)
+            .and_then(|s| s.run_identity.as_ref());
+        let kind = run.map_or(&i.details.kind, |r| &r.kind);
+        let version = run.map_or(i.details.version.as_deref(), |r| r.version.as_deref());
+        let port = if live {
+            current.and_then(|s| s.join_port(&i.details))
+        } else {
+            Some(i.details.port).filter(|p| *p > 0)
+        };
+        let origin = if !live {
+            "下次启动"
+        } else if run.is_some() {
+            "本次运行"
+        } else {
+            "已保存配置"
+        };
+        let kind = if kind == "Unknown" {
+            "核心待确认"
+        } else if kind.eq_ignore_ascii_case("vanilla") {
+            "原版"
+        } else {
+            kind.as_str()
+        };
+        format!(
+            "{origin}    ·    {kind} {}    ·    端口 {}",
+            version.unwrap_or(""),
+            port.map_or_else(|| "待确认".into(), |p| p.to_string())
+        )
+    }
+
     pub(super) fn header(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme();
         let global = self.tab.is_global();
@@ -141,83 +183,49 @@ impl Workspace {
             format!("{}\n{}", row.name, location)
         };
         let current = self.status.as_ref();
-        let surface = ui::row()
+        ui::row()
             .w_full()
             .flex_shrink_0()
             .gap_3()
+            .child(ui::heading(heading).text_size(px(26.)).line_height(px(38.)))
+            .child(div().flex_1())
             .child(
                 ui::column()
-                    .flex_1()
-                    .gap(px(4.))
+                    .items_end()
+                    .max_w(relative(0.66))
+                    .gap_0()
                     .child(
                         ui::row()
+                            .child(ui::tag(
+                                purpose,
+                                if trial { t.primary } else { t.muted_foreground },
+                            ))
                             .child(
                                 Button::new("overview")
                                     .ghost()
-                                    .p_0()
-                                    .h(px(38.))
+                                    .h(px(26.))
+                                    .px_1()
                                     .min_w_0()
-                                    .max_w(relative(0.70))
                                     .accessibility_label(format!("{} · 运行概况", row.name))
                                     .tooltip(caption)
                                     .child(
                                         div()
-                                            .text_size(px(26.))
-                                            .line_height(px(34.))
-                                            .font_weight(FontWeight::BOLD)
                                             .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .child(row.name.clone()),
                                     )
                                     .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Overview, cx))),
-                            )
-                            .child(ui::tag(
-                                purpose,
-                                if trial { t.primary } else { t.muted_foreground },
-                            )),
-                    )
-                    .children(info.filter(|_| !remote).map(|i| {
-                        let live = current.is_some_and(|s| !s.stopped());
-                        let run = current
-                            .filter(|_| live)
-                            .and_then(|s| s.run_identity.as_ref());
-                        let kind = run.map_or(&i.details.kind, |r| &r.kind);
-                        let version =
-                            run.map_or(i.details.version.as_deref(), |r| r.version.as_deref());
-                        let port = if live {
-                            current.and_then(|s| s.join_port(&i.details))
-                        } else {
-                            Some(i.details.port).filter(|p| *p > 0)
-                        };
-                        let origin = if !live {
-                            "启动配置"
-                        } else if run.is_some() {
-                            "本次运行"
-                        } else {
-                            "已保存配置"
-                        };
-                        let kind = if kind == "Unknown" {
-                            "核心待确认"
-                        } else {
-                            kind.as_str()
-                        };
-                        ui::note(
-                            format!(
-                                "{origin}   ·   {kind} {}   ·   端口 {}",
-                                version.unwrap_or(""),
-                                port.map_or_else(|| "待确认".into(), |p| p.to_string())
                             ),
-                            cx,
-                        )
-                        .truncate()
-                    })),
+                    )
+                    .children(
+                        info.filter(|_| !remote)
+                            .map(|i| ui::note(self.run_label(i), cx).truncate()),
+                    ),
             )
-            .when(self.tab != Tab::Overview && !remote, |d| {
-                d.child(ui::section(heading))
-            })
-            .children(current.filter(|_| !remote).map(|status| {
-                let ink = state_ink(status, cx);
+            .children(current.filter(|_| !remote).map(|st| {
+                let ink = state_ink(st, cx);
                 ui::row()
-                    .gap_2()
+                    .flex_shrink_0()
                     .rounded(px(9.))
                     .px_3()
                     .py_2()
@@ -225,16 +233,20 @@ impl Workspace {
                     .child(div().size(px(7.)).bg(ink).rounded_full())
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ink)
-                            .child(status.label().to_owned()),
+                            .child(st.label().to_owned()),
                     )
-            }));
-        surface
+            }))
     }
 
-    pub(super) fn operator_bar(&self, rail: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn operator_bar(
+        &self,
+        rail: bool,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         use crate::view::{brand, caption_commands};
         let t = cx.theme();
         let global = !rail && self.installed;
@@ -246,9 +258,6 @@ impl Workspace {
                 .pl_2()
                 .pr_2()
                 .child(brand(cx))
-                .when(!rail, |row| {
-                    row.child(crate::command_core::Core::badge(&self.core, 44.))
-                })
                 .child(div().w(px(1.)).h(px(20.)).bg(t.border))
                 .child(
                     div()
@@ -257,15 +266,39 @@ impl Workspace {
                         .aria_label("服主端模式")
                         .text_color(t.primary)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("服主控制台"),
+                        .child(if width < 1020. {
+                            "服主"
+                        } else {
+                            "服主控制台"
+                        }),
                 )
-                .child(div().flex_1().min_w(px(22.)))
+                .when(rail, |row| {
+                    row.child(
+                        caption_commands().child(
+                            div()
+                                .w(px((width * 0.21).clamp(174., 288.)))
+                                .h(px(36.))
+                                .child(
+                                    Select::new(&self.selector)
+                                        .accessibility_label("当前服务器")
+                                        .placeholder("选择服务器")
+                                        .search_placeholder("查找服务器")
+                                        .menu_width(px(335.))
+                                        .disabled(self.writing || self.rows.is_empty()),
+                                ),
+                        ),
+                    )
+                })
+                .child(div().flex_1().min_w(px(10.)))
                 .child(
                     caption_commands()
                         .id("workspace-modes")
                         .role(Role::Navigation)
                         .aria_label("工作区模式")
                         .gap_2()
+                        .when(!self.command_deck(), |b| {
+                            b.child(crate::command_core::Core::badge(&self.core, 44.))
+                        })
                         .when(global, |b| {
                             b.child(
                                 Button::new("server-library")
@@ -298,7 +331,9 @@ impl Workspace {
                             Button::new("suite-package")
                                 .ghost()
                                 .icon(ui::icon(Glyph::Puzzle))
-                                .label("服主套件")
+                                .when(width >= 1030., |b| b.label("服主套件"))
+                                .accessibility_label("服主套件")
+                                .tooltip("查看套件状态与安装方式")
                                 .disabled(self.writing)
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     crate::modules::Modules::show(&s.modules, w, cx)

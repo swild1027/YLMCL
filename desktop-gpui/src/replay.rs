@@ -296,6 +296,12 @@ impl Driver {
                 let Some(hero) = w.try_find("home-hero-art").filter(|el| el.visible()) else {
                     return Ok(false);
                 };
+                // The same-scene thumbnail also has many colours. Require
+                // the regular decode now, before testing the painted pixels.
+                let sky = self.desktop.read(cx).home_scene.read(cx).current_valley();
+                if sky.is_some_and(|image| !image.prime_decode(cx)) {
+                    return Ok(false);
+                }
                 let bounds = hero.bounds().scale(w.scale_factor());
                 let image = w.render_to_image()?;
                 // This fixture uses the photographic default valley. A blank

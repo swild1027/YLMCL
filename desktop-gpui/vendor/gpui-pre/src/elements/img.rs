@@ -585,6 +585,26 @@ impl ImageSource {
 }
 
 impl Image {
+    /// Prime exactly the cache entry used by img(), without blocking or
+    /// subscribing. Useful when a visible view has picked an image just
+    /// before layout. Eviction and view subscriptions remain unchanged.
+    pub fn prime_decode(self: &Arc<Self>, cx: &mut App) -> bool {
+        matches!(cx.fetch_asset::<AssetLogger<ImageDecoder>>(self), Some(Ok(_)))
+    }
+
+    /// Use the normal decoder, completion notifications and cache. The
+    /// preview is needed only while the same source has no decoded frame.
+    pub fn with_preview(
+        self: &Arc<Self>,
+        preview: impl Fn() -> Arc<RenderImage> + 'static,
+    ) -> ImageSource {
+        let source = self.clone();
+        ImageSource::Custom(Arc::new(move |window, cx| {
+            window.use_asset::<AssetLogger<ImageDecoder>>(&source, cx)
+                .or_else(|| Some(Ok(preview())))
+        }))
+    }
+
     /// Retire an encoded image's decoder entry and any uploaded frames.
     /// Call between frames, after the last user has stopped painting it.
     pub fn evict_decoded(self: &Arc<Self>, cx: &mut App) {

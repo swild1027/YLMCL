@@ -49,6 +49,13 @@ async function exercise(kind,work) {
     assert.equal(viewport.height,height);
     await pause(230);
   };
+  const sceneReady = async () => {
+    for (let i=0;i<65;i++) {
+      if ((await state()).sky_ready===true) return;
+      await pause(70);
+    }
+    assert.fail("The normal landscape decode did not replace its preview");
+  };
   const capture = async name => {
     const {path,width,height}=await send("screenshot");
     await copyFile(path,join(root,name+".png"));
@@ -56,15 +63,17 @@ async function exercise(kind,work) {
   };
   try {
     await wait(id("home-hero-art"));
-    await work({send,wait,click,pause,size,state,capture,ready});
+    await work({send,wait,click,pause,size,state,capture,ready,sceneReady});
   } finally { await win.close(); }
 }
 
-await exercise("empty", async ({size,wait,click,state,capture})=>{
+await exercise("empty", async ({size,wait,click,state,capture,sceneReady})=>{
   await size(900,620);
   await wait(id("first-download"));
   await wait(id("play"),true);
   assert.equal((await state()).selected,null);
+  await capture("opening");
+  await sceneReady();
   await capture("first-visit");
   await click(id("first-download"));
   await wait(id("latest:1.21.1"));
@@ -73,11 +82,13 @@ await exercise("empty", async ({size,wait,click,state,capture})=>{
   await wait(id("first-download"));
 });
 
-await exercise("installed", async ({send,wait,click,pause,state,size,capture,ready})=>{
+await exercise("installed", async ({send,wait,click,pause,state,size,capture,ready,sceneReady})=>{
   await size(1280,820);
   await wait(label("启动游戏"));
   const first=(await state()).selected;
   assert(first);
+  await capture("opening-installed");
+  await sceneReady();
   await capture("play");
   const {reduced}=await send("preview_inventory_motion",{enabled:true});
   for (const [w,h] of [[1280,820],[900,620]]) {
@@ -102,6 +113,13 @@ await exercise("installed", async ({send,wait,click,pause,state,size,capture,rea
   }
   await send("preview_inventory_motion",{enabled:false});
   await size(1280,820);
+  await click(id("toggle-shelf-filter"));
+  await pause(90);
+  await send("type",{text:"日落"});
+  await wait(label("云杉溪谷"),true);
+  await send("press",{key:"escape"});
+  await wait(label("云杉溪谷"));
+  assert.equal((await state()).selected,first);
   await click(id("game-tools"));
   await wait(id("diagnostics"));
   await capture("tools");

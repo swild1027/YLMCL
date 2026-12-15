@@ -86,10 +86,51 @@ impl AssetSource for Art {
 /// cover. The deterministic choice is decorative. Never use it as identity,
 /// or infer a world, biome, installed loader or server from it.
 pub(crate) fn landmark(instance_id: &str) -> std::sync::Arc<gpui_kit::Image> {
+    island(landmark_index(instance_id))
+}
+
+fn landmark_index(instance_id: &str) -> usize {
     let code = instance_id.bytes().fold(0_u32, |hash, byte| {
         hash.wrapping_mul(31).wrapping_add(u32::from(byte))
     });
-    island(code as usize)
+    code as usize % 6
+}
+
+/// Distinguish adjacent automatic covers while keeping the same allocation
+/// on a refresh or in the server's list of installed clients. Filtering and
+/// selection never assign the pictures. Explicit covers are untouched.
+pub(crate) fn landmarks<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<usize> {
+    let entries = ids.enumerate().collect::<Vec<_>>();
+    let mut result = vec![0; entries.len()];
+    let mut used = [false; 6];
+    for (index, id) in entries {
+        if index % 6 == 0 {
+            used.fill(false);
+        }
+        let mut choice = landmark_index(id);
+        while used[choice] {
+            choice = (choice + 1) % 6;
+        }
+        used[choice] = true;
+        result[index] = choice;
+    }
+    result
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unrelated_ids_with_the_same_slot_get_separate_automatic_art() {
+        let same = (0..1000)
+            .map(|k| format!("instance-{k}"))
+            .filter(|id| landmark_index(id) == 0)
+            .take(7)
+            .collect::<Vec<_>>();
+        let picks = landmarks(same.iter().map(String::as_str));
+        assert_eq!(picks, [0, 1, 2, 3, 4, 5, 0]);
+        assert_eq!(picks, landmarks(same.iter().map(String::as_str)));
+        assert!(landmarks(std::iter::empty()).is_empty());
+    }
 }
 
 pub(crate) fn island(index: usize) -> std::sync::Arc<gpui_kit::Image> {
@@ -108,66 +149,4 @@ pub(crate) fn island(index: usize) -> std::sync::Arc<gpui_kit::Image> {
     IMAGES[i]
         .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Webp, scenes[i].to_vec())))
         .clone()
-}
-
-pub fn rail_item(
-    id: &'static str,
-    label: &'static str,
-    glyph: assets::IconName,
-    selected: bool,
-
-    cx: &gpui_kit::App,
-) -> gpui_kit::component::button::Button {
-    use gpui_kit::{
-        component::{
-            ActiveTheme, Icon,
-            button::{Button, ButtonVariants},
-        },
-        prelude::FluentBuilder as _,
-        *,
-    };
-    Button::new(id)
-        .ghost()
-        .accessibility_label(label)
-        .w_full()
-        .h(px(39.))
-        .rounded(px(10.))
-        .toggled(selected)
-        .p_0()
-        .when(selected, |b| b.bg(cx.theme().accent))
-        .child(
-            div()
-                .size_full()
-                .pl(px(12.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(Icon::from(glyph).size(px(18.)).text_color(if selected {
-                    cx.theme().primary
-                } else {
-                    cx.theme().muted_foreground
-                }))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .line_height(px(21.))
-                        .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .text_color(if selected {
-                            cx.theme().foreground
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .child(label),
-                )
-                .when(selected, |d| {
-                    d.child(div().flex_1()).child(
-                        div()
-                            .mr(px(12.))
-                            .w(px(3.))
-                            .h(px(14.))
-                            .rounded_full()
-                            .bg(cx.theme().primary),
-                    )
-                }),
-        )
 }

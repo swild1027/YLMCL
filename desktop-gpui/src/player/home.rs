@@ -42,6 +42,49 @@ fn on_art(b: Button, artwork: bool, cx: &App) -> Button {
     )
 }
 
+// A terraced silhouette in the foreground colour of the primary action.
+fn play_mark(ink: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), w, _| {
+            let at = |x: f32, y: f32| {
+                point(
+                    bounds.origin.x + bounds.size.width * x / 22.,
+                    bounds.origin.y + bounds.size.height * y / 22.,
+                )
+            };
+            let mut p = PathBuilder::fill();
+            p.move_to(at(3., 1.));
+            for (x, y) in [
+                (6., 1.),
+                (6., 3.),
+                (10., 3.),
+                (10., 5.),
+                (13., 5.),
+                (13., 7.),
+                (17., 7.),
+                (17., 9.),
+                (20., 9.),
+                (20., 13.),
+                (17., 13.),
+                (17., 15.),
+                (13., 15.),
+                (13., 17.),
+                (10., 17.),
+                (10., 19.),
+                (6., 19.),
+                (6., 21.),
+                (3., 21.),
+            ] {
+                p.line_to(at(x, y));
+            }
+            p.close();
+            w.paint_path(p.build().expect("fixed launch glyph"), ink)
+        },
+    )
+    .size(px(21.))
+}
+
 impl Desktop {
     pub(crate) fn open_library(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.before_page(Page::Library, cx);
@@ -66,11 +109,29 @@ impl Desktop {
             .min_w_0()
             .flex()
             .items_center()
-            .h(px(90.))
+            .h(px(88.))
             .pr(px(10.))
             .rounded(px(13.))
             .border_1()
-            .bg(if selected { t.accent } else { t.secondary })
+            .bg(linear_gradient(
+                105.,
+                linear_color_stop(
+                    if selected {
+                        t.primary.opacity(0.174)
+                    } else {
+                        t.secondary
+                    },
+                    0.,
+                ),
+                linear_color_stop(
+                    if selected {
+                        t.primary.opacity(0.065)
+                    } else {
+                        t.secondary.opacity(0.71)
+                    },
+                    1.,
+                ),
+            ))
             .border_color(if selected {
                 t.primary.opacity(0.70)
             } else {
@@ -98,8 +159,8 @@ impl Desktop {
                             .size_full()
                             .flex()
                             .items_center()
-                            .gap(px(14.))
-                            .pl(px(16.))
+                            .gap(px(11.))
+                            .pl(px(14.))
                             .child(
                                 img(row.art.clone())
                                     .size(px(56.))
@@ -150,8 +211,12 @@ impl Desktop {
                 Button::new(SharedString::from(format!("manage-{manage}")))
                     .ghost()
                     .accessibility_label(format!("管理 {}", row.display_name()))
-                    .tooltip(format!("管理 {}", row.display_name()))
+                    .tooltip(format!(
+                        "查看「{}」的世界、模组和启动设置",
+                        row.display_name()
+                    ))
                     .size(px(30.))
+                    .p_0()
                     .icon(glyph(IconName::SlidersHorizontal).text_color(t.muted_foreground))
                     .on_click(cx.listener(move |s, _, w, cx| s.manage(&manage, false, w, cx))),
             )
@@ -183,8 +248,8 @@ impl Desktop {
                                         .absolute()
                                         .left(relative(0.18))
                                         .right(relative(0.18))
-                                        .bottom(relative(0.054))
-                                        .h(relative(0.064))
+                                        .bottom(relative(0.038))
+                                        .h(relative(0.04))
                                         .rounded_full()
                                         .bg(black().opacity(0.40)),
                                 )
@@ -232,14 +297,13 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(
-                        Icon::from(if installed && task.is_none() {
-                            IconName::Play
-                        } else {
-                            IconName::Download
-                        })
-                        .size(px(22.)),
-                    )
+                    .child(if installed && task.is_none() {
+                        play_mark(cx.theme().primary_foreground).into_any_element()
+                    } else {
+                        Icon::from(IconName::Download)
+                            .size(px(22.))
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
@@ -254,9 +318,9 @@ impl Desktop {
                             ),
                     ),
             )
-            .min_w(px(204.))
-            .h(px(54.))
-            .rounded(px(12.))
+            .min_w(px(226.))
+            .h(px(57.))
+            .rounded(px(13.))
             .when(task.is_some(), |b| {
                 b.tooltip("打开正在处理这份游戏的任务，查看进度或继续。")
             })
@@ -295,7 +359,7 @@ impl Desktop {
             .flex()
             .items_center()
             .gap(px(8.))
-            .mt(px(20.))
+            .mt(px(22.))
             .child(self.play_button(row, cx));
         for (mods, button, label, icon) in [
             (
@@ -309,12 +373,16 @@ impl Desktop {
             let id = item.id.clone();
             actions = actions.child(
                 on_art(Button::new(button), artwork, cx)
-                    .size(px(46.))
+                    .size(px(45.))
                     .p_0()
                     .rounded(px(12.))
                     .accessibility_label(label)
                     .icon(Icon::from(icon).size(px(20.)))
-                    .tooltip(format!("{label} · {}", item.name))
+                    .tooltip(if mods {
+                        format!("查看「{}」的模组和可用更新", item.name)
+                    } else {
+                        format!("管理「{}」的世界、启动设置和文件", item.name)
+                    })
                     .on_click(cx.listener(move |s, _, w, cx| s.manage(&id, mods, w, cx))),
             );
         }
@@ -407,8 +475,8 @@ impl Desktop {
                 cx.theme().foreground
             })
             .child(
-                img(self.grass.clone())
-                    .size(px(48.))
+                img(crate::art::island(0))
+                    .size(px(58.))
                     .object_fit(ObjectFit::Contain),
             )
             .child(
@@ -484,15 +552,26 @@ impl Desktop {
             294.
         } else if solo {
             (height - 60.).max(330.)
+        } else if active.is_none() && !self.player_busy && self.player_note.is_empty() {
+            (height - 229.).clamp(364., (width * 0.54).clamp(398., 810.))
         } else {
-            ((height - 58.) * 0.56).clamp(318., (width * 0.39).max(338.).min(710.))
+            // Keep the whole resource strip on a typical desktop. At
+            // minimum height the entire game switcher takes priority.
+            let height_limit = if height >= 714. {
+                (height - 377.).max(343.)
+            } else {
+                (height - 58.) * 0.616
+            };
+            ((height - 58.) * 0.62)
+                .min(height_limit)
+                .clamp(324., (width * 0.413).clamp(350., 730.))
         };
-        let inset = (h * 0.105).clamp(28., 62.);
+        let inset = (h * 0.125).clamp(30., 72.);
         let long = active.is_some_and(|row| row.instance.name.chars().take(19).count() > 18);
         let title_size = if long {
             (width * 0.028).clamp(28., 42.)
         } else {
-            (width * 0.0375).clamp(34., 58.)
+            (width * 0.0415).clamp(36., 60.)
         };
         let shade = Hsla::from(rgb(0x071012));
         div()
@@ -549,7 +628,7 @@ impl Desktop {
                     } else {
                         self.welcome(artwork, cx)
                     })
-                    .child(self.dressing_room((h * 0.43).clamp(132., 198.), artwork, cx)),
+                    .child(self.dressing_room((h * 0.465).clamp(132., 236.), artwork, cx)),
             )
     }
 
@@ -747,7 +826,9 @@ impl Desktop {
     ) -> Div {
         let filter = self.search.read(cx).value();
         let rows = s.visible(&filter, false);
-        let columns = if width >= 1120. { 3 } else { 2 };
+        let columns = 3;
+        let collapsible = s.rows.len() <= columns;
+        let searching = !collapsible || self.shelf_search_open || !filter.is_empty();
         let mut list = div()
             .id("shortlist-scroll")
             .max_h(px(288.))
@@ -813,14 +894,61 @@ impl Desktop {
                             .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
                     )
                     .child(div().flex_1())
-                    .child(
-                        div().w(px(if width >= 1100. { 230. } else { 186. })).child(
-                            Input::new(&self.search)
-                                .aria_label("查找实例")
-                                .prefix(glyph(IconName::Search))
-                                .h(px(34.)),
-                        ),
-                    )
+                    .when(searching, |d| {
+                        d.child(
+                            div()
+                                .w(px(if width >= 1100. { 235. } else { 181. }))
+                                .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                                    if event.keystroke.key == "escape" {
+                                        s.shelf_search_open = false;
+                                        s.search.update(cx, |input, cx| input.set_value("", w, cx));
+                                        s.player_focus.focus(w, cx);
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(
+                                    Input::new(&self.search)
+                                        .aria_label("查找实例")
+                                        .prefix(glyph(IconName::Search))
+                                        .h(px(34.)),
+                                ),
+                        )
+                    })
+                    .when(collapsible, |d| {
+                        d.child(
+                            Button::new("toggle-shelf-filter")
+                                .ghost()
+                                .accessibility_label(if searching {
+                                    "关闭查找"
+                                } else {
+                                    "查找游戏"
+                                })
+                                .icon(glyph(if searching {
+                                    IconName::X
+                                } else {
+                                    IconName::Search
+                                }))
+                                .p_0()
+                                .size(px(34.))
+                                .tooltip(if searching {
+                                    "关闭查找并清除筛选 · Esc"
+                                } else {
+                                    "按名称或版本查找游戏"
+                                })
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.shelf_search_open = !searching;
+                                    if searching {
+                                        s.search.update(cx, |i, cx| i.set_value("", w, cx));
+                                        s.player_focus.focus(w, cx);
+                                    } else {
+                                        let focus = s.search.read(cx).focus_handle(cx);
+                                        w.defer(cx, move |w, cx| focus.focus(w, cx));
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(self.home_actions(cx)),
             )
             .child(list)

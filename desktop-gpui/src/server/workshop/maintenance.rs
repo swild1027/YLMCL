@@ -1057,7 +1057,7 @@ fn plan_card(cx: &App) -> Div {
 
 #[cfg(test)]
 mod comparison_tests {
-    use super::*;
+    use super::{preview_note, safe_diff};
     #[test]
     fn private_changes_are_not_misrepresented_as_identical_files() {
         let before = "level-name=Old\nmax-players=8\n";

@@ -3,8 +3,11 @@ use crate::ui;
 mod world_check;
 
 impl Workspace {
-    pub(super) fn overview(&self, wide: bool, cx: &Context<Self>) -> Div {
-        let mut body = ui::column().gap(px(if wide { 18. } else { 12. })).pb_3();
+    pub(super) fn overview(&self, width: f32, height: f32, cx: &Context<Self>) -> Div {
+        let wide = width >= 1130.;
+        let mut body = ui::column()
+            .gap(px(if height >= 760. { 24. } else { 16. }))
+            .pb_3();
         let (Some(i), Some(st)) = (&self.details, &self.status) else {
             return body.child(
                 ui::toolbar()
@@ -19,7 +22,7 @@ impl Workspace {
                     .child(self.refresh_button(cx)),
             );
         };
-        body = body.child(self.power_panel(i, st, cx));
+        body = body.child(self.power_panel(i, st, width, height, cx));
         if let Some(lineage) = &i.lineage {
             let backup = lineage["backupId"].as_str().unwrap_or("未能读取来源备份");
             let source = lineage["source"].as_str().and_then(|id| {
@@ -50,25 +53,21 @@ impl Workspace {
                     .child(self.trial_run_block(st, cx)),
             );
         }
-        if !i.sections.is_empty() {
-            body = body.child(self.world_links(i, cx));
-        }
         let links = self.linked_clients_overview(i, st, cx);
-        let recent = self.recent_output(cx);
-        if wide {
+        if i.sections.is_empty() {
+            body = body.child(links)
+        } else {
             body = body.child(
                 div()
-                    .w_full()
                     .flex()
+                    .w_full()
                     .items_start()
-                    .gap_5()
-                    .child(links.w(relative(0.57)))
-                    .child(recent.flex_1()),
+                    .gap(px(if wide { 32. } else { 21. }))
+                    .child(links.w(relative(if wide { 0.56 } else { 0.568 })))
+                    .child(self.world_links(i, cx).flex_1()),
             );
-        } else {
-            body = body.child(links).child(recent);
         }
-        body
+        body.child(self.recent_output(cx))
     }
 
     fn refresh_button(&self, cx: &Context<Self>) -> Button {
@@ -83,7 +82,14 @@ impl Workspace {
             .on_click(cx.listener(|s, _, _, cx| s.reload_fleet(s.selected.clone(), cx)))
     }
 
-    fn power_panel(&self, i: &ContextInfo, st: &Status, cx: &Context<Self>) -> Div {
+    fn power_panel(
+        &self,
+        i: &ContextInfo,
+        st: &Status,
+        width: f32,
+        height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let offline = st.stopped();
         let expected = self.selected.clone();
         let generation = st.generation.clone();
@@ -109,10 +115,13 @@ impl Workspace {
             .when(offline, |b| {
                 b.primary().bg(rgb(0xffbf7c)).text_color(rgb(0x301d0d))
             })
-            .when(!offline, |b| b.outline())
+            .when(!offline, |b| {
+                b.ghost().bg(rgb(0x263341)).text_color(white())
+            })
             .icon(ui::icon(if offline { Glyph::Play } else { Glyph::Square }))
             .label(label)
-            .h(px(42.))
+            .h(px(44.))
+            .px_5()
             .rounded(px(10.))
             .disabled(disabled)
             .tooltip(if offline {
@@ -127,90 +136,139 @@ impl Workspace {
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.power(expected.as_deref(), offline, generation.as_deref(), cx)
             }));
-        if offline {
-            let (title, detail) = if i.lineage.is_some() && !self.reviewed {
-                ("试跑前先核对隔离设置", "确认副本不会写入正式服的外部数据。")
-            } else if needs_core {
-                ("选择开服程序", "指定这台服务器要运行的核心 JAR。")
-            } else if needs_java {
-                ("选择运行环境", "未识别出游戏版本，需要你指定 Java。")
-            } else if st.state == "failed" {
-                (
-                    "上次运行异常退出",
-                    "可在终端查看上次输出，再决定是否重新启动。",
-                )
-            } else if i.clients.is_empty() {
-                ("准备开服", "服务器启动后，切回玩家端也能保持运行。")
-            } else {
-                ("准备开服", "服务端就绪后，可以从下方选择本机游戏加入。")
-            };
-            return div()
-                .relative()
-                .w_full()
-                .overflow_hidden()
-                .rounded(px(15.))
-                .flex_shrink_0()
-                .bg(rgb(0x081629))
-                .child(
-                    img(super::shell::scene())
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .h_full()
-                        .w(relative(0.762))
-                        .rounded(px(15.))
-                        .object_fit(ObjectFit::Cover),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(15.))
-                        .bg(linear_gradient(
-                            90.,
-                            linear_color_stop(rgb(0x081629), 0.26),
-                            linear_color_stop(rgb(0x081629).opacity(0.08), 0.9),
-                        )),
-                )
-                .child(
-                    ui::column()
-                        .relative()
-                        .px(px(23.))
-                        .py(px(18.))
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(22.))
-                                .line_height(px(29.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(white())
-                                .child(title),
-                        )
-                        .child(ui::note(detail, cx).text_color(rgb(0xd3e0ee)))
-                        .child(
-                            ui::row()
-                                .mt_2()
-                                .child(action)
-                                .child(
-                                    Button::new("overview-setup")
-                                        .ghost()
-                                        .icon(ui::icon(Glyph::SlidersHorizontal))
-                                        .label("启动配置")
-                                        .text_color(white())
-                                        .bg(rgb(0x203045).opacity(0.89))
-                                        .h(px(40.))
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.goto(Tab::Setup, cx)),
-                                        ),
-                                )
-                                .child(
-                                    self.refresh_button(cx)
-                                        .bg(rgb(0x203045).opacity(0.89))
-                                        .text_color(white()),
-                                ),
-                        ),
-                );
+        let Some(row) = self.selected_row() else {
+            return div();
+        };
+        let small = width < 1080. || height < 700.;
+        let edge = ((height - 56.) * 0.38).clamp(211., (width * 0.256).clamp(223., 341.));
+        let status = match st.state.as_str() {
+            "running" => 0x7ee6bc,
+            "failed" => 0xff8b89,
+            "stopped" => 0xb8c6d5,
+            _ => 0xffbd73,
+        };
+        let outline = rgb(0xa6b7cb);
+        let active = st.state == "running";
+        let trial = i.lineage.is_some();
+        let title = row.name.clone();
+        let mut words = ui::column()
+            .relative()
+            .flex_1()
+            .justify_center()
+            .pl(px(if small { 24. } else { 38. }))
+            .py(px(if small { 16. } else { 21. }))
+            .gap(px(if small { 6. } else { 10. }))
+            .child(
+                ui::row()
+                    .gap_3()
+                    .child(
+                        ui::row()
+                            .text_size(px(14.))
+                            .text_color(rgb(status))
+                            .child(div().rounded_full().size(px(7.)).bg(rgb(status)))
+                            .child(st.label().to_owned()),
+                    )
+                    .child(div().w(px(1.)).h(px(13.)).bg(outline.opacity(0.5)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(if trial { rgb(0xffbe7b) } else { outline })
+                            .child(if trial {
+                                "本机测试副本"
+                            } else {
+                                "本机正式服"
+                            }),
+                    ),
+            )
+            .child(
+                Button::new("overview")
+                    .ghost()
+                    .p_0()
+                    .justify_start()
+                    .w_full()
+                    .h(px(if small { 43. } else { 58. }))
+                    .accessibility_label(format!("{} · 运行概况", title))
+                    .tooltip(format!("{}\n{}", title, display_path(&row.root)))
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_size(px(if small { 32. } else { 41. }))
+                            .line_height(px(if small { 42. } else { 54. }))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(white())
+                            .child(title),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Overview, cx))),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(if small { 14. } else { 15. }))
+                    .text_color(rgb(0xc4d3e0))
+                    .child(self.run_label(i)),
+            );
+        let instruction = if offline && trial && !self.reviewed {
+            Some("启动前，请确认下方副本与正式服的外部数据已隔离。")
+        } else if offline && needs_core {
+            Some("指定要启动的核心 JAR 后即可开服。")
+        } else if offline && needs_java {
+            Some("未识别出游戏版本，请指定 Java。")
+        } else if st.state == "failed" {
+            Some("上次运行异常退出。到终端查看输出后再决定是否重试。")
+        } else if st.state == "starting" {
+            Some("正在等待服务端就绪，终端可查看进度。")
+        } else if st.state == "stopping" {
+            Some("请等待服务器离线后再移动或替换文件。")
+        } else {
+            None
+        };
+        words = words.children(instruction.map(|msg| ui::note(msg, cx).text_color(rgb(0xffce93))));
+        let actions = ui::row()
+            .gap_3()
+            .mt(px(if small { 8. } else { 16. }))
+            .flex_wrap()
+            .child(action)
+            .child(
+                Button::new("overview-setup")
+                    .ghost()
+                    .icon(ui::icon(Glyph::SlidersHorizontal))
+                    .label("启动配置")
+                    .tooltip("查看开服程序、Java 与下次启动的内存选项")
+                    .disabled(self.writing)
+                    .text_color(white())
+                    .bg(rgb(0x223141))
+                    .h(px(42.))
+                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Setup, cx))),
+            )
+            .child(
+                self.refresh_button(cx)
+                    .text_color(rgb(0xc1cfe1))
+                    .bg(rgb(0x223141).opacity(0.49)),
+            );
+        let deck = ui::row()
+            .w_full()
+            .relative()
+            .flex_shrink_0()
+            .min_h(px(edge + 10.))
+            .overflow_hidden()
+            .rounded(px(18.))
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(rgb(0x152333), 0.),
+                linear_color_stop(rgb(0x06080d), 0.63),
+            ))
+            .child(words.child(actions))
+            .child(
+                ui::row()
+                    .mr(px(if small { 24. } else { 45. }))
+                    .flex_shrink_0()
+                    .child(crate::command_core::Core::badge(&self.core, edge)),
+            );
+        if !active {
+            return deck;
         }
+
         let t = st.telemetry.as_ref();
         let readings = [
             (
@@ -230,21 +288,9 @@ impl Workspace {
                     .map(|v| format!("{v:.1}%")),
             ),
         ];
-        let mut gauges = ui::row().gap_2().flex_1();
+        let mut gauges = ui::row().gap_4().flex_1();
         if readings.iter().all(|(_, v)| v.is_none()) {
-            let (title, note) = match st.state.as_str() {
-                "starting" => ("正在启动", "等待服务端就绪。可在终端查看启动进度。"),
-                "stopping" => ("正在停服", "请等到服务器离线再移动或替换文件。"),
-                "running" => ("服务器已就绪", "服务端尚未上报玩家数、TPS 和堆内存。"),
-                _ => ("等待服务端确认", "当前没有可用的运行指标。"),
-            };
-            gauges = gauges.child(
-                ui::column()
-                    .flex_1()
-                    .gap_1()
-                    .child(ui::section(title))
-                    .child(ui::note(note, cx)),
-            );
+            gauges = gauges.child(ui::note("服务端尚未上报玩家数、TPS 和堆内存。", cx));
         } else {
             for (label, value) in readings {
                 gauges = gauges.child(
@@ -261,26 +307,23 @@ impl Workspace {
                 );
             }
         }
-        ui::row()
-            .p(px(18.))
-            .gap_3()
-            .rounded(px(14.))
-            .bg(cx.theme().secondary)
-            .child(gauges)
-            .child(ui::explain(
+        ui::column()
+            .gap_2()
+            .child(deck)
+            .child(ui::row().px_3().py_1().child(gauges).child(ui::explain(
                 "metrics-help",
                 "运行指标",
                 "TPS 是服务端每秒处理的游戏刻数。堆内存只显示 Java 堆的使用比例。",
                 "数据来自服务端上报。缺少某项指标时无法据此判断在线人数或运行质量。",
                 cx,
-            ))
-            .child(action)
-            .child(self.refresh_button(cx))
+            )))
     }
 
     fn world_links(&self, i: &ContextInfo, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        let mut row = ui::row().w_full().gap_3();
+        let mut row = ui::column()
+            .gap_0()
+            .child(ui::row().h(px(36.)).child(ui::section("世界与维护")));
         for key in &i.sections {
             let (k, v, label, tab, icon) = match key.as_str() {
                 "showWorlds" => (
@@ -327,39 +370,33 @@ impl Workspace {
             row = row.child(
                 Button::new(label)
                     .ghost()
+                    .w_full()
                     .p_0()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(78.))
-                    .rounded(px(12.))
+                    .h(px(52.))
                     .accessibility_label(label)
                     .tooltip(format!("{label}\n{k} · {v}"))
                     .child(
-                        ui::column()
-                            .gap_1()
-                            .size_full()
-                            .justify_center()
-                            .px(px(15.))
-                            .rounded(px(12.))
-                            .bg(t.secondary)
-                            .hover(|d| d.bg(t.button_hover))
-                            .child(
-                                ui::row()
-                                    .child(ui::icon(icon).text_color(t.primary))
-                                    .child(ui::note(k, cx).flex_1())
-                                    .child(
-                                        Icon::from(Glyph::ArrowUpRight)
-                                            .size(px(14.))
-                                            .text_color(t.muted_foreground),
-                                    ),
-                            )
+                        ui::row()
+                            .w_full()
+                            .h_full()
+                            .gap_2()
+                            .border_b_1()
+                            .border_color(t.border.opacity(0.66))
+                            .child(ui::icon(icon).text_color(t.primary))
+                            .child(ui::note(k, cx))
                             .child(
                                 div()
-                                    .w_full()
+                                    .flex_1()
+                                    .min_w_0()
                                     .truncate()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_right()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .child(v),
+                            )
+                            .child(
+                                Icon::from(Glyph::ChevronRight)
+                                    .size(px(15.))
+                                    .text_color(t.muted_foreground),
                             ),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| s.goto(tab, cx))),
@@ -382,7 +419,7 @@ impl Workspace {
                 ),
         );
         if self.journal.lines.is_empty() {
-            recent = recent.child(ui::note("本次管理会话还没有服务端输出。", cx).py_3());
+            recent = recent.child(ui::note("本次会话还没有服务端输出。", cx));
         }
         let mut indices: Vec<_> = (0..self.journal.lines.len()).rev().take(3).collect();
         if let Some(warning) = self

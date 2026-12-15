@@ -238,6 +238,7 @@ pub(crate) struct HomeScene {
     at_home: bool,
     pending_visit: bool,
     valley: Option<Arc<Image>>,
+    preview: Arc<std::sync::OnceLock<Arc<RenderImage>>>,
     classic: bool,
     sample: Sample,
 }
@@ -310,6 +311,7 @@ impl HomeScene {
             at_home: false,
             pending_visit: false,
             valley: None,
+            preview: Default::default(),
             classic: false,
             sample: Sample::default(),
         }
@@ -507,9 +509,9 @@ impl HomeScene {
         cx.notify();
     }
 
-    fn prepare_valley(&mut self, cx: &App) {
+    fn prepare_valley(&mut self, cx: &mut App) {
         self.classic = cx.try_global::<crate::preferences::Preferences>().is_some_and(|p| p.classic_valley);
-        self.valley.get_or_insert_with(|| {
+        let valley = self.valley.get_or_insert_with(|| {
             let bytes: &[u8] = if self.classic {
                 include_bytes!("../../frontend/src/assets/taiga-valley.webp")
             } else {
@@ -517,6 +519,7 @@ impl HomeScene {
             };
             Arc::new(Image::from_bytes(ImageFormat::Webp, bytes.to_vec()))
         });
+        if self.at_home { valley.prime_decode(cx); }
     }
 
     pub(crate) fn refresh_default(&mut self, cx: &mut Context<Self>) {
@@ -531,7 +534,11 @@ impl HomeScene {
         let Some(valley) = self.valley.take() else {
             return;
         };
-        cx.defer(move |cx| valley.evict_decoded(cx));
+        let preview = std::mem::take(&mut self.preview);
+        cx.defer(move |cx| {
+            valley.evict_decoded(cx);
+            if let Some(frame) = preview.get() { cx.drop_image(frame.clone(), None); }
+        });
     }
 
     pub(crate) fn has_backdrop(&self) -> bool {
@@ -541,10 +548,12 @@ impl HomeScene {
     // A built-in scene is reproducible from its encoded source. Keep a
     // custom photo's exact applied pixels (the source file may have changed)
     // and evict only its uploaded copies. No advance of the rotation cursor.
-    pub(crate) fn release_backdrop(&self, cx: &mut App) {
+    pub(crate) fn release_backdrop(&mut self, cx: &mut App) {
         let valley = self.valley.clone();
         let active = self.active.clone();
+        let preview = std::mem::take(&mut self.preview);
         cx.defer(move |cx| {
+            if let Some(frame) = preview.get() { cx.drop_image(frame.clone(), None); }
             if let Some(image) = valley {
                 image.evict_decoded(cx);
             }
@@ -556,6 +565,11 @@ impl HomeScene {
                 cx.drop_image(applied.image, None);
             }
         });
+    }
+
+    #[cfg(all(windows, feature = "ui-replay"))]
+    pub(crate) fn current_valley(&self) -> Option<Arc<Image>> {
+        self.valley.clone()
     }
 
     #[cfg(all(windows, feature = "ui-replay"))]
@@ -576,13 +590,27 @@ impl HomeScene {
             return Some(picture(active.image.clone(), framing, height).into_any_element());
         }
         self.valley.as_ref().map(|valley| {
+            let preview = self.preview.clone();
+            let classic = self.classic;
+            let image = valley.with_preview(move || {
+                preview.get_or_init(|| {
+                    let pixels = if classic {
+                        include_bytes!(concat!(env!("OUT_DIR"), "/valley.bgra"))
+                    } else {
+                        include_bytes!(concat!(env!("OUT_DIR"), "/dawn.bgra"))
+                    };
+                    let rgba = image::RgbaImage::from_raw(384,128,pixels.to_vec())
+                        .expect("fixed first-paint dimensions");
+                    Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))
+                }).clone()
+            });
             div()
                 .relative()
                 .w_full()
                 .h(height)
                 .overflow_hidden()
                 .child(
-                    img(valley.clone())
+                    img(image)
                         .absolute()
                         .inset_0()
                         .size_full()

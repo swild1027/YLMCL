@@ -110,11 +110,16 @@ pub async fn shelf(
             .flat_map(|rows| rows.iter())
             .map(|row| (row.art.id(), row.art.clone()))
             .collect();
+        let variants = crate::art::landmarks(list.instances.iter().map(|v| v.id.as_str()));
         let rows = list
             .instances
             .into_iter()
-            .map(|instance| {
+            .zip(variants)
+            .map(|(instance, variant)| {
                 let mut row = Row::read(&service, instance, &mut issues);
+                if Arc::ptr_eq(&row.art, &crate::art::landmark(&row.instance.id)) {
+                    row.art = crate::art::island(variant);
+                }
                 share_cover(&mut covers, &mut row.art);
                 row
             })

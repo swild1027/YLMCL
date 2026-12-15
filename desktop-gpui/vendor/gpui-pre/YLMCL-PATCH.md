@@ -11,3 +11,9 @@ Window method reusing GPUI's existing scene surface primitive. The Windows
 backend uses the same polychrome pipeline as ordinary images. No unrelated
 GPUI behavior is changed. The public upstream discussion to follow for
 removing this seam is https://github.com/zed-industries/zed/discussions/64849.
+
+The image-cache extension pairs eviction with non-blocking preload.
+`Image::prime_decode` and `Image::with_preview` use the same decoder,
+asset id and invalidation subscriptions as ordinary images. The launcher
+provides the preview for its two built-in panoramas. No global image
+resolution, retry or cache policy is changed.
