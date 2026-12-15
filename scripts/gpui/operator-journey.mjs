@@ -66,6 +66,7 @@ try {
   await send("resize",{width:1220,height:820});
   const start=await settled("stopped");
   assert.equal(start.count,1);
+  assert.equal(start.core.running,false);
   assert(start.installed && start.selected && !start.trial);
   const buttons=await controls();
   assert(buttons.some(e=>e.id==="overview" && e.label?.includes("云杉港 · 联跑样本")));
@@ -82,6 +83,7 @@ try {
   await click("power");
   const running=await settled("running");
   assert.equal(running.selected,start.selected);
+  assert.equal(running.core.running,true);
   assert(running.generation,"live generation required");
   await joinButtons(true);
   await capture("04-ready");
@@ -112,6 +114,7 @@ try {
   await click("power");
   const end=await settled("stopped");
   assert.equal(end.selected,start.selected);
+  assert.equal(end.core.running,false);
   await joinButtons(false);
   await capture("10-stopped");
   await writeFile(join(output,"verified.json"),JSON.stringify(evidence,null,2));

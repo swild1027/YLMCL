@@ -17,7 +17,9 @@ cli.add_argument("output", type=Path)
 cli.add_argument("--size", type=int, default=640)
 cli.add_argument("--samples", type=int, default=96)
 cli.add_argument("--basis",action="store_true",help="Equal input radiance for the transfer atlas")
-cli.add_argument("--master",action="store_true")
+profile=cli.add_mutually_exclusive_group()
+profile.add_argument("--master",action="store_true")
+profile.add_argument("--studio",action="store_true",help="Production light-group preset for the launcher")
 cli.add_argument("--passes",action="store_true")
 cli.add_argument("--raw",action="store_true")
 cli.add_argument("--nofilter",action="store_true")
@@ -29,13 +31,13 @@ cli.add_argument("--distance", type=float, default=63)
 cli.add_argument("--frame", type=float, default=34)
 cli.add_argument("--time", type=float, default=0)
 cli.add_argument("--single", type=int)
-cli.add_argument("--fog", type=float, default=.029)
-cli.add_argument("--beam", type=float, default=6.4)
-cli.add_argument("--diffuser",type=float,default=.317)
-cli.add_argument("--glow",type=float,default=.52)
+cli.add_argument("--fog", type=float, default=.031)
+cli.add_argument("--beam", type=float, default=8.7)
+cli.add_argument("--diffuser",type=float,default=.475)
+cli.add_argument("--glow",type=float,default=.62)
 cli.add_argument("--rig",action="store_true")
-cli.add_argument("--angle", type=float, default=11.2)
-cli.add_argument("--diode", type=float, default=2.15)
+cli.add_argument("--angle", type=float, default=11.4)
+cli.add_argument("--diode", type=float, default=2.53)
 cli.add_argument("--exposure", type=float, default=-.51)
 cli.add_argument("--view", default="Khronos PBR Neutral")
 cli.add_argument("--look", default="AgX - Medium High Contrast")
@@ -68,6 +70,13 @@ cycles.glossy_bounces = 16 if args.master else 9
 cycles.transmission_bounces = 24 if args.master else 12
 cycles.volume_bounces = 10 if args.master else 4
 cycles.min_light_bounces = 5 if args.master else 3
+if args.studio:
+    cycles.max_bounces = 24
+    cycles.diffuse_bounces = 9
+    cycles.glossy_bounces = 12
+    cycles.transmission_bounces = 16
+    cycles.volume_bounces = 6
+    cycles.min_light_bounces = 4
 cycles.transparent_max_bounces = 24
 cycles.caustics_reflective = True
 cycles.caustics_refractive = True

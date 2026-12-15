@@ -1,5 +1,5 @@
-//! A decorative, interactive command block. This view only receives a
-//! pointer and an anonymous impulse. It never reads the selected server.
+//! The server supplies only a confirmed-running hint. Decorative feedback
+//! is local: no command content, polling, server identity or system input.
 mod motion;
 #[cfg(windows)]
 mod native;
@@ -45,7 +45,23 @@ pub(crate) fn still() -> Arc<Image> {
         .clone()
 }
 
+fn still_icon() -> Arc<Image> {
+    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Webp,
+                include_bytes!("../../assets/core-mini.webp").to_vec(),
+            ))
+        })
+        .clone()
+}
+
 pub(crate) struct Core {
+    painted: std::rc::Rc<std::cell::Cell<bool>>,
+    pub(crate) icon: bool,
+    small_since: Option<Instant>,
+    loading: Option<Task<()>>,
     motion: Motion,
     detail: bool,
     failed: bool,
@@ -62,6 +78,10 @@ pub(crate) struct Core {
 impl Core {
     pub(crate) fn new() -> Self {
         Self {
+            painted: Default::default(),
+            icon: false,
+            small_since: None,
+            loading: None,
             motion: Motion::default(),
             detail: false,
             failed: !cfg!(windows),
@@ -75,8 +95,34 @@ impl Core {
             session: None,
         }
     }
+    pub(crate) fn update_scene(&mut self, icon: bool, running: bool, cx: &mut Context<Self>) {
+        if self.motion.running != running {
+            self.motion.running = running;
+            if let Some(viewer) = self.detail_view.as_ref().and_then(|v| v.upgrade()) {
+                viewer.update(cx, |s, cx| {
+                    s.motion.running = running;
+                    cx.notify()
+                });
+            }
+        }
+        self.show_icon(icon);
+    }
+    fn show_icon(&mut self, icon: bool) {
+        if icon == self.icon {
+            return;
+        }
+        self.icon = icon;
+        self.small_since = icon.then(Instant::now);
+        self.loading = None;
+        #[cfg(windows)]
+        if !icon && self.session.as_ref().is_some_and(|s| s.compact) {
+            self.session = None;
+        }
+    }
+
     pub(crate) fn leave(&mut self) {
         self.pause();
+        self.loading = None;
         self.motion = Motion::default();
         self.observing = None;
         self.detail_view = None;
@@ -86,6 +132,7 @@ impl Core {
         }
     }
     fn pause(&mut self) {
+        self.painted.set(false);
         self.timer = None;
         self.last = None;
         self.fast = false;
@@ -136,17 +183,42 @@ impl Core {
             return;
         }
         self.fast = fast;
-        let delay = match (self.detail, fast) {
-            (true, true) => 22,
-            (_, true) => 32,
-            (true, false) => 58,
-            (_, false) => 86,
+        let delay = match (self.detail, self.icon, fast) {
+            (true, _, true) => 21,
+            (_, true, true) => 40,
+            (_, _, true) => 28,
+            (true, _, false) => {
+                if self.motion.running {
+                    38
+                } else {
+                    51
+                }
+            }
+            (_, true, false) => {
+                if self.motion.running {
+                    89
+                } else {
+                    124
+                }
+            }
+            (_, _, false) => {
+                if self.motion.running {
+                    46
+                } else {
+                    76
+                }
+            }
         };
         let wait = cx.background_executor().timer(Duration::from_millis(delay));
         self.timer = Some(cx.spawn(async move |view, cx| {
             wait.await;
             let _ = view.update(cx, |s, cx| {
                 s.timer = None;
+                if !s.painted.replace(false) {
+                    // A scrolled-off or unmounted view cannot renew its timer.
+                    s.pause();
+                    return;
+                }
                 let now = Instant::now();
                 if let Some(last) = s.last.replace(now) {
                     s.motion.step(now.duration_since(last).as_secs_f64());
@@ -167,40 +239,70 @@ impl Core {
         }
     }
     #[cfg(windows)]
-    fn resources(&mut self, cx: &mut Context<Self>) -> Arc<native::Session> {
-        if let Some(gpu) = &self.session {
-            return gpu.clone();
+    fn prepare(&mut self, cx: &mut Context<Self>) {
+        if self.loading.is_some()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.compact == self.icon)
+        {
+            return;
         }
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let session = Arc::new(native::Session::new(tx));
-        self.session = Some(session.clone());
-        let original = Arc::downgrade(&session);
-        cx.spawn(async move |view, cx| {
-            if rx.await.is_ok()
-                && let Some(gpu) = original.upgrade()
-            {
-                let _ = view.update(cx, |s, cx| {
-                    if s.session
-                        .as_ref()
-                        .is_some_and(|active| Arc::ptr_eq(active, &gpu))
-                    {
-                        s.failed = true;
-                        s.session = None;
-                        s.pause();
-                        cx.notify();
-                    }
-                });
+        let detail = self.detail;
+        let icon = self.icon;
+        let pool = cx.background_executor().clone();
+        let task = cx.background_executor().spawn(async move {
+            // Do not load the tiny title atlas just because the server
+            // list is still coming in. Navigating away cancels this task.
+            if icon {
+                pool.timer(Duration::from_millis(180)).await;
             }
-        })
-        .detach();
-        session
+            native::Maps::load(detail, icon)
+        });
+        self.loading = Some(cx.spawn(async move |view, cx| {
+            let maps = task.await;
+            let _ = view.update(cx, move |s, cx| {
+                s.loading = None;
+                if let Ok(maps) = maps {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let session = Arc::new(native::Session::new(tx, maps));
+                    let original = Arc::downgrade(&session);
+                    s.session = Some(session);
+                    cx.spawn(async move |view, cx| {
+                        if let Ok(fault) = rx.await
+                            && let Some(gpu) = original.upgrade()
+                        {
+                            let _ = view.update(cx, |s, cx| {
+                                if s.session
+                                    .as_ref()
+                                    .is_some_and(|current| Arc::ptr_eq(&gpu, current))
+                                {
+                                    s.failed = matches!(fault, native::Fault::Unavailable);
+                                    s.session = None;
+                                    s.pause();
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                } else {
+                    s.failed = true;
+                }
+                cx.notify();
+            });
+        }));
     }
+
     #[cfg(all(windows, feature = "ui-replay"))]
     pub(crate) fn probe(&self, cx: &App) -> serde_json::Value {
         let zoom = self.detail_view.as_ref().and_then(|w| w.upgrade());
         serde_json::json!({
+            "running":self.motion.running,
             "scheduled":self.timer.is_some(),"fast":self.fast,"angle":self.motion.angle,
             "lamps":&self.motion.lamps()[..19],"impulse":self.motion.responding(),
+            "loading":self.loading.is_some(),"icon":self.icon,
+            "small_maps":self.session.as_ref().is_some_and(|s|s.compact),
             "failed":self.failed,"draws":self.session.as_ref().map(|s|s.draws()),
             "detail":zoom.map(|v|v.read(cx).probe(cx)),
         })
@@ -214,7 +316,7 @@ impl Core {
             .size(px(edge))
             .flex_shrink_0()
             .accessibility_label("放大命令方块")
-            .tooltip("放大命令方块 · 装饰灯光与服务器状态无关")
+            .tooltip("放大命令方块 · 灯光响应交互与运行节奏，实际状态见文字")
             .child(div().size_full().child(badge.clone()))
             .on_click(move |_, w, cx| {
                 if w.has_active_dialog(cx) || w.has_active_sheet(cx) {
@@ -238,9 +340,9 @@ impl Core {
                         .min(w.viewport_size().width - px(84.))
                         .clamp(px(214.), px(690.));
                     let label = if viewer.read(cx).static_art(cx) {
-                        "静态展示。装饰灯光与服务器状态无关。"
+                        "静态展示。服务器状态请查看概况文字。"
                     } else {
-                        "移动指针改变视角，点击让灯光回应。灯光与服务器状态无关。"
+                        "移动指针改变视角，轻点激活灯簇。运行时节奏更快，状态以文字为准。"
                     };
                     let back = from.clone();
                     let focus = trigger.clone();
@@ -281,29 +383,63 @@ impl Render for Core {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.observe(w, cx);
         let surface = div().size_full();
+        let poster = |icon: bool| {
+            img(if icon { still_icon() } else { still() })
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+        };
         if self.static_art(cx) {
             self.pause();
+            self.loading = None;
             #[cfg(windows)]
             {
                 self.session = None;
             }
-            return surface.child(img(still()).size_full().object_fit(ObjectFit::Contain));
+            return surface.child(poster(self.icon));
         }
         let animate = self.active(w, cx);
+        #[cfg(windows)]
+        if animate
+            && self.icon
+            && self
+                .small_since
+                .is_some_and(|t| t.elapsed() > Duration::from_secs(8))
+            && self.session.as_ref().is_some_and(|s| !s.compact)
+        {
+            // Keep a hot atlas over quick page changes; after a longer
+            // stay in a tool, replace it without blanking the current draw.
+            self.prepare(cx);
+        }
+        #[cfg(windows)]
+        let session = match self.session.clone() {
+            Some(s) => s,
+            None => {
+                self.pause();
+                if animate {
+                    self.prepare(cx);
+                }
+                return surface.child(poster(self.icon));
+            }
+        };
         if animate {
             self.last.get_or_insert_with(Instant::now);
             self.request(cx);
         } else {
             self.pause();
         }
-        #[cfg(windows)]
-        let session = self.resources(cx);
+        let painted = self.painted.clone();
         #[cfg(windows)]
         let mut pose = Pose {
             size: 0.,
             yaw: self.motion.angle[0].to_radians(),
             pitch: self.motion.angle[1].to_radians(),
-            quality: 2.,
+            quality: if self.detail {
+                3.
+            } else if self.icon {
+                if session.compact { -1. } else { 0. }
+            } else {
+                2.
+            },
             lamps: self.motion.lamps(),
         };
         let owner = cx.weak_entity();
@@ -311,9 +447,13 @@ impl Render for Core {
             canvas(
                 |_, _, _| (),
                 move |bounds, (), w, _| {
-                    if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+                    if bounds.size.width <= px(0.)
+                        || bounds.size.height <= px(0.)
+                        || !bounds.intersects(&w.content_mask().bounds)
+                    {
                         return;
                     }
+                    painted.set(true);
                     #[cfg(windows)]
                     {
                         let side = bounds.size.width.min(bounds.size.height);

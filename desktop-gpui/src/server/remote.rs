@@ -152,6 +152,13 @@ impl Session {
     pub fn matches(&self, row: &ServerRow) -> bool {
         self.row == *row
     }
+    pub(in crate::server) fn confirmed_running(&self) -> bool {
+        self.visible
+            && self.offline.is_none()
+            && self.pending.is_none()
+            && self.observed.as_ref().is_some_and(|s| s.state == "running")
+    }
+
     pub(in crate::server) fn page(&self) -> Page {
         self.page
     }

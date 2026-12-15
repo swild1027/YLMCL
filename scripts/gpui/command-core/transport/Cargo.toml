@@ -1,0 +1,13 @@
+[package]
+name = "ylmcl-light-maps"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# This is an offline art tool. No EXR decoder in the launcher.
+[workspace]
+
+[dependencies]
+exr = "=1.74.2"
+png = "=0.18.1"
+serde_json = "1.0"

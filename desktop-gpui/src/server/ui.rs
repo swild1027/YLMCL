@@ -482,6 +482,19 @@ impl Render for Workspace {
         let rail = self.installed && !self.rows.is_empty();
         let compact = width < 1080.;
         let deck = self.command_deck(cx);
+        let running = self.is_open()
+            && !self.tab.is_global()
+            && self.selected_row().is_some_and(|row| {
+                if row.provider.is_some() {
+                    self.remote
+                        .as_ref()
+                        .is_some_and(|v| v.read(cx).confirmed_running())
+                } else {
+                    self.status.as_ref().is_some_and(|s| s.state == "running")
+                }
+            });
+        self.core
+            .update(cx, |core, cx| core.update_scene(!deck, running, cx));
         let height = f32::from(w.viewport_size().height);
         let mut content = div()
             .flex_1()

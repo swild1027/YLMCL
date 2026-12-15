@@ -10,7 +10,7 @@
 ## 服主端
 
 - `desktop-gpui/assets/observatory.webp` 为本阶段独立生成的方块山谷天文台夜景。与玩家端的晨光山谷分别创作，未导入服务器或玩家的真实世界。
-- 命令方块使用自行编写的几何与材质，参照提供的阶梯面板示意图，以 16 格尺度、两侧七灯和顶部五灯构成。[原生着色器](../desktop-gpui/src/command_core/terracotta.hlsl)与[离线路径追踪场景](../scripts/gpui/command-core/bake.py)均无外部纹理输入。开发版静态回退 `desktop-gpui/assets/command-core.webp` 由该原生着色器的定姿输出转码。场景源文件只用于美术制作，启动器无需安装 Blender。
+- 命令方块使用自行编写的几何与材质，参照提供的阶梯面板示意图，以 16 格尺度、两侧七灯和顶部五灯构成。[原生着色器](../desktop-gpui/src/command_core/terracotta.hlsl)与[离线路径追踪场景](../scripts/gpui/command-core/bake.py)均无外部纹理输入。`core-clay*.webp` 和 `core-phosphors*.png` 分别来自该场景的环境光组和逐灯光组。`command-core.webp` 与 `core-mini.webp` 由同一原生着色器的定姿输出转码。详细工作流见[离线光照](../scripts/gpui/command-core/README.md)，启动器无需安装 Blender。
 - 参考 [Vanilla RTX 画廊](https://vanillartx.net/gallery)中的材质层次和 [LabPBR](https://shaderlabs.org/wiki/LabPBR_Material_Standard) 对高度、粗糙度和自发光的区分。没有打包参考图、原版命令方块贴图或第三方 PBR 材质包。实际新增媒体以[审核清单](../scripts/public-assets/reviewed-media.json)为准。
 
 ## 早期候选对照

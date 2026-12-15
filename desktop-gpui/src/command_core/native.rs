@@ -1,5 +1,5 @@
-//! One analytical draw into GPUI's own device. The command block never
-//! owns a swapchain, a device, a presentation loop or a CPU readback.
+//! Reproject the offline Cycles light groups on GPUI's immediate context.
+//! No second device, swap chain, per-frame image upload or CPU readback.
 use super::Pose;
 use anyhow::{Context, Result, ensure};
 use gpui_kit::{D3d11SurfaceSource, D3d11SurfaceView, DevicePixels, size};
@@ -17,17 +17,64 @@ const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/core.ps"));
 const _: () = assert!(size_of::<Pose>() == 96);
 pub(super) const MAX_EDGE: u32 = 832;
 
+pub(super) struct Maps {
+    base: image::RgbaImage,
+    energy: image::RgbaImage,
+}
+impl Maps {
+    pub(super) fn load(detail: bool, icon: bool) -> Result<Self> {
+        // Only embedded, fixed-size, reviewed inputs. Decode on an existing
+        // worker, never in layout, paint or the compositor's device thread.
+        let (bytes, edge): (&[u8], u32) = if icon {
+            (include_bytes!("../../assets/core-clay-icon.webp"), 432)
+        } else if detail {
+            (include_bytes!("../../assets/core-clay-detail.webp"), 2592)
+        } else {
+            (include_bytes!("../../assets/core-clay.webp"), 1296)
+        };
+        let base =
+            image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)?.into_rgba8();
+        ensure!(base.dimensions() == (edge, edge));
+        let (transfer, expected): (&[u8], _) = if icon {
+            (
+                include_bytes!("../../assets/core-phosphors-icon.png"),
+                (1080, 216),
+            )
+        } else {
+            (
+                include_bytes!("../../assets/core-phosphors.png"),
+                (3240, 684),
+            )
+        };
+        let energy =
+            image::load_from_memory_with_format(transfer, image::ImageFormat::Png)?.into_rgba8();
+        ensure!(energy.dimensions() == expected);
+        Ok(Self { base, energy })
+    }
+}
+
+pub(super) enum Fault {
+    DeviceReplaced,
+    Unavailable,
+}
+enum State {
+    Upload(Maps),
+    Resident(Gpu),
+    Unavailable,
+}
 pub(super) struct Session {
-    gpu: Mutex<Option<Gpu>>,
-    on_error: Mutex<Option<oneshot::Sender<()>>>,
+    pub(super) compact: bool,
+    state: Mutex<State>,
+    on_error: Mutex<Option<oneshot::Sender<Fault>>>,
     #[cfg(feature = "ui-replay")]
     draws: AtomicU64,
 }
 
 impl Session {
-    pub(super) fn new(tx: oneshot::Sender<()>) -> Self {
+    pub(super) fn new(tx: oneshot::Sender<Fault>, maps: Maps) -> Self {
         Self {
-            gpu: Mutex::new(None),
+            compact: maps.base.width() == 432,
+            state: Mutex::new(State::Upload(maps)),
             on_error: Mutex::new(Some(tx)),
             #[cfg(feature = "ui-replay")]
             draws: AtomicU64::new(0),
@@ -36,6 +83,13 @@ impl Session {
     #[cfg(feature = "ui-replay")]
     pub(super) fn draws(&self) -> u64 {
         self.draws.load(Ordering::Relaxed)
+    }
+    fn signal(&self, problem: Fault) {
+        if let Ok(mut once) = self.on_error.lock()
+            && let Some(tx) = once.take()
+        {
+            let _ = tx.send(problem);
+        }
     }
 }
 
@@ -48,23 +102,30 @@ impl Frame {
     fn render(&self, device: &ID3D11Device, ctx: &ID3D11DeviceContext) -> Result<D3d11SurfaceView> {
         let extent = self.pose.size as u32;
         ensure!((1..=MAX_EDGE).contains(&extent));
-        let mut slot = self
+        let mut state = self
             .session
-            .gpu
+            .state
             .lock()
             .map_err(|_| anyhow::anyhow!("command core state"))?;
-        if slot
-            .as_ref()
-            .is_none_or(|g| g.device.as_raw() != device.as_raw())
-        {
-            *slot = None;
+        if matches!(*state, State::Upload(_)) {
+            let State::Upload(maps) = std::mem::replace(&mut *state, State::Unavailable) else {
+                unreachable!()
+            };
             #[cfg(feature = "ui-replay")]
             if std::env::var_os("YLMCL_CORE_FORCE_NATIVE_FAILURE").is_some() {
-                anyhow::bail!("injected command core failure");
+                anyhow::bail!("injected command core failure")
             }
-            *slot = Some(Gpu::new(device)?);
+            *state = State::Resident(Gpu::new(device, &maps)?);
+            // The GPU now owns both textures. Drop all CPU pixels here.
         }
-        let gpu = slot.as_mut().context("command core device")?;
+        let State::Resident(gpu) = &mut *state else {
+            anyhow::bail!("core rendering unavailable")
+        };
+        if gpu.device.as_raw() != device.as_raw() {
+            *state = State::Unavailable;
+            self.session.signal(Fault::DeviceReplaced);
+            anyhow::bail!("core compositor replaced");
+        }
         if gpu.target.as_ref().is_none_or(|t| t.extent != extent) {
             gpu.target = None;
             gpu.target = Some(Target::new(device, extent)?);
@@ -91,11 +152,8 @@ impl D3d11SurfaceSource for Frame {
         context: &ID3D11DeviceContext,
     ) -> Result<D3d11SurfaceView> {
         let result = self.render(device, context);
-        if result.is_err()
-            && let Ok(mut cb) = self.session.on_error.lock()
-            && let Some(tx) = cb.take()
-        {
-            let _ = tx.send(());
+        if result.is_err() {
+            self.session.signal(Fault::Unavailable);
         }
         result
     }
@@ -139,7 +197,43 @@ impl Target {
     }
 }
 
+fn upload(device: &ID3D11Device, source: &image::RgbaImage) -> Result<ID3D11ShaderResourceView> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: source.width(),
+        Height: source.height(),
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        ..Default::default()
+    };
+    let data = D3D11_SUBRESOURCE_DATA {
+        pSysMem: source.as_ptr().cast(),
+        SysMemPitch: source.width() * 4,
+        SysMemSlicePitch: 0,
+    };
+    let (mut tex, mut view) = (None, None);
+    // CreateTexture2D copies the tightly packed, four-byte texels.
+    unsafe {
+        device.CreateTexture2D(&desc, Some(&data), Some(&mut tex))?;
+        device.CreateShaderResourceView(
+            tex.as_ref().context("core atlas texture")?,
+            None,
+            Some(&mut view),
+        )?;
+    }
+    view.context("core atlas view")
+}
+
 struct Gpu {
+    base: ID3D11ShaderResourceView,
+    energy: ID3D11ShaderResourceView,
+    bilinear: ID3D11SamplerState,
     device: ID3D11Device,
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
@@ -147,9 +241,21 @@ struct Gpu {
     target: Option<Target>,
 }
 impl Gpu {
-    fn new(device: &ID3D11Device) -> Result<Self> {
+    fn new(device: &ID3D11Device, maps: &Maps) -> Result<Self> {
+        let mut bilinear = None;
+        let desc = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            ComparisonFunc: D3D11_COMPARISON_NEVER,
+            MaxAnisotropy: 1,
+            MaxLOD: f32::MAX,
+            ..Default::default()
+        };
         let (mut vertex, mut pixel, mut constants) = (None, None, None);
         unsafe {
+            device.CreateSamplerState(&desc, Some(&mut bilinear))?;
             device.CreateVertexShader(VS, None, Some(&mut vertex))?;
             device.CreatePixelShader(PS, None, Some(&mut pixel))?;
             device.CreateBuffer(
@@ -164,6 +270,9 @@ impl Gpu {
             )?;
         }
         Ok(Self {
+            base: upload(device, &maps.base)?,
+            energy: upload(device, &maps.energy)?,
+            bilinear: bilinear.context("core bilinear sampler")?,
             device: device.clone(),
             vertex: vertex.context("core vertex shader")?,
             pixel: pixel.context("core pixel shader")?,
@@ -198,7 +307,14 @@ impl Gpu {
             ctx.VSSetShader(&self.vertex, None);
             ctx.PSSetShader(&self.pixel, None);
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+            ctx.PSSetSamplers(0, Some(&[Some(self.bilinear.clone())]));
+            ctx.PSSetShaderResources(
+                0,
+                Some(&[Some(self.base.clone()), Some(self.energy.clone())]),
+            );
             ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None, None]));
+            ctx.PSSetSamplers(0, Some(&[None]));
             // GPUI's pre_draw restores the window's viewport, bindings and
             // global constants after all native images have been prepared.
             ctx.OMSetRenderTargets(None, None);
@@ -206,3 +322,6 @@ impl Gpu {
         }
     }
 }
+
+#[cfg(all(test, feature = "ui-replay"))]
+mod frames;
