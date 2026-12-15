@@ -24,23 +24,67 @@ impl Workspace {
         };
         body = body.child(self.power_panel(i, st, width, height, cx));
         if let Some(lineage) = &i.lineage {
-            let backup = lineage["backupId"].as_str().unwrap_or("未能读取来源备份");
+            let backup = lineage["backupId"].as_str().unwrap_or("没有来源编号");
+            let stamp = backup_time(backup).unwrap_or_else(|| "查看备份编号".to_owned());
             let source = lineage["source"].as_str().and_then(|id| {
                 self.rows
                     .iter()
-                    .find(|row| row.id == id && row.provider.is_none())
+                    .find(|r| r.id == id && r.provider.is_none())
             });
+            let label = source.map_or_else(|| "原服务器不在清单中".into(), ServerRow::caption);
+            let when = lineage["preparedAt"]
+                .as_u64()
+                .map(|t| {
+                    format!(
+                        "\n副本创建于 {}",
+                        crate::diagnostics::time(t.saturating_mul(1000))
+                    )
+                })
+                .unwrap_or_default();
+            let hint = format!(
+                "原服务器  {}\n备份编号  {}{when}",
+                source.map_or("无法读取位置", |s| display_path(&s.root)),
+                backup
+            );
             body = body.child(
                 ui::panel(cx)
-                    .p_4()
-                    .gap_2()
-                    .child(ui::section("测试副本"))
-                    .child(pair(
-                        "原正式服",
-                        source.map_or("不在当前清单中", |r| &r.name).to_owned(),
-                        cx,
-                    ))
-                    .child(pair("来源备份", backup.to_owned(), cx))
+                    .px_4()
+                    .py_3()
+                    .gap_3()
+                    .child(
+                        ui::row()
+                            .w_full()
+                            .gap_3()
+                            .child(ui::icon(Glyph::Box).text_color(cx.theme().primary))
+                            .child(ui::section("副本来源"))
+                            .child(
+                                Button::new("trial-source")
+                                    .ghost()
+                                    .h(px(30.))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .justify_start()
+                                    .accessibility_label(format!(
+                                        "原服务器 {label} · 来源备份 {stamp}"
+                                    ))
+                                    .tooltip(hint)
+                                    .child(
+                                        ui::row()
+                                            .w_full()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(label),
+                                            )
+                                            .child(div().flex_1())
+                                            .child(ui::icon(Glyph::Archive))
+                                            .child(small(stamp, cx)),
+                                    ),
+                            ),
+                    )
+                    .child(div().w_full().h(px(1.)).bg(cx.theme().border))
                     .child(
                         Checkbox::new("external-review")
                             .label("已核对插件数据库、外部连接和路径与正式服隔离")
@@ -112,11 +156,14 @@ impl Workspace {
             || (!offline && !matches!(st.state.as_str(), "running" | "starting"))
             || (offline && i.lineage.is_some() && !self.reviewed);
         let action = Button::new("power")
-            .when(offline, |b| {
+            .when(offline && !disabled, |b| {
                 b.primary().bg(rgb(0xffbf7c)).text_color(rgb(0x301d0d))
             })
-            .when(!offline, |b| {
+            .when(!offline && !disabled, |b| {
                 b.ghost().bg(rgb(0x263341)).text_color(white())
+            })
+            .when(disabled, |b| {
+                b.ghost().bg(rgb(0x26313f)).text_color(rgb(0x9aabbd))
             })
             .icon(ui::icon(if offline { Glyph::Play } else { Glyph::Square }))
             .label(label)
@@ -124,7 +171,9 @@ impl Workspace {
             .px_5()
             .rounded(px(10.))
             .disabled(disabled)
-            .tooltip(if offline {
+            .tooltip(if offline && i.lineage.is_some() && !self.reviewed {
+                "测试副本可能仍连接正式服的数据。先核对下方的隔离选项。"
+            } else if offline {
                 if needs_core || needs_java {
                     "打开启动配置，选择可信的本机文件。"
                 } else {
@@ -149,7 +198,7 @@ impl Workspace {
         let outline = rgb(0xa6b7cb);
         let active = st.state == "running";
         let trial = i.lineage.is_some();
-        let title = row.name.clone();
+        let title = row.caption();
         let mut words = ui::column()
             .relative()
             .gap(px(if small { 6. } else { 10. }))
@@ -183,7 +232,7 @@ impl Workspace {
                     .w_full()
                     .h(px(if small { 43. } else { 58. }))
                     .accessibility_label(format!("{} · 运行概况", title))
-                    .tooltip(format!("{}\n{}", title, display_path(&row.root)))
+                    .tooltip(format!("{}\n{}", row.name, display_path(&row.root)))
                     .child(
                         div()
                             .w_full()

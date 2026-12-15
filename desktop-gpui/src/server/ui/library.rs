@@ -76,7 +76,8 @@ impl Workspace {
                                             div()
                                                 .text_size(px(16.))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child(row.name.clone()),
+                                                .truncate()
+                                                .child(row.caption()),
                                         )
                                         .child(small(
                                             format!(
@@ -102,7 +103,7 @@ impl Workspace {
                                     Button::new(SharedString::from(format!("manage-fleet:{id}")))
                                         .outline()
                                         .label("管理")
-                                        .accessibility_label(format!("管理 {}", row.name))
+                                        .accessibility_label(format!("管理 {}", row.caption()))
                                         .disabled(self.writing || self.loading)
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             s.open_server(id.clone(), cx);

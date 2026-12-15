@@ -374,6 +374,16 @@ impl Workspace {
         });
     }
     pub(super) fn reload_fleet(&mut self, wanted: Option<String>, cx: &mut Context<Self>) {
+        self.reload_to(wanted,None,cx)
+    }
+
+    pub(super) fn open_promoted_draft(&mut self,id:String,cx:&mut Context<Self>){
+        if !self.is_open() || self.writing {return;}
+        self.reload_to(Some(id),Some(Tab::Changes),cx);
+    }
+
+    fn reload_to(&mut self,wanted:Option<String>,destination:Option<Tab>,cx:&mut Context<Self>){
+        let origin=self.tab;
         let key = self.next_read();
         self.loading = true;
         let data = self.data.clone();
@@ -430,9 +440,17 @@ impl Workspace {
                             if s.ticket != key {
                                 return;
                             }
+                            if destination.is_some() && (s.tab!=origin || s.writing) {
+                                s.loading=false;
+                                cx.notify();
+                                return;
+                            }
                             let choices = super::fleet_choices(&s.rows);
                             picker::sync(&s.selector, choices, selected.as_ref(), w, cx);
                             s.change_selection(selected, w, cx);
+                            if let Some(tab)=destination && !missing && s.selected_row().is_some_and(|r|r.provider.is_none()){
+                                s.goto(tab,cx);
+                            }
                             if missing {
                                 s.notice =
                                     Some(Err("上次选择的服务器已不在清单中，请重新选择".into()));

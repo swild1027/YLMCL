@@ -95,7 +95,7 @@ impl Workspace {
             return;
         };
         let when = stamp(run.started_at);
-        let caption = server.name.clone();
+        let caption = server.caption();
         let id = server.id.clone();
         let generation = generation.to_owned();
         let data = self.data.clone();

@@ -219,13 +219,13 @@ impl Workspace {
                                     .h(px(26.))
                                     .px_1()
                                     .min_w_0()
-                                    .accessibility_label(format!("{} · 运行概况", row.name))
+                                    .accessibility_label(format!("{} · 运行概况", row.caption()))
                                     .tooltip(caption)
                                     .child(
                                         div()
                                             .truncate()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(row.name.clone()),
+                                            .child(row.caption()),
                                     )
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.goto(Tab::Overview, cx);

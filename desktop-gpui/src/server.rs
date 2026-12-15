@@ -407,6 +407,32 @@ pub async fn power(
 fn display_path(path: &str) -> &str {
     path.strip_prefix(r"\\?\").unwrap_or(path)
 }
+// Generated trials have an opaque directory name. Preserve explicit names
+// and locations. Authorization, selection and RPCs always use the full id.
+fn display_server_name(name:&str,root:&str)->String{
+    let Some(token)=name.strip_prefix("试恢复-") else {return name.to_owned();};
+    let mut segments=display_path(root).rsplit(['\\','/']).filter(|s|!s.is_empty());
+    if token.len()==32 && token.bytes().all(|b|b.is_ascii_hexdigit()) && segments.next()==Some(name)
+        && segments.next()==Some("trials") && segments.next()==Some("server-suite"){
+        return format!("测试副本 · {}",token[..6].to_ascii_uppercase());
+    }
+    name.to_owned()
+}
+
+impl ServerRow {
+    fn caption(&self)->String{
+        if self.provider.is_some(){self.name.clone()} else {display_server_name(&self.name,&self.root)}
+    }
+}
+
+// Full-v1 ids are minted from the same epoch duration as createdAt in
+// server-suite/src/backup.rs. Preserve unfamiliar ids for the tooltip.
+fn backup_time(id:&str)->Option<String>{
+    let digits=id.strip_prefix("backup-")?;
+    if digits.len()!=19 || !digits.bytes().all(|b|b.is_ascii_digit()){return None;}
+    Some(crate::diagnostics::time(digits.parse::<u64>().ok()?/1_000_000))
+}
+
 fn fleet_choices(rows: &[ServerRow]) -> Vec<crate::picker::Choice> {
     // For duplicate labels show the shortest distinguishing parent path in
     // the trigger, not a truncated common prefix. Keep the full path in the menu.
@@ -423,17 +449,18 @@ fn fleet_choices(rows: &[ServerRow]) -> Vec<crate::picker::Choice> {
             bits
         })
         .collect();
+    let labels:Vec<_>=rows.iter().map(ServerRow::caption).collect();
     rows.iter()
         .enumerate()
         .map(|(i, r)| {
             let peers: Vec<_> = rows
                 .iter()
                 .enumerate()
-                .filter(|(j, v)| *j != i && v.name == r.name)
+                .filter(|(j,_)| *j!=i && labels[*j]==labels[i])
                 .map(|(j, _)| j)
                 .collect();
             let label = if peers.is_empty() {
-                r.name.clone()
+                labels[i].clone()
             } else {
                 let suffix = (1..=dirs[i].len())
                     .find_map(|len| {
@@ -448,7 +475,7 @@ fn fleet_choices(rows: &[ServerRow]) -> Vec<crate::picker::Choice> {
                             .then_some(path)
                     })
                     .unwrap_or_else(|| r.id.clone());
-                format!("{} · {suffix}", r.name)
+                format!("{} · {suffix}",labels[i])
             };
             crate::picker::Choice::new(
                 &r.id,
@@ -583,6 +610,18 @@ mod tests {
                 .unwrap()
         );
         assert!(journal.apply(sample(false, None, &["latest.log"])).unwrap());
+    }
+
+    #[test]
+    fn shorten_only_generated_copy_names_and_recognize_only_full_snapshot_stamps(){
+        let code="试恢复-a4b2c368212345678901234567890123";
+        let path=format!(r"D:\profile\server-suite\trials\{code}");
+        assert_eq!(display_server_name(code,&path),"测试副本 · A4B2C3");
+        assert_eq!(display_server_name(code,&format!(r"D:\worlds\{code}")),code);
+        assert_eq!(display_server_name("一号测试服",&path),"一号测试服");
+        assert!(backup_time("backup-1797326459799637700").is_some());
+        assert!(backup_time("backup-1797326459799637700-config").is_none());
+        assert!(backup_time("external").is_none());
     }
 
     #[test]

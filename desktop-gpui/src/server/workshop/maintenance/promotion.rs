@@ -15,6 +15,7 @@ struct DraftHead {
 
 #[derive(Clone)]
 struct Review {
+    role: &'static str,
     to: Destination,
     target: String,
     revision: String,
@@ -84,7 +85,7 @@ impl Plan {
             .find(|row| row.id == source && row.provider.is_none())
             .map(|r| Destination {
                 id: r.id.clone(),
-                name: r.name.clone(),
+                name: r.caption(),
                 directory: crate::server::display_path(&r.root).to_owned(),
             })
     }
@@ -100,26 +101,45 @@ impl Plan {
 
     pub(super) fn promotion_view(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.trial_source(cx)?;
-        let view = plan_card(cx).child(title("把验证过的改动带回正式服"));
+        let view=plan_card(cx)
+            .child(crate::ui::row().child(title("带回原服务器"))
+            .child(crate::ui::explain("promote-file","带回原服务器",
+                    "将一个插件或配置文件加入原服务器的维护草稿。",
+                    "只读取测试副本里已经保存的文件，未执行的草稿不会随之提交。世界、端口、客户端关联和入服声明保持原样。",cx)));
         let Some(to) = self.promotion_destination(cx) else {
-            return Some(view.child(quiet("找不到建立此副本的本机正式服，无法提交。", cx)));
+            return Some(view.child(quiet("原服务器不在本机清单中，无法提交。", cx)));
         };
         let locked = self.busy || self.writing || self.promotion.checking;
         let staged = self.promotion.staged.as_ref() == Some(&to);
         Some(
-            view.child(quiet(
-                format!(
-                    "只把一个插件或它的配置加入「{}」的维护草稿，不会修改正式服文件或启停服务器。",
-                    to.name
-                ),
+            view.child(
+                crate::ui::row()
+                    .flex_wrap()
+                    .child(crate::ui::tag("测试副本", cx.theme().primary))
+                    .child(div().text_sm().truncate().child(self.b.caption.clone()))
+                    .child(
+                        crate::ui::icon(gpui_kit::assets::IconName::ArrowRight)
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(crate::ui::tag("维护草稿", cx.theme().muted_foreground))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(to.name.clone()),
+                    ),
+            )
+            .child(quiet(
+                "测试副本停服后，填入已保存的插件或配置路径。加入草稿不会改写原服务器文件。",
                 cx,
             ))
-            .child(div().text_sm().child("副本中的文件（相对服务器目录）"))
             .child(
                 row()
                     .child(
-                        div().w(px(360.)).max_w_full().child(
+                        div().min_w_0().flex_1().child(
                             Input::new(&self.promotion.path)
+                                .id("trial-promotion-path")
                                 .aria_label("副本中的插件或配置路径")
                                 .disabled(locked),
                         ),
@@ -130,7 +150,7 @@ impl Plan {
                             .label(if self.promotion.checking {
                                 "正在核对…"
                             } else {
-                                "核对正式服草稿…"
+                                "核对并预览…"
                             })
                             .disabled(locked)
                             .on_click(cx.listener(|s, _, w, cx| s.prepare_promotion(w, cx))),
@@ -143,15 +163,17 @@ impl Plan {
                 view.child(
                     row().child(
                         Button::new("goto-promoted-server")
-                            .ghost()
-                            .label("打开正式服")
+                            .outline()
+                            .label("查看这份维护草稿")
+                            .disabled(locked)
                             .on_click(cx.listener(|s, _, _, cx| {
                                 let Some(to) = s.promotion_destination(cx) else {
                                     return;
                                 };
                                 let owner = s.owner.clone();
                                 cx.defer(move |cx| {
-                                    let _ = owner.update(cx, |ws, cx| ws.open_server(to.id, cx));
+                                    let _ = owner
+                                        .update(cx, |ws, cx| ws.open_promoted_draft(to.id, cx));
                                 });
                             })),
                     ),
@@ -180,6 +202,13 @@ impl Plan {
         let win = w.window_handle();
         let b = self.promotion_binding(&to);
         cx.spawn(async move |view, cx| {
+            // A copy can itself be the source of another test. Do not
+            // infer a production target from its directory name.
+            let role=match b.clone().get::<Option<Value>>("lineage",json!({})).await{
+                Ok(Some(_))=>"上级测试副本",
+                Ok(None)=>"正式服",
+                Err(_)=>"原服务器",
+            };
             let result = b.get::<DraftHead>("promotionDraft", json!({})).await;
             let _ = win.update(cx, |_, w, cx| view.update(cx, |s, cx| {
                 s.promotion.checking = false;
@@ -189,9 +218,9 @@ impl Plan {
                 }
                 match result {
                     Ok(head) => s.confirm_promotion(Review {
-                        to, target, generation, revision: head.revision, request_id: intent(),
+                        role, to, target, generation, revision: head.revision, request_id: intent(),
                     }, w, cx),
-                    Err(e) => s.promotion.message = Some(Err(format!("无法核对正式服草稿：{e}。若套件不支持此操作，请更新已签名的服主套件。"))),
+                    Err(e) => s.promotion.message = Some(Err(format!("无法核对原服务器的草稿。{e}。若套件不支持此操作，请更新已签名的服主套件。"))),
                 }
             }));
         }).detach();
@@ -201,34 +230,28 @@ impl Plan {
     fn confirm_promotion(&self, review: Review, w: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
         let origin = self.b.caption.clone();
-        w.open_dialog(cx, move |dlg, _, cx| {
+        w.open_dialog(cx, move |dlg, w, cx| {
             let owner = owner.clone();
             let submit = review.clone();
             dlg.centered()
-                .w(px(520.))
-                .title("加入正式服的维护草稿？")
+                .w((w.viewport_size().width-px(36.)).min(px(574.)))
+                .title(format!("将文件加入{}的维护草稿？",review.role))
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(quiet(format!("测试副本 · {origin}"), cx))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("正式服 · {}", review.to.name)),
-                        )
-                        .child(quiet(review.to.directory.clone(), cx))
-                        .child(
-                            div()
-                                .font_family("Consolas")
-                                .text_sm()
-                                .child(review.target.clone()),
-                        )
-                        .child(quiet(
-                            "只加入所选文件的草稿。正式服不会停服或写入游戏文件，客户端关联和入服声明也不会随之改变。",
-                            cx,
-                        ))
+                    crate::ui::column().gap_3()
+                        .child(crate::ui::row()
+                            .child(crate::ui::tag("来自测试副本",cx.theme().primary))
+                            .child(div().min_w_0().truncate().child(origin.clone())))
+                        .child(crate::ui::panel(cx).p_3().gap_1()
+                            .child(quiet("副本中已保存的文件",cx))
+                            .child(div().id("promotion-file").max_h(px(82.)).overflow_y_scroll()
+                                .font_family("Consolas").text_sm().child(review.target.clone())))
+                        .child(crate::ui::row()
+                            .child(crate::ui::tag(review.role,cx.theme().muted_foreground))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).min_w_0().truncate().child(review.to.name.clone())))
+                        .child(div().id("promotion-target").max_h(px(76.)).overflow_y_scroll()
+                            .text_sm().text_color(cx.theme().muted_foreground).child(review.to.directory.clone()))
+                        .child(div().text_sm().line_height(px(22.)).child(
+                            "本次只加入一项草稿。服务器保持当前状态，文件、客户端关联和入服声明不变。"))
                         .child(
                             row()
                                 .justify_end()
@@ -271,7 +294,7 @@ impl Plan {
         self.writing = true;
         self.generation += 1;
         self.approval = None;
-        self.promotion.message = Some(Ok("正在等待正式服的草稿回执…".into()));
+        self.promotion.message = Some(Ok("正在等待维护草稿回执…".into()));
         let b = self.promotion_binding(&review.to);
         let args = json!({"cloneId": self.b.id, "target": review.target,
             "draftRevision": review.revision, "requestId": review.request_id});
@@ -280,8 +303,10 @@ impl Plan {
             let _ = view.update(cx, |s, cx| {
                 s.writing = false;
                 s.promotion.message = Some(result.map(|_| {
-                    let note =
-                        format!("{} 已加入「{}」的维护草稿。", review.target, review.to.name);
+                    let note = format!(
+                        "{} 已加入「{}」的草稿。服务器文件尚未改变。",
+                        review.target, review.to.name
+                    );
                     s.promotion.staged = Some(review.to);
                     note
                 }));

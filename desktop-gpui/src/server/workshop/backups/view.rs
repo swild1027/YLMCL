@@ -182,49 +182,62 @@ impl Archive {
         let full = b.full();
         let restore = b.clone();
         let linked = b.id.clone();
-        let mut d = div()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .flex_col()
+        let narrow = w.viewport_size().width < px(1080.)
+            || self.items.as_ref().is_some_and(|list| list.len() == 1);
+        let mut d = crate::ui::column()
             .gap_3()
+            .when(narrow, |d| d.w_full())
+            .when(!narrow, |d| d.flex_1())
             .child(
-                row()
-                    .justify_between()
-                    .child(title(moment(b.created_at)))
+                crate::ui::row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        crate::ui::column()
+                            .flex_1()
+                            .gap_1()
+                            .child(title(moment(b.created_at)))
+                            .child(quiet(
+                                format!(
+                                    "{} · {} · {} 个文件",
+                                    b.scope(),
+                                    trigger(b.trigger.as_deref()),
+                                    b.count
+                                ),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        Button::new("backup-handoff")
+                            .ghost()
+                            .icon(crate::ui::icon(gpui_kit::assets::IconName::NotebookPen))
+                            .label("交班跟进")
+                            .tooltip("在交班记录里跟进这份备份。")
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.b.handoff(json!({"kind":"backup","id":linked}), w, cx)
+                            })),
+                    )
                     .child(
                         Button::new("restore-scoped")
                             .outline()
-                            .label(format!("恢复到「{}」…", self.b.caption))
+                            .label("选择恢复内容…")
+                            .accessibility_label(format!("恢复到「{}」…", self.b.caption))
+                            .tooltip(format!(
+                                "先核对恢复范围，再决定是否恢复到「{}」。需保存并停服。",
+                                self.b.caption
+                            ))
                             .disabled(locked || !self.stopped(cx))
                             .on_click(
                                 cx.listener(move |s, _, w, cx| s.restore(restore.clone(), w, cx)),
                             ),
                     ),
-            )
-            .child(quiet(
-                format!(
-                    "{} · {} 个文件 · {}",
-                    trigger(b.trigger.as_deref()),
-                    b.count,
-                    b.scope()
-                ),
-                cx,
-            ))
-            .child(
-                row().child(
-                    Button::new("backup-handoff")
-                        .ghost()
-                        .label("交班时跟进这份备份")
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.b.handoff(json!({"kind":"backup","id":linked}), w, cx)
-                        })),
-                ),
             );
         if full {
-            d = d.child(title("整份备份")).child(
+            d = d.child(
                 self.trials
-                    .button("show-trials", "建立独立测试副本…", w, cx)
+                    .button("show-trials", "测试副本", w, cx)
+                    .tooltip("从当前整服备份建立离线副本，或查看之前创建的副本。")
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.trials.toggle(cx.reduce_motion());
                         if s.trials.open() {
@@ -240,7 +253,26 @@ impl Archive {
             ));
         }
         if full && self.trials.open() {
-            d=d.child(quiet("从备份建立已停止的测试服。沿用当前客户端关联与可读取的服主声明，随后独立编辑。启动前请核对声明、数据库与外部连接。",cx)).child(row().child(div().min_w_0().flex_1().child("副本的新目录").child(Input::new(&self.copy_root).aria_label("副本的新目录"))).child(div().w(px(150.)).child("测试服端口").child(Input::new(&self.copy_port).aria_label("测试服端口")))).child(row().child(Button::new("create-trial").outline().label("准备停止的副本").disabled(locked).on_click(cx.listener(|s,_,w,cx|s.make_copy(w,cx)))));
+            let t = cx.theme();
+            d=d.child(crate::ui::panel(cx).p_4().gap_3()
+                .child(crate::ui::row()
+                    .child(crate::ui::icon(gpui_kit::assets::IconName::Box).text_color(t.primary))
+                    .child(title("创建独立测试服"))
+                    .child(crate::ui::explain("trial-from-backup","测试副本",
+                        "用这份备份建立离线副本，不会覆盖原服务器。",
+                        "副本继承当前的客户端关联和可读取的服主声明，随后独立维护。插件可能仍会连接外部数据库，启动前须核对隔离。",cx)))
+                .child(quiet(format!("来自「{}」· {} 的备份。创建后由你决定何时启动。",self.b.caption,moment(b.created_at)),cx))
+                .child(crate::ui::row().items_end().gap_3()
+                    .child(crate::ui::column().flex_1().gap_1()
+                        .child(quiet("副本位置",cx))
+                        .child(Input::new(&self.copy_root).id("trial-directory").aria_label("副本的新目录").disabled(locked)))
+                    .child(crate::ui::column().w(px(124.)).gap_1()
+                        .child(quiet("本机端口",cx))
+                        .child(Input::new(&self.copy_port).id("trial-port").aria_label("测试服端口").disabled(locked)))
+                    .child(Button::new("create-trial").primary().label("创建测试副本").disabled(locked)
+                        .on_click(cx.listener(|s,_,w,cx|s.make_copy(w,cx)))))
+                .children(self.copy_notice.as_ref().map(|notice|crate::ui::message(match notice{
+                    Ok(msg)|Err(msg)=>msg.clone()},notice.is_err(),cx))));
             if let Some(r) = &self.copies {
                 match r {
                     Ok(rows) => {
@@ -256,25 +288,40 @@ impl Archive {
                                 } else {
                                     "已准备，尚未启动"
                                 };
-                            d = d
-                                .child(quiet(
-                                    format!(
-                                        "{} · {state} · {}",
-                                        c.name,
-                                        crate::server::display_path(&c.root)
-                                    ),
-                                    cx,
-                                ))
-                                .child(
-                                    row().child(
-                                        Button::new(SharedString::from(format!(
-                                            "open-trial-{}",
-                                            c.id
-                                        )))
-                                        .ghost()
-                                        .label("打开这个测试副本")
-                                        .on_click(
-                                            cx.listener(move |s, _, _, cx| {
+                            let name = crate::server::display_server_name(&c.name, &c.root);
+                            let source = crate::server::display_path(&c.root).to_owned();
+                            d =
+                                d.child(
+                                    crate::ui::row()
+                                        .w_full()
+                                        .gap_3()
+                                        .child(
+                                            crate::ui::icon(gpui_kit::assets::IconName::Layers)
+                                                .text_color(t.muted_foreground),
+                                        )
+                                        .child(
+                                            crate::ui::column()
+                                                .flex_1()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .truncate()
+                                                        .child(name.clone()),
+                                                )
+                                                .child(quiet(state, cx)),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "open-trial-{}",
+                                                c.id
+                                            )))
+                                            .outline()
+                                            .label("打开副本")
+                                            .accessibility_label(format!("打开 {name}"))
+                                            .tooltip(format!("{}\n{source}", c.name))
+                                            .disabled(locked)
+                                            .on_click(cx.listener(move |s, _, _, cx| {
                                                 let o = s.owner.clone();
                                                 let key = key.clone();
                                                 cx.defer(move |cx| {
@@ -282,13 +329,12 @@ impl Archive {
                                                         w.reload_fleet(Some(key), cx)
                                                     });
                                                 });
-                                            }),
+                                            })),
                                         ),
-                                    ),
                                 );
                         }
                     }
-                    Err(e) => d = d.child(quiet(e.clone(), cx)),
+                    Err(e) => d = d.child(crate::ui::message(e.clone(), true, cx)),
                 }
             }
         }
@@ -345,7 +391,7 @@ impl Render for Archive {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = group(cx)
             .child(
-                row().justify_between().child(row().child(title("整服备份"))
+                row().justify_between().child(row().child(title("整服快照"))
                     .child(crate::ui::explain("archive-scope","整服备份","保留服务端目录中的程序、配置和世界。需要先正常停服。","只想保存世界进度时，可选择世界回退点。外部数据库不在目录内，需要另外备份。",cx))).child(
                     row()
                         .child(
@@ -431,7 +477,14 @@ impl Render for Archive {
                 )
                 .child(self.bookmark_view(w, cx));
         }
-        body = body.child(title(format!("备份时间轴 · {} 份", items.len())));
+        if let [only] = items.as_slice()
+            && self.selected.as_ref() == Some(&only.id)
+        {
+            return body
+                .child(self.detail(only, w, cx))
+                .child(self.bookmark_view(w, cx));
+        }
+        body = body.child(quiet(format!("备份记录 · {} 份", items.len()), cx));
         let mut timeline = div()
             .id("backup-timeline")
             .max_h(px(340.))
@@ -444,28 +497,42 @@ impl Render for Archive {
             timeline = timeline.child(
                 Button::new(("backup", ix))
                     .ghost()
+                    .flex_shrink_0()
                     .w_full()
                     .h(px(54.))
                     .justify_start()
                     .accessibility_label(format!("选择备份 {} · {}", moment(b.created_at), b.id))
+                    .tooltip(format!(
+                        "{}\n{} · {} 个文件\n备份编号  {}",
+                        moment(b.created_at),
+                        b.scope(),
+                        b.count,
+                        b.id
+                    ))
                     .when(self.selected.as_ref() == Some(&b.id), |b| {
                         b.bg(cx.theme().accent)
                     })
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        crate::ui::column()
+                            .w_full()
                             .items_start()
-                            .child(moment(b.created_at))
-                            .child(quiet(
-                                format!(
-                                    "{} · {} · {} 个文件",
-                                    b.scope(),
-                                    trigger(b.trigger.as_deref()),
-                                    b.count
-                                ),
-                                cx,
-                            )),
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(moment(b.created_at)),
+                            )
+                            .child(
+                                quiet(
+                                    format!(
+                                        "{} · {} 个文件",
+                                        trigger(b.trigger.as_deref()),
+                                        b.count
+                                    ),
+                                    cx,
+                                )
+                                .truncate(),
+                            ),
                     )
                     .disabled(self.writing)
                     .on_click(cx.listener(move |s, _, w, cx| s.select(key.clone(), w, cx))),
@@ -474,6 +541,7 @@ impl Render for Archive {
         let narrow = w.viewport_size().width < px(1080.);
         body = body.child(
             div()
+                .w_full()
                 .flex()
                 .items_start()
                 .gap_4()
@@ -481,7 +549,7 @@ impl Render for Archive {
                 .child(
                     timeline
                         .when(narrow, |d| d.w_full().max_h(px(160.)))
-                        .when(!narrow, |d| d.w(px(202.))),
+                        .when(!narrow, |d| d.w(px(207.)).flex_shrink_0()),
                 )
                 .child(
                     if let Some(b) = items.iter().find(|b| Some(&b.id) == self.selected.as_ref()) {

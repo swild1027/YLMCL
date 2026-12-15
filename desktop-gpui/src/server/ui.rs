@@ -181,7 +181,7 @@ impl Workspace {
             let b = super::workshop::Binding::new(
                 self.data.clone(),
                 server.id.clone(),
-                server.name.clone(),
+                server.caption(),
                 self.runtime.clone(),
             );
             let id = server.id.clone();
@@ -218,7 +218,7 @@ impl Workspace {
         if tab == Tab::Duty
             && let Some(row) = self.selected_row().filter(|r| r.provider.is_none())
         {
-            let (id, caption) = (row.id.clone(), row.name.clone());
+            let (id,caption)=(row.id.clone(),row.caption());
             self.with_window(cx, move |s, w, cx| {
                 if s.tab == Tab::Duty && s.selected.as_ref() == Some(&id) {
                     s.duty.update(cx, |d, cx| d.open(id, caption, w, cx));

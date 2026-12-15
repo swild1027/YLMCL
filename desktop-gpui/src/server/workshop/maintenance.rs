@@ -517,7 +517,8 @@ impl Plan {
         use gpui_kit::component::WindowExt;
         let Some(a) = &self.approval else { return };
         let rid = a.request_id.clone();
-        let preview_title = format!("{} · 本次维护", self.b.caption);
+        let role=self.owner.upgrade().and_then(|s|s.read(cx).details.as_ref().map(|i|if i.lineage.is_some(){"测试副本"}else{"正式服"})).unwrap_or("本机服务器");
+        let server=self.b.caption.clone();
         let options = format!(
             "核心 {} · JVM 内存上限 {}",
             a.p.jar,
@@ -527,14 +528,31 @@ impl Plan {
         let linked = self.snap.as_ref().map_or(0, |s| s.linked);
         let due = a.input.at;
         let owner = cx.weak_entity();
-        w.open_dialog(cx,move|d,_,cx|{let bind=owner.clone();let expected=rid.clone();
-            d.centered().w(px(580.)).title(preview_title.clone()).child(div().flex().flex_col().gap_3().child(quiet(options.clone(),cx))
-            .child(if let Some(t)=due{format!("将在 {} 停服、备份、写入并启动。",moment(t as u64))}else{"确认后，在线服会先正常停服，再做整服备份、写入改动并启动。原本已停服也会启动。".into()})
-            .children((linked>0).then(||quiet(format!("本次重启会结束原连接。请提醒 {linked} 个关联客户端的使用者，维护后按新一轮运行信息重新连接。"),cx)))
-            .child(div().id("plan-files").max_h(px(195.)).overflow_y_scroll().children(changes.iter().map(|c|div().text_sm().child(c.clone()))))
-            .child(row().justify_end().child(Button::new("cancel-plan-preview").outline().label("取消预览").on_click(|_,w,cx|w.close_dialog(cx))).child(Button::new("confirm-plan").primary().label(if due.is_some(){"确认预约维护"}else{"确认执行维护"}).on_click(move|_,w,cx|{
-                let _=bind.update(cx,|s,cx|if s.is_current(cx)&&s.approval.as_ref().is_some_and(|a|a.request_id==expected){s.apply(w,cx)});w.close_dialog(cx);
-            }))))
+        w.open_dialog(cx,move|d,w,cx|{
+            let bind=owner.clone();
+            let expected=rid.clone();
+            let when=due.map(|at|format!("预约时间  {}",moment(at as u64))).unwrap_or_else(||"确认后立即开始".to_owned());
+            let summary="先正常停服并做整服备份，再写入改动并启动。原本离线的服务器也会启动。";
+            d.centered().w((w.viewport_size().width-px(36.)).min(px(580.)))
+                .title(if due.is_some(){"核对预约维护"}else{"核对本次维护"})
+                .child(crate::ui::column().gap_3()
+                    .child(crate::ui::row().child(crate::ui::tag(role,cx.theme().primary))
+                        .child(crate::ui::section(server.clone()).truncate()))
+                    .child(quiet(options.clone(),cx))
+                    .child(crate::ui::panel(cx).p_3().gap_2()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("即将写入 · {} 项",changes.len())))
+                        .child(div().id("plan-files").max_h(px(118.)).overflow_y_scroll()
+                            .children(changes.iter().map(|c|div().font_family("Consolas").text_sm().child(c.clone())))))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().primary).child(when))
+                    .child(div().text_sm().line_height(px(22.)).child(summary))
+                    .children((linked>0).then(||quiet(format!("关联的 {linked} 个客户端需要在服务端就绪后重新连接。改动不会写到玩家电脑上。"),cx)))
+                    .child(row().justify_end()
+                        .child(Button::new("cancel-plan-preview").outline().label("取消预览").on_click(|_,w,cx|w.close_dialog(cx)))
+                        .child(Button::new("confirm-plan").primary().label(if due.is_some(){"确认预约维护"}else{"确认执行维护"})
+                            .on_click(move|_,w,cx|{
+                                let _=bind.update(cx,|s,cx|if s.is_current(cx)&&s.approval.as_ref().is_some_and(|a|a.request_id==expected){s.apply(w,cx)});
+                                w.close_dialog(cx);
+                            }))))
         })
     }
     fn apply(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -648,9 +666,12 @@ impl Render for Plan {
         };
         let plan = &snap.plan;
         let revision = plan.revision.clone();
+        let promotion=self.promotion_view(cx);
+        let empty_title=if promotion.is_some(){"当前测试副本没有待执行的改动"}else{"没有待执行的改动"};
+        out=out.children(promotion);
         out = out.child(if plan.changes.is_empty() {
             plan_card(cx)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("没有待执行的改动"))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(empty_title))
                 .child(quiet("保存配置草稿、规划已安装扩展的启停，或从下载中心加入扩展。只下载到本机的文件不会出现在这里。", cx))
                 .child(row()
                     .child(Button::new("empty-plan-config").outline().label("编辑配置")
@@ -721,22 +742,12 @@ impl Render for Plan {
                         })),
                 )
             }
-            out = out.child(
-                div()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .py_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(c.name.clone()),
-                    )
-                    .child(quiet(
-                        format!("{} · {}", change_kind(&c.kind), c.target),
-                        cx,
-                    ))
-                    .child(actions),
-            );
+            let name=if c.name==c.target{None}else{Some(c.name.clone())};
+            out=out.child(crate::ui::panel(cx).p_3().gap_2()
+                .child(crate::ui::row().flex_wrap().child(crate::ui::tag(change_kind(&c.kind),cx.theme().primary))
+                    .children(name.map(|n|div().font_weight(FontWeight::SEMIBOLD).child(n)))
+                    .child(div().min_w_0().flex_1().font_family("Consolas").text_sm().child(c.target.clone())))
+                .child(actions));
             if self.expanded.as_ref() == Some(&c.target) {
                 let before = c.before.as_deref();
                 let after = c.after.as_deref();
@@ -855,7 +866,7 @@ impl Render for Plan {
                         })),
                 )
             }
-            out=out.child(quiet("预览不会改文件。确认后会正常停服、整服备份、写入清单并启动；原来已停服也会启动。",cx)).child(row().child(Button::new("preview-maintenance").primary().label("预览本次维护").disabled(locked).on_click(cx.listener(|s,_,w,cx|s.preview(false,w,cx)))));
+            out=out.child(quiet("预览不会改动文件。确认后会停服、备份、写入改动并启动。离线的服务器也会启动。",cx)).child(row().child(Button::new("preview-maintenance").primary().label("预览本次维护").disabled(locked).on_click(cx.listener(|s,_,w,cx|s.preview(false,w,cx)))));
             out = out.child(
                 self.timing
                     .button("show-schedule", "预约稍后执行…", w, cx)
@@ -1008,7 +1019,6 @@ impl Render for Plan {
         if let Err(e) = &snap.templates {
             out = out.child(quiet(format!("模板未能读取：{e}"), cx))
         }
-        out = out.children(self.promotion_view(cx));
         match &snap.record {
             Ok(Some(r)) => {
                 let key = r.id.clone();

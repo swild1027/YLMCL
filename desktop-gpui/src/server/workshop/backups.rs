@@ -99,6 +99,8 @@ pub(in crate::server) struct Archive {
     category: Picker,
     category_id: String,
     trials: Disclosure,
+    copy_notice: Option<Result<String, String>>,
+    copy_query: u64,
     copies: Option<Result<Vec<CopyRow>, String>>,
     extract: Disclosure,
     destination: Entity<InputState>,
@@ -166,12 +168,14 @@ impl Archive {
             category,
             category_id: String::new(),
             trials: Default::default(),
+            copy_notice: None,
+            copy_query: 0,
             copies: None,
             extract: Default::default(),
             destination: cx
                 .new(|cx| InputState::new(w, cx).placeholder("完整提取到未占用的新目录")),
-            copy_root: cx.new(|cx| InputState::new(w, cx).placeholder("留空由套件创建")),
-            copy_port: cx.new(|cx| InputState::new(w, cx).placeholder("留空分配本机端口")),
+            copy_root: cx.new(|cx| InputState::new(w, cx).placeholder("留空自动创建新目录")),
+            copy_port: cx.new(|cx| InputState::new(w, cx).placeholder("自动分配")),
             _subs: subs,
         }
     }
@@ -240,6 +244,7 @@ impl Archive {
         }
         self.copies = None;
         if changed {
+            self.copy_notice = None;
             self.category_id.clear();
             self.q.update(cx, |i, cx| i.set_value("", w, cx));
             for i in [&self.destination, &self.copy_port, &self.copy_root] {
@@ -341,13 +346,15 @@ impl Archive {
         let Some(id) = self.selected.clone() else {
             return;
         };
+        self.copy_query += 1;
+        let query = self.copy_query;
         let b = self.b.clone();
         cx.spawn(async move |v, cx| {
             let r = b
                 .get::<Vec<CopyRow>>("trialCopies", json!({"backupId":id}))
                 .await;
             let _ = v.update(cx, |s, cx| {
-                if s.selected.as_ref() == Some(&id) {
+                if s.copy_query == query && s.selected.as_ref() == Some(&id) {
                     s.copies = Some(r);
                     cx.notify()
                 }
@@ -409,16 +416,23 @@ impl Archive {
             return;
         }
         self.writing = true;
-        self.notice = Some(Ok("正在等待管理器完成操作…".into()));
+        if op == "clone" {
+            self.copy_notice = Some(Ok("正在从备份创建副本…".into()));
+        } else {
+            self.notice = Some(Ok("正在等待操作完成…".into()));
+        }
         let b = self.b.clone();
         let win = w.window_handle();
         cx.spawn(async move |v, cx| {
             let r = b.get::<Value>(op, args).await;
             let _ = v.update(cx, |s, cx| {
                 s.writing = false;
-                s.notice = Some(r.map(|_| label.into()));
+                let notice = Some(r.map(|_| label.into()));
                 if op == "clone" {
-                    s.read_copies(cx)
+                    s.copy_notice = notice;
+                    s.read_copies(cx);
+                } else {
+                    s.notice = notice;
                 }
                 cx.notify()
             });
@@ -445,7 +459,7 @@ impl Archive {
             match port.trim().parse::<u16>() {
                 Ok(n) if n > 0 => args["port"] = n.into(),
                 _ => {
-                    self.notice = Some(Err("请输入 1–65535 的测试服端口。".into()));
+                    self.copy_notice = Some(Err("请输入 1–65535 的测试服端口。".into()));
                     cx.notify();
                     return;
                 }
@@ -454,7 +468,7 @@ impl Archive {
         self.mutate(
             "clone",
             args,
-            "独立测试服已准备好，未启动或覆盖原服。",
+            "测试副本已创建，处于离线状态。原服务器未改动。",
             w,
             cx,
         )
@@ -466,8 +480,21 @@ impl Archive {
         let bind = self.b.clone();
         let owner = cx.weak_entity();
         let win = w.window_handle();
-        let target = format!("恢复到「{}」？", bind.caption);
+        let role = self
+            .owner
+            .upgrade()
+            .and_then(|o| {
+                o.read(cx).details.as_ref().map(|info| {
+                    if info.lineage.is_some() {
+                        "测试副本"
+                    } else {
+                        "正式服"
+                    }
+                })
+            })
+            .unwrap_or("本机服务器");
         let form = cx.new(|_| Restore {
+            role,
             b: bind,
             owner,
             backup,
@@ -481,11 +508,11 @@ impl Archive {
             win,
             receipt: intent(),
         });
-        w.open_dialog(cx, move |d, _, cx| {
+        w.open_dialog(cx, move |d, w, cx| {
             let allow = !form.read(cx).working;
             d.centered()
-                .w(px(590.))
-                .title(target.clone())
+                .w((w.viewport_size().width - px(36.)).min(px(604.)))
+                .title("核对恢复内容")
                 .overlay_closable(allow)
                 .keyboard(allow)
                 .close_button(allow)
@@ -494,6 +521,7 @@ impl Archive {
     }
 }
 struct Restore {
+    role: &'static str,
     b: Binding,
     owner: WeakEntity<Archive>,
     backup: Backup,
@@ -597,22 +625,29 @@ impl Restore {
     }
 }
 impl Render for Restore {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut d = div()
-            .flex()
-            .flex_col()
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut d = crate::ui::column()
             .gap_3()
+            .id("rollback-scope")
+            .max_h((w.viewport_size().height - px(210.)).max(px(169.)))
+            .overflow_y_scroll()
+            .pr_2()
+            .child(
+                crate::ui::row()
+                    .child(crate::ui::tag(self.role, cx.theme().primary))
+                    .child(crate::ui::section(self.b.caption.clone()).truncate()),
+            )
             .child(quiet(
                 format!(
-                    "目标：{} · 备份于 {}",
-                    self.b.caption,
+                    "{} · 备份于 {}",
+                    self.backup.scope(),
                     moment(self.backup.created_at)
                 ),
                 cx,
             ))
             .child(
                 Checkbox::new("restore-world")
-                    .label("仅恢复地图")
+                    .label("地图区块、实体和兴趣点")
                     .checked(self.world)
                     .disabled(self.working || !self.backup.full())
                     .on_click(cx.listener(|s, v, _, cx| {
@@ -621,19 +656,27 @@ impl Render for Restore {
                     })),
             )
             .child(quiet(
-                "恢复区块、实体和 POI，保留背包与进度；移走的物品可能同时出现在旧箱子与当前背包。",
+                if self.backup.full() {
+                    "保留玩家背包和进度。已经取走的物品可能同时出现在旧箱子与当前背包中。"
+                } else {
+                    "这份局部留底没有地图数据。"
+                },
                 cx,
             ))
             .child(
                 Checkbox::new("restore-config")
-                    .label("仅恢复配置与 Mod")
+                    .label("服务器配置与模组")
                     .checked(self.config)
                     .disabled(self.working)
                     .on_click(cx.listener(|s, v, _, cx| {
                         s.config = *v;
                         s.preview(cx)
                     })),
-            );
+            )
+            .child(quiet(
+                "包括符合范围的服务端配置、模组文件和部分插件配置。以本次预览清单为准。",
+                cx,
+            ));
         if self.config
             && self
                 .result
@@ -641,46 +684,66 @@ impl Render for Restore {
                 .is_some_and(|p| !p.preserves_player_ledgers)
         {
             d = d.child(quiet(
-                "当前服主套件不能确认会保留玩家余额账本。请更新后再恢复配置与 Mod，或只选地图。",
+                "当前服主套件不能确认会保留玩家余额账本。请更新后再恢复配置与模组，或只选地图。",
                 cx,
             ));
         } else if let Some(p) = &self.result {
             if self.config {
-                d = d.child(quiet("恢复所选配置和 Mod，不替换玩家余额账本。", cx));
+                d = d.child(quiet("本次不会替换玩家余额账本。", cx));
             }
-            d = d
-                .child(format!(
-                    "将恢复 {} 处。替换既有内容前会留下安全备份。",
-                    p.count
-                ))
-                .child(
-                    div()
-                        .id("rollback-targets")
-                        .max_h(px(180.))
-                        .overflow_y_scroll()
-                        .children(p.targets.iter().cloned()),
-                )
-                .when(p.count > p.targets.len() as u64, |d| {
-                    d.child(format!("另有 {} 处", p.count - p.targets.len() as u64))
-                });
+            let scope = match (self.world, self.config) {
+                (true, true) => "地图、配置与模组",
+                (true, false) => "地图",
+                _ => "配置与模组",
+            };
+            if p.count == 0 {
+                d = d.child(quiet("备份里没有符合所选范围的内容。", cx));
+            } else {
+                d = d.child(
+                    crate::ui::panel(cx)
+                        .p_3()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("已选{scope} · 实际恢复 {} 处", p.count)),
+                        )
+                        .child(
+                            div()
+                                .id("rollback-targets")
+                                .max_h(px(114.))
+                                .overflow_y_scroll()
+                                .font_family("Consolas")
+                                .text_sm()
+                                .children(p.targets.iter().cloned().map(|v| div().child(v))),
+                        )
+                        .when(p.count > p.targets.len() as u64, |d| {
+                            d.child(quiet(
+                                format!("另有 {} 处", p.count - p.targets.len() as u64),
+                                cx,
+                            ))
+                        }),
+                );
+            }
         } else {
             d = d.child(quiet(
                 if self.loading {
                     "正在读取备份清单…"
                 } else {
-                    "选择需要恢复的内容。"
+                    "可以多选。勾选后先查看清单，不会立即改动服务器。"
                 },
                 cx,
             ))
         }
-        d.children(
-            self.note
-                .clone()
-                .map(|n| div().text_color(cx.theme().danger).child(n)),
-        )
-        .child(
+        let content = d.children(self.note.clone().map(|n| crate::ui::message(n, true, cx)));
+        crate::ui::column().child(content).child(
             row()
                 .justify_end()
+                .children(
+                    self.approved_plan()
+                        .map(|_| quiet("替换前会留下安全备份。", cx)),
+                )
+                .child(div().flex_1())
                 .child(
                     Button::new("cancel-rollback")
                         .outline()
@@ -692,9 +755,11 @@ impl Render for Restore {
                     Button::new("apply-rollback")
                         .danger()
                         .label(if self.working {
-                            "正在恢复…"
+                            "正在恢复…".to_owned()
+                        } else if let Some(plan) = self.approved_plan() {
+                            format!("恢复 {} 处", plan.count)
                         } else {
-                            "确认恢复"
+                            "确认恢复".to_owned()
                         })
                         .disabled(self.working || self.approved_plan().is_none())
                         .on_click(cx.listener(|s, _, _, cx| s.confirm(cx))),

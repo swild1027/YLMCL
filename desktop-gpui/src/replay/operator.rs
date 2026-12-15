@@ -20,6 +20,8 @@ pub(super) struct Sample {
     data: PathBuf,
     _sandbox: tempfile::TempDir,
     server: Option<String>,
+    expected_draft: Option<u64>,
+    copy: Option<String>,
     closed: bool,
 }
 
@@ -38,9 +40,16 @@ impl Sample {
         let Some(mode) = std::env::var_os("YLMCL_REPLAY_OPERATOR") else {
             return Ok(None);
         };
-        let local = mode == "local";
+        let expected_draft = match mode.to_str() {
+            Some("review-copy") => Some(0),
+            Some("stage-copy") => Some(1),
+            _ => None,
+        };
+        let local = mode == "local" || expected_draft.is_some();
         if !local && mode != "ready" {
-            return Err(io::Error::other("Expected ready or local").into());
+            return Err(
+                io::Error::other("Expected ready, local, review-copy or stage-copy").into(),
+            );
         }
         let sandbox = tempfile::Builder::new()
             .prefix("ylmcl-qa-worlds-")
@@ -51,6 +60,8 @@ impl Sample {
             data: data.to_owned(),
             _sandbox: sandbox,
             server: None,
+            expected_draft,
+            copy: None,
             closed: false,
         };
         if local {
@@ -140,9 +151,35 @@ impl Sample {
         prefs["jvmArgs"] = json!("-Xmx128M");
         prefs["clients"] = json!(clients);
         rpc(json!({"op":"savePreferences","id":id,"preferences":prefs}))?;
+        let selected = if self.expected_draft.is_some() {
+            // Only create and edit this fixture's files. Neither an external
+            // path nor a manager-supplied path is a write destination.
+            let live = server.join("plugins/Trial/config.yml");
+            fs::create_dir_all(live.parent().unwrap())?;
+            fs::write(&live, b"colour: green\n")?;
+            let intent = || uuid::Uuid::new_v4().simple().to_string();
+            let backup = rpc(json!({"op":"backup","id":id,"requestId":intent()}))?;
+            let child = root.join("白桦林 · 验证服");
+            let copy = rpc(
+                json!({"op":"clone","id":id,"destination":child,"backupId":backup["id"],"requestId":intent()}),
+            )?;
+            let trial = child.join("plugins/Trial/config.yml");
+            if fs::read(&trial)? != b"colour: green\n" {
+                return Err(io::Error::other("missing fixture copy").into());
+            }
+            fs::write(&trial, b"colour: blue\n")?;
+            let trial_id = copy["id"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("No trial fixture id"))?
+                .to_owned();
+            self.copy = Some(trial_id.clone());
+            trial_id
+        } else {
+            id
+        };
         ylmcl_storage::write_atomic_blocking(
             self.data.join("native-desktop/operator-selection.json"),
-            &serde_json::to_vec(&id)?,
+            &serde_json::to_vec(&selected)?,
         )?;
         Ok(())
     }
@@ -153,7 +190,7 @@ impl Sample {
         }
         // A script can abort with its own JVM still running. Only address the
         // registration created above in this temporary profile.
-        if let Some(id) = &self.server {
+        for id in self.server.iter().chain(self.copy.iter()) {
             let deadline = Instant::now() + Duration::from_secs(6);
             let mut stopping = false;
             loop {
@@ -174,9 +211,32 @@ impl Sample {
                 std::thread::sleep(Duration::from_millis(60));
             }
         }
+        let checked = (|| -> Result<()> {
+            if let (Some(expected), Some(server)) = (self.expected_draft, self.server.as_ref()) {
+                let count = request(&self.data, json!({"op":"pendingSummary","id":server}))
+                    .map_err(io::Error::other)?;
+                let source = self
+                    ._sandbox
+                    .path()
+                    .join("云杉港 · 联跑样本/plugins/Trial/config.yml");
+                let trial = self
+                    ._sandbox
+                    .path()
+                    .join("白桦林 · 验证服/plugins/Trial/config.yml");
+                if count["count"].as_u64() != Some(expected)
+                    || fs::read(source)? != b"colour: green\n"
+                    || fs::read(trial)? != b"colour: blue\n"
+                {
+                    return Err(
+                        io::Error::other("Unexpected fixture draft or server contents").into(),
+                    );
+                }
+            }
+            Ok(())
+        })();
         suite_install::deactivate(&self.data).map_err(io::Error::other)?;
         self.closed = true;
-        Ok(())
+        checked
     }
 }
 
