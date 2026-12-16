@@ -137,11 +137,24 @@ fn completion_title(kind: &str) -> &'static str {
 // unrelated error and does not discard tasks from the durable history list.
 struct DownloadNotice;
 
+fn task_label(title:&str,game:Option<&str>)->String {
+    match game{
+        Some(name) if name.strip_prefix(title).is_some_and(|s|s.starts_with(" · 同名 ")) => name.to_owned(),
+        Some(name) if name!=title => format!("{title} · {name}"),
+        _=>title.to_owned(),
+    }
+}
+
 fn show_download_completions(
     desktop: &crate::Desktop,
     completed: Vec<Summary>,
     cx: &mut Context<crate::Desktop>,
 ) {
+    // Use the already published library. A notification must not trigger
+    // a second registration scan when its install completes.
+    let game=completed.last().and_then(|n|n.instance_id.as_ref()).and_then(|id|
+        desktop.shelf.as_ref()?.rows.iter().find(|row|&row.instance.id==id && row.namesake.is_some())
+    ).map(crate::player::Row::display_name);
     let window = desktop.window;
     let owner = cx.weak_entity();
     cx.defer(move |cx| {
@@ -152,14 +165,15 @@ fn show_download_completions(
             } else {
                 "下载中心 · 任务完成"
             };
+            let label=task_label(newest.title.strip_prefix("链接下载 · ").unwrap_or(&newest.title),game.as_deref());
             let text = if completed.len() == 1 {
-                format!("{} · 查看任务", newest.title.strip_prefix("链接下载 · ").unwrap_or(&newest.title))
+                format!("{label} · 查看任务")
             } else {
                 format!(
                     "{} 项任务完成 · {}：{}",
                     completed.len(),
                     completion_title(&newest.kind),
-                    newest.title
+                    label
                 )
             };
             let task_id = (completed.len() == 1).then(|| newest.task_id.clone());
@@ -204,6 +218,7 @@ fn needs_tick(active: &[Summary], selected: Option<&str>, origins: bool) -> bool
 }
 
 pub struct Transfers {
+    namesakes:std::collections::HashMap<String,String>,
     service: Arc<AppService>,
     runtime: Handle,
     page: Option<SnapshotPage>,
@@ -230,8 +245,17 @@ pub struct Transfers {
     pub(crate) detail_reads: u64,
 }
 impl Transfers {
+    pub(crate) fn game_names(&mut self, shelf:&crate::player::Shelf) {
+        self.namesakes.clear();
+        self.namesakes.extend(shelf.rows.iter().filter(|row|row.namesake.is_some())
+            .map(|row|(row.instance.id.clone(),row.display_name())));
+    }
+    fn label(&self,title:&str,id:Option<&str>)->String{
+        task_label(title,id.and_then(|value|self.namesakes.get(value)).map(String::as_str))
+    }
     pub fn new(service: Arc<AppService>, runtime: Handle, scroll: ScrollHandle) -> Self {
         Self {
+            namesakes: Default::default(),
             service,
             runtime,
             page: None,
@@ -777,7 +801,7 @@ impl Render for Transfers {
             } else {
                 state(detail.state)
             };
-            let title = file.unwrap_or(&detail.title).to_owned();
+            let title = self.label(file.unwrap_or(&detail.title),detail.instance_id.as_deref());
             let mut headline = ui::panel(cx).gap_3().child(
                 ui::row()
                     .gap_4()
@@ -1348,13 +1372,14 @@ impl Render for Transfers {
                 );
                 for task in rows {
                     let id = task.task_id.clone();
+                    let title=self.label(&task.title,task.instance_id.as_deref());
                     let ink = state_color(task.state, cx);
                     let status = task_activity(task.state, &task.kind, &task.phase);
                     body = body.child(
                         Button::new(SharedString::from(format!("task-{id}")))
                             .ghost()
-                            .accessibility_label(format!("查看任务：{}", task.title))
-                            .tooltip(format!("{} · {status}", task.title))
+                            .accessibility_label(format!("查看任务：{title}"))
+                            .tooltip(format!("{title} · {status}"))
                             .w_full()
                             .h(px(68.))
                             .rounded(px(12.))
@@ -1389,7 +1414,7 @@ impl Render for Transfers {
                                                     .truncate()
                                                     .text_size(px(15.))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(task.title.clone()),
+                                                    .child(title),
                                             )
                                             .children(
                                                 received_time(task.created_unix_ms)

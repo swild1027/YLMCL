@@ -1,8 +1,6 @@
 use super::*;
 use ylmcl_app::catalog_provider::{AcquisitionCapability, CatalogRelease, canonical_work};
-use ylmcl_contract::{
-    CatalogPackDownloadRequest, CatalogPackRelease, DownloadRecipe,
-};
+use ylmcl_contract::{CatalogPackDownloadRequest, CatalogPackRelease, DownloadRecipe};
 
 pub(super) struct Detail {
     provider: CatalogProvider,
@@ -142,6 +140,7 @@ impl Resources {
         let service = self.service.clone();
         let worker = self.rt.clone();
         let owner = self.owner.clone();
+        let from = self.view_id;
         let task = worker.spawn_blocking({
             let service = service.clone();
             move || {
@@ -171,7 +170,11 @@ impl Resources {
                 s.installing = false;
                 cx.notify();
             });
-            let _ = owner.update(cx, |d, cx| d.open_transfers(Some(id), cx));
+            let _ = owner.update(cx, |d, cx| {
+                let same = d.page == Page::Resources
+                    && d.resources.as_ref().is_some_and(|r| r.entity_id() == from);
+                d.observe_new_job(id, same, cx)
+            });
         })
         .detach();
         cx.notify();

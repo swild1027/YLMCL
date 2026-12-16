@@ -41,10 +41,7 @@ impl BrowseContext {
             if let Some(v) = r.instance.game_version() {
                 local_games.push(v.to_owned());
             }
-            (
-                r.instance.name.clone(),
-                Selection::for_instance(&r.instance),
-            )
+            (r.display_name(), Selection::for_instance(&r.instance))
         });
         for version in shelf
             .into_iter()
@@ -156,6 +153,10 @@ impl Resources {
         shelf: &crate::player::Shelf,
         cx: &mut Context<Self>,
     ) {
+        if self.chosen.is_some() && self.category != Cat::Modpack {
+            self.targets_dirty = true;
+            cx.notify();
+        }
         let next = BrowseContext::from_shelf(Some(shelf));
         if self.filters.context != next {
             self.filters.context = next;

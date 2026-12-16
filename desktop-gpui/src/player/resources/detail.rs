@@ -15,7 +15,7 @@ pub(super) struct Delivery {
 fn source(p: &ResourceProject) -> Option<ResourceSource> {
     CatalogProvider::find(&p.source_id).and_then(CatalogProvider::legacy)
 }
-fn compatible(item: &InstanceSummary, cat: Cat, game: &str, f: &ResourceFile) -> bool {
+pub(super) fn compatible(item: &InstanceSummary, cat: Cat, game: &str, f: &ResourceFile) -> bool {
     item.installed
         && item.game_version() == Some(game)
         && (cat != Cat::Mod
@@ -172,35 +172,7 @@ impl Resources {
         let Some(game) = self.game_id.as_deref() else {
             return;
         };
-        let Some(d) = self.owner.upgrade() else {
-            return;
-        };
-        let rows = d.read(cx).shelf.as_ref();
-        let targets: Vec<_> = rows
-            .into_iter()
-            .flat_map(|s| s.rows.iter())
-            .filter(|r| compatible(&r.instance, self.category, game, &f))
-            .map(|r| {
-                Choice::new(
-                    &r.instance.id,
-                    &r.instance.name,
-                    crate::player::subtitle(&r.instance),
-                )
-            })
-            .collect();
-        self.target_id = if let Some(scope) = &self.scope {
-            targets
-                .iter()
-                .find(|r| r.value == scope.instance.id)
-                .map(|r| r.value.clone())
-        } else {
-            rows.and_then(|s| s.selected.as_ref())
-                .and_then(|id| targets.iter().find(|r| &r.value == id))
-                .or_else(|| (targets.len() == 1).then(|| &targets[0]))
-                .map(|r| r.value.clone())
-        };
         let fields = self.install_fields();
-        picker::sync(&fields.destination, targets, self.target_id.as_ref(), w, cx);
         fields.name.update(cx, |v, cx| {
             v.set_value(
                 format!(
@@ -213,9 +185,11 @@ impl Resources {
             )
         });
         fields.game_java.update(cx, |i, cx| i.set_value("", w, cx));
-        fields.installer_java
+        fields
+            .installer_java
             .update(cx, |i, cx| i.set_value("", w, cx));
         self.chosen = Some(f);
+        self.sync_targets(true, w, cx);
         self.read_worlds(cx);
         self.overlay(false, w, cx);
         self.files_error = None;
@@ -244,7 +218,13 @@ impl Resources {
             .map(|c| c.value.clone());
         let svc = self.service.clone();
         let recipe = if self.category == Cat::Modpack {
-            let name = self.install_fields().name.read(cx).value().trim().to_owned();
+            let name = self
+                .install_fields()
+                .name
+                .read(cx)
+                .value()
+                .trim()
+                .to_owned();
             if name.is_empty() {
                 self.files_error = Some("请输入新实例名称。".into());
                 cx.notify();
@@ -401,7 +381,7 @@ impl Resources {
             instance: instance.clone(),
             project: project.clone(),
             source: source.clone(),
-            status: "已提交下载；可以继续浏览。".into(),
+            status: "已提交下载，可以继续浏览。".into(),
             receipt: None,
         });
         let svc = self.service.clone();

@@ -79,8 +79,8 @@ struct Command {
 const COMMANDS: &[Command] = &[
     Command {
         to: Destination::Home,
-        name: "开始游戏",
-        keywords: "首页 启动 游玩",
+        name: "游玩",
+        keywords: "首页 启动 开始游戏",
         key: "",
         icon: Glyph::Gamepad2,
     },

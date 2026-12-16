@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::TestSupportExt as _;
 use ylmcl_contract::{
     ResourceFileCheck, ResourceHandleRequest, ResourceReceipt, ResourceSetEnabledRequest,
 };
@@ -21,7 +22,9 @@ impl Resources {
         let title = if saved {
             format!(
                 "{}想试试的{}",
-                self.scope.as_ref().map_or("", |r| &r.instance.name),
+                self.scope
+                    .as_ref()
+                    .map_or_else(String::new, Row::display_name),
                 caption(self.category)
             )
         } else if self.category == Cat::Modpack {
@@ -64,29 +67,13 @@ impl Resources {
             .into_iter()
             .flat_map(|s| s.rows.iter())
             .filter(|r| r.instance.installed)
-            .map(|r| {
-                Choice::new(
-                    &r.instance.id,
-                    &r.instance.name,
-                    crate::player::subtitle(&r.instance),
-                )
-            })
+            .map(targets::choice)
             .collect::<Vec<_>>();
-        let preferred = self
-            .scope
-            .as_ref()
-            .map(|r| &r.instance.id)
-            .or_else(|| shelf.and_then(|s| s.selected.as_ref()));
-        let initial = preferred
-            .filter(|id| options.iter().any(|r| &r.value == *id))
-            .cloned()
-            .or_else(|| {
-                if self.scope.is_none() {
-                    options.first().map(|r| r.value.clone())
-                } else {
-                    None
-                }
-            });
+        let initial = targets::initial(
+            &options,
+            self.scope.as_ref().map(|r| r.instance.id.as_str()),
+            shelf.and_then(|s| s.selected.as_deref()),
+        );
         let svc = self.service.clone();
         let rt = self.rt.clone();
         let form = cx.new(|cx| {
@@ -317,14 +304,33 @@ impl Render for Receipts {
             w,
             cx,
         );
-        let mut d = div().flex().flex_col().gap_2().child("游戏实例").child(
-            div().h(px(36.)).child(
-                Field::new(&self.picker)
-                    .accessibility_label("管理资源的实例")
-                    .disabled(self.options.is_empty() || self.writing)
-                    .placeholder("选择已安装实例"),
-            ),
-        );
+        let selected = self
+            .options
+            .iter()
+            .find(|item| self.target.as_ref() == Some(&item.value));
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child("查看哪份游戏的资源")
+            .child(
+                div().h(px(36.)).child(
+                    Field::new(&self.picker)
+                        .accessibility_label("管理资源的实例")
+                        .disabled(self.options.is_empty() || self.writing)
+                        .placeholder("选择已安装的游戏"),
+                ),
+            );
+        if let Some(item) = selected {
+            d = d.child(
+                div()
+                    .id("selected-receipts-game")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(format!("{} · {}", item.label, item.detail))
+                    .child(ui::note(item.detail.clone(), cx)),
+            );
+        }
         if self.options.is_empty() {
             d = d.child(
                 div()
@@ -334,7 +340,10 @@ impl Render for Receipts {
                     .child("还没有已安装的游戏实例。"),
             )
         } else if self.target.is_none() {
-            d = d.child("原实例当前不可用，请重新选择。")
+            d = d.child(format!(
+                "请选择要查看的游戏，共 {} 份可选。",
+                self.options.len()
+            ))
         } else if self.rows.is_none() && self.error.is_none() {
             d = d.child("正在读取已安装资源…")
         }
@@ -349,6 +358,10 @@ impl Render for Receipts {
                 let key = r.receipt_id.clone();
                 let mut actions = div().flex().items_center().flex_wrap().gap_1();
                 if self.confirm.as_ref() == Some(&key) {
+                    if let Some(target) = selected {
+                        actions =
+                            actions.child(ui::note(format!("将从「{}」移除", target.label), cx))
+                    }
                     actions = actions
                         .child(
                             Button::new(SharedString::from(format!("keep-{key}")))

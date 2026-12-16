@@ -93,16 +93,22 @@ impl Workspace {
                 .map(|list| {
                     let variants =
                         crate::art::landmarks(list.instances.iter().map(|i| i.id.as_str()));
+                    let names = crate::player::namesakes(
+                        list.instances
+                            .iter()
+                            .map(|i| (i.name.as_str(), i.id.as_str())),
+                    );
                     list.instances
                         .into_iter()
                         .zip(variants)
-                        .filter(|(i, _)| i.installed)
-                        .map(|(i, island)| {
+                        .zip(names)
+                        .filter(|((i, _), _)| i.installed)
+                        .map(|((i, island), number)| {
                             let version = i.game_version().map(str::to_owned);
                             InstalledClient {
                                 island,
                                 id: i.id,
-                                name: i.name,
+                                name: crate::player::display_name(&i.name, number),
                                 source: i.source.id,
                                 version,
                             }

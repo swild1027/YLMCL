@@ -52,6 +52,7 @@ pub(crate) struct Workspace {
     tab: Tab,
     isolation: bool,
     community: bool,
+    community_scroll: ScrollHandle,
     editors: Vec<(Kind, Entity<Editor>)>,
     extra: Option<Entity<maintenance::Tools>>,
     backup: Option<(Entity<portable::Panel>, Subscription)>,
@@ -217,6 +218,7 @@ impl Workspace {
             tab: Tab::Look,
             isolation: false,
             community: false,
+            community_scroll: ScrollHandle::new(),
             editors: Vec::new(),
             extra: None,
             backup: None,
@@ -382,6 +384,7 @@ impl Workspace {
     pub(crate) fn community_settings(&mut self, cx: &mut Context<Self>) {
         self.tab = Tab::Download;
         self.community = true;
+        self.community_scroll.scroll_to_bottom();
         cx.notify()
     }
     fn community_options(&self, cx: &Context<Self>) -> Div {
@@ -683,6 +686,7 @@ impl Render for Workspace {
                                 if !alt && let Some(e) = &s.extra {
                                     e.update(cx, |v, cx| v.leave(cx))
                                 };
+                                if alt {s.community_scroll.set_offset(point(px(0.),px(0.)))}
                                 s.community = alt
                             }
                             cx.notify()
@@ -696,6 +700,7 @@ impl Render for Workspace {
                     body.child(
                         div()
                             .id("community-settings-scroll")
+                            .track_scroll(&self.community_scroll)
                             .min_h_0()
                             .flex_1()
                             .overflow_y_scroll()

@@ -3,6 +3,7 @@
 //! highlight navigation and Enter/Escape. A small list opens directly to its
 //! choices; only a long unfiltered list warrants a search field.
 use crate::disclosure::Disclosure;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
     base::{self, Align, Placement, Positioner, StyledExt as _},
     component::{
@@ -114,6 +115,7 @@ impl ListDelegate for Choices {
                 .child(
                     div()
                         .id("option")
+                        .test_support()
                         .role(Role::ListBoxOption)
                         .aria_label(item.label.clone())
                         .aria_selected(checked)
@@ -237,6 +239,13 @@ pub fn new(window: &mut Window, cx: &mut App) -> Picker {
     })
 }
 impl Model {
+    pub(crate) fn selected(&self) -> Option<&Choice> {
+        self.selected.as_ref()
+    }
+    /// Number of committed options, independent of the popup's text filter.
+    pub(crate) fn option_count(&self, cx: &App) -> usize {
+        self.list.read(cx).delegate().all.len()
+    }
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.mark.open() {
             self.mark.toggle(cx.reduce_motion());

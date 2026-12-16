@@ -317,13 +317,13 @@ impl Desktop {
     fn title_slot(&self, _width: f32, cx: &Context<Self>) -> Div {
         let chrome = self.chrome.read(cx);
         let label = match self.page {
-            Page::Player => "开始游戏",
-            Page::Library => "游戏实例",
+            Page::Player => "游玩",
+            Page::Library => "游戏库",
             Page::Java => "Java 环境",
             Page::Settings => "设置",
             Page::Diagnostics => "运行与诊断",
             Page::Manage => "管理实例",
-            Page::Catalog | Page::Resources => "下载中心",
+            Page::Catalog | Page::Resources => "发现",
             Page::Transfers => "下载任务",
             _ => "下载游戏",
         };

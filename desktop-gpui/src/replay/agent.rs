@@ -394,7 +394,7 @@ fn describe() -> Value {
             {"op":"close"}
         ],
         "target_examples":[
-            {"by":"label","name":"游戏实例","role":"Button"}, {"by":"id","id":"instance-library"},
+            {"by":"label","name":"游戏库","role":"Button"}, {"by":"id","id":"instance-library"},
             {"by":"path","path":["a","b"]}, {"by":"point","x":0.5,"y":0.5}
         ],
         "limits":{"wait_ms":5000,"screenshots":MAX_SCREENSHOTS,"commands":MAX_COMMANDS,"idle_seconds":60}

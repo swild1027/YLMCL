@@ -1,0 +1,210 @@
+// Exercise navigation from a resource callback using isolated library and community fixtures.
+import { startReplay } from "./agent-client.mjs";
+import { withTestWindow } from "../window-fixture.mjs";
+import { join, resolve } from "node:path";
+import { mkdir, copyFile, writeFile, readFile, readdir } from "node:fs/promises";
+import assert from "node:assert/strict";
+const [binary, out] = process.argv.slice(2);
+assert(binary && out, "Pass a debug ui-replay executable and a fresh output directory");
+const output = resolve(out);
+await mkdir(output);
+for (const branch of ["mod", "curse", "twins"]) {
+  const root = join(output, branch);
+  await mkdir(root);
+  await withTestWindow(root, async (work) => {
+    const data = join(work, "data");
+    await mkdir(data);
+    for (const k of ["TEMP", "TMP", "APPDATA"]) process.env[k] = data;
+    process.env.YLMCL_REPLAY_LIBRARY = branch === "twins" ? "twins" : "installed";
+    delete process.env.YLMCL_CURSEFORGE_API_KEY;
+    delete process.env.YLMCL_REPLAY_OPERATOR;
+    const app = await startReplay({ binary, profile: "player", output: join(root, "trace") });
+    const id = (id) => ({ by: "id", id });
+    const call = async (op, fields = {}) => {
+      const r = await app.send({ op, ...fields });
+      assert(r.ok, JSON.stringify(r).slice(-460));
+      return r.result;
+    };
+    const pause = (ms) => call("pause", { ms });
+    const wait = (name, state = "visible") =>
+      call("wait_for", { target: id(name), state, timeout_ms: 4500 });
+    const click = async (name) => {
+      await wait(name);
+      return call("click", { target: id(name) });
+    };
+    const label = async (name, role = "Button") =>
+      call("click", { target: { by: "label", name, role } });
+    const all = () => call("inspect", { limit: 200 });
+    const catalog = async () => (await call("inspect", { query: "catalogue-lifecycle" })).catalog;
+    const status = () => call("inspect", { query: "player-stage" });
+    const ready = async () => {
+      for (let n = 0; n < 90; n++) {
+        if (!(await status()).busy) return;
+        await pause(60);
+      }
+      assert.fail("library stayed busy");
+    };
+
+    const capture = async (name) => {
+      await pause(420);
+      const v = await all();
+      assert(!v.active && !v.pressed);
+      const f = await call("screenshot");
+      await copyFile(f.path, join(root, name + ".png"));
+      console.log(name, v.page);
+      return v.elements;
+    };
+    try {
+      await call("resize", { width: 1050, height: 700 });
+      if (branch === "mod" || branch === "curse") {
+        await wait("play");
+        await click("game-catalog");
+        await click("模组");
+        await wait("search-resources");
+        await label("搜索模组", "TextInput");
+        await call("type", { text: "memoryprobe" });
+        await click("search-resources");
+        await wait("modrinth-v2:memoryprobe");
+        const before = await catalog();
+        if (branch === "mod") {
+          await click("modrinth-v2:memoryprobe");
+          await click("file:memoryfile");
+          await wait("get-compatible-instance");
+          await capture("01-incompatible");
+          await click("get-compatible-instance");
+          await wait("latest:1.21.1");
+          await capture("02-versions");
+        } else {
+          await wait("curseforge-settings");
+          await capture("01-source");
+          await click("curseforge-settings");
+          await wait("configure-cf");
+          await capture("02-credentials");
+        }
+        await click("nav-back");
+        if (branch === "mod") {
+          await wait("file:memoryfile");
+          await wait("confirm-file", "absent");
+          await capture("03-return");
+          await click("resource-back");
+        }
+        await wait("modrinth-v2:memoryprobe");
+        const matches = await capture("04-results");
+        const after = await catalog();
+        assert(matches.some((e) => e.id === "modrinth-v2:memoryprobe"));
+        assert.equal(after.search_chars, "memoryprobe".length);
+        assert.deepEqual(after.sources, before.sources);
+        assert.equal(after.lifecycle.generation, before.lifecycle.generation);
+        assert.deepEqual(after.anchor, before.anchor);
+        await writeFile(join(root, "continuity.json"), JSON.stringify({ before, after }));
+      } else if (branch === "twins") {
+        await click("instance-library");
+        await wait("library-search");
+        const games = await capture("01-library");
+        const second = games.find(
+          (e) => e.id?.startsWith("library-play:") && e.label.includes("同名 2"),
+        );
+        const third = games.find((e) => e.id?.startsWith("choose-") && e.label.includes("山巅驿站"));
+        const secondId = second.id.split(":")[1];
+        await click(second.id);
+        await wait("launch-completed-game");
+        await click("player");
+        await wait("play");
+        await ready();
+        await click(third.id);
+        await ready();
+        assert.equal("choose-" + (await status()).selected, third.id);
+        await click("game-catalog");
+        await click("材质包");
+        await wait("search-resources");
+        await label("搜索材质包", "TextInput");
+        await call("type", { text: "mossprobe" });
+        await click("search-resources");
+        await click("modrinth-v2:mossprobe");
+        await click("file:mossfile");
+        await wait("confirm-file", "disabled");
+        const prompt = await capture("02-target");
+        assert(prompt.some((e) => e.id === "choose-install-target" && e.label.includes("2 份")));
+        assert(!prompt.some((e) => e.id === "get-compatible-instance"));
+        await label("目标实例", "ComboBox");
+        const labels = await capture("03-choices");
+        for (const idx of [1, 2]) assert(labels.some((x) => x.label?.includes("同名 " + idx)));
+        await click("option-" + secondId);
+        const picked = await capture("04-picked");
+        assert(picked.some((e) => e.id === "selected-resource-game" && e.label.includes("同名 2")));
+        assert(picked.some((e) => e.id === "confirm-file" && !e.disabled));
+        await click("confirm-file");
+        await wait("confirm-file", "absent");
+        await pause(300);
+        await wait("receipt-target");
+        await capture("04-installed");
+        await click("go-resource-task");
+        await pause(410);
+        assert.equal((await all()).page, "transfers");
+        await capture("04-task");
+        await click("nav-back");
+        await wait("receipt-target");
+        await click("receipt-target");
+        await wait("back-instance");
+        await capture("04-manager");
+        await click("nav-back");
+        await wait("resource-back");
+        await click("resource-back");
+        await click("resource-tools");
+        await wait("close-receipts");
+        const unopened = await capture("05-receipts");
+        assert(!unopened.some((e) => e.id === "selected-receipts-game"));
+        await label("管理资源的实例", "ComboBox");
+        await capture("06-receipt-list");
+        await click("option-" + secondId);
+        const installed = await capture("07-receipt-picked");
+        assert(installed.some((e) => e.id === "selected-receipts-game" && e.label.includes("同名 2")));
+        const remove = installed.find((e) => e.id?.startsWith("ask-"));
+        assert(remove);
+        await click(remove.id);
+        await capture("08-before-remove");
+        await click("keep-" + remove.id.slice(4));
+        const first = games.find(
+          (e) => e.id?.startsWith("library-play:") && e.label.includes("同名 1"),
+        );
+        await label("管理资源的实例", "ComboBox");
+        await click("option-" + first.id.split(":")[1]);
+        const original = await capture("09-sibling");
+        assert(original.some((e) => e.id === "selected-receipts-game" && e.label.includes("同名 1")));
+        assert(!original.some((e) => e.id?.startsWith("ask-")));
+        const profiles = (await readdir(data)).filter((n) => n.startsWith("ylmcl-ui-replay-"));
+        assert.equal(profiles.length, 1);
+        const readPack = async (instance) => {
+          assert(/^i-[a-z0-9-]+$/.test(instance));
+          return readFile(
+            join(data, profiles[0], "instances", instance, "game", "resourcepacks", "moss.zip"),
+          );
+        };
+        const content = await readPack(secondId);
+        assert.equal(content.toString("ascii", 0, 2), "PK");
+        assert(content.includes("pack.mcmeta"));
+        await assert.rejects(readPack(first.id.split(":")[1]), { code: "ENOENT" });
+        assert.equal((await status()).selected, third.id.slice(7));
+        await writeFile(
+          join(root, "targets.json"),
+          JSON.stringify({
+            selected: "second",
+            firstAbsent: true,
+            bytes: content.length,
+            homeUnchanged: true,
+          }),
+        );
+      }
+    } catch (e) {
+      try {
+        await capture("error");
+      } catch {}
+      throw e;
+    } finally {
+      await app.close();
+    }
+  });
+}
+console.log(
+  "PASS incompatible game, credentials and back navigation, two same-name games, loopback resource installation, task, manager and both receipts",
+);

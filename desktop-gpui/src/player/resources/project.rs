@@ -120,10 +120,9 @@ impl Resources {
                 Button::new("go-resource-task")
                     .outline()
                     .label("查看下载任务")
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let _ = s
-                            .owner
-                            .update(cx, |d, cx| d.open_transfers(Some(job.clone()), cx));
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        let job = job.clone();
+                        s.navigate(w, cx, move |d, _, cx| d.open_transfers(Some(job), cx));
                     })),
             );
             if let Some(r) = &result.receipt {
@@ -138,9 +137,10 @@ impl Resources {
                     .child(
                         Button::new("receipt-target")
                             .ghost()
-                            .label("打开目标实例")
+                            .label("管理这份游戏")
                             .on_click(cx.listener(move |s, _, w, cx| {
-                                let _ = s.owner.update(cx, |d, cx| d.manage(&id, mods, w, cx));
+                                let id = id.clone();
+                                s.navigate(w, cx, move |d, w, cx| d.manage(&id, mods, w, cx));
                             })),
                     )
                     .child(
@@ -181,6 +181,10 @@ impl Resources {
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .children(
+                        self.game_label(&result.instance, cx)
+                            .map(|name| ui::note(format!("目标游戏　{name}"), cx)),
+                    )
                     .child(result.status.clone())
                     .child(actions),
             );

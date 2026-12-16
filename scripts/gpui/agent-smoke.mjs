@@ -56,7 +56,7 @@ await exercise("player", async (call, session) => {
   const missing = await session.send({ op: "click", target: id("not-an-element") });
   assert.equal(missing.ok, false);
   assert.match(missing.error, /No matching visible control/);
-  const catalogLink = label("下载中心", "Button");
+  const catalogLink = label("发现", "Button");
   await call({ op: "resize", width: 980, height: 680 });
   await call({ op: "move", target: catalogLink });
   await call({ op: "down" });
@@ -66,7 +66,7 @@ await exercise("player", async (call, session) => {
   const narrow = await call({ op: "screenshot" });
   await access(narrow.path);
 
-  await call({ op: "click", target: label("开始游戏", "Button") });
+  await call({ op: "click", target: label("游玩", "Button") });
   await call({ op: "resize", width: 1280, height: 820 });
   await call({ op: "click", target: catalogLink });
   await call({ op: "wait_for", target: id("latest:1.21.1"), timeout_ms: 4000 });

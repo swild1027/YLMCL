@@ -216,6 +216,10 @@ impl Desktop {
                                                 )
                                             })
                                         }
+                                        if let Some(transfers) = &this.transfers
+                                            && this.shelf.as_ref().is_none_or(|prior| !Arc::ptr_eq(&prior.rows, &shelf.rows)) {
+                                            transfers.update(cx, |t,cx| {t.game_names(&shelf);cx.notify()});
+                                        }
                                         if let Some(resources) = &this.resources {
                                             resources.update(cx, |r, cx| {
                                                 r.refresh_browse_context(&shelf, cx)
@@ -697,7 +701,11 @@ impl Desktop {
         self.before_page(Page::Transfers, cx);
         if self.transfers.is_none() {
             let t =
-                cx.new(|_| transfers::Transfers::new(self.service.clone(), self.runtime.clone(),self.scroll.clone()));
+                cx.new(|_| {
+                    let mut t=transfers::Transfers::new(self.service.clone(), self.runtime.clone(),self.scroll.clone());
+                    if let Some(shelf)=&self.shelf {t.game_names(shelf)}
+                    t
+                });
             self.transfers_sub = Some(cx.subscribe(&t, |s, _, e: &transfers::TaskNav, cx| {
                 let e = e.clone();
                 let win = s.window;

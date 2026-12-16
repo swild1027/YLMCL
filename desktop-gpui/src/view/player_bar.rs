@@ -20,18 +20,11 @@ fn tool(id: &'static str, label: &'static str, name: Glyph, cx: &App) -> Button 
         .text_color(cx.theme().muted_foreground)
 }
 
-fn destination(
-    id: &'static str,
-    text: &'static str,
-    name: &'static str,
-    active: bool,
-    wide: bool,
-    cx: &App,
-) -> Button {
+fn destination(id: &'static str, text: &'static str, active: bool, wide: bool, cx: &App) -> Button {
     let t = cx.theme();
     Button::new(id)
         .ghost()
-        .accessibility_label(name)
+        .accessibility_label(text)
         .toggled(active)
         .h(px(42.))
         .min_w(px(if wide { 80. } else { 64. }))
@@ -80,26 +73,19 @@ impl Desktop {
             .aria_label("游戏导航")
             .gap_1()
             .child(
-                destination(
-                    "player",
-                    "游玩",
-                    "开始游戏",
-                    self.page == Page::Player,
-                    wide,
-                    cx,
-                )
-                .on_click(cx.listener(|s, _, _, cx| s.home(cx))),
+                destination("player", "游玩", self.page == Page::Player, wide, cx)
+                    .on_click(cx.listener(|s, _, _, cx| s.home(cx))),
             )
             .when(visible(Nav::Instances), |n| {
                 n.child(
-                    destination("instance-library", "游戏库", "游戏实例", library, wide, cx)
+                    destination("instance-library", "游戏库", library, wide, cx)
                         .tooltip("切换游戏、管理实例或找回世界历史")
                         .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
                 )
             })
             .when(visible(Nav::Download), |n| {
                 n.child(
-                    destination("game-catalog", "发现", "下载中心", download, wide, cx)
+                    destination("game-catalog", "发现", download, wide, cx)
                         .tooltip("下载游戏、整合包、模组和材质")
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.center_scope = None;
@@ -109,7 +95,7 @@ impl Desktop {
             })
             .when(installed, |n| {
                 n.child(
-                    destination("server-mode", "开服", "服主端模式", false, wide, cx)
+                    destination("server-mode", "开服", false, wide, cx)
                         .tooltip("切换到服主端，游玩进度与下载任务会保留")
                         .on_click(cx.listener(|s, _, w, cx| s.open_operator(w, cx))),
                 )

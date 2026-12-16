@@ -1,7 +1,10 @@
 use super::*;
 use ylmcl_contract::{AcquisitionAvailability as Availability, DependencyKind};
 impl Resources {
-    pub(super) fn confirmation(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn confirmation(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.targets_dirty && !self.installing {
+            self.sync_targets(false, w, cx);
+        }
         let Some(f) = &self.chosen else { return div() };
         let fields = self.install_fields();
         let t = cx.theme().clone();
@@ -53,7 +56,7 @@ impl Resources {
             }
         }
         if pack {
-            d = d.child("新实例名称").child(
+            d = d.child("新游戏名称").child(
                 Input::new(&fields.name)
                     .aria_label("新实例名称")
                     .disabled(self.installing),
@@ -94,37 +97,8 @@ impl Resources {
                 )
             }
         } else {
-            d = d.child(ui::row().child(div().font_weight(FontWeight::SEMIBOLD).child("安装到"))
-                .child(ui::explain("install-target-guide","安装目标",
-                    "只有已安装且符合当前版本条件的游戏会出现在这里。",
-                    "选择目标后仍需确认。数据包只写入所选世界，其他资源按游戏目录和隔离设置安装。",cx))).child(
-                div().h(px(36.)).child(
-                    Field::new(&fields.destination)
-                        .accessibility_label("目标实例")
-                        .placeholder("选择已安装且适配的实例")
-                        .disabled(self.installing),
-                ),
-            );
-            if self.target_id.is_none() {
-                d = d
-                    .child(ui::message(
-                        "没有匹配的游戏。可以先安装适配的游戏版本，或返回重新选择发行版。",
-                        false,
-                        cx,
-                    ))
-                    .child(
-                        div().child(
-                            Button::new("get-compatible-instance")
-                                .outline()
-                                .label("前往原版游戏")
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    w.close_dialog(cx);
-                                    let _ = s.owner.update(cx, |d, cx| d.open_catalog(w, cx));
-                                })),
-                        ),
-                    )
-            }
-            if self.category == Cat::DataPack {
+            d = d.child(self.destination(f, cx));
+            if self.category == Cat::DataPack && self.target_id.is_some() {
                 let rows = self.worlds.as_deref().unwrap_or_default();
                 picker::sync(
                     &fields.world,
@@ -214,7 +188,11 @@ impl Resources {
                 .child(
                     Button::new("cancel-file")
                         .outline()
-                        .label("取消")
+                        .label(if !pack && self.target_id.is_none() {
+                            "返回选文件"
+                        } else {
+                            "取消"
+                        })
                         .disabled(self.installing)
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.chosen = None;

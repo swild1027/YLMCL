@@ -8,11 +8,13 @@ mod detail;
 mod filters;
 mod project;
 mod providers;
+mod targets;
 mod tools;
 use crate::{
-    Desktop, Page, ui,
+    Desktop, Page,
     picker::{self, Choice, Confirm, Field, Picker},
     player::Row,
+    ui,
 };
 use gpui_kit::{
     assets::IconName,
@@ -57,7 +59,8 @@ impl Desktop {
         let mut strip = div()
             .flex()
             .when(width < 750., |d| d.flex_col())
-            .rounded(px(13.)).bg(t.secondary.opacity(0.74))
+            .rounded(px(13.))
+            .bg(t.secondary.opacity(0.74))
             .overflow_hidden();
         for (i, (category, label, blurb)) in SECTIONS.into_iter().enumerate() {
             let row = Button::new(label)
@@ -74,9 +77,17 @@ impl Desktop {
                         .flex()
                         .items_center()
                         .gap(px(14.))
-                        .child(div().size(px(47.)).rounded(px(11.)).bg(t.background.opacity(0.8))
-                            .flex_shrink_0().flex().items_center().justify_center()
-                            .child(img(self.resource_art[i].clone()).size(px(35.))))
+                        .child(
+                            div()
+                                .size(px(47.))
+                                .rounded(px(11.))
+                                .bg(t.background.opacity(0.8))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(img(self.resource_art[i].clone()).size(px(35.))),
+                        )
                         .child(
                             div()
                                 .min_w_0()
@@ -85,7 +96,12 @@ impl Desktop {
                                 .flex_col()
                                 .items_start()
                                 .gap(px(3.))
-                                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(label))
+                                .child(
+                                    div()
+                                        .text_size(px(16.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(label),
+                                )
                                 .child(
                                     div()
                                         .text_size(px(13.))
@@ -277,6 +293,7 @@ pub struct Resources {
     chosen: Option<ResourceFile>,
     delivery: Option<detail::Delivery>,
     target_id: Option<String>,
+    targets_dirty: bool,
     installing: bool,
 }
 fn caption(c: Cat) -> &'static str {
@@ -308,26 +325,25 @@ impl Resources {
         }]
         .clone();
         let subs = vec![cx.observe(&art, |s, gallery, cx| {
-                if s.visible(cx) {
-                    let gallery = gallery.read(cx);
-                    let impacted = if s.saved_only {
-                        s.bookmarks
-                            .iter()
-                            .filter_map(|p| p.icon_url.as_deref())
-                            .any(|key| gallery.changed(key))
-                    } else {
-                        s.warm
-                            .clone()
-                            .filter_map(|i| s.feed.row(i))
-                            .filter_map(|(_, p)| p.icon_url.as_deref())
-                            .any(|key| gallery.changed(key))
-                    };
-                    if impacted {
-                        cx.notify();
-                    }
+            if s.visible(cx) {
+                let gallery = gallery.read(cx);
+                let impacted = if s.saved_only {
+                    s.bookmarks
+                        .iter()
+                        .filter_map(|p| p.icon_url.as_deref())
+                        .any(|key| gallery.changed(key))
+                } else {
+                    s.warm
+                        .clone()
+                        .filter_map(|i| s.feed.row(i))
+                        .filter_map(|(_, p)| p.icon_url.as_deref())
+                        .any(|key| gallery.changed(key))
+                };
+                if impacted {
+                    cx.notify();
                 }
-            }),
-        ];
+            }
+        })];
 
         let mut s = Self {
             category,
@@ -379,6 +395,7 @@ impl Resources {
             chosen: None,
             delivery: None,
             target_id: None,
+            targets_dirty: false,
             installing: false,
         };
         s.mount_catalogue(w, cx);
@@ -464,11 +481,17 @@ impl Resources {
                 cx.new(|cx| InputState::new(w, cx).placeholder("按安装要求选择 Java"));
             let subs = [
                 cx.subscribe(&destination, |s, _, Confirm(id): &Confirm, cx| {
+                    if s.installing {
+                        return;
+                    }
                     s.target_id = Some(id.clone());
                     s.read_worlds(cx);
                     cx.notify();
                 }),
                 cx.subscribe(&world, |s, _, Confirm(id): &Confirm, cx| {
+                    if s.installing {
+                        return;
+                    }
                     s.world_id = Some(id.clone());
                     cx.notify();
                 }),
@@ -515,16 +538,41 @@ impl Resources {
         }
     }
 
-    fn visible(&self, cx: &App) -> bool {
-        self.catalogue_visible && self.owner
-            .read_with(cx, |owner, _| {
-                owner.page == Page::Resources
-                    && owner
-                        .resources
+    // The host parks the current Resources entity when changing pages.
+    // Let its click handler finish before asking the host to update it.
+    fn navigate(
+        &self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        go: impl FnOnce(&mut Desktop, &mut Window, &mut Context<Desktop>) + 'static,
+    ) {
+        let owner = self.owner.clone();
+        let from = self.view_id;
+        w.defer(cx, move |w, cx| {
+            let _ = owner.update(cx, |d, cx| {
+                if d.page == Page::Resources
+                    && d.resources
                         .as_ref()
-                        .is_some_and(|view| view.entity_id() == self.view_id)
-            })
-            .unwrap_or(false)
+                        .is_some_and(|view| view.entity_id() == from)
+                {
+                    go(d, w, cx);
+                }
+            });
+        });
+    }
+
+    fn visible(&self, cx: &App) -> bool {
+        self.catalogue_visible
+            && self
+                .owner
+                .read_with(cx, |owner, _| {
+                    owner.page == Page::Resources
+                        && owner
+                            .resources
+                            .as_ref()
+                            .is_some_and(|view| view.entity_id() == self.view_id)
+                })
+                .unwrap_or(false)
     }
 
     fn park_result_delivery(&mut self, cx: &mut Context<Self>) {
@@ -561,6 +609,9 @@ impl Resources {
     pub(crate) fn replay_status(&self, window: &Window) -> serde_json::Value {
         serde_json::json!({
             "samples":self.feed.replay_samples(),
+            "search_chars":self.query.chars().count(),
+            "anchor":[self.results_list.logical_scroll_top().item_ix,
+                f32::from(self.results_list.logical_scroll_top().offset_in_item)],
             "restored_focus":self.return_row.as_ref().is_some_and(|(_, f)| f.is_focused(window)),
             "sources": self.feed.providers().iter().enumerate().filter_map(|(i, p)| self.feed.selected(i).then_some(p.id())).collect::<Vec<_>>(),
             "cancelled": self.feed.cancelled(),
@@ -608,7 +659,10 @@ impl Resources {
         if let Some(fields) = &self.catalogue_fields {
             self.query = fields.text.read(cx).value().trim().to_string();
         }
-        self.feed.reset(self.source_choice.effective(self.feed.providers()), !self.query.is_empty());
+        self.feed.reset(
+            self.source_choice.effective(self.feed.providers()),
+            !self.query.is_empty(),
+        );
         self.clear_result_art(cx);
         self.results_list.reset(2);
         self.return_row = None;
@@ -651,7 +705,11 @@ impl Resources {
     }
 
     fn load_lane(&mut self, ix: usize, offset: u32, cx: &mut Context<Self>) {
-        let base = if self.feed.selected_count() > 1 { 10 } else { 20 };
+        let base = if self.feed.selected_count() > 1 {
+            10
+        } else {
+            20
+        };
         let Some(page) = self.feed.page_request(ix, offset, base, RESULT_STRIDE) else {
             return;
         };
@@ -764,16 +822,19 @@ impl Resources {
             .flex()
             .items_center()
             .gap_2()
-            .h(px(RESULT_STRIDE)).rounded(px(11.)).pr_2()
-            .border_t_1().border_color(cx.theme().border.opacity(0.56))
-            .hover(|d|d.bg(cx.theme().secondary))
+            .h(px(RESULT_STRIDE))
+            .rounded(px(11.))
+            .pr_2()
+            .border_t_1()
+            .border_color(cx.theme().border.opacity(0.56))
+            .hover(|d| d.bg(cx.theme().secondary))
             .child(
                 Button::new(SharedString::from(key.clone()))
                     .ghost()
                     .accessibility_label(format!("查看项目：{title}"))
                     .min_w_0()
                     .flex_1()
-                    .h(px(RESULT_STRIDE-1.))
+                    .h(px(RESULT_STRIDE - 1.))
                     .justify_start()
                     .when_some(
                         self.return_row.as_ref().filter(|(k, _)| k == &key),
@@ -790,7 +851,8 @@ impl Resources {
                                     .art
                                     .read(cx)
                                     .image(p.icon_url.as_deref(), &self.fallback))
-                                .size(px(54.)).flex_shrink_0()
+                                .size(px(54.))
+                                .flex_shrink_0()
                                 .object_fit(ObjectFit::Contain)
                                 .rounded(px(10.)),
                             )
@@ -804,7 +866,8 @@ impl Resources {
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .truncate().text_size(px(16.))
+                                            .truncate()
+                                            .text_size(px(16.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(title)
                                             .children(sub_title.map(|original| {
@@ -838,7 +901,12 @@ impl Resources {
                                                 "{} 次下载",
                                                 crate::catalog::facts::count(p.downloads)
                                             ))
-                                            .children(p.updated_at.as_deref().and_then(|v|v.get(..10)).map(|v|format!("更新于 {v}")))
+                                            .children(
+                                                p.updated_at
+                                                    .as_deref()
+                                                    .and_then(|v| v.get(..10))
+                                                    .map(|v| format!("更新于 {v}")),
+                                            )
                                             .child(
                                                 provider.map_or("未知来源", CatalogProvider::label),
                                             )
@@ -887,9 +955,14 @@ impl Resources {
                         if saved { "取消收藏" } else { "想试试" },
                         save.localized_title.as_ref().unwrap_or(&save.title)
                     ))
-                    .toggled(saved).icon(Icon::from(IconName::Heart).size(px(16.)))
-                    .when(saved,|b|b.text_color(cx.theme().primary))
-                    .tooltip(if saved {"从想试试里移除"}else{"保存到想试试，稍后可在当前分类找到它"})
+                    .toggled(saved)
+                    .icon(Icon::from(IconName::Heart).size(px(16.)))
+                    .when(saved, |b| b.text_color(cx.theme().primary))
+                    .tooltip(if saved {
+                        "从想试试里移除"
+                    } else {
+                        "保存到想试试，稍后可在当前分类找到它"
+                    })
                     .disabled(self.bookmark_busy)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.bookmark(Some((save.as_ref().clone(), !saved)), cx)
@@ -976,7 +1049,9 @@ impl Resources {
                     )
                     .child(
                         Button::new("search-resources")
-                            .primary().h(px(36.)).min_w(px(82.))
+                            .primary()
+                            .h(px(36.))
+                            .min_w(px(82.))
                             .label("搜索")
                             .on_click(cx.listener(|s, _, _, cx| s.search(cx))),
                     ),
@@ -1005,7 +1080,11 @@ impl Resources {
                             .child(format!("Minecraft {v}"))
                     }))
                     .child(div().flex_1())
-                    .children(catalog_feed::search_status(&self.feed, Self::cancel_search, cx)),
+                    .children(catalog_feed::search_status(
+                        &self.feed,
+                        Self::cancel_search,
+                        cx,
+                    )),
             );
         for (ix, lane) in self.feed.lanes.iter().enumerate() {
             if !self.feed.selected(ix) {
@@ -1013,32 +1092,55 @@ impl Resources {
             }
             if let Some((0, issue)) = &lane.issue {
                 let provider = self.feed.providers()[ix];
-                let title=if provider==CatalogProvider::CurseForge && (issue.contains("API key") || issue.contains("CurseForge 凭据")) {
+                let title = if provider == CatalogProvider::CurseForge
+                    && (issue.contains("API key") || issue.contains("CurseForge 凭据"))
+                {
                     "CurseForge 暂未连接，检查访问设置后可以重试。".to_string()
-                }else{
-                    format!("{} · {issue}",provider.label())
+                } else {
+                    format!("{} · {issue}", provider.label())
                 };
-                let mut partial=ui::row().w_full().gap_2()
+                let mut partial = ui::row()
+                    .w_full()
+                    .gap_2()
                     .child(ui::icon(IconName::Info).text_color(muted))
-                    .child(ui::note(title,cx).min_w_0().flex_1().truncate());
-                if provider==CatalogProvider::CurseForge {
-                    partial=partial.child(Button::new("curseforge-settings").ghost()
-                        .label("访问设置").accessibility_label("CurseForge 设置")
-                        .tooltip(format!("{issue}\n打开 CurseForge 访问设置。"))
-                        .on_click(cx.listener(|s,_,w,cx|{
-                            let _=s.owner.update(cx,|d,cx|{
-                                d.show_preferences(w,cx);
-                                if let Some(p)=&d.settings_page{p.update(cx,|s,cx|s.community_settings(cx))}
-                            });
-                        })));
-                }else if provider.legacy().is_none(){
-                    partial=partial.child(Button::new(("catalog-site-fallback",ix)).ghost()
-                        .label(format!("打开 {} 官网",provider.label()))
-                        .on_click(move|_,_,cx|cx.open_url(provider.website())));
+                    .child(ui::note(title, cx).min_w_0().flex_1().truncate());
+                if provider == CatalogProvider::CurseForge {
+                    partial = partial.child(
+                        Button::new("curseforge-settings")
+                            .ghost()
+                            .label("访问设置")
+                            .accessibility_label("CurseForge 设置")
+                            .tooltip(format!("{issue}\n打开 CurseForge 访问设置。"))
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.navigate(w, cx, |d, w, cx| {
+                                    d.show_preferences(w, cx);
+                                    if let Some(p) = &d.settings_page {
+                                        p.update(cx, |s, cx| s.community_settings(cx))
+                                    }
+                                });
+                            })),
+                    );
+                } else if provider.legacy().is_none() {
+                    partial = partial.child(
+                        Button::new(("catalog-site-fallback", ix))
+                            .ghost()
+                            .label(format!("打开 {} 官网", provider.label()))
+                            .on_click(move |_, _, cx| cx.open_url(provider.website())),
+                    );
                 }
-                page=page.child(partial.child(Button::new(("retry-source",ix)).ghost()
-                    .label("重试").tooltip(format!("{}\n仅重新查找 {} 的结果。",issue,provider.label()))
-                    .on_click(cx.listener(move|s,_,_,cx|s.load_lane(ix,0,cx)))));
+                page = page.child(
+                    partial.child(
+                        Button::new(("retry-source", ix))
+                            .ghost()
+                            .label("重试")
+                            .tooltip(format!(
+                                "{}\n仅重新查找 {} 的结果。",
+                                issue,
+                                provider.label()
+                            ))
+                            .on_click(cx.listener(move |s, _, _, cx| s.load_lane(ix, 0, cx))),
+                    ),
+                );
             }
             if lane.page.is_none() && lane.pending() {
                 page = page.child(
@@ -1075,7 +1177,9 @@ impl Resources {
                     .outline()
                     .label("清除搜索")
                     .on_click(cx.listener(|s, _, w, cx| {
-                        s.catalogue_fields().text.update(cx, |i, cx| i.set_value("", w, cx));
+                        s.catalogue_fields()
+                            .text
+                            .update(cx, |i, cx| i.set_value("", w, cx));
                         s.search(cx)
                     })),
             );

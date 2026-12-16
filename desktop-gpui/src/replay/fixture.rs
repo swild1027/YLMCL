@@ -238,6 +238,9 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
         .unwrap_or_default();
     let endpoint = format!("http://{}", stream.local_addr()?);
     let fixture_page;
+    // A minimal, non-executable ZIP with only a pack.mcmeta. Both metadata
+    // requests and the checksum-verified file go through the loopback fixture.
+    const PACK: &str = "UEsDBBQAAAAAAAAAIVqxGh0GQwAAAEMAAAALAAAAcGFjay5tY21ldGF7InBhY2siOnsicGFja19mb3JtYXQiOjM0LCJkZXNjcmlwdGlvbiI6Ik1vc3MgcGF0aCB8IHNhbXBsZSBvbmx5In19UEsBAhQAFAAAAAAAAAAhWrEaHQZDAAAAQwAAAAsAAAAAAAAAAAAAAAAAAAAAAHBhY2subWNtZXRhUEsFBgAAAAABAAEAOQAAAGwAAAAAAA==";
     let (status, body) = match route.split('?').next().unwrap_or_default() {
         "/search" => {
             let url = reqwest::Url::parse(&format!("http://127.0.0.1{route}"))
@@ -260,7 +263,12 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
             } else if offset != 0 {
                 tokio::time::sleep(Duration::from_millis(265)).await;
             }
-            let hits = if prefix == "memoryprobe" {
+            let hits = if prefix == "mossprobe" {
+                vec![
+                    json!({"project_id":"mossprobe","slug":"mossprobe","title":"青苔小径",
+                            "description":"回放专用材质包","versions":["1.21.1"],"categories":["16x"]}),
+                ]
+            } else if prefix == "memoryprobe" {
                 vec![json!({
                     "project_id":"memoryprobe","slug":"memoryprobe","title":"Replay Memory Probe",
                     "description":"Local metadata only","versions":["1.21.1"],"categories":["fabric"],
@@ -279,7 +287,11 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
                     })
                     .collect::<Vec<_>>()
             };
-            let total_hits = if prefix == "memoryprobe" { 1 } else { total };
+            let total_hits = if matches!(prefix.as_str(), "mossprobe" | "memoryprobe") {
+                1
+            } else {
+                total
+            };
             fixture_page = json!({
                 "hits": hits, "offset": offset, "limit": limit, "total_hits": total_hits
             })
@@ -311,6 +323,30 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
             "200 OK",
             r#"{"available_lts_releases":[8,17,21],"available_releases":[8,17,21],"most_recent_feature_release":21,"most_recent_feature_version":21,"most_recent_lts":21,"tip_version":22}"#,
         ),
+        "/project/mossprobe" => (
+            "200 OK",
+            r#"{"id":"mossprobe","slug":"mossprobe","project_type":"resourcepack","title":"青苔小径"}"#,
+        ),
+        path @ ("/project/mossprobe/version" | "/version/mossfile" | "/moss.zip") => {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(PACK)
+                .map_err(io::Error::other)?;
+            if path == "/moss.zip" {
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).as_bytes()).await?;
+                return stream.write_all(&bytes).await;
+            }
+            let version = json!({"id":"mossfile","project_id":"mossprobe","name":"林间小径","version_number":"1.0",
+                "version_type":"release","game_versions":["1.21.1"],"loaders":["minecraft"],"dependencies":[],
+                "files":[{"filename":"moss.zip","primary":true,"size":bytes.len(),"url":format!("{endpoint}/moss.zip"),
+                        "hashes":{"sha1":ylmcl_storage::sha1_hex(&bytes)}}]});
+            fixture_page = if path == "/version/mossfile" {
+                version.to_string()
+            } else {
+                json!([version]).to_string()
+            };
+            ("200 OK", fixture_page.as_str())
+        }
         "/project/memoryprobe/version" => (
             "200 OK",
             r#"[{"id":"memoryfile","name":"Replay Release","version_number":"1.0","version_type":"release","game_versions":["1.21.1"],"loaders":["fabric"],"files":[{"filename":"replay-memory.jar","primary":true,"size":1,"hashes":{"sha1":"0000000000000000000000000000000000000000"}}]}]"#,

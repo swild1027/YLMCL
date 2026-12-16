@@ -38,10 +38,7 @@ impl Row {
 
     /// A visible qualifier only. Actions always capture the exact instance id.
     pub(crate) fn display_name(&self) -> String {
-        match self.namesake {
-            Some(n) => format!("{} · 同名 {n}", self.instance.name),
-            None => self.instance.name.clone(),
-        }
+        display_name(&self.instance.name, self.namesake)
     }
 
     fn read(service: &AppService, instance: InstanceSummary, issues: &mut Vec<String>) -> Self {
@@ -143,25 +140,56 @@ pub async fn shelf(
     .map_err(|e| e.to_string())
 }
 
-fn distinguish_names(rows: &mut [Row]) {
-    // Do not renumber the visible matches when the library filter changes.
-    let mut names = HashMap::new();
-    for (i, row) in rows.iter_mut().enumerate() {
-        row.namesake = None;
-        names
-            .entry(row.instance.name.trim())
-            .or_insert_with(Vec::new)
-            .push(i);
+pub(crate) fn display_name(name: &str, namesake: Option<usize>) -> String {
+    match namesake {
+        Some(n) => format!("{name} · 同名 {n}"),
+        None => name.to_owned(),
     }
-    let duplicates = names
-        .into_values()
-        .filter(|v| v.len() > 1)
-        .collect::<Vec<_>>();
-    for mut copies in duplicates {
-        copies.sort_unstable_by_key(|&i| &rows[i].instance.id);
-        for (index, i) in copies.into_iter().enumerate() {
-            rows[i].namesake = Some(index + 1);
+}
+
+/// Assign ordinals before filtering out uninstalled or incompatible instances.
+/// A number is only a presentation hint. Stable IDs remain the only keys.
+pub(crate) fn namesakes<'a>(
+    items: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
+) -> Vec<Option<usize>> {
+    let mut out = vec![None; items.len()];
+    let mut groups = HashMap::<&str, Vec<_>>::new();
+    for (ix, (name, id)) in items.enumerate() {
+        groups.entry(name.trim()).or_default().push((ix, id));
+    }
+    for mut copies in groups.into_values().filter(|rows| rows.len() > 1) {
+        copies.sort_unstable_by_key(|(_, id)| *id);
+        for (number, (ix, _)) in copies.into_iter().enumerate() {
+            out[ix] = Some(number + 1)
         }
+    }
+    out
+}
+
+fn distinguish_names(rows: &mut [Row]) {
+    let numbers = namesakes(
+        rows.iter()
+            .map(|r| (r.instance.name.as_str(), r.instance.id.as_str())),
+    );
+    for (row, n) in rows.iter_mut().zip(numbers) {
+        row.namesake = n
+    }
+}
+
+#[cfg(test)]
+mod namesake_tests {
+    #[test]
+    fn numbers_are_sorted_by_id_even_if_one_game_will_be_filtered_out() {
+        let ids = [
+            ("峡谷", "03"),
+            ("田园", "02"),
+            (" 峡谷 ", "01"),
+            ("峡谷", "02"),
+        ];
+        assert_eq!(
+            super::namesakes(ids.into_iter()),
+            [Some(3), None, Some(1), Some(2)]
+        );
     }
 }
 
