@@ -36,6 +36,21 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
   const subscribers = new Set<() => void>();
   let revision = 0;
   let initialized = false;
+  let temporary: string | undefined;
+
+  // The launcher process persists successful windows. A card highlight is
+  // local to this session, including when a prior list request is in flight.
+  function display(response: ListInstancesResponse) {
+    const rows = response.instances;
+    if (temporary && !rows.some((row) => row.id === temporary)) temporary = undefined;
+    const id = temporary ?? response.selected_instance_id ?? "";
+    return {
+      selectedInstanceId: id,
+      instances: rows.map((row) =>
+        row.selected === (row.id === id) ? row : { ...row, selected: row.id === id },
+      ),
+    };
+  }
   let bootstrap: Promise<void> | undefined;
   const publish = (patch: Partial<NativeInstanceSnapshot>) => {
     snapshot = { ...snapshot, ...patch };
@@ -43,8 +58,7 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
   };
   function apply(response: ListInstancesResponse, launcher: LauncherStateDto) {
     publish({
-      instances: response.instances,
-      selectedInstanceId: response.selected_instance_id ?? "",
+      ...display(response),
       launcherPolicy: launcher.isolation_policy,
       issues: response.issues ?? [],
       loading: false,
@@ -75,8 +89,7 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
     } else {
       initialized = true;
       publish({
-        instances: result.value.instances,
-        selectedInstanceId: result.value.selected_instance_id ?? "",
+        ...display(result.value),
         issues: result.value.issues ?? [],
         loading: false,
         refreshing: false,
@@ -84,7 +97,7 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
       });
     }
   }
-  async function mutate<T>(operation: () => Promise<T>, applyReceipt?: (result: T) => boolean) {
+  async function mutate<T>(operation: () => Promise<T>) {
     let result: T;
     try {
       result = await operation();
@@ -100,32 +113,13 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
       throw cause;
     }
     // The list publishes its own read error. The completed write still succeeds.
-    if (!applyReceipt?.(result)) await refresh().catch(() => {});
+    await refresh().catch(() => {});
     return result;
   }
-  function applySelection(state: LauncherStateDto) {
-    const id = state.selected_instance_id;
-    if (!id || !initialized || snapshot.refreshing || snapshot.error ||
-        !snapshot.instances.some(item => item.id === id))
-      return false; // Reconcile an overlapping read or a newly discovered local version.
-    publish({
-      selectedInstanceId: id,
-      instances: snapshot.instances.map(item => {
-        const selected = item.id === id;
-        return item.selected === selected ? item : { ...item, selected };
-      }),
-      launcherPolicy: state.isolation_policy,
-      launcherError: "",
-    });
-    return true;
-  }
-  let selectionQueue = Promise.resolve();
-  function select(instanceId: string) {
-    const next = selectionQueue.then(() =>
-      mutate(() => adapter.select({ instance_id: instanceId }), applySelection));
-    // Rapid clicks must be persisted in the same order as the user's choices.
-    selectionQueue = next.then(() => {}, () => {});
-    return next;
+  function preview(id: string) {
+    if (!snapshot.instances.some((item) => item.id === id)) return;
+    temporary = id;
+    publish(display({ instances: snapshot.instances }));
   }
   async function importAndInstall(path: string, name?: string, keepRepairMaterials?: boolean) {
     publish({ error: "" });
@@ -134,7 +128,7 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
   }
   const actions = {
     refresh,
-    select,
+    preview,
     create: (request: CreateInstanceRequest) =>
       mutate(() => adapter.create(request)),
     rename: (instanceId: string, name: string) =>

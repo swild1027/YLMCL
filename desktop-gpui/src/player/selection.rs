@@ -1,15 +1,55 @@
-//! Home shows a choice for this window. Only a confirmed game window or
-//! an explicit “设为首页” replaces the persisted default.
+//! Card choices live only in the current window. A confirmed game window
+//! is the only launcher event that changes the saved choice.
 use super::Shelf;
 use crate::{Desktop, Event};
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 use ylmcl_app::AppService;
-use ylmcl_contract::{GetVersionSettingsRequest, LaunchStage, SelectInstanceRequest, VersionLogin};
+use ylmcl_contract::{GetVersionSettingsRequest, LaunchStage, VersionLogin};
 
-pub(crate) enum Choice {
-    Preview(String),
-    Save(String),
+#[derive(Default)]
+pub(crate) struct Selection {
+    temporary: Option<String>,
+    // A single outstanding read is enough. Keep the latest target and
+    // distinguish a real list invalidation from an identity-only change.
+    next_focus: Option<String>,
+    reload: bool,
+    #[cfg(all(windows, feature = "ui-replay"))]
+    reads: [u64; 2],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Publish,
+    Reload,
+    Focus(String),
+}
+
+impl Selection {
+    pub(crate) fn removed(&mut self, id: &str) {
+        if self.temporary.as_deref() == Some(id) {
+            self.temporary = None;
+        }
+        if self.next_focus.as_deref() == Some(id) {
+            self.next_focus = None;
+        }
+    }
+    fn request(&mut self, id: String, opened: bool, busy: bool) {
+        self.temporary = (!opened).then(|| id.clone());
+        self.next_focus = busy.then_some(id);
+    }
+
+    fn finish(&mut self, stale: bool) -> Next {
+        let focus = self.next_focus.take();
+        if std::mem::take(&mut self.reload) || stale {
+            return Next::Reload;
+        }
+        focus.map_or(Next::Publish, Next::Focus)
+    }
+    #[cfg(all(windows, feature = "ui-replay"))]
+    pub(crate) fn read_counts(&self) -> [u64; 2] {
+        self.reads
+    }
 }
 
 pub(super) fn login_for(app: &AppService, id: &str) -> Result<Option<VersionLogin>, String> {
@@ -31,61 +71,105 @@ impl Shelf {
 }
 
 impl Desktop {
-    pub(crate) fn refresh_player(&mut self, id: Option<String>) {
+    pub(crate) fn refresh_player(&mut self) {
         if self.player_busy {
-            if id.is_some() || self.player_pending.is_none() {
-                self.player_pending = Some(id);
-            }
+            self.home_selection.reload = true;
             return;
         }
-        let choice = match id {
-            Some(id) => {
-                self.player_preview = None;
-                Some(Choice::Save(id))
-            }
-            None => self.player_preview.clone().map(Choice::Preview),
-        };
+        #[cfg(all(windows, feature = "ui-replay"))]
+        {
+            self.home_selection.reads[0] += 1;
+        }
         let service = self.service.clone();
         let previous = self.shelf.as_ref().map(|s| s.rows.clone());
+        let choice = self.home_selection.temporary.clone();
         self.load_shelf(super::shelf(service, choice, previous));
     }
 
     pub(crate) fn preview_game(&mut self, id: String) {
-        self.player_preview = Some(id.clone());
-        self.focus_game(id);
+        self.focus_game(id, false);
     }
 
     pub(crate) fn show_opened_game(&mut self, id: String) {
-        // An older choice queued before the game became visible cannot
-        // overwrite the just-recorded window when that read finishes.
-        self.player_preview = None;
-        self.player_pending = None;
-        if self.player_busy
-            || self
-                .shelf
-                .as_ref()
-                .is_some_and(|s| s.selected.as_ref() != Some(&id))
-        {
-            self.focus_game(id);
+        self.focus_game(id, true);
+    }
+
+    fn focus_game(&mut self, id: String, opened: bool) {
+        self.home_selection
+            .request(id.clone(), opened, self.player_busy);
+        if self.player_busy {
+            return;
+        }
+        let Some(shelf) = self.shelf.as_ref() else {
+            if !opened {
+                self.refresh_player();
+            }
+            return;
+        };
+        if shelf.current().is_some_and(|r| r.instance.id == id) {
+            return;
+        }
+        if shelf.rows.iter().any(|r| r.instance.id == id) {
+            self.focus_from(shelf.clone(), id);
+        } else {
+            // A just-installed version may not have reached the shelf.
+            self.refresh_player();
         }
     }
 
-    fn focus_game(&mut self, id: String) {
-        if !self.player_busy
-            && let Some(shelf) = &self.shelf
-            && shelf.rows.iter().any(|row| row.instance.id == id)
+    fn focus_from(&mut self, shelf: Shelf, id: String) {
+        #[cfg(all(windows, feature = "ui-replay"))]
         {
-            let shelf = shelf.clone();
-            let service = self.service.clone();
-            self.load_shelf(async move {
-                tokio::task::spawn_blocking(move || shelf.choose(&service, id))
-                    .await
-                    .map_err(|e| e.to_string())
-            });
-        } else {
-            // New installs and external registry changes need a fresh list.
-            self.refresh_player(None);
+            self.home_selection.reads[1] += 1;
         }
+        let service = self.service.clone();
+        self.load_shelf(async move {
+            tokio::task::spawn_blocking(move || shelf.choose(&service, id))
+                .await
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    /// Stale results must never become visible, even for a single frame.
+    /// When a newer choice arrived, reuse the rows from the completed read.
+    pub(crate) fn finish_shelf_read(
+        &mut self,
+        epoch: u64,
+        registry: u64,
+        result: Result<Shelf, String>,
+    ) -> Option<Result<Shelf, String>> {
+        self.player_busy = false;
+        let accounts_changed = self.accounts_epoch != epoch;
+        let stale = self.registry_epoch != registry || (accounts_changed && self.shelf.is_none());
+        let next = self.home_selection.finish(stale);
+        if next == Next::Reload {
+            self.refresh_player();
+            return None;
+        }
+        let mut shelf = match result {
+            Ok(s) => s,
+            Err(e) => return Some(Err(e)),
+        };
+        if accounts_changed && let Some(now) = &self.shelf {
+            shelf.accounts = now.accounts.clone();
+        }
+        if let Next::Focus(id) = next
+            && shelf.current().is_none_or(|r| r.instance.id != id)
+        {
+            if shelf.rows.iter().any(|r| r.instance.id == id) {
+                self.focus_from(shelf, id);
+            } else {
+                self.refresh_player();
+            }
+            return None;
+        }
+        if self.home_selection.temporary.is_some()
+            && self.home_selection.temporary != shelf.selected
+        {
+            // The explicitly highlighted installation no longer exists.
+            self.home_selection.temporary = None;
+        }
+        Some(Ok(shelf))
     }
 
     fn load_shelf(&mut self, task: impl Future<Output = Result<Shelf, String>> + Send + 'static) {
@@ -106,27 +190,15 @@ pub(crate) async fn remember_opened(
     stage: LaunchStage,
     send: &UnboundedSender<Event>,
 ) {
-    // On platforms without the Windows observer the only available
-    // observation is a supervised live process. Never treat a timeout,
-    // a download, a request or an early exit as a visible game.
-    let opened = stage == LaunchStage::WindowReady
-        || (!cfg!(windows) && stage == LaunchStage::WindowDetectionUnavailable);
-    if !opened || reported != Some(target) {
+    if stage != LaunchStage::WindowReady || reported != Some(target) {
         return;
     }
     let service = service.clone();
     let id = target.to_owned();
-    // Complete before hiding/exiting the launcher. A missing instance or a
-    // settings write error must not stop or invalidate a running game.
+    // Finish before hiding or exiting the launcher. A failed settings write
+    // reports the error without interrupting a running game.
     let result = tokio::task::spawn_blocking(move || {
-        let current = service.launcher_state().map_err(|e| e.message)?;
-        if current.selected_instance_id.as_ref() != Some(&id) {
-            service
-                .select_instance(SelectInstanceRequest {
-                    instance_id: id.clone(),
-                })
-                .map_err(|e| e.message)?;
-        }
+        service.remember_game_window(&id).map_err(|e| e.message)?;
         Ok::<_, String>(id)
     })
     .await
@@ -141,8 +213,31 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
     use ylmcl_app::AppConfig;
     use ylmcl_contract::{
-        CreateInstanceRequest, SetVersionSettingsRequest, VersionSettingsOverrides,
+        CreateInstanceRequest, SelectInstanceRequest, SetVersionSettingsRequest,
+        VersionSettingsOverrides,
     };
+
+    #[test]
+    fn the_latest_intent_wins_without_losing_a_list_invalidation() {
+        let mut pending = Selection::default();
+        pending.request("earlier".into(), false, true);
+        pending.request("opened".into(), true, true);
+        assert_eq!(pending.temporary, None);
+        assert_eq!(pending.finish(false), Next::Focus("opened".into()));
+        assert_eq!(pending.finish(false), Next::Publish);
+        pending.request("a".into(), false, true);
+        pending.request("b".into(), false, true);
+        assert_eq!(pending.finish(false), Next::Focus("b".into()));
+        assert_eq!(pending.temporary.as_deref(), Some("b"));
+        pending.reload = true;
+        pending.request("opened".into(), true, true);
+        assert_eq!(pending.finish(false), Next::Reload);
+        assert_eq!(pending.temporary, None);
+        assert_eq!(pending.finish(false), Next::Publish);
+        pending.request("ignored".into(), false, true);
+        assert_eq!(pending.finish(true), Next::Reload);
+        assert_eq!(pending.finish(false), Next::Publish);
+    }
 
     #[test]
     fn last_opened_is_an_exact_installation_across_restarts() {
@@ -181,13 +276,9 @@ mod tests {
             assert!(Arc::ptr_eq(&first.rows, &picked.rows));
             assert_eq!(picked.current().unwrap().instance.id, b);
             assert_eq!(picked.login, Ok(Some(VersionLogin::Offline)));
-            let refreshed = crate::player::shelf(
-                app.clone(),
-                Some(Choice::Preview(b.clone())),
-                Some(picked.rows),
-            )
-            .await
-            .unwrap();
+            let refreshed = crate::player::shelf(app.clone(), Some(b.clone()), Some(picked.rows))
+                .await
+                .unwrap();
             assert_eq!(refreshed.selected.as_ref(), Some(&b));
             assert_eq!(refreshed.login, Ok(Some(VersionLogin::Offline)));
             assert_eq!(
@@ -212,7 +303,6 @@ mod tests {
             ] {
                 remember_opened(&app, &b, Some(&b), stage, &send).await;
             }
-            #[cfg(windows)]
             remember_opened(&app, &b, Some(&b), WindowDetectionUnavailable, &send).await;
             remember_opened(&app, &b, None, WindowReady, &send).await;
             remember_opened(&app, &b, Some(&a), WindowReady, &send).await;

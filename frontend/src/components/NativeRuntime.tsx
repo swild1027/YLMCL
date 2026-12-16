@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { nativeInstanceStore } from "../lib/nativeInstanceStore";
 import { actionHint } from "../lib/actionHints";
 import { Clipboard, Play, RefreshCw, Terminal, Wrench } from "lucide-react";
 import {
@@ -199,7 +200,11 @@ export default function NativeRuntime({
           attemptId,
           resumeMissingJava: Boolean(continuation),
           ...launchWindowOptions(),
-          onProgress: (next) => updateLaunchProgress(instance.id, attemptId, next),
+          onProgress: (next) => {
+            if (next === "window_ready" && useLaunchProgress.getState()[instance.id]?.attemptId === attemptId)
+              nativeInstanceStore.preview(instance.id);
+            updateLaunchProgress(instance.id, attemptId, next);
+          },
         },
       );
       if (report?.session_id) updateLaunchProgress(instance.id, attemptId, undefined, report.session_id);

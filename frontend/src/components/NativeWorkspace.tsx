@@ -27,7 +27,6 @@ export default function NativeWorkspace({
   settingsSection,
   onEditVersion,
   onVersionTab,
-  onPlaySelected,
   onChooseVersion,
   onVersionDeleted,
   commandRepair,
@@ -57,7 +56,6 @@ export default function NativeWorkspace({
   settingsSection: string;
   onEditVersion: (id: string, tab?: VersionTab, attempt?:string,command?:import("../lib/playerJourney").CommandScope) => void;
   onVersionTab: (tab: VersionTab) => void;
-  onPlaySelected: () => void;
   onChooseVersion: () => void;
   onVersionDeleted: () => void;
   commandRepair:boolean;
@@ -149,10 +147,6 @@ export default function NativeWorkspace({
             scan={versionScan}
             onReload={refreshVersions}
             onViewDiagnostics={onViewDiagnostics}
-            onSelect={async (id) => {
-              await store.select(id);
-              onPlaySelected();
-            }}
             onEdit={openVersion}
             onInstall={async (id) =>
               onOpenJob((await store.install(id)).job_id)

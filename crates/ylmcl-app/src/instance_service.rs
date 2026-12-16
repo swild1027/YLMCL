@@ -302,7 +302,17 @@ impl AppService {
         Ok(crate::session_log::redact_for_display(bytes))
     }
 
-    /// Persist which instance the launcher opens next.
+    /// Called by the desktop window observer after it has matched the running
+    /// game to its launch request. The common path does not rewrite settings
+    /// when the player reopens the same instance.
+    pub fn remember_game_window(&self, id: &str) -> Result<(), CommandError> {
+        if self.launcher_state()?.selected_instance_id.as_deref() != Some(id) {
+            self.select_instance(SelectInstanceRequest { instance_id: id.into() })?;
+        }
+        Ok(())
+    }
+
+    /// Explicit selection remains available to existing API and CLI callers.
     pub fn select_instance(
         &self,
         request: SelectInstanceRequest,

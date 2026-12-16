@@ -354,7 +354,7 @@ impl Desktop {
             crate::view::install_theme(Page::Player, cx);
             self.player_focus.focus(w, cx);
             if self.shelf.is_none() {
-                self.refresh_player(None)
+                self.refresh_player()
             }
             cx.notify()
         }

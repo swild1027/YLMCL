@@ -245,7 +245,7 @@ impl Desktop {
                     .on_click(cx.listener(|s,v,_,cx|{s.only_favorites = *v;s.library_rows.invalidate();cx.notify()})))
                 .child(Button::new("library-refresh").ghost().icon(ui::icon(IconName::RefreshCw)).accessibility_label("刷新")
                     .tooltip("重新读取游戏和已登记目录").on_click(cx.listener(|s,_,_,cx|{
-                        s.refresh_player(None);s.read_pools(cx);cx.notify()
+                        s.refresh_player();s.read_pools(cx);cx.notify()
                     })))))
                 .child(self.discovery.clone()))
     }

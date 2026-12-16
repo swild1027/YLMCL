@@ -47,14 +47,15 @@ try {
   await click("loader-group-1");
   await click("create-install");
   await wait("launch-completed-game");
-  await wait("task-instance");
+  await wait("task-instance", "absent");
+  await wait("manage-completed");
   await frame("installed");
   await click("remove-record");
   await wait("keep-task");
   await click("keep-task");
   await wait("confirm-remove-task","absent");
   await wait("launch-completed-game");
-  await click("task-instance");
+  await click("player");
   await wait("play");
   await call("wait_for",{target:{by:"label",name:"启动游戏",role:"Button"},timeout_ms:5000});
   await pause(300);

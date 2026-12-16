@@ -184,7 +184,7 @@ pub async fn launch_instance(
     let progress = on_progress.map(|id| id.channel_on(webview));
     let service_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let mut request = ylmcl_contract::LaunchRequest::for_instance(instance_id);
+        let mut request = ylmcl_contract::LaunchRequest::for_instance(instance_id.clone());
         request.attempt_id = attempt_id;
         request.launcher_size = launcher_size;
         request.resume_missing_java = resume_missing_java.unwrap_or(false);
@@ -212,12 +212,17 @@ pub async fn launch_instance(
             .inner()
             .clone();
         let observe_window = move |stage| {
-            observe(stage);
             if let Some((instance, session)) = &owner {
                 if let Err(e) = service.record_window_observation(instance, session, stage) {
                     eprintln!("window observation not persisted: {}", e.message);
                 }
+                if stage == ylmcl_contract::LaunchStage::WindowReady && instance == &instance_id {
+                    if let Err(e) = service.remember_game_window(instance) {
+                        eprintln!("could not remember opened game: {}", e.message);
+                    }
+                }
             }
+            observe(stage);
         };
         #[cfg(windows)]
         if report.state == ylmcl_contract::LaunchState::ProcessStarted {

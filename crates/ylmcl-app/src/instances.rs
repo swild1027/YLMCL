@@ -1345,6 +1345,18 @@ fn try_update_launcher_document(
     write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))
 }
 
+// First registration is a fallback for a profile without a choice. Preserve
+// a successful launch that completed between creation and acquiring the lease.
+fn initialize_selection(data_dir: &Path, id: &str) {
+    if load_launcher_state(data_dir).is_ok_and(|state| state.selected_instance_id.is_none()) {
+        let _ = update_launcher_document(data_dir, |state| {
+            if state.selected_instance_id.is_none() {
+                state.selected_instance_id = Some(id.to_owned());
+            }
+        });
+    }
+}
+
 fn write_launcher_selection(data_dir: &Path, selected: Option<&str>) -> Result<(), CommandError> {
     update_launcher_document(data_dir, |document| {
         document.selected_instance_id = selected.map(str::to_string);
@@ -1540,15 +1552,7 @@ fn create_inner(
         });
     }
 
-    // The first instance becomes the selection. An existing selection is never
-    // rewritten by creating another instance.
-    match load_launcher_state(data_dir) {
-        Ok(state) if state.selected_instance_id.is_none() => {
-            let _ = write_launcher_selection(data_dir, Some(&document.id));
-        }
-        Ok(_) => {}
-        Err(_) => {}
-    }
+    initialize_selection(data_dir, &document.id);
 
     Ok(LoadedInstance {
         profile: data_dir.into(),
@@ -1811,14 +1815,10 @@ pub(crate) fn select(
     data_dir: &Path,
     request: SelectInstanceRequest,
 ) -> Result<LauncherStateDto, CommandError> {
-    let registry = find(data_dir, &request.instance_id)?;
-    if registry.find(&request.instance_id).is_none() {
-        return Err(invalid_argument(format!(
-            "unknown instance: {}",
-            request.instance_id
-        )));
-    }
-    write_launcher_selection(data_dir, Some(&request.instance_id))?;
+    // Validate the target under the caller's metadata guard. No need to
+    // construct a one-item registry and read the selection a second time.
+    let target = load(data_dir, &request.instance_id)?;
+    write_launcher_selection(data_dir, Some(target.id()))?;
     load_launcher_state(data_dir)
 }
 

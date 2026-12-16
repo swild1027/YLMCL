@@ -113,7 +113,7 @@ impl Desktop {
                 None => p.clear_target(cx),
             });
         } else {
-            self.refresh_player(None)
+            self.refresh_player()
         }
         cx.notify()
     }

@@ -64,7 +64,7 @@ async fn player_checklist_compares_and_exports_without_overwriting_or_bundling(
         let files = FileWork::Headless(cx.background_executor().clone());
         let desktop =
             cx.new(|cx| Desktop::new(data.clone(), app.clone(), handle, settings, files, w, cx));
-        desktop.update(cx, |s, _| s.refresh_player(None));
+        desktop.update(cx, |s, _| s.refresh_player());
         opened = Some(desktop.clone());
         Root::new(desktop, w, cx)
     });

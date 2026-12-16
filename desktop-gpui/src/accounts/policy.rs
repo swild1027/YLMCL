@@ -223,7 +223,7 @@ impl Policy {
             let r = t.await.map_err(|e| e.to_string()).and_then(|r| r);
             if r.is_ok() {
                 let _ = owner.update(cx, |d, cx| {
-                    d.refresh_player(None);
+                    d.refresh_player();
                     cx.notify()
                 });
             }

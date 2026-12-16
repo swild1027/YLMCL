@@ -92,7 +92,7 @@ impl Desktop {
         self.library_rows.start();
         self.library_search
             .update(cx, |i, cx| i.set_value("", w, cx));
-        self.refresh_player(None);
+        self.refresh_player();
         self.read_pools(cx);
         cx.notify()
     }
@@ -144,7 +144,7 @@ impl Desktop {
                     .accessibility_label(label.clone())
                     .toggled(selected)
                     .tooltip(format!(
-                        "{}\n{}\n{}\n打开游戏后，首页会记住这份游戏。",
+                        "{}\n{}\n{}\n单击可切换本次选择。游戏窗口打开后，下次会从这里继续。",
                         label,
                         detail,
                         item.game_dir.display()
@@ -153,7 +153,7 @@ impl Desktop {
                     .flex_1()
                     .h_full()
                     .p_0()
-                    .disabled(self.player_busy || self.launching)
+                    .disabled(self.launching)
                     .child(
                         div()
                             .size_full()
@@ -198,7 +198,7 @@ impl Desktop {
                             ),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        if !selected {
+                        if !selected || s.player_busy {
                             s.preview_game(key.clone());
                             cx.notify();
                         }
@@ -760,7 +760,7 @@ impl Desktop {
                                 .label("重新读取实例")
                                 .disabled(self.player_busy)
                                 .on_click(cx.listener(|s, _, _, cx| {
-                                    s.refresh_player(None);
+                                    s.refresh_player();
                                     cx.notify()
                                 })),
                         ),

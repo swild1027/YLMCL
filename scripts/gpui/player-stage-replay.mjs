@@ -171,6 +171,7 @@ await exercise("twins",async ({size,click,wait,send,capture,state,ready})=>{
   const second=games.find(e=>e.label.includes("同名") && e.id!=="choose-"+first);
   assert(second);
   await capture("two-copies");
+  const baseline=(await state()).shelf_reads;
   await click(id(second.id));
   await wait(label("安装游戏"));
   assert.equal("choose-"+(await state()).selected,second.id);
@@ -182,6 +183,25 @@ await exercise("twins",async ({size,click,wait,send,capture,state,ready})=>{
   const play=(await send("inspect")).elements.find(e=>e.id==="play");
   assert(play && play.bounds.width>145 && play.bounds.y+play.bounds.height<=620);
   await capture("long-name");
+  const normal=(await state()).shelf_reads;
+  assert.deepEqual(normal,{library:baseline.library,identity:baseline.identity+2});
+  // Dispatch without waiting for the login read after each card. Changing
+  // selection must not reconcile the entire registry or revive a stale row.
+  const sequence=[second.id,long.id,"choose-"+first];
+  const events=[];
+  for(let i=0;i<24;i++){
+    const at=i*9;
+    const target=id(sequence[i%3]);
+    events.push({at_ms:at,event:{op:"move",target}},{at_ms:at+1,event:{op:"down"}},{at_ms:at+2,event:{op:"up"}});
+  }
+  const result=await send("timeline",{events,lateness_ms:100});
+  assert.equal(result.expectations_pass,true);
+  await ready();
+  const latest=await state();
+  assert.equal(latest.selected,first);
+  assert.equal(latest.shelf_reads.library,baseline.library);
+  assert(latest.shelf_reads.identity>normal.identity);
+  await capture("latest-choice");
 });
 await writeFile(join(root,"evidence.json"),JSON.stringify(evidence,null,2));
 console.log("PASS first visit, installed game, two sizes/poses, tools, manage, A → install B → A, namesakes, long title",evidence.length);

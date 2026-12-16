@@ -204,14 +204,6 @@ pub(crate) async fn publish(
     if let Err(e) = committed.cleanup().await {
         ylmcl_storage::diagnostic!("Pack publication committed; cleanup will be retried: {e}");
     }
-    if super::load_launcher_state(instance.data_dir())
-        .is_ok_and(|state| state.selected_instance_id.is_none())
-    {
-        let _ = super::update_launcher_document(instance.data_dir(), |state| {
-            if state.selected_instance_id.is_none() {
-                state.selected_instance_id = Some(instance.id().into());
-            }
-        });
-    }
+    super::initialize_selection(instance.data_dir(), instance.id());
     Ok(())
 }

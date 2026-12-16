@@ -13,7 +13,7 @@ use ylmcl_contract::{
     CancelResponse, CatalogSnapshot, CommandError, ComponentCatalogRequest, GameCatalogRequest,
     GameCatalogSnapshot, JobEventDto, JobStatusSnapshot, ListVersionsResponse,
     ResourceFilesRequest, ResourceFilesResponse, ResourceHandleRequest, ResourceInstalledResponse,
-    ResourceQuery, ResourceQueryResult, ResourceReceipt, ResourceSetEnabledRequest,
+    ResourceQuery, ResourceQueryResult, ResourceToggleOutcome, ResourceSetEnabledRequest,
 };
 
 type CatalogLane = (String, Option<&'static str>);
@@ -139,7 +139,7 @@ pub async fn list_resource_worlds(
 pub async fn set_resource_enabled(
     app: tauri::AppHandle,
     request: ResourceSetEnabledRequest,
-) -> Result<ResourceReceipt, CommandError> {
+) -> Result<ResourceToggleOutcome, CommandError> {
     crate::instances::with_service(app, move |service| service.set_resource_enabled(request)).await
 }
 #[tauri::command]

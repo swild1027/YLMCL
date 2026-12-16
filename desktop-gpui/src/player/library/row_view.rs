@@ -1,6 +1,6 @@
 use super::rows::Record;
 use crate::{
-    Desktop, Page,
+    Desktop,
     player::{Row, state_label, subtitle},
     preferences::Preferences,
     ui,
@@ -174,7 +174,9 @@ impl Desktop {
                                                         .child(glyph(IconName::Heart)),
                                                 )
                                             })
-                                            .when(selected, |d| d.child(ui::tag("首页", t.primary)))
+                                            .when(selected, |d| {
+                                                d.child(ui::tag("当前选择", t.primary))
+                                            })
                                             .when(broken, |d| {
                                                 d.child(ui::tag("需要处理", t.danger))
                                             }),
@@ -263,37 +265,22 @@ impl Desktop {
             );
         }
         let owner = cx.weak_entity();
-        let can_set_home = !broken && (!selected || self.player_preview.is_some());
         let menu_id = id.clone();
         let menu_title = title.clone();
         actions = actions.child(
             Button::new(SharedString::from(format!("library-more:{id}")))
                 .ghost()
                 .icon(ui::icon(IconName::Ellipsis))
-                .tooltip("更多操作 · 首页选择、设置与删除")
+                .tooltip("游戏设置与删除")
                 .accessibility_label(format!("{title} 的实例操作"))
                 .disabled(busy)
-                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
-                    if can_set_home {
-                        let home = owner.clone();
-                        let target = menu_id.clone();
-                        menu = menu.item(PopupMenuItem::new("设为首页并前往").on_click(
-                            move |_, _, cx| {
-                                let _ = home.update(cx, |s, cx| {
-                                    s.before_page(Page::Player, cx);
-                                    s.set_page(Page::Player, cx);
-                                    s.refresh_player(Some(target.clone()));
-                                    cx.notify();
-                                });
-                            },
-                        ));
-                    }
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
                     let settings = owner.clone();
                     let target = menu_id.clone();
                     let remove = owner.clone();
                     let remove_id = menu_id.clone();
                     let title = menu_title.clone();
-                    menu.item(PopupMenuItem::new("实例设置").on_click(move |_, w, cx| {
+                    menu.item(PopupMenuItem::new("游戏设置").on_click(move |_, w, cx| {
                         let settings = settings.clone();
                         let id = target.clone();
                         w.defer(cx, move |w, cx| {

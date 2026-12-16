@@ -72,8 +72,7 @@ export default function NativeCreateDialog({
                   }
                 : {}),
             })
-            .then(async (instance) => {
-              await nativeInstanceStore.select(instance.id);
+            .then((instance) => {
               onCreated(instance.id);
               onClose();
             })

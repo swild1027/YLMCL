@@ -162,7 +162,7 @@ impl Desktop {
         match v.surface {
             Surface::Home(text) => {
                 self.search.update(cx, |i, cx| i.set_value(text, w, cx));
-                self.refresh_player(None)
+                self.refresh_player()
             }
             Surface::Library(text, only, source, anchor) => {
                 self.only_favorites = only;

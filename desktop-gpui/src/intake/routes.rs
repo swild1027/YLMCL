@@ -357,7 +357,7 @@ impl Desktop {
             self.intake.awaiting_games = Some((kind, path));
             self.intake.checking = true;
             if !self.player_busy {
-                self.refresh_player(None)
+                self.refresh_player()
             }
             cx.notify();
             return;

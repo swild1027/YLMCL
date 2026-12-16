@@ -74,13 +74,6 @@ export default function NativeInstances({
   useEffect(() => {
     if (!store.loading && !store.refreshing) return scheduleStartupProbe();
   }, [store.loading, store.refreshing]);
-  const select = async (id: string) => {
-    try {
-      await store.select(id);
-    } catch {
-      /* Store exposes the error and keeps the previous selection. */
-    }
-  };
   const install = async (id: string) => {
     setInstallError("");
     try {
@@ -124,7 +117,7 @@ export default function NativeInstances({
                     }
                     artwork={<VersionCover instance={item} />}
                     selected={selected.id === item.id}
-                    onSelect={() => void select(item.id)}
+                    onSelect={() => store.preview(item.id)}
                     onManage={() => onEdit(item.id)}
                   />
                 ))}

@@ -106,7 +106,7 @@ test("the native instance snapshot uses the service selection without preview fa
   await Promise.all([store.ensureLoaded(), store.ensureLoaded()]);
   assert.equal(store.getSnapshot().instances[0].id, "i-fixture");
   assert.equal(store.getSnapshot().selectedInstanceId, "i-fixture");
-  await store.select("i-fixture");
+  store.preview("i-fixture");
   assert.equal(store.getSnapshot().selectedInstanceId, "i-fixture");
 });
 
@@ -118,31 +118,32 @@ test("an accepted pack task returns immediately without selecting or starting a 
   assert.deepEqual(calls, ["import:C:/fixtures/pack.mrpack", "list"]);
 });
 
-test("known selections use the committed receipt and rapid choices keep click order", async () => {
+test("temporary choices survive a stale list without a write, but not a restart", async () => {
   const rows = [instance, { ...instance, id: "second" }, { ...instance, id: "third" }];
   let reads = 0;
-  let finishFirst!: () => void;
-  const first = new Promise<void>(resolve => { finishFirst = resolve; });
-  const writes: string[] = [];
-  const { adapter } = gateway({
-    async list() { reads++; return { instances: rows, selected_instance_id: instance.id }; },
-    async select({instance_id}) {
-      writes.push(instance_id);
-      if (instance_id === "second") await first;
-      return { selected_instance_id: instance_id, isolation_policy: "all", settings };
+  let unblock!: () => void;
+  const pending = new Promise<void>((resolve) => { unblock = resolve; });
+  const { adapter, calls } = gateway({
+    async list() {
+      if (++reads === 2) await pending;
+      return { instances: rows, selected_instance_id: instance.id };
     },
   });
   const store = createNativeInstanceStore(adapter);
   await store.ensureLoaded();
-  const b = store.select("second"), c = store.select("third");
-  await Promise.resolve();
-  assert.deepEqual(writes, ["second"]);
-  assert.equal(store.getSnapshot().selectedInstanceId, instance.id);
-  finishFirst(); await Promise.all([b, c]);
-  assert.deepEqual(writes, ["second", "third"]);
-  assert.equal(reads, 1);
+  const slow = store.refresh();
+  store.preview("second");
+  store.preview("third");
+  store.preview("unknown");
+  assert.equal(store.getSnapshot().selectedInstanceId, "third");
+  unblock();
+  await slow;
+  assert.equal(reads, 2);
   assert.deepEqual(store.getSnapshot().instances.filter(i => i.selected).map(i => i.id), ["third"]);
-  assert.equal(store.getSnapshot().launcherPolicy, "all");
+  assert.deepEqual(calls.filter((name) => name.startsWith("select:")), []);
+  const next = createNativeInstanceStore(adapter);
+  await next.ensureLoaded();
+  assert.equal(next.getSnapshot().selectedInstanceId, instance.id);
 });
 
 test("a saved instance remains successful when refreshing the list fails", async () => {

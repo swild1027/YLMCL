@@ -15,9 +15,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 use ylmcl_app::AppService;
-use ylmcl_contract::{
-    InstanceSummary, SelectInstanceRequest, VersionCategory, VersionCover, VersionCoverKind,
-};
+use ylmcl_contract::{InstanceSummary, VersionCategory, VersionCover, VersionCoverKind};
 
 #[derive(Clone)]
 pub struct Row {
@@ -92,19 +90,9 @@ pub struct Shelf {
 
 pub async fn shelf(
     service: Arc<AppService>,
-    select: Option<selection::Choice>,
+    preview: Option<String>,
     previous: Option<Arc<Vec<Row>>>,
 ) -> Result<Shelf, String> {
-    if let Some(selection::Choice::Save(ref id)) = select {
-        let id = id.clone();
-        let service = service.clone();
-        tokio::task::spawn_blocking(move || {
-            service.select_instance(SelectInstanceRequest { instance_id: id })
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.message)?;
-    }
     let list = service.open_instances().await.map_err(|e| e.message)?;
     tokio::task::spawn_blocking(move || {
         let mut issues: Vec<_> = list.issues.into_iter().map(|i| i.message).collect();
@@ -133,12 +121,9 @@ pub async fn shelf(
         }
         let mut rows: Vec<Row> = rows;
         distinguish_names(&mut rows);
-        let selected = match select {
-            Some(selection::Choice::Preview(id)) if rows.iter().any(|r| r.instance.id == id) => {
-                Some(id)
-            }
-            _ => list.selected_instance_id,
-        };
+        let selected = preview
+            .filter(|id| rows.iter().any(|r| r.instance.id == *id))
+            .or(list.selected_instance_id);
         let login = match selected
             .as_ref()
             .or_else(|| rows.first().map(|r| &r.instance.id))
@@ -351,7 +336,7 @@ mod tests {
         assert!(image_format(b"<svg/>").is_none());
     }
     #[test]
-    fn native_selection_survives_reopen_and_rejects_an_unknown_id() {
+    fn preview_is_temporary_and_a_missing_preview_falls_back_without_writing() {
         let data = tempfile::tempdir().unwrap();
         let config = AppConfig {
             data_dir: Some(data.path().to_owned()),
@@ -369,30 +354,25 @@ mod tests {
             let b = service
                 .create_instance(CreateInstanceRequest::new("Second", "1.21.11"))
                 .unwrap();
-            let view = shelf(
-                service.clone(),
-                Some(selection::Choice::Save(b.id.clone())),
-                None,
-            )
-            .await
-            .unwrap();
+            let original = std::fs::read(data.path().join("launcher.json")).unwrap();
+            let view = shelf(service.clone(), Some(b.id.clone()), None)
+                .await
+                .unwrap();
             assert_eq!(view.rows.len(), 2);
             assert_eq!(view.selected.as_deref(), Some(b.id.as_str()));
-            assert_ne!(a.id, b.id);
-            assert!(
-                shelf(
-                    service.clone(),
-                    Some(selection::Choice::Save("missing-id".into())),
-                    None
-                )
+            let missing = shelf(service.clone(), Some("missing-id".into()), None)
                 .await
-                .is_err()
+                .unwrap();
+            assert_eq!(missing.selected.as_deref(), Some(a.id.as_str()));
+            assert_eq!(
+                std::fs::read(data.path().join("launcher.json")).unwrap(),
+                original
             );
             drop(service);
             let reopened = Arc::new(AppService::new(config).unwrap());
             assert_eq!(
                 shelf(reopened, None, None).await.unwrap().selected,
-                Some(b.id)
+                Some(a.id)
             );
         });
     }

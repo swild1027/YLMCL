@@ -669,8 +669,15 @@ try {
   assert.equal(await page.evaluate(() => window.calls.filter((c) => c.command === "select_instance").length), beforeRow);
   await page.getByRole("button", { name: "游戏实例", exact: true }).click();
   await more("外部版本");
-  await page.getByRole("button", { name: "设为首页游戏 外部版本", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: /设为首页/ }).count(), 0);
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: "开始游戏", exact: true }).click();
   await page.getByRole("heading", { name: "开始游戏", exact: true }).waitFor();
+  const finder = page.getByLabel("查找实例", {exact:true});
+  await finder.fill("外部版本");
+  await page.locator(".home-instance-select").filter({hasText:"外部版本"}).click();
+  await finder.fill("");
+  assert.equal(await page.evaluate(() => window.calls.filter((c) => c.command === "select_instance").length), beforeRow);
   const currentExternal = page.getByRole("region", {
     name: "当前实例 外部版本",
   });
@@ -744,9 +751,7 @@ try {
     .click();
   await page.getByRole("button", { name: "版本池：手选根" }).waitFor();
   await more("外部版本");
-  await page
-    .getByRole("button", { name: "设为首页游戏 外部版本", exact: true, pressed: true })
-    .waitFor();
+  assert.equal(await page.getByRole("button", { name: /设为首页/ }).count(), 0);
   await page
     .getByRole("button", { name: "删除 外部版本", exact: true })
     .click();

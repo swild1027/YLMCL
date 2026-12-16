@@ -11,7 +11,6 @@ import {
   FolderPlus,
   Heart,
   Play,
-  House,
   PackagePlus,
   RefreshCw,
   Search,
@@ -104,7 +103,6 @@ export default function NativeVersionLibrary({
   revision,
   scan,
   onReload,
-  onSelect,
   onViewDiagnostics,
   onEdit,
   onInstall,
@@ -119,7 +117,6 @@ export default function NativeVersionLibrary({
   revision: number;
   scan: NativeVersionScan;
   onReload: () => Promise<void>;
-  onSelect: (id: string) => Promise<void>;
   onViewDiagnostics: (id: string, attempt?: string) => void;
   onEdit: (id: string) => void;
   onInstall: (id: string) => Promise<void>;
@@ -564,7 +561,7 @@ export default function NativeVersionLibrary({
                           title={entry?.version_dir ?? instance?.game_dir}
                         >
                           <span>{name}</span>
-                          {id && selectedId === id && <span className="version-home-mark"><Check size={13} />首页游戏</span>}
+                          {id && selectedId === id && <span className="version-home-mark"><Check size={13} />当前选择</span>}
                           {entry?.favorite && (
                             <Heart
                               className="version-favorite"
@@ -607,9 +604,6 @@ export default function NativeVersionLibrary({
                           </button>
                         )}
                         <RowActions name={name}>
-                          {category !== "broken" && <button title="设为首页并前往" aria-label={`设为首页游戏 ${name}`}
-                            aria-pressed={selectedId === id} disabled={busy}
-                            onClick={() => void perform(() => onSelect(id))}><House size={16} />设为首页并前往</button>}
                         <button
                           className="version-danger"
                           aria-label={`删除 ${name}`}

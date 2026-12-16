@@ -677,7 +677,6 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
                   settingsSection={route === "settings" ? versionParams.get("section") ?? "" : ""}
                   onEditVersion={editVersion}
                   onVersionTab={changeVersionTab}
-                  onPlaySelected={() => navigate("home")}
                   onChooseVersion={() => navigate("instances")}
                   backLabel={versionParams.get("fromTask")?"返回下载任务":fromHome ? "返回开始游戏" : history.state?.versionParent==="tools"?"返回运行与诊断":history.state?.versionParent==="java"?"返回 Java 环境":history.state?.versionParent==="download"?"返回资源详情":"游戏实例"}
                   commandRepair={history.state?.commandRepair===true}

@@ -744,6 +744,8 @@ impl Driver {
                         }
                         if value["query"].as_str()==Some("player-stage"){
                             value["portrait"]=desktop.portrait.read(cx).inventory_probe();
+                            let [lists, identity]=desktop.home_selection.read_counts();
+                            value["shelf_reads"]=json!({"library":lists,"identity":identity});
                             value["busy"]=json!(desktop.player_busy || desktop.starting_install || desktop.launching);
                             let prefs=cx.global::<crate::preferences::Preferences>();
                             value["effects"]=json!({"preference":prefs.effects,"rich":prefs.effects.rich(prefs.resources),"reduced":cx.reduce_motion(),"manual":prefs.reduce_motion,"color":prefs.color,"biome":prefs.biome,"classic":prefs.classic_valley,"resources":prefs.resources});

@@ -136,8 +136,7 @@ struct Desktop {
     badge: transfers::Badge,
     _badge_watch: Task<()>,
     transfers_sub: Option<Subscription>,
-    player_pending: Option<Option<String>>,
-    player_preview: Option<String>,
+    home_selection: player::selection::Selection,
     starting_install: bool,
     operator: Option<Entity<server::workspace::Workspace>>,
     operator_sub: Option<Subscription>,
@@ -187,65 +186,53 @@ impl Desktop {
                     .update(cx, |this, cx| {
                         match event {
                             Event::Shelf(epoch, registry_epoch, result) => {
-                                this.player_busy = false;
-                                if registry_epoch == this.registry_epoch {
-                                    match result {
-                                        Ok(mut shelf) => {
-                                            if this.accounts_epoch != epoch {
-                                                if let Some(prior) = &this.shelf {
-                                                    shelf.accounts = prior.accounts.clone()
-                                                } else {
-                                                    shelf.accounts =
-                                                        Err("正在确认启动身份。".into());
-                                                    this.player_pending.get_or_insert(None);
-                                                }
+                                let Some(result) = this.finish_shelf_read(epoch, registry_epoch, result) else {
+                                    cx.notify();
+                                    return;
+                                };
+                                match result {
+                                    Ok(shelf) => {
+                                        this.player_note = shelf.issues.join(" · ");
+                                        this.portrait.update(cx, |v, cx| {
+                                            match shelf.appearance() {
+                                                Ok(target) => v.select(target, cx),
+                                                Err(_) => v.clear_target(cx),
                                             }
-                                            this.player_note = shelf.issues.join(" · ");
-                                            this.portrait.update(cx, |v, cx| {
-                                                match shelf.appearance() {
-                                                    Ok(target) => v.select(target, cx),
-                                                    Err(_) => v.clear_target(cx),
-                                                }
+                                        });
+                                        if let Some(j) = &this.java {
+                                            j.update(cx, |j, cx| {
+                                                j.update_rows(shelf.rows.clone(), cx)
                                             });
-                                            if let Some(j) = &this.java {
-                                                j.update(cx, |j, cx| {
-                                                    j.update_rows(shelf.rows.clone(), cx)
-                                                });
-                                            }
-                                            if let Some(diag) = &this.diagnostics {
-                                                let default =
-                                                    shelf.current().map(|r| r.instance.id.clone());
-                                                diag.update(cx, |d, cx| {
-                                                    d.update_rows(
-                                                        shelf.rows.clone(),
-                                                        shelf.issues.clone(),
-                                                        default,
-                                                        cx,
-                                                    )
-                                                })
-                                            }
-                                            if let Some(resources) = &this.resources {
-                                                resources.update(cx, |r, cx| {
-                                                    r.refresh_browse_context(&shelf, cx)
-                                                });
-                                            }
-                                            if this.page == Page::Player && !cx.reduce_motion()
-                                                && let Some((old,new)) = this.shelf.as_ref().and_then(player::Shelf::current).zip(shelf.current())
-                                                && old.instance.id != new.instance.id
-                                            {
-                                                this.selected_at = Some(std::time::Instant::now());
-                                            }
-                                            this.shelf = Some(shelf);
-                                            this.library_rows.invalidate()
                                         }
-                                        Err(e) => this.player_note = e,
+                                        if let Some(diag) = &this.diagnostics {
+                                            let default =
+                                                shelf.current().map(|r| r.instance.id.clone());
+                                            diag.update(cx, |d, cx| {
+                                                d.update_rows(
+                                                    shelf.rows.clone(),
+                                                    shelf.issues.clone(),
+                                                    default,
+                                                    cx,
+                                                )
+                                            })
+                                        }
+                                        if let Some(resources) = &this.resources {
+                                            resources.update(cx, |r, cx| {
+                                                r.refresh_browse_context(&shelf, cx)
+                                            });
+                                        }
+                                        if this.page == Page::Player && !cx.reduce_motion()
+                                            && let Some((old,new)) = this.shelf.as_ref().and_then(player::Shelf::current).zip(shelf.current())
+                                            && old.instance.id != new.instance.id
+                                        {
+                                            this.selected_at = Some(std::time::Instant::now());
+                                        }
+                                        this.shelf = Some(shelf);
+                                        this.library_rows.invalidate()
                                     }
+                                    Err(e) => this.player_note = e,
                                 }
-                                if let Some(id) = this.player_pending.take() {
-                                    this.refresh_player(id)
-                                } else {
-                                    this.continue_file_drop(cx);
-                                }
+                                this.continue_file_drop(cx);
                             }
                             Event::InstallStarted(from, owner, result) => {
                                 this.starting_install = false;
@@ -271,7 +258,7 @@ impl Desktop {
                             }
                             Event::RefreshShelf => {
                                 if this.shelf.is_some() {
-                                    this.refresh_player(None)
+                                    this.refresh_player()
                                 }
                             }
                             #[cfg(windows)]
@@ -312,7 +299,7 @@ impl Desktop {
                                 }
                                 Err(error) => {
                                     let _ = this.window.update(cx, |_, w, cx| {
-                                        w.push_notification(format!("游戏已打开，未能记住首页游戏。{error}"), cx)
+                                        w.push_notification(format!("游戏已打开，但下次可能无法自动选中它。{error}"), cx)
                                     });
                                 }
                             },
@@ -394,7 +381,7 @@ impl Desktop {
                             }));
                         });
                     }
-                    Changed::Registry => s.refresh_player(None),
+                    Changed::Registry => s.refresh_player(),
                     Changed::Added => {
                         s.only_favorites = false;
                         let field = s.library_search.clone();
@@ -404,7 +391,7 @@ impl Desktop {
                                 field.update(cx, |i, cx| i.set_value("", w, cx))
                             });
                         });
-                        s.refresh_player(None);
+                        s.refresh_player();
                     }
                     Changed::Filter => {}
                 }
@@ -578,8 +565,7 @@ impl Desktop {
             badge: Default::default(),
             _badge_watch: badge_watch,
             transfers_sub: None,
-            player_pending: None,
-            player_preview: None,
+            home_selection: Default::default(),
             starting_install: false,
             operator: None,
             operator_sub: None,
@@ -612,7 +598,7 @@ impl Desktop {
             self.music.update(cx, |s, cx| s.player_mode(true, cx));
             self.notices.update(cx, |s, cx| s.player_mode(true, cx));
             self.discovery.update(cx, |d, cx| d.bootstrap(cx));
-            self.refresh_player(None)
+            self.refresh_player()
         }
     }
 
@@ -639,7 +625,7 @@ impl Desktop {
     fn home(&mut self, cx: &mut Context<Self>) {
         self.before_page(Page::Player, cx);
         self.set_page(Page::Player, cx);
-        self.refresh_player(None);
+        self.refresh_player();
         cx.notify()
     }
 
@@ -721,10 +707,6 @@ impl Desktop {
                         owner.update(cx, |s, cx| {
                             use transfers::TaskNav::*;
                             match e {
-                                Home(id) => {
-                                    s.home(cx);
-                                    s.refresh_player(Some(id))
-                                }
                                 Return => if s.page==Page::Transfers {s.return_from_tasks(w,cx)},
                                 Library(id) => {
                                     s.only_favorites=false;
@@ -861,10 +843,10 @@ impl Desktop {
                                     })
                                 });
                             });
-                            s.refresh_player(None);
+                            s.refresh_player();
                             s.read_pools(cx);
                         }
-                        catalog::CatalogEvent::Changed => s.refresh_player(None),
+                        catalog::CatalogEvent::Changed => s.refresh_player(),
                         catalog::CatalogEvent::Job(job) => {
                             s.observe_new_job(job.clone(), s.page == Page::Catalog, cx)
                         }
@@ -939,7 +921,7 @@ impl Desktop {
                     });
                     s.discovery.update(cx, |d, cx| d.bootstrap(cx));
                     if s.shelf.is_none() {
-                        s.refresh_player(None)
+                        s.refresh_player()
                     }
                     s.portrait.update(cx, |p, cx| p.set_visible(s.page==Page::Player, cx));
                     view::install_theme(s.page, cx);
@@ -1185,9 +1167,9 @@ async fn run_game(
             }
         }
         observed(LaunchStage::WindowReady);
-    player::selection::remember_opened(
-        &service, &intent.instance, report.instance_id.as_deref(), LaunchStage::WindowReady, send,
-    ).await;
+        player::selection::remember_opened(
+            &service, &intent.instance, report.instance_id.as_deref(), LaunchStage::WindowReady, send,
+        ).await;
         if policy != LaunchWindow::KeepOpen {
             if notice_started.is_none() && service.background_work_is_running() {
                 let _ = send.send(Event::BackgroundWorkContinues);
@@ -1216,10 +1198,7 @@ async fn run_game(
     #[cfg(not(windows))]
     {
         observed(LaunchStage::WindowDetectionUnavailable);
-        player::selection::remember_opened(
-            &service, &intent.instance, report.instance_id.as_deref(),
-            LaunchStage::WindowDetectionUnavailable, send,
-        ).await;
+
     }
     finished.await.map_err(|_| "游戏进程监督已中断")?;
     Ok(Finish::Ended("游戏会话已结束".into()))

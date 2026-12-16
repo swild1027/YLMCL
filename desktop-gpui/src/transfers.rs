@@ -25,7 +25,6 @@ use ylmcl_contract::{
 #[derive(Clone)]
 pub enum TaskNav {
     Return,
-    Home(String),
     Library(String),
     Manage(String, bool),
     Launch(String),
@@ -917,17 +916,6 @@ impl Render for Transfers {
                     )
                 }
             }
-            // During import the task already owns an ID, but its private
-            // candidate is not a destination the player can open yet.
-            let importing = matches!(detail.kind.as_str(), "pack" | "pack_import")
-                && matches!(
-                    detail.state,
-                    State::Running | State::Paused | State::Cancelling
-                )
-                && !detail.stages.iter().any(|stage| {
-                    stage.id == "finalizing_import"
-                        && stage.state == ylmcl_contract::DownloadStageState::Done
-                });
             let terminal = !matches!(
                 detail.state,
                 State::Running | State::Paused | State::Cancelling
@@ -965,41 +953,19 @@ impl Render for Transfers {
                         .and_then(|v| v.pointer("/receipt/relative_path"))
                         .and_then(|v| v.as_str())
                         .is_some_and(|p| p.replace('\\', "/").starts_with("mods/"));
-                let manage = id.clone();
-                controls = controls
-                    .child(
-                        Button::new("manage-completed")
-                            .outline()
-                            .label("管理目标实例")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(TaskNav::Manage(manage.clone(), mod_result))
-                            })),
-                    )
-                    .child(
-                        Button::new("task-diagnostics")
-                            .ghost()
-                            .label("查看运行诊断")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(TaskNav::Diagnostics(id.clone()))
-                            })),
-                    );
-            }
-            if let Some(id) = &detail.instance_id
-                && !importing
-            {
-                let id = id.clone();
                 controls = controls.child(
-                    Button::new("task-instance")
+                    Button::new("manage-completed")
                         .outline()
-                        .label("设为首页游戏")
-                        .tooltip("下次打开启动器时先显示这份游戏。现在不启动。")
-                        .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(TaskNav::Home(id.clone()))),
-                        ),
-                )
+                        .label(if mod_result { "管理模组" } else { "管理游戏" })
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(TaskNav::Manage(id.clone(), mod_result))
+                        })),
+                );
             }
+            // Only a completed job has a public game target. A paused pack
+            // import can already hold an id for an unpublished candidate.
             body = body.when(
-                !terminal || detail.can_retry || (detail.instance_id.is_some() && !importing),
+                !terminal || detail.can_retry || (detail.state==State::Succeeded && detail.instance_id.is_some()),
                 |d| d.child(controls),
             );
             if let Some(imported) = detail
@@ -1256,7 +1222,8 @@ impl Render for Transfers {
                         }),
                 );
             }
-            if !detail.stages.is_empty() {
+            let diagnostic = detail.instance_id.clone().filter(|_|detail.state==State::Succeeded);
+            if !detail.stages.is_empty() || diagnostic.is_some() {
                 body = body.child(
                     self.stage_fold
                         .button("task-stages", "查看任务明细", w, cx)
@@ -1265,6 +1232,14 @@ impl Render for Transfers {
                             cx.notify()
                         })),
                 );
+            }
+            if self.stage_fold.open() && let Some(id)=diagnostic {
+                body=body.child(div().child(
+                    Button::new("task-diagnostics")
+                        .ghost()
+                        .label("查看这份游戏的运行诊断")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TaskNav::Diagnostics(id.clone()))))
+                ));
             }
             for stage in detail.stages.iter().filter(|_| self.stage_fold.open()) {
                 use ylmcl_contract::DownloadStageState::*;
