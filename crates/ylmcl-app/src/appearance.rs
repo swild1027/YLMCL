@@ -11,6 +11,7 @@ use ylmcl_storage::write_atomic_blocking;
 use crate::AppService;
 
 mod provider;
+pub mod wardrobe;
 pub(crate) use provider::warm_equipped_skin;
 
 const MAX_PNG_BYTES: usize = 256 * 1024;

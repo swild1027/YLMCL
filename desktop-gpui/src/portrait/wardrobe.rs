@@ -2,7 +2,7 @@ use super::Portrait;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable, Icon, IconName,
+        ActiveTheme, Disableable, IconName,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
     },
@@ -12,11 +12,17 @@ use std::{io::Read, time::Instant};
 use ylmcl_contract::{AppearanceTarget, SkinModel, UpdateAppearanceRequest};
 
 impl Portrait {
-    pub fn open_wardrobe(&mut self, cx: &mut Context<Self>) {
+    pub fn open_wardrobe(
+        &mut self,
+        fallback: AppearanceTarget,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.stop_outside();
         self.options_open = Default::default();
         self.history_open = Default::default();
         self.wardrobe = true;
+        self.open_collection(fallback, w, cx);
         self.drag = None;
         self.reset = None;
         self.yaw = 0.;
@@ -28,6 +34,7 @@ impl Portrait {
     }
     pub fn close_wardrobe(&mut self, cx: &mut Context<Self>) {
         self.wardrobe = false;
+        self.close_collection(cx);
         self.worker = None;
         #[cfg(windows)]
         {
@@ -37,7 +44,7 @@ impl Portrait {
         self.drag = None;
         self.switch_camera(cx)
     }
-    fn switch_camera(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn switch_camera(&mut self, cx: &mut Context<Self>) {
         self.desired = None;
         self.painted = None;
         if let Some(old) = self.frame.take() {
@@ -105,6 +112,7 @@ impl Portrait {
             cx.notify();
             return;
         }
+        self.show_current(cx);
         self.save(Some(path), preview, cx);
     }
 
@@ -286,13 +294,14 @@ impl Portrait {
         cx.notify()
     }
     pub(super) fn wardrobe_view(&self, preview: Div, window: &Window, cx: &Context<Self>) -> Div {
-        let skin = self.skin.as_deref();
+        let skin = self.shown_skin().map(|s| s.as_ref());
+        let trying = self.try_on().is_some();
         let name = skin.map(|s| s.name.as_str()).unwrap_or("读取身份…");
         let online = matches!(&self.target,Some(AppearanceTarget::Account(id)) if !id.starts_with("offline-"));
         let orbit = div()
             .w_full()
             .h(px(
-                (f32::from(window.viewport_size().height) * 0.36).clamp(200., 350.)
+                (f32::from(window.viewport_size().height) * 0.365).clamp(171., 350.)
             ))
             .id("orbit")
             .role(Role::Group)
@@ -353,7 +362,11 @@ impl Portrait {
             .flex()
             .flex_col()
             .items_center()
-            .p(px(22.))
+            .p(px(if window.viewport_size().height < px(680.) {
+                14.
+            } else {
+                22.
+            }))
             .gap_2()
             .bg(if rich {
                 linear_gradient(
@@ -378,7 +391,9 @@ impl Portrait {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
                         "{} · {}",
-                        if online {
+                        if trying {
+                            "衣柜预览"
+                        } else if online {
                             "在线账号"
                         } else {
                             "离线玩家"
@@ -446,29 +461,12 @@ impl Portrait {
                         cx.notify()
                     })),
             );
-        let mut tools = div()
-            .w(px(262.))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .bg(cx.theme().secondary)
-            .child(
-                crate::ui::row()
-                    .child(
-                        Icon::from(assets::IconName::Shirt)
-                            .size(px(19.))
-                            .text_color(cx.theme().primary),
-                    )
-                    .child(crate::ui::section("我的衣柜")),
-            )
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::BOLD)
-                    .child(skin.map_or("尚未取得皮肤", |s| s.label.as_str()).to_owned()),
-            );
+        let mut tools = crate::ui::column().gap_3().child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::BOLD)
+                .child(skin.map_or("尚未取得皮肤", |s| s.label.as_str()).to_owned()),
+        );
         if online {
             let littleskin = matches!(&self.target,Some(AppearanceTarget::Account(id)) if id.starts_with("littleskin-"));
             tools = tools
@@ -614,11 +612,12 @@ impl Portrait {
                     .child(text.clone()),
             )
         }
+        let side = self.collection_view(tools, window, cx);
         div()
             .w_full()
             .flex()
             .items_stretch()
             .child(stage)
-            .child(tools)
+            .child(side)
     }
 }

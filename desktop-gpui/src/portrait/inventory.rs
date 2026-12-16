@@ -304,6 +304,7 @@ mod tests {
                 }
             }
             let skin = Arc::new(Skin {
+                encoded:Arc::from(png),
                 face: Arc::new(RenderImage::new(vec![image::Frame::new(
                     image::RgbaImage::new(1, 1),
                 )])),

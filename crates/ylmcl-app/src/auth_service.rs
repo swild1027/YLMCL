@@ -314,6 +314,13 @@ impl OnlineAccounts {
         Ok(snapshot)
     }
 
+    /// Hold the current profile identity while assigning an offline appearance.
+    /// No credentials or selected-account preferences are involved.
+    pub(crate) fn wardrobe_lease(&self) -> Result<ylmcl_storage::FileLease, CommandError> {
+        self.ensure_reconciled()?;
+        self.accounts.lock()
+    }
+
     pub(crate) fn list(&self) -> Result<AccountsResponse, CommandError> {
         self.ensure_reconciled()?;
         self.accounts.list()

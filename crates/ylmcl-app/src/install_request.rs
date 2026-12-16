@@ -274,6 +274,38 @@ impl AppService {
     }
 }
 
+pub(super) enum Expected<'a> {
+    Created(&'a ylmcl_contract::CreateInstanceRequest),
+    Existing(&'a ylmcl_contract::InstanceSummary),
+}
+impl Expected<'_> {
+    pub(super) fn check(
+        &self,
+        item: &crate::instances::LoadedInstance,
+    ) -> Result<(), CommandError> {
+        match self {
+            Self::Created(request) => check_created(item, request),
+            Self::Existing(shown) => {
+                let current = &item.document;
+                if current.id != shown.id
+                    || current.created_unix_ms != shown.created_unix_ms
+                    || item.game_dir() != shown.game_dir
+                    || current.source != shown.source
+                    || current.components != shown.components
+                    || current.install_revision != shown.install_revision
+                    || item.display_name() != shown.name
+                    || current.settings.isolation_policy != shown.isolation_policy
+                {
+                    return Err(CommandError::invalid_argument(
+                        "游戏、存储位置或组件已变化，请回到游戏库重新选择。",
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// A saved form is not permission to install over a changed configuration.
 pub(super) fn check_created(
     item: &crate::instances::LoadedInstance,
@@ -340,6 +372,43 @@ mod tests {
         assert!(check_created(&modded, &plan).is_err());
         changed.name = "新名称".into();
         assert!(check_created(&modded, &changed).is_err());
+    }
+
+    #[test]
+    fn repair_requires_the_reviewed_components_and_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = crate::instances::create(tmp.path(), request("云杉").instance).unwrap();
+        let shown = game.summary(false);
+        Expected::Existing(&shown).check(&game).unwrap();
+        let mut changed = shown.clone();
+        changed.components[0].version = "different".into();
+        assert!(Expected::Existing(&changed).check(&game).is_err());
+        changed = shown.clone();
+        changed.game_dir.push("other");
+        assert!(Expected::Existing(&changed).check(&game).is_err());
+        let mut next = game.clone();
+        next.document.install_revision += 1;
+        assert!(Expected::Existing(&shown).check(&next).is_err());
+        let svc = crate::AppService::new(crate::AppConfig {
+            data_dir: Some(tmp.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(svc
+            .start_reviewed_game_install(&shown, None, Some("ab".repeat(20)))
+            .is_err());
+        changed = shown.clone();
+        changed.components.push(ylmcl_contract::InstanceComponent {
+            id: "forge".into(),
+            version: "47.2.0".into(),
+            source: None,
+        });
+        assert!(svc
+            .start_reviewed_game_install(&changed, None, Some("unverified".into()))
+            .unwrap_err()
+            .message
+            .contains("40"));
+        assert!(svc.active_downloads().tasks.is_empty());
     }
 
     fn record(fp: &str) -> InstallRequestRecord {

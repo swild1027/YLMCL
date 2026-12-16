@@ -12,6 +12,7 @@ mod pointer;
 mod preferences;
 mod skin;
 mod wardrobe;
+mod collection;
 
 /// Opt-in fixture input in an inactive window. Never relax the foreground
 /// requirement for the OS pointer or the outside-window sampler.
@@ -61,6 +62,8 @@ pub struct Portrait {
     _motion: Subscription,
     activation: Option<Subscription>,
     pub wardrobe: bool,
+    collection:Option<collection::Book>,
+    collection_epoch:u64,
     focus: FocusHandle,
     yaw: f32,
     pitch: f32,
@@ -98,6 +101,8 @@ impl Portrait {
             history_seq: 0,
             picker_open: false,
             wardrobe: false,
+            collection:None,
+            collection_epoch:0,
             focus: cx.focus_handle(),
             yaw: 0.,
             pitch: -8.,
@@ -136,6 +141,11 @@ impl Portrait {
             }),
 
             activation: None,
+        }
+    }
+    pub(crate) fn refresh_offline_name(&mut self, id:&str,cx:&mut Context<Self>){
+        if matches!(&self.target,Some(AppearanceTarget::Instance(active)) if active==id){
+            self.read_skin(cx);
         }
     }
     pub fn select(&mut self, target: AppearanceTarget, cx: &mut Context<Self>) {
@@ -259,12 +269,12 @@ impl Portrait {
         if self.busy
             || !self.visible
             || !self.wardrobe
-            || self.error.is_some()
+            || (self.error.is_some()&&self.try_on().is_none())
             || self.desired == self.painted
         {
             return;
         }
-        let (Some(spec), Some(skin)) = (self.desired, self.skin.clone()) else {
+        let (Some(spec), Some(skin)) = (self.desired, self.shown_skin().cloned()) else {
             return;
         };
         #[cfg(windows)]
@@ -325,8 +335,7 @@ impl Portrait {
                         Ok((worker, frame)) => {
                             s.worker = Some(worker);
                             if s.revision == rev
-                                && s.skin
-                                    .as_ref()
+                                && s.shown_skin()
                                     .is_some_and(|active| Arc::ptr_eq(active, &requested))
                                 && matches!(spec.camera, Camera::Wardrobe { .. }) == s.wardrobe
                             {
@@ -478,7 +487,7 @@ impl Render for Portrait {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         let mut panel = div().relative().size_full();
-        if let Some(e) = &self.error {
+        if let Some(e) = &self.error && self.try_on().is_none(){
             let error = panel
                 .flex()
                 .flex_col()

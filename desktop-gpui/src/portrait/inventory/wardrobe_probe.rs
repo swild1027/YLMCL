@@ -129,6 +129,7 @@ fn measure_wardrobe_candidate() {
             }
         }
         let skin = Arc::new(Skin {
+            encoded:Arc::from(bytes),
             face: Arc::new(RenderImage::new(vec![image::Frame::new(RgbaImage::new(
                 1, 1,
             ))])),

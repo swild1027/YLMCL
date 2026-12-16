@@ -1,4 +1,5 @@
 mod addons;
+mod game_files;
 mod origin;
 mod repair;
 mod sharing;
@@ -49,6 +50,17 @@ impl Manage {
                     .flex()
                     .flex_wrap()
                     .gap_2()
+                    .child(
+                        Button::new("review-game-files").outline()
+                            .label(if self.row.instance.installed{"补全游戏文件…"}else{"安装游戏文件…"})
+                            .tooltip("按当前游戏版本和组件准备文件。加载器安装器可单独选用 Java 和校验值。")
+                            .on_click(cx.listener(|s,_,w,cx|{
+                                let title=format!("{} · 游戏文件",s.row.display_name());
+                                let target=s.maintenance_target(w);
+                                let panel=cx.new(|cx|game_files::Files::new(target,w,cx));
+                                show(panel,title,game_files::Files::working,w,cx)
+                            })),
+                    )
                     .child(
                         Button::new("open-instance-addons")
                             .outline()

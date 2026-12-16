@@ -633,9 +633,6 @@ function ManagedInstallation({
   instance: InstanceSummary;
   onOpenJob: (id: string) => void;
 }) {
-  const component = instance.components.find((part) => part.id !== "game");
-  const [loader, setLoader] = useState(component?.id ?? "");
-  const [version, setVersion] = useState(component?.version ?? "");
   const [player, setPlayer] = useState(instance.identity.name);
   const [java, setJava] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -662,7 +659,7 @@ function ManagedInstallation({
       onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
     >
       <summary>
-        组件与安装
+        离线玩家名与文件补全
       </summary>
       <form
         className="version-fields"
@@ -675,18 +672,8 @@ function ManagedInstallation({
                 player_name: player.trim(),
               });
             }
-            if (
-              loader !== (component?.id ?? "") ||
-              version !== (component?.version ?? "")
-            ) {
-              await nativeInstanceStore.setLoader(
-                instance.id,
-                loader ? { id: loader.trim(), version: version.trim() } : null,
-              );
-            } else {
-              await nativeInstanceStore.refresh();
-            }
-          }, "组件设置已保存。");
+            await nativeInstanceStore.refresh();
+          }, "离线玩家名已保存。");
         }}
       >
         <p className="version-help">
@@ -700,39 +687,15 @@ function ManagedInstallation({
             onChange={(event) => setPlayer(event.target.value)}
           />
         </label>
-        <label className="version-field">
-          <span>加载器</span>
-          <select
-            value={loader}
-            onChange={(event) => setLoader(event.target.value)}
-          >
-            <option value="">原版</option>
-            {Array.from(
-              new Set([
-                "fabric",
-                "forge",
-                "neoforge",
-                ...(component ? [component.id] : []),
-              ]),
-            ).map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="version-field">
-          <span>加载器版本</span>
-          <input
-            value={version}
-            required={!!loader.trim()}
-            disabled={!loader.trim()}
-            onChange={(event) => setVersion(event.target.value)}
-          />
-        </label>
+        {player.trim() !== instance.identity.name && (
+          <p className="version-help">改名会改变离线身份，游戏可能将你视为新玩家。已有存档不会被修改。</p>
+        )}
         <div className="version-actions">
-          <button className="button" disabled={busy}>
-            保存组件设置
+          <button
+            className="button"
+            disabled={busy || !player.trim() || player.trim() === instance.identity.name}
+          >
+            保存离线玩家名
           </button>
         </div>
       </form>
@@ -770,7 +733,7 @@ function ManagedInstallation({
               )
             }
           >
-            补全或安装组件
+            补全游戏文件
           </button>
         </div>
         {error && (

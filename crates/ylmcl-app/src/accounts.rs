@@ -71,7 +71,7 @@ impl AccountsStore {
     /// Serialize every read-modify-write of the index across processes. The
     /// lease ends with the handle, so a crashed writer never leaves a stale
     /// lock behind.
-    fn lock(&self) -> Result<ylmcl_storage::FileLease, CommandError> {
+    pub(crate) fn lock(&self) -> Result<ylmcl_storage::FileLease, CommandError> {
         let deadline = Instant::now() + INDEX_LOCK_WAIT;
         loop {
             match ylmcl_storage::FileLease::try_acquire(&self.lock, false) {

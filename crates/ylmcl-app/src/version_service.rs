@@ -694,6 +694,12 @@ impl AppService {
         ))
     }
 
+    /// Read the login policy and the fallback name from one version document.
+    pub fn game_login(&self, id: &str) -> Result<GameLogin, CommandError> {
+        let item = instances::load(self.require_data_dir()?, id)?;
+        Ok(GameLogin::from_item(&item))
+    }
+
     /// Save just the login override; never replace a concurrently edited version document.
     pub fn save_instance_login_policy(
         &self,
@@ -701,6 +707,24 @@ impl AppService {
         expected: Option<ylmcl_contract::VersionLogin>,
         next: Option<ylmcl_contract::VersionLogin>,
     ) -> Result<Option<ylmcl_contract::VersionLogin>, CommandError> {
+        self.save_game_login(id, expected, next, None)
+            .map(|info| info.policy)
+    }
+
+    /// A single compare-and-set for the chosen policy and its displayed
+    /// offline identity. Account selection is never changed by this edit.
+    pub fn save_game_login(
+        &self,
+        id: &str,
+        expected: Option<ylmcl_contract::VersionLogin>,
+        next: Option<ylmcl_contract::VersionLogin>,
+        name: Option<(ylmcl_contract::OfflineIdentity, String)>,
+    ) -> Result<GameLogin, CommandError> {
+        if name.is_some() && next != Some(ylmcl_contract::VersionLogin::Offline) {
+            return Err(CommandError::invalid_argument(
+                "只有选择离线登录时可以更改离线玩家名。",
+            ));
+        }
         if let Some(ylmcl_contract::VersionLogin::Online {
             account_id: Some(key),
         }) = &next
@@ -714,7 +738,7 @@ impl AppService {
                 ));
             }
         }
-        let changed = self.try_change_version_settings(id, |s| {
+        let changed = self.try_change_login_and_settings(id, name, |s| {
             if s.login != expected {
                 return Err(CommandError::invalid_argument(
                     "登录方式已在别处更改，请重新读取。",
@@ -723,7 +747,7 @@ impl AppService {
             s.login = next;
             Ok(())
         })?;
-        Ok(changed.document.settings.login)
+        Ok(GameLogin::from_item(&changed))
     }
 
     pub fn set_play_note(
@@ -759,9 +783,34 @@ impl AppService {
         instance_id: &str,
         update: impl FnOnce(&mut VersionSettingsOverrides) -> Result<(), CommandError>,
     ) -> Result<instances::LoadedInstance, CommandError> {
+        self.try_change_login_and_settings(instance_id, None, update)
+    }
+
+    fn try_change_login_and_settings(
+        &self,
+        instance_id: &str,
+        name: Option<(ylmcl_contract::OfflineIdentity, String)>,
+        update: impl FnOnce(&mut VersionSettingsOverrides) -> Result<(), CommandError>,
+    ) -> Result<instances::LoadedInstance, CommandError> {
         let data_dir = self.require_data_dir()?;
         let _document = version_settings::lock(data_dir, instance_id)?;
         let mut instance = instances::load(data_dir, instance_id)?;
+        let mut identity_guard = None;
+        if let Some((before, name)) = name {
+            if instance.preserves_existing_layout() || before != instance.document.identity {
+                return Err(CommandError::invalid_argument(
+                    "离线身份或游戏位置已变化，请重新读取后再试。",
+                ));
+            }
+            if name.trim() != before.name {
+                identity_guard = Some(runtime::ScopeGuard::acquire(
+                    &self.coordination,
+                    runtime::SessionScope::for_instance_metadata(&instance),
+                    runtime::BusyOwner::Config("offline identity".into()),
+                )?);
+                instance.document.identity = instances::edited_identity(&name)?;
+            }
+        }
         let mut settings = instance.document.settings.clone();
         update(&mut settings)?;
         settings.validate()?;
@@ -800,10 +849,71 @@ impl AppService {
             } else {
                 None
             };
-        if instance.document.settings != settings {
+        if identity_guard.is_some() || instance.document.settings != settings {
             instance.document.settings = settings;
             instances::write_document(&mut instance)?;
         }
         Ok(instance)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct GameLogin {
+    pub policy: Option<ylmcl_contract::VersionLogin>,
+    pub editable: Option<ylmcl_contract::OfflineIdentity>,
+}
+impl GameLogin {
+    fn from_item(item: &instances::LoadedInstance) -> Self {
+        Self {
+            policy: item.document.settings.login.clone(),
+            editable: (!item.preserves_existing_layout()).then(|| item.document.identity.clone()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+    use ylmcl_contract::{CreateInstanceRequest, VersionLogin};
+    #[test]
+    fn changing_offline_name_is_atomic_and_rejects_concurrent_identity_and_policy_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = AppService::new(crate::AppConfig {
+            data_dir: Some(tmp.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let item = service
+            .create_instance(CreateInstanceRequest::new("山谷", "1.21.1"))
+            .unwrap();
+        let id = &item.id;
+        let initial = service.game_login(id).unwrap();
+        let offline = Some(VersionLogin::Offline);
+        let before = initial.editable.clone().unwrap();
+        let change = |name: &str| {
+            service.save_game_login(
+                id,
+                None,
+                offline.clone(),
+                Some((before.clone(), name.into())),
+            )
+        };
+        assert!(change(" ").is_err());
+        assert_eq!(service.game_login(id).unwrap(), initial);
+        let saved = change("Moss").unwrap();
+        assert_ne!(saved.editable.as_ref().unwrap().uuid, before.uuid);
+        assert_eq!(saved.editable.as_ref().unwrap().name, "Moss");
+        assert_eq!(saved.policy, offline);
+        assert!(change("NewName").is_err());
+        assert!(service
+            .save_game_login(
+                id,
+                None,
+                offline.clone(),
+                Some((saved.editable.clone().unwrap(), "stale".into()))
+            )
+            .is_err());
+        assert_eq!(service.game_login(id).unwrap(), saved);
+        assert_eq!(service.instance(id).unwrap().components, item.components);
     }
 }

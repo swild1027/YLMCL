@@ -123,19 +123,22 @@ impl Desktop {
         };
         trigger.focus(window, cx);
         self.sidebar_poster = self.portrait.read(cx).current_frame();
+        let fallback=self.shelf.as_ref().and_then(|s|s.current()).map(|r|ylmcl_contract::AppearanceTarget::Instance(r.instance.id.clone())).unwrap_or(ylmcl_contract::AppearanceTarget::Offline);
         self.portrait.update(cx, |p, cx| {
             p.set_visible(true, cx);
-            p.open_wardrobe(cx)
+            p.open_wardrobe(fallback,window,cx)
         });
         let owner = cx.weak_entity();
         let portrait = self.portrait.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
             let owner = owner.clone();
             let trigger = trigger.clone();
+            let idle=!portrait.read(cx).changing_skin();
             dialog
+                .overlay_closable(idle).keyboard(idle).close_button(idle)
                 .centered()
-                .title("玩家外观")
-                .w(px(f32::from(window.viewport_size().width).min(830.) - 30.))
+                .title("衣柜")
+                .w((window.viewport_size().width-px(40.)).min(px(908.)))
                 .p_0()
                 .pt(px(19.))
                 .pl(px(25.))
@@ -148,6 +151,7 @@ impl Desktop {
                         body.p_0().mt(px(11.)).child(portrait.clone()).child(
                             div().w_full().px_3().py_2().flex().justify_end().child(
                                 Button::new("wardrobe-to-accounts")
+                                    .disabled(!idle)
                                     .ghost()
                                     .icon(component::Icon::from(assets::IconName::Users))
                                     .label("账号管理")

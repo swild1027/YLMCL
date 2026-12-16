@@ -4,7 +4,11 @@ use std::sync::Arc;
 use ylmcl_app::AppService;
 use ylmcl_contract::{AppearanceSnapshot, AppearanceTarget, SkinModel};
 
+#[derive(Clone)]
 pub struct Skin {
+    // Exact source for an explicit save. Never reconstruct a user's skin
+    // from the shaded mesh or the opaque, mirrored inventory atlas.
+    pub encoded: Arc<[u8]>,
     pub face: Arc<gpui_kit::RenderImage>,
     pub preview: bool,
     pub name: String,
@@ -50,14 +54,26 @@ fn default_index(uuid: &str) -> Result<usize, String> {
 pub fn decode(png: &[u8], slim: bool) -> Result<RgbaImage, String> {
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(png), ImageFormat::Png);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(64);
-    limits.max_image_height = Some(64);
-    limits.max_alloc = Some(2 * 1024 * 1024);
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(16 * 1024 * 1024);
     reader.limits(limits);
     let decoded = reader
         .decode()
         .map_err(|e| format!("皮肤 PNG：{e}"))?
         .into_rgba8();
+    let (width, height) = decoded.dimensions();
+    let decoded =
+        if width > 64 && width.is_multiple_of(64) && (height == width || height * 2 == width) {
+            image::imageops::resize(
+                &decoded,
+                64,
+                if width == height { 64 } else { 32 },
+                image::imageops::FilterType::Nearest,
+            )
+        } else {
+            decoded
+        };
     let mut pixels = match decoded.dimensions() {
         (64, 64) => decoded,
         (64, 32) if !slim => {
@@ -141,6 +157,7 @@ impl Skin {
             pixel.0.swap(0, 2)
         }
         Ok(Self {
+            encoded: Arc::from(bytes),
             preview: false,
             face: Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(face)])),
             name: snapshot.display_name,

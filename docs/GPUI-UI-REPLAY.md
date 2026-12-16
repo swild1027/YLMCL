@@ -178,3 +178,5 @@ node scripts/gpui/drop-intake-replay.mjs <exe> <新目录> extra <本机测试�
 [权限查询插件回放](../scripts/gpui/permission-bridge-replay.mjs)使用与服主工作台相同的三个测试环境变量。只在新的临时目录建无字节码的 JAR，分别验证 Paper 声明版本过低、未知核心、预览后改变依赖导致旧确认失效、重新核对后仅进入签名草稿。不安装插件，也不把目录证据当作运行时权限。
 
 [存储接线回放](../scripts/gpui/storage-paths-replay.mjs)以本机 NTFS 为测试前提，传入 Windows 调试版可执行文件及一个新输出目录。从两次 Shell 投递开始，核对写盘前后的文件身份和链接数、同名游戏、同长度变更失效、全局停止确认取消和单侧退出。生成的可写资料由测试单独清理。
+
+[衣柜](../scripts/gpui/skin-collection-replay.mjs)与[单份游戏的身份和文件补全](../scripts/gpui/identity-files-replay.mjs)同样传入调试版程序和新输出目录。前者只向全新回放配置放入合成账号索引，网页路线不点击外部跳转。两者都在正常与异常出口清理游戏资料。

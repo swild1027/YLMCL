@@ -1,7 +1,7 @@
 use super::*;
 use crate::picker::{self, Choice, Confirm, Field, Picker};
 use gpui_kit::component::Icon;
-use ylmcl_contract::GetVersionSettingsRequest;
+use ylmcl_contract::OfflineIdentity;
 pub(crate) struct Policy {
     svc: Arc<AppService>,
     rt: Handle,
@@ -10,6 +10,9 @@ pub(crate) struct Policy {
     win: AnyWindowHandle,
     mode: Picker,
     account: Picker,
+    name: Entity<InputState>,
+    identity: Option<OfflineIdentity>,
+    reset_name: bool,
     before: Option<Option<VersionLogin>>,
     draft: Option<VersionLogin>,
     accounts: Result<Vec<AccountSummary>, String>,
@@ -31,7 +34,14 @@ impl Policy {
     ) -> Self {
         let mode = picker::new(w, cx);
         let account = picker::new(w, cx);
+        let name = cx.new(|cx| InputState::new(w, cx).placeholder("这份游戏的离线玩家名"));
         let subs = vec![
+            cx.subscribe(&name, |s: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    s.notice = None;
+                    cx.notify()
+                }
+            }),
             cx.subscribe(&mode, |s: &mut Self, _, Confirm(k): &Confirm, cx| {
                 s.draft = match k.as_str() {
                     "offline" => Some(VersionLogin::Offline),
@@ -57,6 +67,9 @@ impl Policy {
             win: w.window_handle(),
             mode,
             account,
+            name,
+            identity: None,
+            reset_name: false,
             before: None,
             draft: None,
             accounts: Ok(vec![]),
@@ -86,10 +99,7 @@ impl Policy {
         let svc = self.svc.clone();
         let id = self.id.clone();
         let t = self.rt.spawn_blocking(move || {
-            let current = svc
-                .version_settings(&GetVersionSettingsRequest { instance_id: id })
-                .map(|r| r.settings.login)
-                .map_err(|e| e.message);
+            let current = svc.game_login(&id).map_err(|e| e.message);
             let list = svc.accounts().map(|r| r.accounts).map_err(|e| e.message);
             (current, list)
         });
@@ -107,8 +117,10 @@ impl Policy {
                         }
                         match current {
                             Ok(j) => {
-                                s.draft = j.clone();
-                                s.before = Some(j)
+                                s.draft = j.policy.clone();
+                                s.identity = j.editable;
+                                s.reset_name = true;
+                                s.before = Some(j.policy)
                             }
                             Err(e) => {
                                 s.before = None;
@@ -151,7 +163,14 @@ impl Policy {
             let _ = win.update(cx, |_, w, cx| v.update(cx, |s, cx| s.sync(w, cx)));
         })
     }
-    fn sync(&self, w: &mut Window, cx: &mut Context<Self>) {
+    fn sync(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.reset_name) {
+            let name = self
+                .identity
+                .as_ref()
+                .map_or_else(String::new, |i| i.name.clone());
+            self.name.update(cx, |s, cx| s.set_value(name, w, cx));
+        }
         let k = match self.draft {
             Some(VersionLogin::Online { .. }) => "online",
             Some(VersionLogin::Offline) => "offline",
@@ -202,27 +221,44 @@ impl Policy {
         }
         picker::sync(&self.account, rows, Some(&selected), w, cx);
     }
+    fn name_change(&self, cx: &App) -> bool {
+        self.draft == Some(VersionLogin::Offline)
+            && self
+                .identity
+                .as_ref()
+                .is_some_and(|v| v.name != self.name.read(cx).value().trim())
+    }
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(old) = self.before.clone() else {
             return;
         };
-        if self.busy || old == self.draft {
+        if self.busy || old == self.draft && !self.name_change(cx) {
             return;
         }
         self.busy = true;
         self.error = None;
         let id = self.id.clone();
         let next = self.draft.clone();
+        let name = self
+            .identity
+            .clone()
+            .filter(|_| next == Some(VersionLogin::Offline))
+            .map(|before| (before, self.name.read(cx).value().trim().to_owned()));
         let svc = self.svc.clone();
         let owner = self.owner.clone();
+        let renamed = self.name_change(cx).then(|| self.id.clone());
         let t = self.rt.spawn_blocking(move || {
-            svc.save_instance_login_policy(&id, old, next)
+            svc.save_game_login(&id, old, next, name)
                 .map_err(|e| e.message)
         });
         cx.spawn(async move |v, cx| {
             let r = t.await.map_err(|e| e.to_string()).and_then(|r| r);
             if r.is_ok() {
                 let _ = owner.update(cx, |d, cx| {
+                    if let Some(id) = renamed {
+                        d.portrait
+                            .update(cx, |p, cx| p.refresh_offline_name(&id, cx));
+                    }
                     d.refresh_player();
                     cx.notify()
                 });
@@ -231,9 +267,12 @@ impl Policy {
                 s.busy = false;
                 match r {
                     Ok(value) => {
-                        s.before = Some(value.clone());
-                        s.draft = value;
-                        s.notice = Some("已保存此实例的登录方式。".into())
+                        s.before = Some(value.policy.clone());
+                        s.draft = value.policy;
+                        s.identity = value.editable;
+                        s.reset_name = true;
+                        s.schedule_sync(cx);
+                        s.notice = Some("已保存这份游戏的启动身份。".into())
                     }
                     Err(e) => s.error = Some(e),
                 }
@@ -262,7 +301,7 @@ impl Render for Policy {
                     .gap_1()
                     .child(crate::settings::title("启动身份"))
                     .child(crate::settings::muted(
-                        "只影响这个实例，不改变启动器的默认账号。",
+                        "只影响这份游戏，启动器默认账号保持不变。",
                         cx,
                     )),
             );
@@ -285,6 +324,13 @@ impl Render for Policy {
                 }),
         );
         if self.before.is_some() {
+            if self.draft == Some(VersionLogin::Offline) && self.identity.is_some() {
+                d=d.child(crate::ui::row().gap_3()
+                    .child(div().flex_1().child("离线玩家名"))
+                    .child(div().w(rems(16.)).max_w_full().child(Input::new(&self.name).aria_label("这份游戏的离线玩家名").disabled(self.busy))))
+                  .when(self.name_change(cx),|d|d.child(crate::ui::message(
+                    "改名会生成新的离线玩家标识。已有世界可能把你当成新玩家，原玩家的背包和进度仍保留在存档里。",true,cx)));
+            }
             if let Some(VersionLogin::Online { .. }) = &self.draft {
                 d = d.child(
                     div()
@@ -308,7 +354,10 @@ impl Render for Policy {
         } else if self.busy {
             d = d.child("正在读取登录设置…")
         }
-        let dirty = self.before.as_ref().is_some_and(|b| b != &self.draft);
+        let dirty = self
+            .before
+            .as_ref()
+            .is_some_and(|b| b != &self.draft || self.name_change(cx));
         let retry = self.error.is_some() || self.accounts.is_err();
         d.children(
             self.error
@@ -340,6 +389,7 @@ impl Render for Policy {
                                 .disabled(!dirty || self.busy)
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     s.draft = s.before.clone().flatten();
+                                    s.reset_name = true;
                                     s.changed(cx);
                                     picker::focus(&s.mode, w, cx);
                                 })),
@@ -347,8 +397,17 @@ impl Render for Policy {
                         .child(
                             Button::new("save-version-login")
                                 .primary()
-                                .label("保存登录方式")
-                                .disabled(!dirty || self.busy)
+                                .label(if self.name_change(cx) {
+                                    "保存离线身份"
+                                } else {
+                                    "保存登录方式"
+                                })
+                                .disabled(
+                                    !dirty
+                                        || self.busy
+                                        || self.name_change(cx)
+                                            && self.name.read(cx).value().trim().is_empty(),
+                                )
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     picker::focus(&s.mode, w, cx);
                                     s.save(cx);

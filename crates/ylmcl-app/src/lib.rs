@@ -23,6 +23,7 @@
 mod accounts;
 pub mod addons;
 mod appearance;
+pub use appearance::wardrobe;
 mod auth;
 mod auth_service;
 mod bookmarks;
@@ -113,7 +114,7 @@ pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
 pub use resource_source::DEFAULT_MODRINTH_API_URL;
 pub use source::{DEFAULT_FABRIC_META_URL, DEFAULT_FORGE_MAVEN_URL, DEFAULT_NEOFORGE_MAVEN_URL};
-pub use version_service::InstanceCard;
+pub use version_service::{GameLogin, InstanceCard};
 pub use ylmcl_core::product_version::ProductVersion;
 pub use ylmcl_download::{
     download_progress_channel, AdaptiveConfig, CancelToken as ExtensionTransferControl,
@@ -863,13 +864,44 @@ impl AppService {
     ) -> Result<StartInstallResponse, CommandError> {
         let mut request = StartInstallRequest::for_instance(id);
         request.installer_java = installer_java;
-        self.start_matching_install(request, Some(expected))
+        self.start_matching_install(request, Some(install_request::Expected::Created(expected)))
     }
 
+    /// Fill missing files using the reviewed version. This never changes the
+    /// loader declaration. Installer credentials apply only to the current job.
+    pub fn start_reviewed_game_install(
+        &self,
+        shown: &ylmcl_contract::InstanceSummary,
+        installer_java: Option<PathBuf>,
+        installer_sha1: Option<String>,
+    ) -> Result<StartInstallResponse, CommandError> {
+        if (installer_java.is_some() || installer_sha1.is_some())
+            && !shown
+                .components
+                .iter()
+                .any(|c| matches!(c.id.as_str(), "forge" | "neoforge"))
+        {
+            return Err(CommandError::invalid_argument(
+                "当前版本不需要单独运行加载器安装器。",
+            ));
+        }
+        if installer_sha1
+            .as_ref()
+            .is_some_and(|s| s.len() != 40 || !s.bytes().all(|v| v.is_ascii_hexdigit()))
+        {
+            return Err(CommandError::invalid_argument(
+                "安装器 SHA-1 应为 40 位十六进制字符。",
+            ));
+        }
+        let mut request = StartInstallRequest::for_instance(&shown.id);
+        request.installer_java = installer_java;
+        request.installer_sha1 = installer_sha1;
+        self.start_matching_install(request, Some(install_request::Expected::Existing(shown)))
+    }
     fn start_matching_install(
         &self,
         request: StartInstallRequest,
-        expected: Option<&ylmcl_contract::CreateInstanceRequest>,
+        expected: Option<install_request::Expected<'_>>,
     ) -> Result<StartInstallResponse, CommandError> {
         match self.start_install_job(request, None, expected)? {
             InstallAdmission::Started(response) => Ok(response),
@@ -884,14 +916,14 @@ impl AppService {
         &self,
         mut request: StartInstallRequest,
         provided: Option<Arc<Job>>,
-        expected: Option<&ylmcl_contract::CreateInstanceRequest>,
+        expected: Option<install_request::Expected<'_>>,
     ) -> Result<InstallAdmission, CommandError> {
         let instance = match request.instance_id() {
             Some(instance_id) => {
                 let data = self.require_data_dir()?;
                 let instance = instances::load(data, instance_id)?;
-                if let Some(plan) = expected {
-                    install_request::check_created(&instance, plan)?;
+                if let Some(guard) = expected {
+                    guard.check(&instance)?;
                 }
                 if let Some(job) = provided.as_ref() {
                     job.check_prepared_target(data, &instance)?;

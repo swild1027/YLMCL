@@ -1786,16 +1786,19 @@ pub(crate) fn write_document(instance: &mut LoadedInstance) -> Result<(), Comman
         .map_err(|error| storage_error(&file, "write instance", error))
 }
 
+pub(crate) fn edited_identity(name: &str) -> Result<OfflineIdentity, CommandError> {
+    let player = name.trim();
+    if player.is_empty() || player.chars().any(char::is_control) {
+        return Err(invalid_argument("离线玩家名不能为空或包含控制字符。"));
+    }
+    Ok(default_identity(player))
+}
+
 pub(crate) fn update_config(
     data_dir: &Path,
     request: ylmcl_contract::UpdateInstanceConfigRequest,
 ) -> Result<InstanceSummary, CommandError> {
-    let player = request.player_name.trim();
-    if player.is_empty() || player.chars().any(char::is_control) {
-        return Err(invalid_argument(
-            "offline player name must be non-empty and contain no control characters",
-        ));
-    }
+    let identity = edited_identity(&request.player_name)?;
     let _document = crate::version_settings::lock(data_dir, &request.instance_id)?;
     let registry = find(data_dir, &request.instance_id)?;
     let loaded = registry
@@ -1803,7 +1806,7 @@ pub(crate) fn update_config(
         .ok_or_else(|| invalid_argument("instance disappeared; refresh and retry"))?
         .clone();
     let mut document = loaded.document.clone();
-    document.identity = default_identity(player);
+    document.identity = identity;
     document.updated_unix_ms = now_unix_ms();
     let bytes = serde_json::to_vec_pretty(&document)
         .map_err(|error| invalid_argument(error.to_string()))?;

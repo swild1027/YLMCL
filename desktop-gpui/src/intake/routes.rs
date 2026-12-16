@@ -155,6 +155,20 @@ impl Desktop {
         let mut choices = vec![];
         let source = caption(&paths);
         let picture = paths[0].clone();
+        if kind == Kind::Skin && paths.len() == 1 {
+            let file = picture.clone();
+            choices.push(Choice::new(
+                "drop-save-skin",
+                "收藏到衣柜",
+                "先试穿，再选择模型和名称。不会直接换装。",
+                move |s, w, cx| {
+                    s.enter_player(w, cx);
+                    s.open_wardrobe(true, w, cx);
+                    s.portrait
+                        .update(cx, |p, cx| p.import_to_collection(file.clone(), cx))
+                },
+            ));
+        }
         if kind == Kind::Skin
             && let Some((identity, offline)) = self.portrait.read(cx).drop_identity()
         {
