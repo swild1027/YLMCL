@@ -116,11 +116,16 @@ async fn file_drop_requires_confirmation_and_replacing_path_keeps_the_draft(
     cx.update_window(window.into(), |_, w, cx| drop_here(w, cx))
         .unwrap();
     cx.wait_for(window.into(), limit, |w, _| {
-        w.try_find_by_label("整合包文件路径").is_some()
+        w.try_find("pack-recognized").is_some()
     })
     .await;
     cx.update_window(window.into(), |_, w, cx| {
         assert_eq!(w.find("pack-recognized").label(), Some("FTB"));
+        assert_eq!(
+            w.find("pack-file-name").label(),
+            archive.file_name().and_then(|n| n.to_str())
+        );
+        assert!(w.try_find_by_label("整合包文件路径").is_none());
         assert!(w.try_find("keep-material-estimate").is_none());
         w.click("keep-material", cx);
     })
@@ -135,9 +140,15 @@ async fn file_drop_requires_confirmation_and_replacing_path_keeps_the_draft(
         w.try_find("keep-material-estimate").is_none()
     })
     .await;
+    cx.update_window(window.into(), |_, w, cx| w.click("pack-edit-path", cx))
+        .unwrap();
+    cx.wait_for(window.into(), limit, |w, _| {
+        w.try_find_by_label("整合包文件路径").is_some()
+    })
+    .await;
     cx.update_window(window.into(), |_, w, cx| {
         assert_eq!(w.find_by_label("整合包文件路径").value(), archive.to_str());
-        let at = w.find_by_label("版本名称（可选）").bounds().center();
+        let at = w.find_by_label("游戏名称（选填）").bounds().center();
         w.pointer_down(at, MouseButton::Left, cx);
         w.pointer_up(at, MouseButton::Left, cx);
         w.input("保留我的名称", cx);
@@ -173,13 +184,15 @@ async fn file_drop_requires_confirmation_and_replacing_path_keeps_the_draft(
     .unwrap();
     cx.simulate_path_prompt_response(|_| Some(vec![next.clone()]));
     cx.wait_for(window.into(), limit, |w, _| {
-        w.try_find_by_label("整合包文件路径")
-            .is_some_and(|e| e.value() == next.to_str())
+        w.try_find("pack-file-name")
+            .is_some_and(|e| e.label() == next.file_name().and_then(|n| n.to_str()))
+            && w.try_find_by_label("整合包文件路径").is_none()
+            && w.try_find("pack-recognized").is_none()
     })
     .await;
     cx.update_window(window.into(), |_, w, cx| {
         assert_eq!(
-            w.find_by_label("版本名称（可选）").value(),
+            w.find_by_label("游戏名称（选填）").value(),
             Some("保留我的名称")
         );
         w.click("pack-cancel", cx);

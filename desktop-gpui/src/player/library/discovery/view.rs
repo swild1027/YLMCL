@@ -36,7 +36,11 @@ impl Discovery {
                 .flex_1()
                 .min_w_0()
                 .p_0()
-                .h(px(65.))
+                .h(px(84.))
+                .when(key == "scan-known-roots", |b| {
+                    b.bg(t.primary.opacity(0.09))
+                        .border_color(t.primary.opacity(0.34))
+                })
                 .rounded(px(11.))
                 .child(
                     ui::row()
@@ -66,8 +70,8 @@ impl Discovery {
                 option(
                     "scan-known-roots",
                     IconName::Compass,
-                    "常用位置",
-                    "快速找到默认安装",
+                    "快速查找",
+                    "先看常用的安装位置",
                 )
                 .tooltip(
                     "查看常见的 Minecraft 和第三方启动器目录。范围有限，找不到时可以选择磁盘。",
@@ -79,7 +83,7 @@ impl Discovery {
                     "scan-folder",
                     IconName::FolderSearch,
                     "选择文件夹",
-                    "从这里和子目录查找",
+                    "检查一个文件夹和子目录",
                 )
                 .tooltip("适合便携整合包、自定义安装位置或移动硬盘。不会自动接入。")
                 .on_click(cx.listener(|s, _, _, cx| s.pick_root(true, cx))),
@@ -89,7 +93,7 @@ impl Discovery {
                     "scan-fixed-disks",
                     IconName::HardDrive,
                     "选择磁盘",
-                    "更全面地查找",
+                    "从一个或多个磁盘查找",
                 )
                 .tooltip("只查所选固定磁盘，跳过已标记的测试资料。需要检查测试目录时，请直接选择文件夹。")
                 .on_click(cx.listener(|s, _, _, cx| s.confirm_deep(cx))),
@@ -116,7 +120,7 @@ impl Discovery {
             let message = match scan.state {
                 VersionScanState::Scanning if self.cancelling => "正在停止查找…".into(),
                 VersionScanState::Scanning => format!("正在查找 · 已找到 {n} 处"),
-                VersionScanState::Completed if n == 0 => "没有找到尚未接入的游戏".into(),
+                VersionScanState::Completed if n == 0 => "没有找到新的游戏".into(),
                 VersionScanState::Completed => format!("找到 {n} 处游戏或资料"),
                 VersionScanState::Cancelled => format!("已停止查找 · 保留 {n} 处结果"),
                 VersionScanState::Failed => "没有完成查找".into(),
@@ -130,6 +134,7 @@ impl Discovery {
             );
             let mut row = ui::row()
                 .w_full()
+                .gap_3()
                 .child(status(
                     "library-scan-status",
                     message,
@@ -145,20 +150,47 @@ impl Discovery {
                 .child(
                     Button::new("scan-coverage")
                         .ghost()
-                        .h(px(27.))
-                        .tooltip(details.clone())
-                        .accessibility_label(details)
+                        .h(px(31.))
+                        .aria_expanded(self.coverage_open)
+                        .icon(ui::icon(IconName::Info).text_color(cx.theme().muted_foreground))
                         .label(if self.report.unreadable > 0 {
-                            format!("{} 处未读", self.report.unreadable)
+                            "部分位置未读"
                         } else {
-                            format!("{} 个文件夹", scan.directories_visited)
+                            "查找详情"
                         })
-                        .icon(ui::icon(IconName::Info).text_color(cx.theme().muted_foreground)),
+                        .tooltip(details.clone())
+                        .accessibility_label(details.clone())
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.coverage_open = !s.coverage_open;
+                            cx.notify()
+                        })),
                 );
             if self.scan_id.is_some() {
                 row = row.child(self.stop_scan(cx));
+            } else if n > 0 && self.tools.open() {
+                row = row.child(
+                    Button::new("change-search-scope")
+                        .outline()
+                        .label(if self.change_scope {
+                            "收起范围"
+                        } else {
+                            "更换范围"
+                        })
+                        .aria_expanded(self.change_scope)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.change_scope = !s.change_scope;
+                            cx.notify()
+                        })),
+                )
             }
             block = block.child(row);
+            if self.coverage_open {
+                block=block.child(ui::column().gap_1().p_3().rounded(px(10.)).bg(cx.theme().secondary)
+                    .child(ui::note(details,cx))
+                    .when(self.report.unreadable>0,|d|d.child(ui::note(
+                        "系统保护、权限不足或路径变化都可能让部分位置无法读取。已经找到的结果仍可使用。",cx)))
+                    .child(ui::note("只列出尚未添加的线索。跳过链接和标记的测试目录，选择具体文件夹可单独检查。",cx)));
+            }
             if let Some(error) = &scan.error {
                 block = block.child(status("library-scan-error", error.clone(), true, cx));
             }
@@ -178,21 +210,34 @@ impl Discovery {
             block = block.child(
                 ui::row()
                     .gap_4()
-                    .py_4()
-                    .justify_center()
+                    .rounded(px(14.))
+                    .px_5()
+                    .py_3()
+                    .bg(linear_gradient(
+                        95.,
+                        linear_color_stop(cx.theme().primary.opacity(0.13), 0.),
+                        linear_color_stop(cx.theme().secondary, 1.),
+                    ))
                     .child(
                         img(crate::art::island(2))
-                            .size(px(76.))
-                            .object_fit(ObjectFit::Contain),
+                            .size(px(102.))
+                            .object_fit(ObjectFit::Contain)
+                            .flex_shrink_0(),
                     )
                     .child(
                         ui::column()
-                            .gap_1()
-                            .child(ui::section("还记得把游戏装在哪儿吗？"))
-                            .child(ui::note(
-                                "不记得也没关系。先查常用位置，再试试其他磁盘。",
-                                cx,
-                            )),
+                            .gap_2()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("把电脑上已有的游戏找回来"),
+                            )
+                            .child(div().text_sm().child(
+                                "知道位置时，直接把游戏文件夹拖进窗口。也可以从下面选一个范围。",
+                            ))
+                            .child(ui::note("查找不会移动文件，选好以后再添加到游戏库。", cx)),
                     ),
             );
         }
@@ -202,9 +247,9 @@ impl Discovery {
     fn add_directory(&self, cx: &Context<Self>) -> Button {
         Button::new("add-library-root")
             .ghost()
-            .label("接入游戏目录…")
+            .label("直接添加目录…")
             .icon(ui::icon(IconName::FolderInput))
-            .tooltip("选择含有 versions 的目录，直接加入游戏库。文件保留在原处。")
+            .tooltip("已知游戏目录时，选择包含 versions 的文件夹即可添加。后续管理沿用原文件。")
             .disabled(self.busy)
             .on_click(cx.listener(|s, _, _, cx| s.pick_root(false, cx)))
     }
@@ -272,7 +317,7 @@ impl Render for Discovery {
                     .child(ui::row().child(ui::icon(IconName::FolderSearch)).child("找回游戏")
                         .when(!self.candidates.is_empty(),|r|r.child(ui::tag(self.candidates.len().to_string(),cx.theme().primary)))
                         .child(self.tools.arrow(w,cx)))
-                    .on_click(cx.listener(|s,_,_,cx|{s.show_search(cx);cx.emit(Changed::Filter);})))
+                    .on_click(cx.listener(|s,_,_,cx|s.show_search(cx))))
                 .child(self.add_directory(cx)))
                 .children(selected_path.map(|path|ui::note(path,cx).truncate()))
                 .children(pending.map(|(root,label,count)|{
@@ -284,23 +329,25 @@ impl Render for Discovery {
                             .on_click(cx.listener(move|s,_,_,cx|s.add(root.clone(),None,cx))))
                 }))
                 .when(self.scan_id.is_some(),|d|d.child(self.scan_status(cx))))
-            .when(open, |d|d.child(ui::column().gap_3().py_1()
-                .child(ui::row().w_full()
-                    .child(ui::section("找回游戏"))
-                    .child(ui::explain("game-discovery","本机查找","只读查找，不会移动文件。找到的目录需要你确认后才会接入。",
-                        "接入会沿用原文件。其他启动器的专用实例可先查看来源和导出方法。链接、缓存和已排除的目录会跳过。",cx))
+            .when(open,|d|d.child(ui::column().gap_3()
+                .child(ui::row().w_full().gap_3()
+                    .child(Button::new("library-scan-tools").ghost().aria_expanded(true)
+                        .icon(ui::icon(IconName::ArrowLeft)).label("游戏库")
+                        .tooltip("返回游戏库。没查完的部分会在后台继续。")
+                        .on_click(cx.listener(|s,_,_,cx|{s.tools.toggle(cx.reduce_motion());cx.emit(Changed::Filter);cx.notify();})))
+                    .child(ui::heading("找回游戏"))
+                    .child(ui::explain("game-discovery","查找和添加",
+                        "查找不会自动添加。可以直接拖入游戏文件夹，或从选中的位置查找。",
+                        "添加到游戏库会沿用原目录。Prism 和 MultiMC 可以先预览，再复制到新位置。",cx))
                     .child(div().flex_1())
                     .child(self.add_directory(cx))
                     .child(Button::new("edit-library-exclusions").ghost().label("排除目录")
-                        .tooltip("不再查找这些目录，隐藏其中已接入的版本。不会删除文件，可以撤销。")
+                        .tooltip("跳过指定目录，隐藏其中已添加的游戏。不会删除文件，可以撤销。")
                         .disabled(self.scan_id.is_some()||self.busy||self.loading||self.snapshot.is_none())
-                        .on_click(cx.listener(|s,_,w,cx|s.open_exclusions(w,cx))))
-                    .child(Button::new("library-scan-tools").ghost().aria_expanded(true)
-                        .icon(ui::icon(IconName::ChevronRight)).label("回到游戏库")
-                        .tooltip("收起查找结果。正在进行的查找会继续。")
-                        .on_click(cx.listener(|s,_,_,cx|{s.tools.toggle(cx.reduce_motion());cx.emit(Changed::Filter);cx.notify();}))))
-                .child(self.scan_tools(cx)).child(self.scan_status(cx))
-                .when(!self.candidates.is_empty(), |v|v.child(self.candidate_list(w,cx)))))
+                        .on_click(cx.listener(|s,_,w,cx|s.open_exclusions(w,cx)))))
+                .child(self.scan_status(cx))
+                .when(self.scan_id.is_none()&&(self.candidates.is_empty()||self.change_scope), |d|d.child(self.scan_tools(cx)))
+                .when(!self.candidates.is_empty(),|d|d.child(ui::panel(cx).p_4().child(self.candidate_list(w,cx))))))
             .children(
                 self.notice
                     .as_ref()

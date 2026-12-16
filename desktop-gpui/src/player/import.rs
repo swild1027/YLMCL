@@ -63,6 +63,7 @@ struct Import {
     service: Arc<AppService>,
     files: FileWork,
     path: Entity<InputState>,
+    edit_path: bool,
     name: Entity<InputState>,
     keep: bool,
     revision: u64,
@@ -123,9 +124,10 @@ impl Import {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let edit_path = initial_path.is_empty();
         let path = cx.new(|cx| {
             InputState::new(w, cx)
-                .placeholder("拖入整合包，或粘贴 .mrpack、.zip、.json 路径")
+                .placeholder("也可以粘贴 .mrpack、.zip 或 .json 的完整路径")
                 .default_value(initial_path)
         });
         let name = cx.new(|cx| InputState::new(w, cx).placeholder("留空使用整合包自带的名称"));
@@ -139,6 +141,7 @@ impl Import {
             service,
             files,
             path,
+            edit_path,
             name,
             owner,
             window: w.window_handle(),
@@ -269,9 +272,13 @@ impl Import {
                     match result {
                         Ok(Some(paths)) => {
                             if let Some(path) = paths.into_iter().next() {
+                                s.edit_path = false;
                                 s.path.update(cx, |p, cx| {
                                     p.set_value(path.display().to_string(), w, cx)
-                                })
+                                });
+                                // Programmatic changes do not emit InputEvent::Change.
+                                s.recognized=None;
+                                s.path_changed(cx);
                             }
                         }
                         Ok(None) => {}
@@ -354,7 +361,7 @@ impl Import {
     }
 }
 impl Render for Import {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.path(cx);
         let has = !path.as_os_str().is_empty();
         let pack = path
@@ -362,7 +369,14 @@ impl Render for Import {
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("mrpack") || e.eq_ignore_ascii_case("zip"));
         let mute = cx.theme().muted_foreground;
-        div()
+        let disabled = self.busy || self.picking;
+        let show_path = self.edit_path || !has;
+        let file = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let full = path.display().to_string();
+        let content=div()
             .flex()
             .flex_col()
             .gap_3()
@@ -373,52 +387,48 @@ impl Render for Import {
                     if s.busy||s.picking||s.revision!=revision||!s.path(cx).as_os_str().is_empty(){return}
                     if let ylmcl_app::intake::Kind::Pack(pack)=kind{
                         s.path.update(cx,|p,cx|p.set_value(path.display().to_string(),w,cx));
+                        s.edit_path=false;
                         s.recognized=Some((path,crate::intake::label(pack)));
+                        s.path_changed(cx);
                     }else{s.error=Some("这里接受整合包。其他内容请关闭此窗口后再拖入。".to_owned());}
                     cx.notify();
                 })
             }))
-            .child(crate::ui::note("只导入你信任的整合包。安装器、模组和随包 Java 可能以你的权限读写本机文件。",cx))
-            .child({
-                // A long path input often shows only the directory prefix.
-                let file = path.file_name().and_then(|n| n.to_str())
-                    .map_or_else(|| "整合包文件".to_owned(), |name| format!("整合包文件　{name}"));
-                crate::ui::row().gap_3().p_3().bg(cx.theme().accent).rounded(px(11.))
-                    .child(crate::ui::icon(assets::IconName::Package).text_color(cx.theme().primary))
-                    .children(self.recognized.as_ref().map(|&(_,format)|div().id("pack-recognized").role(Role::Status)
-                        .test_support().aria_label(format).child(crate::ui::tag(format,cx.theme().primary))))
-                    .child(div().id("pack-file-name").role(Role::Status).test_support()
-                        .aria_label(file.clone()).min_w_0().flex_1().font_weight(FontWeight::SEMIBOLD)
-                        .truncate().child(file.clone()).tooltip(move|w,cx|component::tooltip::Tooltip::new(file.clone()).build(w,cx)))
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div().min_w_0().flex_1().child(
-                            Input::new(&self.path)
-                                .aria_label("整合包文件路径")
-                                .disabled(self.busy || self.picking),
-                        ),
-                    )
-                    .child(
-                        Button::new("pack-browse")
-                            .outline()
-                            .label("选择文件")
-                            .disabled(self.busy || self.picking)
-                            .on_click(cx.listener(|s, _, _, cx| s.choose(cx))),
-                    ),
-            )
+            .child(crate::ui::row().gap_2().p_3().bg(cx.theme().secondary).rounded(px(12.))
+                .child(crate::ui::icon(assets::IconName::Package).size(px(23.)).text_color(cx.theme().primary))
+                .child(crate::ui::column().flex_1().min_w_0().gap_1()
+                    .when_else(has, |d|d
+                       .child(div().id("pack-file-name").role(Role::Status).test_support()
+                        .aria_label(file.clone()).min_w_0().font_weight(FontWeight::SEMIBOLD)
+                        .truncate().child(file).tooltip(move|w,cx|component::tooltip::Tooltip::new(full.clone()).build(w,cx)))
+                       .child(crate::ui::row().gap_2()
+                          .children(self.recognized.as_ref().map(|&(_,format)|div().id("pack-recognized").role(Role::Status)
+                            .test_support().aria_label(format).child(crate::ui::tag(format,cx.theme().primary))))
+                          .child(Button::new("pack-edit-path").ghost().label(if show_path {"收起路径"}else{"查看路径"})
+                            .tooltip("查看、复制或修改完整文件路径。")
+                            .disabled(disabled).on_click(cx.listener(|s,_,w,cx|{
+                                s.edit_path=!s.edit_path;
+                                if s.edit_path{
+                                    let f=s.path.read(cx).focus_handle(cx);
+                                    w.defer(cx,move |w,cx|f.focus(w,cx));
+                                }
+                                cx.notify()
+                            })))),
+                       |d|d.child(div().font_weight(FontWeight::SEMIBOLD).child("拖入整合包"))
+                            .child(crate::ui::note("支持整合包和分发清单",cx))))
+                .child(Button::new("pack-browse").outline()
+                    .label(if has {"更换文件…"}else{"选择文件…"})
+                    .disabled(disabled).on_click(cx.listener(|s, _, _, cx| s.choose(cx)))))
+            .when(show_path,|d|d.child(Input::new(&self.path).aria_label("整合包文件路径").disabled(disabled)))
             .children(self.manual.clone().map(|text|div().text_sm().child(text)))
-            .child("版本名称（可选）")
+            .child(crate::ui::row().child("游戏名称").child(crate::ui::note("选填",cx)))
             .child(
                 Input::new(&self.name)
-                    .aria_label("版本名称（可选）")
+                    .aria_label("游戏名称（选填）")
                     .disabled(self.busy),
             )
             .when(has, |d| {
-                d.when(pack, |d| {
+                d.child(crate::ui::row().gap_2().flex_wrap().justify_between().when(pack, |d| {
                     if let Some(cost) = &self.cost {
                         d.child(div().text_sm().child(cost.clone()))
                     } else {
@@ -429,7 +439,7 @@ impl Render for Import {
                                 .label(if self.estimating {
                                     "正在核对已知文件…"
                                 } else {
-                                    "估算包内下载量"
+                                    "估算下载量"
                                 })
                                 .disabled(self.estimating || self.busy)
                                 .on_click(cx.listener(|s, _, _, cx| s.estimate(cx))),
@@ -439,11 +449,11 @@ impl Render for Import {
                 .child(
                     Checkbox::new("keep-material")
                         .tooltip("多占用一部分磁盘，方便以后离线修复。取消勾选仍可正常导入，也不会删除你选中的原文件。")
-                        .label("在本机保留原包和可核对的修复材料")
+                        .label("保留原包和离线修复材料")
                         .checked(self.keep)
                         .disabled(self.busy)
                         .on_click(cx.listener(|s, v, _, cx| s.set_keep(*v, cx))),
-                )
+                ))
                 .when(self.keep, |d| {
                     d.child(
                         div()
@@ -459,15 +469,31 @@ impl Render for Import {
                     )
                 })
             })
+            .child(crate::ui::note("只安装可信来源的整合包。安装器、模组和随包 Java 可能以你的权限读写本机文件。",cx))
             .children(
                 self.error
                     .clone()
                     .map(|e| div().text_sm().text_color(cx.theme().danger).child(e)),
-            )
+            );
+        crate::ui::column()
+            .gap_3()
             .child(
                 div()
-                    .flex()
+                    .id("pack-body")
+                    .max_h((w.viewport_size().height - px(206.)).max(px(182.)))
+                    .overflow_y_scroll()
+                    .pr_1()
+                    .child(content),
+            )
+            .child(
+                crate::ui::row()
+                    .flex_wrap()
                     .justify_end()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(crate::ui::note("新建一份游戏，保留已有游戏。", cx)),
+                    )
                     .gap_2()
                     .child(
                         Button::new("pack-cancel")

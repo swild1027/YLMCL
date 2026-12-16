@@ -46,8 +46,8 @@ async function exercise(blocked){
     await click("first-library");
     await wait("scan-folder");
     await click("scan-folder");
-    await wait("result-other");
-    await click("result-other");
+    await wait("result-copy");
+    await click("result-copy");
     await settle();
     const found=(await controls()).find(e=>e.id?.startsWith("copy-prism:"));
     assert(found && found.id.includes("苔原"));

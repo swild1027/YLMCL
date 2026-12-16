@@ -70,6 +70,8 @@ pub(crate) struct Discovery {
     tools: crate::disclosure::Disclosure,
     issues: crate::disclosure::Disclosure,
     dropped_prism: Option<PathBuf>,
+    change_scope: bool,
+    coverage_open: bool,
     cancelling: bool,
 }
 
@@ -126,6 +128,8 @@ impl Discovery {
             tools: Default::default(),
             issues: Default::default(),
             dropped_prism: None,
+            change_scope: false,
+            coverage_open: false,
             cancelling: false,
         };
         this.sync_source(w, cx);
@@ -259,6 +263,8 @@ impl Discovery {
     pub(crate) fn show_search(&mut self, cx: &mut Context<Self>) {
         if !self.tools.open() {
             self.tools.toggle(cx.reduce_motion());
+            self.notice = None;
+            cx.emit(Changed::Filter);
             cx.notify();
         }
     }
@@ -323,6 +329,8 @@ impl Discovery {
         }
         self.scan_id = Some(id.clone());
         self.scan = None;
+        self.change_scope = false;
+        self.coverage_open = false;
         self.report = Default::default();
         self.matching.clear();
         self.location_filter = Default::default();
@@ -467,11 +475,11 @@ impl Discovery {
                 s.rebuild_candidates(cx);
                 s.notice = Some(if ready == total {
                     format!(
-                        "已接入「{label}」· {total} 个版本。文件保留在原处，启动时核对运行条件。"
+                        "「{label}」中的 {total} 个版本已加入游戏库。游戏文件和存档仍在原目录。"
                     )
                 } else {
                     format!(
-                        "已读取「{label}」。{total} 个版本中有 {ready} 个已接入，其余请查看原因。"
+                        "「{label}」中有 {ready} 个版本已加入游戏库，共 {total} 个。其余版本可查看原因。"
                     )
                 });
                 if s.tools.open() {

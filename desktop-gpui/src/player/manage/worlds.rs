@@ -702,31 +702,71 @@ impl Render for Panel {
             .unwrap_or_else(|| "所选游戏已不在列表中，请重新选择".to_owned());
         if let Some(plan) = &self.review {
             let label = match &**plan {
-                Pending::Import(_) => "将世界导入当前游戏",
+                Pending::Import(_) => "导入世界副本",
                 Pending::Export(_) => "导出一份世界存档",
                 Pending::Copy(r) => match r.destination() {
                     Destination::World { .. } => "复制到已有游戏",
                     Destination::Playable { .. } => "创建独立游戏副本",
                 },
             };
-            let mut p = ui::panel(cx).child(ui::section(label)).children(
-                list.targets
-                    .iter()
-                    .find(|item| item.id == self.id)
-                    .map(|item| {
-                        ui::note(
-                            format!("当前游戏　{} · {}", item.name, item.game_dir.display()),
-                            cx,
-                        )
-                    }),
-            );
+            let mut p = ui::panel(cx).child(ui::section(label));
+            let current_game = list.targets.iter().find(|item| item.id == self.id);
+            if !matches!(&**plan, Pending::Import(_))
+                && let Some(item) = current_game
+            {
+                p = p.child(ui::note(
+                    format!("当前游戏　{} · {}", item.name, item.game_dir.display()),
+                    cx,
+                ));
+            }
             let mut require = false;
             let action = match &**plan {
                 Pending::Import(r) => {
                     require = true;
-                    p=p.child(muted(format!("导入「{}」到当前实例 · {} 个文件 · {}。只接受可信来源，含数据包的世界可能改变游戏行为。",r.level().name,r.files(),bytes(r.bytes())),cx))
- .child("新世界文件夹名（留空使用“导入的世界”）").child(Input::new(&self.input).id("incoming-world-name").disabled(busy));
-                    "确认导入"
+                    let version = r
+                        .level()
+                        .version
+                        .as_ref()
+                        .and_then(|v| v.name.as_deref())
+                        .filter(|v| !v.is_empty())
+                        .map(|v| format!("Minecraft {v}"))
+                        .unwrap_or_else(|| "未记录游戏版本".into());
+                    let target = current_game
+                        .map(|i| {
+                            let mut desc = crate::player::subtitle(i);
+                            if list
+                                .targets
+                                .iter()
+                                .filter(|j| j.name == i.name)
+                                .take(2)
+                                .count()
+                                > 1
+                            {
+                                desc.push_str(&format!(" · {}", i.game_dir.display()));
+                            }
+                            (i.name.clone(), desc)
+                        })
+                        .unwrap_or_else(|| ("当前游戏".to_owned(), self.dir.display().to_string()));
+                    let from = if r.level().name.trim().is_empty() {
+                        "未命名世界"
+                    } else {
+                        r.level().name.as_str()
+                    };
+                    let location = self.dir.display().to_string();
+                    p=p.child(ui::row().gap_3().bg(cx.theme().secondary).rounded(px(10.)).p_3()
+                        .child(ui::column().gap_1().min_w_0().flex_1()
+                             .child(ui::section(from.to_owned()).truncate())
+                             .child(ui::note(format!("{version} · {} 个文件 · {}",r.files(),bytes(r.bytes())),cx)))
+                        .child(ui::icon(assets::IconName::ArrowRight).text_color(cx.theme().primary))
+                        .child(ui::column().min_w_0().flex_1().gap_1()
+                            .child(div().id("world-import-target").test_support().role(Role::Status)
+                                .aria_label(target.0.clone()).child(ui::section(target.0).truncate())
+                                .tooltip(move|w,cx|component::tooltip::Tooltip::new(location.clone()).build(w,cx)))
+                            .child(ui::note(target.1,cx))))
+                      .child(ui::note("新增一份存档，保留原世界和已有存档。只导入可信来源的世界，随附的数据包可能改变玩法。",cx))
+                      .child(ui::row().gap_3().child("存档文件夹名").child(ui::note("留空使用「导入的世界」",cx)))
+                      .child(Input::new(&self.input).id("incoming-world-name").aria_label("存档文件夹名").disabled(busy));
+                    "导入副本"
                 }
                 Pending::Export(r) => {
                     p = p.child(muted(
@@ -818,7 +858,7 @@ impl Render for Panel {
                 }
             };
             if require {
-                p=p.child(Checkbox::new("accept-world-version").label("我已核对目标环境。加载器和游戏版本相同也可能丢失方块、物品或模组数据。").checked(self.accepted).disabled(busy).on_click(cx.listener(|s,on,_,cx|{s.accepted = *on;cx.notify()})))
+                p=p.child(Checkbox::new("accept-world-version").label("我已核对目标游戏。即使版本和加载器相同，也可能丢失方块、物品或模组数据。").checked(self.accepted).disabled(busy).on_click(cx.listener(|s,on,_,cx|{s.accepted = *on;cx.notify()})))
             }
             return d.child(
                 p.child(

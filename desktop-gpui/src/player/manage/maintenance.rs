@@ -125,7 +125,11 @@ impl Manage {
         cx: &mut Context<Self>,
     ) {
         let target = self.maintenance_target(w);
-        let title = format!("{} · 附加内容", target.instance.name);
+        let title = match kind {
+            ylmcl_app::intake::Kind::ResourcePack => "添加资源包".into(),
+            ylmcl_app::intake::Kind::Shaders => "添加光影包".into(),
+            _ => format!("{} · 附加内容", target.instance.name),
+        };
         let view = cx.new(|cx| addons::Addons::new(target, w, cx));
         view.update(cx, |s, cx| s.receive(source, kind, w, cx));
         show(view, title, addons::Addons::committing, w, cx)

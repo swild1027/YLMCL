@@ -31,6 +31,19 @@ impl Desktop {
         });
     }
     pub(crate) fn library_view(&mut self, cx: &mut Context<Self>) -> Div {
+        // Finding games has its own scroll area. Existing library groups keep
+        // their anchor and cannot be mistaken for more search results.
+        if self.discovery.read(cx).searching() {
+            return div().size_full().min_h_0().child(
+                div()
+                    .id("find-workspace")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .pr_1()
+                    .pb_3()
+                    .child(self.discovery.clone()),
+            );
+        }
         self.sync_library(cx);
         let render_item = cx.processor(|s, ix, _, cx| s.library_item(ix, cx));
         let status = if !self.player_note.is_empty() {
@@ -188,8 +201,7 @@ impl Desktop {
 
     fn library_header(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        let total = self.shelf.as_ref().map(|s| s.rows.len()).filter(|n|*n>0);
-        let searching=self.discovery.read(cx).searching();
+        let total = self.shelf.as_ref().map(|s| s.rows.len()).filter(|n| *n > 0);
         let quick = ui::row()
             .flex_wrap()
             .child(
@@ -233,9 +245,9 @@ impl Desktop {
                     .children(total.map(|n|ui::tag(format!("{n} 个游戏"),t.muted_foreground)))
                     .child(ui::explain("library-guide","游戏实例",
                         "同一个版本也可以有几份独立配置。点击游戏名称就能管理它。",
-                        "首页会记住上次打开的游戏。也可以在更多操作里手动指定。游戏目录和存档是否共用取决于隔离设置。",cx)))
+                        "首页会记住上次成功打开的游戏。切换卡片只影响这次选择。不同游戏是否共用存档取决于隔离设置。",cx)))
                 .child(quick))
-            .child(ui::panel(cx).px_4().py_3().gap_2().when(!searching,|panel|panel.child(ui::row().gap_4()
+            .child(ui::panel(cx).px_4().py_3().gap_2().child(ui::row().gap_4()
                 .child(div().min_w_0().flex_1().child(Input::new(&self.library_search)
                     .id("library-search").aria_label("搜索实例库").prefix(ui::icon(IconName::Search)).h(px(38.))))
                 .child(Checkbox::new("library-compact").label("紧凑列表").checked(self.compact_rows())
@@ -246,7 +258,7 @@ impl Desktop {
                 .child(Button::new("library-refresh").ghost().icon(ui::icon(IconName::RefreshCw)).accessibility_label("刷新")
                     .tooltip("重新读取游戏和已登记目录").on_click(cx.listener(|s,_,_,cx|{
                         s.refresh_player();s.read_pools(cx);cx.notify()
-                    })))))
+                    }))))
                 .child(self.discovery.clone()))
     }
 }

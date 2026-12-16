@@ -16,6 +16,27 @@ enum Mode {
     Reuse,
 }
 
+/// A recognized resource or shader pack has an unambiguous proposed
+/// destination. The underlying conflict review remains the same.
+#[derive(Clone, Copy)]
+enum SimplePack {
+    Resource,
+    Shader,
+}
+impl SimplePack {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Resource => "资源包",
+            Self::Shader => "光影包",
+        }
+    }
+    fn enable_hint(self) -> &'static str {
+        match self {
+            Self::Resource => "启动游戏后，在「选项 → 资源包」中启用。",
+            Self::Shader => "进入游戏后，在光影设置中启用。需要这份游戏已装有兼容的光影加载器。",
+        }
+    }
+}
 struct Review {
     request: AddonRequest,
     preview: AddonPreview,
@@ -34,6 +55,8 @@ pub(super) struct Addons {
     reuse_ids: std::collections::BTreeSet<u64>,
     mode: Mode,
     source: Option<PathBuf>,
+    simple: Option<SimplePack>,
+    pack_focus: FocusHandle,
     expand: bool,
     cover: bool,
     together: bool,
@@ -68,6 +91,8 @@ impl Addons {
             reuse_ids: Default::default(),
             mode: Mode::Install,
             source: None,
+            simple: None,
+            pack_focus: cx.focus_handle(),
             expand: true,
             cover: false,
             together: false,
@@ -104,10 +129,18 @@ impl Addons {
             && path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+        self.simple = match kind {
+            Kind::ResourcePack => Some(SimplePack::Resource),
+            Kind::Shaders => Some(SimplePack::Shader),
+            _ => None,
+        };
         self.source = Some(path);
         self.name.update(cx, |i, cx| i.set_value(name, w, cx));
         self.mapping
             .update(cx, |i, cx| i.set_value(destination, w, cx));
+        if self.simple.is_some() && !self.busy() {
+            self.preview(cx);
+        }
         cx.notify();
     }
 
@@ -143,7 +176,12 @@ impl Addons {
             let _ = view.update(cx, |s, cx| {
                 s.checking = false;
                 match result {
-                    Ok(rows) => s.layers = rows,
+                    Ok(rows) => {
+                        s.layers = rows;
+                        if s.simple.is_some() && s.source.is_some() {
+                            s.preview(cx);
+                        }
+                    }
                     Err(e) => s.error = Some(e),
                 }
                 cx.notify();
@@ -335,6 +373,188 @@ impl Addons {
         .detach();
     }
 
+    fn pack_preview(&self, pack: SimplePack, w: &Window, cx: &Context<Self>) -> Div {
+        let t = cx.theme();
+        let busy = self.busy();
+        let game = &self.target.instance;
+        let filename = self
+            .source
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.name.read(cx).value().to_string());
+        let saved = self.notice.is_some() && self.source.is_none();
+        let mut body = crate::ui::column().gap_3().child(
+            crate::ui::row()
+                .bg(t.secondary)
+                .rounded(px(12.))
+                .p_3()
+                .gap_3()
+                .child(
+                    crate::ui::icon(if saved {
+                        assets::IconName::Check
+                    } else {
+                        assets::IconName::Package
+                    })
+                    .size(px(24.))
+                    .text_color(t.primary),
+                )
+                .child(
+                    crate::ui::column()
+                        .flex_1()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(if saved {
+                                    format!("已添加 {filename}")
+                                } else {
+                                    filename
+                                }),
+                        )
+                        .child(
+                            crate::ui::note(
+                                format!("{}  ·  {}", game.name, crate::player::subtitle(game)),
+                                cx,
+                            )
+                            .truncate(),
+                        ),
+                )
+                .child(crate::ui::tag(pack.label(), t.primary)),
+        );
+        if saved {
+            return surface(
+                w,
+                body.child(message("addon-result", pack.enable_hint(), false, cx))
+                    .child(quiet("若要移除，请打开这份游戏的「概览 → 附加内容」。", cx)),
+                actions(cx).child(
+                    Button::new("close-added-pack")
+                        .track_focus(&self.pack_focus)
+                        .primary()
+                        .label("完成")
+                        .on_click(|_, w, cx| w.close_dialog(cx)),
+                ),
+            );
+        }
+
+        if self.checking {
+            body = body.child(quiet("正在检查文件和已有内容…", cx));
+        }
+        if let Some(result) = &self.review {
+            let r = &result.preview;
+            let single = r.write.len() == 1
+                && r.remove.is_empty()
+                && r.preserved.is_empty()
+                && r.overlap.is_empty();
+            let summary = if single {
+                format!(
+                    "会复制到这份游戏的{}文件夹，原文件保留在原处。",
+                    pack.label()
+                )
+            } else if r.remove.is_empty() && r.preserved.is_empty() {
+                if r.write.is_empty() && r.overlap.is_empty() {
+                    "没有需要写入的新文件。".to_string()
+                } else {
+                    format!("将写入 {} 个文件。", r.write.len())
+                }
+            } else {
+                format!(
+                    "将写入 {} 个文件，移除 {} 个，保留 {} 处本机改动。",
+                    r.write.len(),
+                    r.remove.len(),
+                    r.preserved.len()
+                )
+            };
+            body = body.child(message("simple-pack-review", summary, false, cx));
+            if !r.overlap.is_empty() {
+                body = body.child(
+                    Checkbox::new("addon-allow-cover")
+                        .label(format!(
+                            "有 {} 个文件重名。使用新文件，并保留原件以便撤销。",
+                            r.overlap.len()
+                        ))
+                        .checked(self.cover)
+                        .disabled(busy)
+                        .on_click(cx.listener(|s, on, _, cx| {
+                            s.cover = *on;
+                            s.preview(cx)
+                        })),
+                );
+            }
+            if r.group_blocked {
+                body = body.child(quiet(
+                    "已有本机改动，本次暂不能整体添加。请在更多选项里查看详情。",
+                    cx,
+                ))
+            }
+            if !single {
+                body = body.children(result.details.iter().cloned());
+            }
+        }
+        if let Some(e) = &self.error {
+            body = body.child(message("addon-error", e.clone(), true, cx));
+        }
+        body = body.child(quiet(pack.enable_hint(), cx));
+        let available = self
+            .review
+            .as_ref()
+            .is_some_and(|r| r.preview.token.is_some());
+        surface(
+            w,
+            body,
+            actions(cx)
+                .child(
+                    Button::new("addon-customize")
+                        .ghost()
+                        .label("更多选项")
+                        .tooltip("查看目标路径，调整名称、压缩包处理方式和文件冲突规则。")
+                        .disabled(busy)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            let f = s.name.read(cx).focus_handle(cx);
+                            w.defer(cx, move |w, cx| f.focus(w, cx));
+                            s.simple = None;
+                            s.review = None;
+                            s.cover = false;
+                            cx.notify()
+                        })),
+                )
+                .child(div().flex_1())
+                .child(
+                    Button::new("cancel-add-pack")
+                        .track_focus(&self.pack_focus)
+                        .ghost()
+                        .label("取消")
+                        .disabled(self.committing)
+                        .on_click(|_, w, cx| w.close_dialog(cx)),
+                )
+                .when(self.error.is_some(), |d| {
+                    d.child(
+                        Button::new("addon-preview")
+                            .outline()
+                            .label("重新检查")
+                            .disabled(busy)
+                            .on_click(cx.listener(|s, _, _, cx| s.preview(cx))),
+                    )
+                })
+                .child(
+                    Button::new("addon-apply")
+                        .primary()
+                        .label(if self.committing {
+                            "正在添加…".into()
+                        } else {
+                            format!("添加{}", pack.label())
+                        })
+                        .disabled(busy || !available)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.pack_focus.focus(w, cx);
+                            s.apply(cx)
+                        })),
+                ),
+        )
+    }
+
     fn request(&self, cx: &App) -> Option<AddonRequest> {
         let source = || {
             Some(LocalAddonSource {
@@ -510,6 +730,9 @@ impl Addons {
 
 impl Render for Addons {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(kind) = self.simple {
+            return self.pack_preview(kind, w, cx);
+        }
         let busy = self.busy();
         let source_needed = matches!(
             self.mode,
