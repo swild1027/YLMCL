@@ -45,14 +45,16 @@ pub(super) fn panorama(
     } else {
         img(scene().with_preview(move || crate::art::first_sky(&preview, pixels)))
     };
-    div()
+    let edge = height - 8.;
+    ui::row()
         .w_full()
+        .gap_0()
         .h(px(height))
         .flex_shrink_0()
         .overflow_hidden()
         .relative()
         .rounded(px(17.))
-        .bg(rgb(0x111e31))
+        .bg(rgb(0x06080d))
         .child(
             art.size_full()
                 .absolute()
@@ -67,16 +69,25 @@ pub(super) fn panorama(
                 .rounded(px(17.))
                 .bg(linear_gradient(
                     90.,
-                    linear_color_stop(rgb(0x091425).opacity(0.93), 0.),
-                    linear_color_stop(rgb(0x091425).opacity(0.), 0.84),
+                    linear_color_stop(rgb(0x06080d), 0.43),
+                    linear_color_stop(rgb(0x06080d).opacity(0.10), 0.97),
                 )),
         )
         .child(
+            div()
+                .relative()
+                .flex_shrink_0()
+                .ml(px(7.))
+                .child(crate::command_core::Core::badge(&workspace.core, edge)),
+        )
+        .child(
             ui::column()
+                .flex_1()
                 .relative()
                 .justify_center()
                 .h_full()
-                .p(px(if height > 190. { 32. } else { 23. }))
+                .pl(px(12.))
+                .pr(px(20.))
                 .gap_2()
                 .child(
                     div()
@@ -95,7 +106,7 @@ pub(super) fn panorama(
                 )
                 .child(
                     div()
-                        .max_w(relative(0.59))
+                        .max_w(relative(0.66))
                         .text_size(px(14.))
                         .line_height(px(22.))
                         .text_color(rgb(0xd6dfed))
@@ -337,9 +348,6 @@ impl Workspace {
                         .role(Role::Navigation)
                         .aria_label("工作区模式")
                         .gap_2()
-                        .when(!self.command_deck(cx), |b| {
-                            b.child(crate::command_core::Core::badge(&self.core, 44.))
-                        })
                         .when(global, |b| {
                             b.child(
                                 Button::new("server-library")

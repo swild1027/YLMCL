@@ -49,3 +49,16 @@ on its own GUI thread until its window closes. The integration driver can
 exercise that same receiver on a hidden replay window with a Shell file
 data object. Normal builds do not retain the test reference. No system
 clipboard or physical pointer is involved.
+
+Stage 6Z5 uses the upper DirectComposition visual slot inside the GPUI HWND.
+This affects client children only. The desktop window keeps its regular Z order.
+Rebind the rasterizer before native surfaces and again before the main pass.
+Present1 receives a full frame on every path, including retry. The launcher
+does not host child controls under the surface. Revisit the slot before
+embedding a native child view.
+
+Small size steps reuse the client backing immediately. A growing dimension
+gets at most 192 pixels of requested headroom before 64 pixel alignment.
+Surplus up to 800,000 pixels survives a brief pause between drags. Larger
+reductions keep the original trim delay. Client rendering stays pixel exact.
+See [6Z5 validation](../../../docs/research/STAGE6-6Z5.md).

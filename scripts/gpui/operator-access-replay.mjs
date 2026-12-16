@@ -95,7 +95,19 @@ try{
   await send("resize",{width:900,height:620});
   await wait("new-server");
   await pause(480);
+  const coreBounds=async(min,width)=>{
+    const hits=(await inspect()).elements.filter(e=>e.id==="command-core");
+    assert.equal(hits.length,1,"exactly one command block");
+    const b=hits[0].bounds;
+    assert(b.width>=min&&b.width<=width&&b.y>=56,JSON.stringify(b));
+  };
+  await coreBounds(200,320);
   await shot("01-welcome");
+  await send("resize",{width:1280,height:820});
+  await shot("01-wide");
+  await coreBounds(270,320);
+  await send("resize",{width:900,height:620});
+  await pause(270);
   await click("bring-server");
   await wait("browse-server");
   assert.equal(element(await inspect(),"inspect-server").disabled,true);
@@ -105,6 +117,7 @@ try{
   assert.equal(element(await inspect(),"create-server-submit").disabled,true);
   assert.equal(element(await inspect(),"server-eula").checked,false);
   await shot("03-vanilla");
+  await coreBounds(58,80);
   await click("paper-mode");
   await wait("server-eula");
   assert.equal(element(await inspect(),"server-eula").checked,false);

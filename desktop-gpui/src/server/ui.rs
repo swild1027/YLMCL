@@ -57,7 +57,12 @@ pub(in crate::server) fn console_stage(
     content: Div,
 ) -> Div {
     let small = width < 1080. || height < 700.;
-    let edge = ((height - 56.) * 0.38).clamp(211., (width * 0.256).clamp(223., 341.));
+    // Let the core share the hero with the operating controls. Retain at
+    // least 440 logical pixels for names, context and the three actions.
+    let available = (width - if width >= 1150. { 156. } else { 142. }).max(640.);
+    let edge = ((height - 56.) * if small { 0.39 } else { 0.435 })
+        .clamp(213., (available * 0.35).clamp(224., 388.));
+    let inset = (available * 0.105).min((available - edge - 440.).max(14.));
     crate::ui::row()
         .w_full()
         .relative()
@@ -68,7 +73,7 @@ pub(in crate::server) fn console_stage(
         .bg(linear_gradient(
             90.,
             linear_color_stop(rgb(0x152333), 0.),
-            linear_color_stop(rgb(0x06080d), 0.63),
+            linear_color_stop(rgb(0x06080d), 0.53),
         ))
         .child(
             content
@@ -79,7 +84,7 @@ pub(in crate::server) fn console_stage(
         )
         .child(
             crate::ui::row()
-                .mr(px(if small { 24. } else { 45. }))
+                .mr(px(inset))
                 .flex_shrink_0()
                 .child(crate::command_core::Core::badge(core, edge)),
         )
@@ -493,11 +498,17 @@ impl Render for Workspace {
                     self.status.as_ref().is_some_and(|s| s.state == "running")
                 }
             });
-        self.core
-            .update(cx, |core, cx| core.update_scene(!deck, running, cx));
         let height = f32::from(w.viewport_size().height);
-        let welcome=self.tab==Tab::Library && self.rows.is_empty() && self.detached.is_none() && !self.import.open;
-        if self.installed && !welcome {self.release_intro(cx);}
+        let welcome = self.tab == Tab::Library
+            && self.rows.is_empty()
+            && self.detached.is_none()
+            && !self.import.open;
+        let hero = deck || welcome || !self.installed;
+        self.core
+            .update(cx, |core, cx| core.update_scene(!hero, running, cx));
+        if self.installed && !welcome {
+            self.release_intro(cx);
+        }
         let mut content = div()
             .flex_1()
             .min_h_0()
@@ -507,10 +518,33 @@ impl Render for Workspace {
             .gap(px(if compact { 11. } else { 15. }))
             .px(px(if compact { 20. } else { 30. }))
             .py(px(if compact { 15. } else { 20. }))
-            .when(
-                !deck && self.installed && !welcome,
-                |d| d.child(self.header(cx)),
-            );
+            .when(!hero, |d| {
+                // Share the existing vertical padding with the compact core.
+                // Keep all command fields and scroll viewports at their old height.
+                let edge = if compact || height < 710. { 60. } else { 76. };
+                d.child(
+                    crate::ui::row()
+                        .relative()
+                        .w_full()
+                        .flex_shrink_0()
+                        .min_h(px(44.))
+                        .child(
+                            div()
+                                .w(px(edge))
+                                .flex_shrink_0()
+                                .h(px(44.))
+                                .relative()
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(px((44. - edge) * 0.5))
+                                        .child(crate::command_core::Core::badge(&self.core, edge)),
+                                ),
+                        )
+                        .child(div().min_w_0().flex_1().child(self.header(cx))),
+                )
+            });
         if let Some(error) = self.read_error.as_ref().filter(|e| e.as_str() != NO_SUITE) {
             content = content.child(
                 div()
@@ -554,7 +588,7 @@ impl Render for Workspace {
                     .when(owns_scroll, |d| d.flex().flex_col())
                     .when(!owns_scroll, |d| d.overflow_y_scroll())
                     .child(if self.tab == Tab::Library {
-                        self.library(cx)
+                        self.library(width, height, cx)
                     } else if self.tab == Tab::Connect {
                         div().children(self.connection.clone())
                     } else {

@@ -1,13 +1,13 @@
 use super::*;
 
 impl Workspace {
-    pub(super) fn library(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn library(&self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let t = cx.theme().clone();
         let mut body = crate::ui::column().gap_4();
         if self.rows.is_empty() && self.detached.is_none() && !self.import.open {
             body = body.child(super::shell::panorama(
                 self,
-                216.,
+                (width * 0.23).clamp(222., 310.).min((height - 56.) * 0.40),
                 "服主套件已就绪",
                 "接入你的第一台服务器",
                 "创建一个新的世界，或继续管理已经拥有的服务器。",

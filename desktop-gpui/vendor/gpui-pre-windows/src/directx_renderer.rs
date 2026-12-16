@@ -80,6 +80,7 @@ pub(crate) struct DirectXRendererDevices {
 struct DirectXResources {
     // Direct3D rendering objects
     swap_chain: IDXGISwapChain1,
+    rasterizer: ID3D11RasterizerState,
     capacity: (u32, u32),
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
@@ -239,6 +240,9 @@ impl DirectXRenderer {
             }],
         )?;
         unsafe {
+            // The immediate context is shared. Restore the full-window pass
+            // even if a previous draw left a scissor or different cull mode.
+            device_context.RSSetState(&resources.rasterizer);
             device_context.ClearRenderTargetView(
                 resources
                     .render_target_view
@@ -289,7 +293,7 @@ impl DirectXRenderer {
             self.cancel_present_retry();
             if let Some(resources) = &self.resources {
                 // A failed non-blocking Present leaves the back buffer intact.
-                unsafe { resources.swap_chain.Present(0, DXGI_PRESENT(0)) }
+                present_full(&resources.swap_chain, DXGI_PRESENT(0))
                     .ok()
                     .context("Submitting last resized frame")?;
             }
@@ -307,7 +311,7 @@ impl DirectXRenderer {
             // A DirectComposition burst can outrun the composition queue. Do
             // not hold up the next WM_SIZE waiting for a stale intermediate
             // frame. One timer submits the latest frame after input stops.
-            let outcome = unsafe { chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT) };
+            let outcome = present_full(chain, DXGI_PRESENT_DO_NOT_WAIT);
             if outcome.is_ok() {
                 self.cancel_present_retry();
                 return Ok(());
@@ -325,7 +329,7 @@ impl DirectXRenderer {
                 return outcome.ok().context("Presenting resized frame");
             }
         }
-        let outcome = unsafe { chain.Present(0, DXGI_PRESENT(0)) };
+        let outcome = present_full(chain, DXGI_PRESENT(0));
         self.cancel_present_retry();
         outcome.ok().context("Presenting swap chain failed")
     }
@@ -671,8 +675,19 @@ impl DirectXRenderer {
         self.live_resize = false;
         self.trim_live_surface_at = self
             .needs_surface_trim()
-            .then(|| std::time::Instant::now() + quiet_period);
+            .then(|| std::time::Instant::now() + self.trim_delay(quiet_period));
         self.trim_live_surface_at.is_some()
+    }
+
+    // A second drag often follows mouse-up immediately. Keep only a small
+    // reserve across that pause. Large reductions still retire promptly.
+    fn trim_delay(&self, quiet: std::time::Duration) -> std::time::Duration {
+        let Some(r) = self.resources.as_ref() else {
+            return quiet;
+        };
+        let excess = (r.capacity.0 as u64 * r.capacity.1 as u64)
+            .saturating_sub(self.width as u64 * self.height as u64);
+        if excess <= 800_000 { quiet * 5 } else { quiet }
     }
 
     fn needs_surface_trim(&self) -> bool {
@@ -699,8 +714,8 @@ impl DirectXRenderer {
     }
 
     /// Snapping, layout utilities and DPI changes can send consecutive
-    /// WM_SIZE without entering Win32's modal sizing loop. Keep the first
-    /// change exact and coalesce only the backing storage of a burst.
+    /// WM_SIZE without entering Win32's modal sizing loop. Reuse the
+    /// backing for small steps, but never scale the displayed scene.
     pub(crate) fn resize(
         &mut self,
         new_size: Size<DevicePixels>,
@@ -718,6 +733,7 @@ impl DirectXRenderer {
             let now = std::time::Instant::now();
             let previous = self.last_size_change.replace(now);
             in_size_burst(previous, now, quiet_period)
+                || (w.abs_diff(self.width) <= 96 && h.abs_diff(self.height) <= 96)
         } else {
             false
         };
@@ -725,7 +741,7 @@ impl DirectXRenderer {
         if !self.live_resize {
             self.trim_live_surface_at = self
                 .needs_surface_trim()
-                .then(|| std::time::Instant::now() + quiet_period);
+                .then(|| std::time::Instant::now() + self.trim_delay(quiet_period));
         }
         Ok(self.trim_live_surface_at.is_some())
     }
@@ -1011,6 +1027,10 @@ impl DirectXRenderer {
             return Ok(Vec::new());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
+        // A character can be the first pass on a fresh device, before
+        // pre_draw. Do not inherit D3D's default backface culling.
+        let resources = self.resources.as_ref().context("missing render target")?;
+        unsafe { devices.device_context.RSSetState(&resources.rasterizer) };
         let mut images = Vec::with_capacity(surfaces.len());
         let mut sprites = Vec::new();
         for surface in surfaces {
@@ -1155,6 +1175,13 @@ impl DirectXRenderer {
     }
 }
 
+// Use the same explicit full frame for ordinary, resize and retry presents.
+// GPUI repaints the entire viewport, so no stale subrectangle is valid.
+fn present_full(chain: &IDXGISwapChain1, flags: DXGI_PRESENT) -> windows::core::HRESULT {
+    let params = DXGI_PRESENT_PARAMETERS::default();
+    unsafe { chain.Present1(0, flags, &params) }
+}
+
 fn in_size_burst(
     previous: Option<std::time::Instant>,
     now: std::time::Instant,
@@ -1167,11 +1194,15 @@ fn in_size_burst(
 /// change the viewport size, and don't round above the D3D11 texture limit.
 fn live_capacity(current: (u32, u32), new: (u32, u32)) -> (u32, u32) {
     fn axis(current: u32, new: u32) -> u32 {
-        const GRANULE: u32 = 256;
+        const GRANULE: u32 = 64;
         if new <= current {
             current
         } else {
-            let rounded = new.div_ceil(GRANULE).saturating_mul(GRANULE);
+            let reserve = (current / 8).min(192);
+            let rounded = new
+                .max(current.saturating_add(reserve))
+                .div_ceil(GRANULE)
+                .saturating_mul(GRANULE);
             if rounded <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION {
                 rounded
             } else {
@@ -1204,15 +1235,27 @@ mod capacity_tests {
     fn a_drag_does_not_reallocate_for_every_intermediate_extent() {
         assert_eq!(live_capacity((1920, 1230), (1640, 1055)), (1920, 1230));
         let grown = live_capacity((1920, 1230), (2180, 1385));
-        assert_eq!(grown, (2304, 1536));
+        assert_eq!(grown, (2240, 1408));
         assert_eq!(live_capacity(grown, (2181, 1386)), grown);
         assert_eq!(live_capacity(grown, (1920, 1230)), grown);
     }
 
     #[test]
+    fn two_small_sweeps_grow_the_backing_only_once() {
+        let mut capacity = (1920, 1230);
+        let mut changes = 0;
+        for delta in (0..=132).chain((0..132).rev()).cycle().take(530) {
+            let next = live_capacity(capacity, (1920 + delta, 1230 + delta));
+            changes += usize::from(capacity != next);
+            capacity = next;
+        }
+        assert_eq!(changes, 1);
+    }
+
+    #[test]
     fn reserve_only_the_axes_that_grow() {
-        assert_eq!(live_capacity((1920, 1230), (1921, 800)), (2048, 1230));
-        assert_eq!(live_capacity((1920, 1230), (900, 1231)), (1920, 1280));
+        assert_eq!(live_capacity((1920, 1230), (1921, 800)), (2112, 1230));
+        assert_eq!(live_capacity((1920, 1230), (900, 1231)), (1920, 1408));
     }
 }
 
@@ -1242,10 +1285,11 @@ impl DirectXResources {
             depth_stencil_view,
             viewport,
         ) = create_resources(devices, &swap_chain, width, height)?;
-        set_rasterizer_state(&devices.device, &devices.device_context)?;
+        let rasterizer = create_rasterizer_state(&devices.device)?;
 
         Ok(Self {
             swap_chain,
+            rasterizer,
             capacity: (width, height),
             render_target: Some(render_target),
             render_target_view,
@@ -1364,7 +1408,9 @@ impl DirectXRenderPipelines {
 impl DirectComposition {
     pub fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
         let comp_device = get_comp_device(dxgi_device)?;
-        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;
+        // The launcher owns a single, complete GPUI client. Keep that visual
+        // above child HWNDs, without promoting the desktop window to topmost.
+        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, true) }?;
         let comp_visual = unsafe { comp_device.CreateVisual() }?;
 
         Ok(Self {
@@ -1811,7 +1857,7 @@ fn create_depth_stencil_texture_and_view(
 }
 
 #[inline]
-fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Result<()> {
+fn create_rasterizer_state(device: &ID3D11Device) -> Result<ID3D11RasterizerState> {
     let desc = D3D11_RASTERIZER_DESC {
         FillMode: D3D11_FILL_SOLID,
         CullMode: D3D11_CULL_NONE,
@@ -1829,8 +1875,7 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
         device.CreateRasterizerState(&desc, Some(&mut state))?;
         state.unwrap()
     };
-    unsafe { device_context.RSSetState(&rasterizer_state) };
-    Ok(())
+    Ok(rasterizer_state)
 }
 
 // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
