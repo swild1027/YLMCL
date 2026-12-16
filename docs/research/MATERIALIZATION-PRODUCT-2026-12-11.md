@@ -28,3 +28,21 @@
 ## 未扩大范围
 
 NTFS 只纳入有发行证据且没有被玩家选择或附加层接管的顶层 JAR。真实同版先前已通过，跨发行使用同一判定，不能由摘要相同推断写入权限。有实际误写或补丁需求的文件可以独立化；普通 ACL 不是同账户恶意进程沙箱。不增加资源类别、常驻状态监控或默认共享，不涉及 WOF、WIM、wimlib 或 VFS。整包工况、峰值内存、设备 I/O 及不同驱动版本未由上述物化测试统一度量。
+
+## 6Y · 三种写入方式复查
+
+同一个启动入口下，普通文件与 ReFS 块克隆都是独立可写的文件。NTFS 硬链接是玩家明确选择的另一种关系。目录隔离、安装来源、内容校验与存储方式分别判断。保持 [Microsoft 对硬链接的定义](https://learn.microsoft.com/en-us/windows/win32/fileio/hard-links-and-junctions)及 [ReFS 块克隆约束](https://learn.microsoft.com/en-us/windows-server/storage/refs/block-cloning)。
+
+| 路径 | 实际接线与证据 | 保留条件 |
+| --- | --- | --- |
+| 独立文件 | 发行版安装的 [stage_from_cache](../../crates/ylmcl-orchestrator/src/lib.rs)、[附加内容](../../crates/ylmcl-app/src/addons.rs)、[世界迁出](../../crates/ylmcl-app/src/player/world_management/transfer.rs)进入 [stage_path](../../crates/ylmcl-storage/src/install.rs)。本机两个 NTFS 卷同卷与跨卷实测 `IndependentCopy`，4 MiB 目标可单改，替换失败回滚后保留旧目标和原始来源。 | 外部写入、解压流等按各自路径处理。没有把所有本地文件宣称为经过同一个克隆入口。 |
+| ReFS | [materialize](../../crates/ylmcl-storage/src/materialize.rs)及 [共享下载缓存](../../crates/ylmcl-download/src/cache.rs)按打开的源句柄检查 ReFS 与块引用能力。至少 1 MiB，独立目标、同卷，克隆后复验身份、链接数、摘要及刷盘。当前无 ReFS 卷。本轮复核了 [真实事务日志](https://github.com/swild1027/YLMCL/actions/runs/49068341367/job/150935837013)中首次发布与替换回滚均命中克隆，以及 [跨卷实包日志](https://github.com/swild1027/YLMCL/actions/runs/48721058953/job/149767325342)的独立复制。 | 对比 `31ee475`，原生克隆与核验主体、reflink-copy 0.1.33 未换。新增的缓存入口没有当作本轮真卷实跑。卷支持不等于单文件命中。克隆不可用可独立复制，校验失败必须报错。 |
+| 显式 NTFS 共享 | [原生入口](../../desktop-gpui/src/player/manage/maintenance/sharing.rs)→ [应用服务](../../crates/ylmcl-app/src/managed_sharing.rs)→ [文件身份、写保护与部署](../../crates/ylmcl-storage/src/deployment.rs)。两次真实 Shell 投递导入两个同名包，2 MiB 模拟 Mod 的链接数从各 1 变为同一文件的 3，含一个受保护对象。原地写入被拒绝。第二份退出后为 2 和 1，改写退出的游戏不影响对方。 | 仅资料区内、同一 NTFS 卷、受管独立游戏且有发行证据的顶层 Mod。外部接入与迁到资料区以外的位置不强行纳入。附加层、玩家保留、退出项及未知别名不代替授权。 |
+
+### 已修复的失败路径
+
+在旧版「共享」预览后改变一份 Mod，长度不变。文件仍独立，原窗口却提示共享已更新，开启了全局新增并留下两份登记。现在预览绑定到双方 ID、实际目录、名称、文件对象、发行摘要和共享开关。确认只处理已预览的目标，在共享租约和游戏写入保护内重验。首批校验失败没有游戏标记、登记或全局启用。真实用户的脚本仍可分别设置全局策略和部署。
+
+部署按原有 16 项分批记账，不对已经完成的批次作整包回滚承诺。测试中第 20 个文件改变，前 16 个仍能在重开后核对，全局新增保持关闭，后四个没有发布。恢复被修改的样本后重新确认，只处理剩余四项。另查了来源相同但物理文件更换、其他窗口停用、单侧替换和修复、丢失记录时拒绝修改与独立迁出。
+
+[端到端回放](../../scripts/gpui/storage-paths-replay.mjs)使用带 ui-replay 的调试构建和新输出目录。[共享集成测试](../../crates/ylmcl-app/tests/sharing_integration.rs)直接检查物理身份、内容和账本。跨卷测试显式提供两个不同卷上可写的临时父目录 `YLMCL_COPY_TEST_FROM`、`YLMCL_COPY_TEST_TO`，运行 `cargo test -p ylmcl-storage --lib cross_volume_copy -- --ignored --nocapture`。真 ReFS 测试只接受实际块克隆。

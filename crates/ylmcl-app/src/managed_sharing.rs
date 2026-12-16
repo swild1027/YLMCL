@@ -90,6 +90,8 @@ pub struct InstanceSharing {
 /// Read on explicit entry to the storage screen, never on ordinary launch.
 pub struct SharingOverview {
     pub supported: bool,
+    /// A property of the managed instance volume, not a receipt for any file.
+    pub block_clone_capable: bool,
     pub state: SharingState,
     pub report: SharingReport,
     pub choices: Vec<SharingPeer>,
@@ -121,6 +123,53 @@ pub struct SharingFile {
 pub struct SharingPreview {
     pub candidates: usize,
     pub logical_savings_bytes: u64,
+    pool_enabled: bool,
+    // A display estimate alone cannot authorize a different game, file
+    // object, release or pool policy by the time the player confirms.
+    games: [ReviewedGame; 2],
+    candidates_by_path: BTreeMap<String, ReviewedFile>,
+}
+
+impl SharingPreview {
+    pub fn enables_pool(&self) -> bool {
+        !self.pool_enabled
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct ReviewedGame {
+    id: String,
+    name: String,
+    directory: PathBuf,
+}
+impl ReviewedGame {
+    fn from_game(game: &LoadedInstance, directory: &Path) -> Self {
+        Self {
+            id: game.id().to_owned(),
+            name: game.display_name().to_owned(),
+            directory: directory.to_owned(),
+        }
+    }
+}
+struct ReviewedFile {
+    sha1: String,
+    bytes: u64,
+    ids: [Identity; 2],
+}
+enum Approval {
+    Pair(Box<SharingPreview>),
+    Resume { enabled: bool },
+}
+impl Approval {
+    fn was_enabled(&self) -> bool {
+        match self {
+            Self::Pair(p) => p.pool_enabled,
+            Self::Resume { enabled } => *enabled,
+        }
+    }
+}
+fn stale_pair() -> CommandError {
+    failure("游戏文件或共享设置已变化，请重新选择并核对。已完成的批次会保留。")
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -155,6 +204,8 @@ struct Object {
 }
 
 struct Projection {
+    sha1: String,
+    size: u64,
     name: String,
     key: String,
     paths: Vec<PathBuf>,
@@ -684,12 +735,23 @@ fn project_pair(
     left: LoadedInstance,
     right: LoadedInstance,
     archive: Option<&Path>,
+    review: Option<&SharingPreview>,
 ) -> Result<SharingReport, CommandError> {
-    if !cfg!(windows) || !store.ledger.enabled {
+    if !cfg!(windows) || (!store.ledger.enabled && review.is_none()) {
         return Err(failure("请先显式开启全局试点（仅本机 NTFS）"));
     }
     let (left_game, left_path) = visible_game(&store.data, &left)?;
     let (right_game, right_path) = visible_game(&store.data, &right)?;
+    if review.is_some_and(|p| {
+        p.games
+            != [
+                ReviewedGame::from_game(&left, &left_game),
+                ReviewedGame::from_game(&right, &right_game),
+            ]
+            || p.candidates_by_path.is_empty()
+    }) {
+        return Err(stale_pair());
+    }
     enrollment(
         Some(store),
         left.id(),
@@ -719,6 +781,133 @@ fn project_pair(
         (right.id(), right_game, right_path),
     ];
     store.settle_stages()?;
+    // Use the volume of the existing pool lease. Creating a ledger just
+    // to query its volume would make a failed first approval persistent.
+    let pool_volume = deployment::observe_usage(&store.dir.join("lease"))
+        .map_err(failure)?
+        .id;
+    let mut projected = 0;
+    let mut pending = Vec::new();
+    let mut accepted = 0usize;
+    for (name, (sha, size)) in materials.files {
+        let expected = review.and_then(|v| v.candidates_by_path.get(&name));
+        if review.is_some() && expected.is_none() {
+            continue;
+        }
+        if expected.is_some_and(|p| p.sha1 != sha || p.bytes != size) {
+            return Err(stale_pair());
+        }
+        let paths = roots
+            .iter()
+            .map(|(_, game, _)| checked(game, Path::new(&name)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut inputs = Vec::new();
+        for path in &paths {
+            let mut f = match CheckedFile::open(path) {
+                Ok(file) => file,
+                Err(e) if e.kind() == ErrorKind::NotFound => break,
+                Err(e) => return Err(failure(e)),
+            };
+            let seen = f.state().map_err(failure)?;
+            if !seen.id.same_volume(pool_volume) {
+                return Err(failure("部署对象与两个游戏必须在同一 NTFS 卷"));
+            }
+            if seen.len != size || !f.eligible_volume() {
+                break;
+            }
+            let (actual, key) = f.digest().map_err(failure)?;
+            if actual != sha {
+                break;
+            }
+            inputs.push((f, seen, key));
+        }
+        if inputs.len() != 2 || inputs[0].2 != inputs[1].2 {
+            if review.is_some() {
+                return Err(stale_pair());
+            }
+            continue;
+        }
+        if expected.is_some_and(|p| p.ids != [inputs[0].1.id, inputs[1].1.id]) {
+            return Err(stale_pair());
+        }
+        let key = inputs[0].2.clone();
+        let old_id = store.ledger.objects.get(&key).and_then(|o| o.identity);
+        // Refuse aliases outside this game's recorded deployment.
+        if inputs.iter().enumerate().any(|(i, (_, s, _))| {
+            s.links != 1
+                && (Some(s.id) != old_id
+                    || store
+                        .ledger
+                        .instances
+                        .get(roots[i].0)
+                        .and_then(|r| r.files.get(&name))
+                        != Some(&key))
+        }) {
+            if review.is_some() {
+                return Err(stale_pair());
+            }
+            continue;
+        }
+        if inputs.iter().all(|(_, seen, _)| Some(seen.id) == old_id) {
+            if review.is_some() {
+                return Err(stale_pair());
+            }
+            continue;
+        }
+        if roots.iter().any(|(id, _, _)| {
+            store
+                .ledger
+                .instances
+                .get(*id)
+                .and_then(|row| row.files.get(&name))
+                .is_some_and(|k| k != &key)
+        }) {
+            return Err(failure("该文件已有其他部署记录，请先拆分"));
+        }
+        pending.push(Projection {
+            name,
+            key,
+            sha1: sha,
+            size,
+            paths,
+            inputs,
+        });
+        accepted += 1;
+        if pending.len() == BATCH {
+            if projected == 0 {
+                start_pair(store, &roots, archive.as_deref(), materials.same_release)?;
+            }
+            projected += commit_batch(store, &mut pending, &roots)?;
+        }
+    }
+    if review.is_some_and(|p| accepted != p.candidates_by_path.len()) {
+        return Err(stale_pair());
+    }
+    if !pending.is_empty() {
+        if projected == 0 {
+            start_pair(store, &roots, archive.as_deref(), materials.same_release)?;
+        }
+        projected += commit_batch(store, &mut pending, &roots)?;
+    }
+    if projected > 0 && !store.ledger.enabled {
+        store.ledger.enabled = true;
+        store.save()?;
+    }
+    let mut report = store.report(false)?;
+    report.projected = projected;
+    Ok(report)
+}
+
+type PairRoots<'a> = [(&'a str, PathBuf, PathBuf); 2];
+
+/// The first verified batch owns a recovery record before any alias can
+/// appear. Rejecting the preview before this point leaves both games alone.
+fn start_pair(
+    store: &mut Store,
+    roots: &PairRoots<'_>,
+    archive: Option<&Path>,
+    same_release: bool,
+) -> Result<(), CommandError> {
     for (position, (id, _, relative)) in roots.iter().enumerate() {
         let row = store
             .ledger
@@ -734,114 +923,47 @@ fn project_pair(
         if row.game != *relative || !row.enabled {
             return Err(failure("该实例已经退出共享，请保留其选择"));
         }
-        if archive.is_some() && (position == 0 || materials.same_release) {
-            row.archive_hint = archive.clone();
+        if archive.is_some() && (position == 0 || same_release) {
+            row.archive_hint = archive.map(Path::to_owned);
         }
     }
     store.save()?;
-    for (_, game, _) in &roots {
-        store.mark(game)?;
-    }
-    let pool_volume = CheckedFile::open(&store.dir.join("ledger.json"))
-        .and_then(|f| f.state())
-        .map_err(failure)?
-        .id;
-    fs::create_dir_all(checked(&store.dir, Path::new("objects"))?).map_err(failure)?;
-    let mut projected = 0;
-    let mut pending = Vec::new();
-    for (name, (sha, size)) in materials.files {
-        let paths = roots
-            .iter()
-            .map(|(_, game, _)| checked(game, Path::new(&name)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut inputs = Vec::new();
-        for path in &paths {
-            let mut f = match CheckedFile::open(path) {
-                Ok(f) => f,
-                Err(e) if e.kind() == ErrorKind::NotFound => break,
-                Err(e) => return Err(failure(e)),
-            };
-            let seen = f.state().map_err(failure)?;
-            if !seen.id.same_volume(pool_volume) {
-                return Err(failure("部署对象与两实例必须在同一 NTFS 卷"));
-            }
-            if seen.len != size || !f.eligible_volume() {
-                break;
-            }
-            let (actual, key) = f.digest().map_err(failure)?;
-            if actual != sha {
-                break;
-            }
-            inputs.push((f, seen, key));
-        }
-        if inputs.len() != 2 || inputs[0].2 != inputs[1].2 {
-            continue;
-        }
-        let key = inputs[0].2.clone();
-        // Unknown links are never adopted, even if their contents match.
-        let old_id = store.ledger.objects.get(&key).and_then(|o| o.identity);
-        if inputs.iter().enumerate().any(|(i, (_, s, _))| {
-            s.links != 1
-                && (Some(s.id) != old_id
-                    || store.ledger.instances[roots[i].0].files.get(&name) != Some(&key))
-        }) {
-            continue;
-        }
-        store
-            .ledger
-            .objects
-            .entry(key.clone())
-            .or_insert_with(|| Object {
-                identity: None,
-                size,
-                sha1: sha,
-                source: None,
-                release: None,
-            });
-        for ((id, _, _), (_, seen, _)) in roots.iter().zip(&inputs) {
-            if Some(seen.id) == old_id {
-                continue;
-            }
-            if store.ledger.instances[*id]
-                .files
-                .get(&name)
-                .is_some_and(|k| k != &key)
-            {
-                return Err(failure("该文件已有其他部署记录，请先拆分"));
-            }
-            store
-                .ledger
-                .instances
-                .get_mut(*id)
-                .unwrap()
-                .files
-                .insert(name.clone(), key.clone());
-        }
-        if inputs.iter().any(|(_, seen, _)| Some(seen.id) != old_id) {
-            pending.push(Projection {
-                name,
-                key,
-                paths,
-                inputs,
-            });
-        }
-        if pending.len() == BATCH {
-            projected += commit_batch(store, &mut pending, &[&roots[0].1, &roots[1].1])?;
+    for (_, game, _) in roots {
+        if !sharing_marker(game)? {
+            store.mark(game)?;
         }
     }
-    projected += commit_batch(store, &mut pending, &[&roots[0].1, &roots[1].1])?;
-    let mut report = store.report(false)?;
-    report.projected = projected;
-    Ok(report)
+    fs::create_dir_all(checked(&store.dir, Path::new("objects"))?).map_err(failure)
 }
 
 fn commit_batch(
     store: &mut Store,
     pending: &mut Vec<Projection>,
-    games: &[&Path; 2],
+    roots: &PairRoots<'_>,
 ) -> Result<usize, CommandError> {
-    if pending.is_empty() {
-        return Ok(0);
+    for item in pending.iter() {
+        let object = store
+            .ledger
+            .objects
+            .entry(item.key.clone())
+            .or_insert_with(|| Object {
+                identity: None,
+                size: item.size,
+                sha1: item.sha1.clone(),
+                source: None,
+                release: None,
+            });
+        for ((id, _, _), (_, state, _)) in roots.iter().zip(&item.inputs) {
+            if Some(state.id) != object.identity {
+                store
+                    .ledger
+                    .instances
+                    .get_mut(*id)
+                    .expect("pair registered")
+                    .files
+                    .insert(item.name.clone(), item.key.clone());
+            }
+        }
     }
     // Two durable barriers per batch: first own the intended names and any
     // new anchor paths, then own every new file identity before publishing
@@ -884,7 +1006,8 @@ fn commit_batch(
             id
         };
         let anchor = store.anchor(&item.key)?;
-        for ((path, (_, state, _)), game) in item.paths.iter().zip(&item.inputs).zip(games) {
+        for ((path, (_, state, _)), (_, game, _)) in item.paths.iter().zip(&item.inputs).zip(roots)
+        {
             if state.id != physical {
                 deployment::project(
                     &anchor,
@@ -1491,11 +1614,15 @@ impl AppService {
             let data = local(&data)?;
             let registry = instances::load_registry(&data)?;
             let instance = registry.find(&id).ok_or_else(|| failure("找不到该实例"))?;
+            let file = CheckedFile::open(&instance.instance_file()).ok();
             let supported = cfg!(windows)
                 && visible_game(&data, instance).is_ok()
-                && CheckedFile::open(&instance.instance_file()).is_ok_and(|f| f.eligible_volume());
+                && file.as_ref().is_some_and(CheckedFile::eligible_volume);
+            let block_clone_capable = !instance.preserves_existing_layout()
+                && file.as_ref().is_some_and(CheckedFile::block_clone_capable);
             let mut view = SharingOverview {
                 supported,
+                block_clone_capable,
                 state: SharingState::Independent,
                 report: Default::default(),
                 choices: Vec::new(),
@@ -1548,7 +1675,7 @@ impl AppService {
             }
             let peer = |row: &LoadedInstance| SharingPeer {
                 id: row.id().to_owned(),
-                label: row.document.name.clone(),
+                label: row.display_name().to_owned(),
             };
             if instance.dir.join("pack-materials/index.json").is_file() {
                 view.choices = registry
@@ -1557,7 +1684,11 @@ impl AppService {
                     .filter(|row| {
                         row.id() != id
                             && !row.preserves_existing_layout()
+                            && row.dir.starts_with(&data)
                             && row.dir.join("pack-materials/index.json").is_file()
+                            && !store.as_ref().is_some_and(|s| {
+                                s.ledger.instances.get(row.id()).is_some_and(|r| !r.enabled)
+                            })
                     })
                     .map(peer)
                     .collect();
@@ -1666,8 +1797,14 @@ impl AppService {
             let mut preview = SharingPreview {
                 candidates: 0,
                 logical_savings_bytes: 0,
+                games: [
+                    ReviewedGame::from_game(&left, &l),
+                    ReviewedGame::from_game(&right, &r),
+                ],
+                candidates_by_path: BTreeMap::new(),
+                pool_enabled: ledger.is_some_and(|s| s.enabled),
             };
-            for (name, (_, size)) in materials.files {
+            for (name, (sha1, size)) in materials.files {
                 let mut ids = Vec::new();
                 for (game, id) in [(&l, left.id()), (&r, right.id())] {
                     let f = match CheckedFile::open(&checked(game, Path::new(&name))?) {
@@ -1698,6 +1835,14 @@ impl AppService {
                     ids.push(seen.id);
                 }
                 if ids.len() == 2 && ids[0] != ids[1] {
+                    preview.candidates_by_path.insert(
+                        name,
+                        ReviewedFile {
+                            sha1,
+                            bytes: size,
+                            ids: [ids[0], ids[1]],
+                        },
+                    );
                     preview.candidates += 1;
                     preview.logical_savings_bytes =
                         preview.logical_savings_bytes.saturating_add(size);
@@ -1709,9 +1854,41 @@ impl AppService {
         .map_err(failure)?
     }
 
+    /// The UI authorizes only the pair and the paths it actually presented.
+    /// The legacy explicit Enable/Deploy API remains available to scripts.
+    pub async fn confirm_sharing(
+        &self,
+        preview: SharingPreview,
+    ) -> Result<SharingReport, CommandError> {
+        let action = SharingAction::Deploy {
+            left: preview.games[0].id.clone(),
+            right: preview.games[1].id.clone(),
+            archive: None,
+        };
+        self.sharing_action(action, Some(Approval::Pair(Box::new(preview))))
+            .await
+    }
+    pub async fn resume_game_sharing(
+        &self,
+        instance: String,
+        enabled: bool,
+    ) -> Result<SharingReport, CommandError> {
+        self.sharing_action(
+            SharingAction::Resume { instance },
+            Some(Approval::Resume { enabled }),
+        )
+        .await
+    }
     pub async fn managed_sharing(
         &self,
         action: SharingAction,
+    ) -> Result<SharingReport, CommandError> {
+        self.sharing_action(action, None).await
+    }
+    async fn sharing_action(
+        &self,
+        action: SharingAction,
+        approval: Option<Approval>,
     ) -> Result<SharingReport, CommandError> {
         let data = self.require_data_dir()?.to_owned();
         let coordination = self.coordination.clone();
@@ -1776,9 +1953,20 @@ impl AppService {
                     .await
                 }
                 other => tokio::task::spawn_blocking(move || {
-                    let create = matches!(other, SharingAction::Enable);
+                    let create = matches!(other, SharingAction::Enable)
+                        || matches!(&approval,Some(Approval::Pair(p)) if !p.pool_enabled);
                     let store = Store::open(&data, create)?;
-                    if matches!(other, SharingAction::Status) || create {
+                    if approval.as_ref().is_some_and(|a| {
+                        store
+                            .as_ref()
+                            .is_none_or(|s| s.ledger.enabled != a.was_enabled())
+                    }) {
+                        return Err(stale_pair());
+                    }
+                    if matches!(other, SharingAction::Status)
+                        || create
+                        || approval.as_ref().is_some_and(|a| !a.was_enabled())
+                    {
                         verify_registered_enrollments(&data, store.as_ref())?;
                     }
                     let Some(mut store) = store else {
@@ -1803,9 +1991,13 @@ impl AppService {
                         SharingAction::Status => store.report(true),
                         SharingAction::Collect => collect(&mut store),
                         SharingAction::Resume { instance } => {
-                            if !store.ledger.enabled {
+                            if !store.ledger.enabled && approval.is_none() {
                                 return Err(failure("全局共享已停用"));
                             }
+                            let current = instances::load(&data, &instance)?;
+                            let (game, _) = visible_game(&store.data, &current)?;
+                            enrollment(Some(&store), &instance, &game, sharing_marker(&game)?)?;
+                            store.ledger.enabled = true;
                             store
                                 .ledger
                                 .instances
@@ -1832,7 +2024,11 @@ impl AppService {
                                 SessionScope::for_instance(&right),
                                 BusyOwner::Install("共享部署".into()),
                             )?;
-                            project_pair(&mut store, left, right, archive.as_deref())
+                            let review = match &approval {
+                                Some(Approval::Pair(plan)) => Some(plan.as_ref()),
+                                _ => None,
+                            };
+                            project_pair(&mut store, left, right, archive.as_deref(), review)
                         }
                         _ => unreachable!("async actions handled before spawning"),
                     }

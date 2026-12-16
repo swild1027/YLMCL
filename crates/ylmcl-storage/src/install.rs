@@ -2031,6 +2031,55 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    #[ignore = "needs two explicitly provided temporary directories on different volumes"]
+    async fn cross_volume_copy_is_verified_independent_and_rollback_safe() {
+        let from = std::env::var_os("YLMCL_COPY_TEST_FROM").unwrap();
+        let to = std::env::var_os("YLMCL_COPY_TEST_TO").unwrap();
+        let source = tempfile::tempdir_in(from).unwrap();
+        let target = tempfile::tempdir_in(to).unwrap();
+        let input = source.path().join("original");
+        let data = vec![55u8; 4 * 1024 * 1024];
+        std::fs::write(&input, &data).unwrap();
+        let origin = crate::deployment::observe_usage(&input).unwrap();
+        let rel = Path::new("mods/fixture.jar");
+        let result = target.path().join(rel);
+        for replace in [false, true] {
+            let mut tx = InstallTransaction::begin(target.path()).await.unwrap();
+            let actual = tx
+                .stage_path(
+                    rel,
+                    &input,
+                    Integrity::sha1(sha1_hex(&data), Some(data.len() as u64)).unwrap(),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(actual, Materialization::IndependentCopy);
+            tx.stage_json("instance.json", &json!({"id":"sample"}))
+                .await
+                .unwrap();
+            if replace {
+                tx.stage_bytes(Path::new("blocked"), b"x", false)
+                    .await
+                    .unwrap();
+                std::fs::create_dir(target.path().join("blocked")).unwrap();
+                assert!(tx.commit_retained().await.is_err());
+                assert_eq!(std::fs::read(&result).unwrap(), b"mine");
+            } else {
+                tx.commit_retained().await.unwrap().cleanup().await.unwrap();
+                let dest = crate::deployment::observe_usage(&result).unwrap();
+                assert!(!origin.id.same_volume(dest.id));
+                assert_eq!(dest.links, 1);
+                assert_eq!(std::fs::read(&result).unwrap(), data);
+                std::fs::write(&result, b"mine").unwrap();
+            }
+            assert_eq!(std::fs::read(&input).unwrap(), data);
+            println!("cross-volume replacement={replace} {actual:?} source unmodified");
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     #[ignore = "needs an explicitly provided scratch directory on a real ReFS volume"]
     async fn refs_path_stage_uses_blocks_but_preserves_independent_writes() {
         let directory = std::env::var_os("YLMCL_REFS_TEST_ROOT").expect("ReFS scratch root");

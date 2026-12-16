@@ -45,6 +45,20 @@ pub(crate) fn prepare(
     Ok(Prepared::Stream(file))
 }
 
+/// Volume capability only. An individual copy still checks both opens,
+/// the clone result, independent identity, content and durability.
+pub(crate) fn block_clone_capable(file: &File) -> bool {
+    #[cfg(windows)]
+    {
+        windows::refs(file)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        false
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -162,7 +176,7 @@ mod windows {
         })
     }
 
-    fn refs(file: &File) -> bool {
+    pub(super) fn refs(file: &File) -> bool {
         let mut name = [0_u16; 16];
         let mut flags = 0;
         // SAFETY: the handle and writable flag/name buffers remain live.

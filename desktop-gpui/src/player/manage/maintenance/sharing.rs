@@ -27,6 +27,7 @@ pub(super) struct Panel {
 enum Confirmation {
     Leave,
     Repair,
+    StopAll,
 }
 
 impl Panel {
@@ -73,7 +74,27 @@ impl Panel {
         self.writing
     }
 
-    fn load_view(&mut self, view: SharingOverview, w: &mut Window, cx: &mut Context<Self>) {
+    fn load_view(&mut self, mut view: SharingOverview, w: &mut Window, cx: &mut Context<Self>) {
+        // Keep the same qualifiers the player saw on the game cards. Never
+        // renumber the subset of installed, eligible peers.
+        if let Some(owner) = self.target.desktop.upgrade()
+            && let Some(shelf) = owner.read(cx).shelf.as_ref()
+        {
+            let labels = shelf
+                .rows
+                .iter()
+                .map(|row| (row.instance.id.as_str(), row))
+                .collect::<std::collections::HashMap<_, _>>();
+            for peer in view.choices.iter_mut().chain(view.affected.iter_mut()) {
+                if let Some(row) = labels.get(peer.id.as_str())
+                    && row.instance.name == peer.label
+                {
+                    peer.label = row.display_name();
+                } else {
+                    peer.label = format!("{} · {}", peer.label, peer.id);
+                }
+            }
+        }
         if matches!(view.state, SharingState::Unverified(_)) {
             self.peer = None;
             self.file = None;
@@ -133,6 +154,7 @@ impl Panel {
             return;
         }
         self.busy = true;
+        self.peer = None;
         self.preview = None;
         self.confirm = None;
         self.notice = None;
@@ -175,6 +197,7 @@ impl Panel {
         };
         self.busy = true;
         self.error = None;
+        self.notice = None;
         let target = self.target.clone();
         cx.spawn(async move |view, cx| {
             let result = target
@@ -211,10 +234,12 @@ impl Panel {
         }
         let leaving = matches!(action, SharingAction::Leave { .. });
         let auditing = matches!(action, SharingAction::Status);
-        let starting = matches!(
-            action,
-            SharingAction::Deploy { .. } | SharingAction::Resume { .. }
-        ) && self.overview.as_ref().is_some_and(|v| !v.report.enabled);
+        let preview = self.preview.take();
+        let was_enabled = self.overview.as_ref().is_some_and(|s| s.report.enabled);
+        let deploying = matches!(action, SharingAction::Deploy { .. });
+        if deploying && preview.is_none() {
+            return;
+        }
         self.busy = true;
         self.writing = !auditing;
         self.leaving = leaving;
@@ -222,19 +247,24 @@ impl Panel {
         self.error = None;
         self.notice = Some(started.into());
         self.confirm = None;
-        self.preview = None;
+        self.peer = None;
         let target = self.target.clone();
         cx.spawn(async move |view, cx| {
             let id = target.instance.id.clone();
             let app = target.app.clone();
             let files = target.files.clone();
             let work = async move {
-                if starting {
-                    app.managed_sharing(SharingAction::Enable)
-                        .await
-                        .map_err(|e| e.message)?;
+                match action {
+                    SharingAction::Deploy { .. } => {
+                        app.confirm_sharing(preview.ok_or("请选择要共享的游戏")?)
+                            .await
+                    }
+                    SharingAction::Resume { instance } => {
+                        app.resume_game_sharing(instance, was_enabled).await
+                    }
+                    action => app.managed_sharing(action).await,
                 }
-                app.managed_sharing(action).await.map_err(|e| e.message)
+                .map_err(|e| e.message)
             };
             let mut result = files.run_async(work).await.and_then(|r| r);
             if leaving {
@@ -301,7 +331,18 @@ impl Panel {
                                         data.report.issues = report.issues;
                                     }
                                 }
-                                Err(e) if !unverified => s.error = Some(e),
+                                Err(e) if !unverified => {
+                                    let changed = data
+                                        .report
+                                        .instances
+                                        .get(&s.target.instance.id)
+                                        .map_or(0, |r| r.remaining);
+                                    s.error = Some(if deploying {
+                                        format!("{e} 这份游戏当前有 {changed} 个共享文件。")
+                                    } else {
+                                        e
+                                    });
+                                }
                                 _ => {}
                             }
                             s.load_view(data, w, cx);
@@ -328,7 +369,7 @@ impl Panel {
     ) -> Option<String> {
         if leaving {
             return match &current.state {
-                SharingState::Independent => Some("这个实例已完全独立。".into()),
+                SharingState::Independent => Some("这份游戏已退出 Mod 共享。".into()),
                 SharingState::Enrolled => {
                     let pending = current
                         .report
@@ -351,7 +392,10 @@ impl Panel {
                 format!("有 {} 项需要处理。", report.issues.len())
             }
         } else if report.projected > 0 {
-            format!("已部署 {} 个文件路径。", report.projected)
+            format!(
+                "已完成共享，这份游戏目前有 {} 个共享 Mod。",
+                current.files.len()
+            )
         } else if report.detached > 0 {
             format!("已独立化 {} 个文件。", report.detached)
         } else if report.reclaimed > 0 {
@@ -416,7 +460,14 @@ impl Render for Panel {
                         cx,
                     ));
             } else if !view.supported {
-                body = body.child(quiet("额外共享只适用于启动器管理的本机 NTFS 实例。", cx));
+                body = body.child(crate::ui::section("未启用 Mod 硬链接"));
+                if view.block_clone_capable {
+                    body=body.child(message("sharing-cow","此卷支持 ReFS 写时复制",false,cx))
+                        .child(quiet("复制已校验的同卷大文件时，启动器会自动尝试块克隆。两份文件能独立修改，条件不符时使用普通复制。",cx))
+                        .child(quiet("卷支持这项技术，不能据此判断每一个文件都使用了克隆。",cx));
+                } else {
+                    body=body.child(quiet("硬链接仅适用于启动器资料区内、位于同一块本机 NTFS 卷上的受管游戏。外部游戏和单独指定的存储位置仍可正常管理。",cx));
+                }
             } else {
                 let members = row.map_or(0, |r| r.remaining);
                 let pending = row.map_or(0, |r| r.pending_paths);
@@ -425,16 +476,17 @@ impl Render for Panel {
                 body = body
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(
                         match (members, stopped, &view.state) {
-                            (0, _, SharingState::Independent) => "当前实例独立".into(),
-                            (0, _, _) => "共享登记仍在 · 当前未发现已登记的链接".into(),
+                            (0, _, SharingState::Independent) => "未启用 Mod 硬链接".into(),
+                            (0, _, _) => "已登记，当前没有正在共享的文件".into(),
                             (_, true, _) => format!("已停止新增 · 仍有 {members} 个共享文件"),
                             (_, false, _) => format!("当前通过硬链接共享 {members} 个发行 Mod"),
                         },
                     ))
+                    .when(!enrolled && !stopped,|d|d.child(quiet("默认各自保存游戏文件。若两份整合包重复使用相同的原始 Mod，可以选择硬链接来节省磁盘空间。",cx)))
                     .when(report.enrolled_instances > 0, |d| {
                         d.child(quiet(
                             format!(
-                                "整个共享池实际少分配 {}。",
+                                "所有游戏合计节省的文件分配量约为 {}。",
                                 bytes(report.saved_file_allocation_bytes)
                             ),
                             cx,
@@ -480,7 +532,12 @@ impl Render for Panel {
                     body = body.child(
                         Button::new("sharing-resume")
                             .outline()
-                            .label("允许再次参与共享")
+                            .label(if report.enabled {
+                                "允许这份游戏再次参与共享"
+                            } else {
+                                "重新允许全局新增，并让这份游戏参与"
+                            })
+                            .tooltip("只恢复参与资格。要共享文件，仍需选择另一份游戏并确认。")
                             .disabled(self.busy)
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.run(
@@ -496,12 +553,12 @@ impl Render for Panel {
                     body = body.child(
                         Field::new(&self.peers)
                             .accessibility_label("选择另一个实例")
-                            .placeholder("选择要共同省盘的实例")
+                            .placeholder("选择另一份游戏以预估节省空间")
                             .disabled(self.busy),
                     );
                     if let Some(estimate) = &self.preview {
                         body = if estimate.candidates == 0 {
-                            body.child(quiet("这两个实例没有可新增共享的发行 Mod。", cx))
+                            body.child(quiet("两份游戏中没有可新增共享的原始 Mod。", cx))
                         } else {
                             body.child(
                                 div().flex().flex_col().gap_1()
@@ -509,18 +566,19 @@ impl Render for Panel {
                                         format!("预计最多节省 {}", bytes(estimate.logical_savings_bytes)),
                                     ))
                                     .child(quiet(format!(
-                                        "约 {} 个发行 Mod 将使用 NTFS 硬链接；游戏目录、存档和配置仍各自独立。",
+                                        "预计有 {} 个相同的原始 Mod 可使用 NTFS 硬链接。存档和配置保持独立。",
                                         estimate.candidates
                                     ), cx))
                                     .child(quiet(
-                                        "在启动器内可照常更新、停用或删除。不要直接改写共享的 Mod 文件；用外部工具编辑前，可先将该文件转为独立。也可以随时退出共享。",
+                                        "在启动器内可照常更新、停用或删除。用外部工具编辑前，请先把文件转为独立，避免同时改到另一份游戏。",
                                         cx,
                                     )),
                             )
+                            .when(estimate.enables_pool(),|d|d.child(quiet("将允许启动器新增共享。本次只处理上面选中的两份游戏。",cx)))
                             .child(
                                 Button::new("sharing-deploy")
                                     .primary()
-                                    .label("为这两个实例启用共享")
+                                    .label(if estimate.enables_pool(){"启用共享并应用到这两份游戏"}else{"共享这些 Mod"})
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         if let Some(right) = s.peer.clone() {
@@ -540,7 +598,7 @@ impl Render for Panel {
                     }
                 } else if pending == 0 {
                     body = body.child(quiet(
-                        "共享需要两个有发行记录的整合包实例，目前没有可选配对。",
+                        "当前没有其他可配对的整合包。只有保留了发行记录、未被修改的 Mod 才可共享。",
                         cx,
                     ));
                 }
@@ -587,84 +645,56 @@ impl Render for Panel {
                         );
                     }
                 }
-                body = body.when(
-                    enrolled
-                        || report.enrolled_instances > 0
-                        || report.enabled
-                        || report.unused_anchor_allocation_bytes > 0,
-                    |d| {
-                        d.child(
-                            actions(cx)
-                                .when(enrolled, |d| {
-                                    d.child(
-                                        Button::new("sharing-leave")
-                                            .outline()
-                                            .label(if stopped {
-                                                "继续退出共享"
-                                            } else {
-                                                "退出此实例的共享"
-                                            })
-                                            .disabled(self.busy)
-                                            .on_click(cx.listener(|s, _, _, cx| {
-                                                s.confirm = Some(Confirmation::Leave);
-                                                cx.notify();
-                                            })),
-                                    )
+                if enrolled {
+                    body = body.child(
+                        crate::ui::row().child(
+                            Button::new("sharing-leave")
+                                .outline()
+                                .label(if stopped {
+                                    "继续转为独立文件"
+                                } else {
+                                    "这份游戏退出共享"
                                 })
-                                .when(report.enrolled_instances > 0, |d| {
-                                    d.child(
-                                        Button::new("sharing-audit")
-                                            .ghost()
-                                            .label("核对共享文件")
-                                            .disabled(self.busy)
-                                            .on_click(cx.listener(|s, _, _, cx| {
-                                                s.run(
-                                                    SharingAction::Status,
-                                                    "正在核对共享文件内容…",
-                                                    cx,
-                                                )
-                                            })),
-                                    )
-                                })
-                                .when(report.enabled, |d| {
-                                    d.child(
-                                        Button::new("sharing-stop-new")
-                                            .ghost()
-                                            .label("停止全局新增")
-                                            .disabled(self.busy)
-                                            .on_click(cx.listener(|s, _, _, cx| {
-                                                s.run(
-                                                    SharingAction::Disable,
-                                                    "正在停止新增共享…",
-                                                    cx,
-                                                )
-                                            })),
-                                    )
-                                })
-                                .when(report.unused_anchor_allocation_bytes > 0, |d| {
-                                    d.child(
-                                        Button::new("sharing-collect")
-                                            .ghost()
-                                            .label("回收未使用的共享文件")
-                                            .disabled(self.busy)
-                                            .on_click(cx.listener(|s, _, _, cx| {
-                                                s.run(SharingAction::Collect, "正在回收…", cx)
-                                            })),
-                                    )
-                                }),
-                        )
-                    },
-                );
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.confirm = Some(Confirmation::Leave);
+                                    cx.notify()
+                                })),
+                        ),
+                    );
+                }
+                if report.enrolled_instances > 0
+                    || report.enabled
+                    || report.unused_anchor_allocation_bytes > 0
+                {
+                    body=body.child(crate::ui::column().border_t_1().border_color(cx.theme().border).pt_3().gap_2()
+                        .child(quiet("所有游戏的共享设置",cx))
+                        .child(crate::ui::row().flex_wrap()
+                            .when(report.enrolled_instances>0,|d|d.child(Button::new("sharing-audit").ghost()
+                                .label("核对所有共享文件").disabled(self.busy)
+                                .on_click(cx.listener(|s,_,_,cx|s.run(SharingAction::Status,"正在核对共享文件内容…",cx)))))
+                            .when(report.enabled,|d|d.child(Button::new("sharing-stop-new").ghost()
+                                .label("停止新增共享…").disabled(self.busy)
+                                .on_click(cx.listener(|s,_,_,cx|{s.confirm=Some(Confirmation::StopAll);cx.notify()}))))
+                            .when(report.unused_anchor_allocation_bytes>0,|d|d.child(Button::new("sharing-collect").ghost()
+                                .label(format!("回收未使用的文件 · {}",bytes(report.unused_anchor_allocation_bytes)))
+                                .tooltip("只清理所有游戏都不再引用的共享文件，仍在使用的文件会保留。").disabled(self.busy)
+                                .on_click(cx.listener(|s,_,_,cx|s.run(SharingAction::Collect,"正在回收…",cx)))))
+                         ));
+                }
             }
         }
         if let Some(confirmation) = self.confirm {
             let repair = matches!(confirmation, Confirmation::Repair);
+            let stop_all = matches!(confirmation, Confirmation::StopAll);
             body = body
                 .child(quiet(
-                    if repair {
-                        "将只在当前实例恢复发行文件。若想保留现有字节，请转为独立文件。"
+                    if stop_all {
+                        "将停止所有游戏新增共享。已有链接继续保留，想拆开时请在对应游戏中退出共享。"
+                    } else if repair {
+                        "仅为当前游戏恢复原始文件。若想保留现有内容，请转为独立文件。"
                     } else {
-                        "立即停止此实例新增共享，再分批复制为独立文件。可在一批结束后暂停。"
+                        "仅让这份游戏停止新增共享，再分批复制为独立文件。可在一批结束后暂停。"
                     },
                     cx,
                 ))
@@ -673,14 +703,18 @@ impl Render for Panel {
                         .child(
                             Button::new("sharing-confirm")
                                 .primary()
-                                .label(if repair {
+                                .label(if stop_all {
+                                    "停止所有游戏新增共享"
+                                } else if repair {
                                     "恢复发行文件"
                                 } else {
                                     "停止新增并开始拆分"
                                 })
                                 .disabled(self.busy)
                                 .on_click(cx.listener(move |s, _, _, cx| {
-                                    if repair {
+                                    if stop_all {
+                                        s.run(SharingAction::Disable, "正在停止新增共享…", cx)
+                                    } else if repair {
                                         s.repair(None, cx)
                                     } else {
                                         s.run(
@@ -764,23 +798,30 @@ impl Render for Panel {
                         })),
                 )
             })
-            .child(
-                Button::new("sharing-migrate")
-                    .ghost()
-                    .label("前往迁出玩家资料")
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        let manager = s
-                            .target
-                            .desktop
-                            .upgrade()
-                            .and_then(|d| d.read(cx).manager.clone())
-                            .filter(|m| m.read(cx).row.instance.id == s.target.instance.id);
-                        w.close_dialog(cx);
-                        if let Some(manager) = manager {
-                            manager.update(cx, |m, cx| m.show_archive(cx));
-                        }
-                    })),
+            .when(
+                self.overview.as_ref().is_none_or(|v| {
+                    !matches!(v.state, SharingState::Independent) || !v.report.issues.is_empty()
+                }),
+                |d| {
+                    d.child(
+                        Button::new("sharing-migrate")
+                            .ghost()
+                            .label("前往迁出玩家资料")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let manager = s
+                                    .target
+                                    .desktop
+                                    .upgrade()
+                                    .and_then(|d| d.read(cx).manager.clone())
+                                    .filter(|m| m.read(cx).row.instance.id == s.target.instance.id);
+                                w.close_dialog(cx);
+                                if let Some(manager) = manager {
+                                    manager.update(cx, |m, cx| m.show_archive(cx));
+                                }
+                            })),
+                    )
+                },
             )
             .child(
                 Button::new("sharing-refresh")

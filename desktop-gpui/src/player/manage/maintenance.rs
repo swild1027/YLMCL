@@ -81,7 +81,7 @@ impl Manage {
                                 )
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     let target = s.maintenance_target(w);
-                                    let title = format!("{} · 存储共享", target.instance.name);
+                                    let title = format!("{} · 存储共享", s.row.display_name());
                                     let view = cx.new(|cx| sharing::Panel::new(target, w, cx));
                                     show(view, title, sharing::Panel::committing, w, cx);
                                 })),

@@ -259,3 +259,7 @@ Windows x64，Rust 1.100.0，优化构建，启用开发回放。采用第五阶
 - [宿主预检](../../crates/ylmcl-desktop-host/src/suite/permission_setup.rs)读取签名插件自己的 [API 声明](../../server-permissions/plugin.yml)，结合[Paper 版本规则](https://docs.papermc.io/paper/dev/plugin-yml/#api-version)、目录中当前插件和草稿的增删判断。已知原版只显示名单与适用条件，未知核心保留人工判断。先给缺少 LuckPerms 的提示，允许同批补齐，最终仍需通过维护检查。只有运行时回答能说明一项权限。加入草稿时重新核对来源、服务器和修订。
 - 维护确认区别停服与运行，写明操作将启动或重启哪一台。新套件在执行前再次核对预览时的运行状态和进程代次，预约另用原有计划。没有增加离线静默应用路径。
 - [插件回放](../../scripts/gpui/permission-bridge-replay.mjs)用无执行代码的 Paper 1.21.4、1.20.4 和未知核心元数据验证不适用、依赖变化后阻止旧确认、再次核对和签名文件仅加入草稿。[试服回放](../../scripts/gpui/operator-copy-replay.mjs)12 帧与[服主工作台](../../scripts/gpui/operator-journey.mjs)10 帧通过。另复验 44 次 Shell 投递。测试使用一次性密钥签名的本机包和独立 JVM 样本，没有操作真实服务器或核对真实 LuckPerms 回答。
+
+## 6Y · 存储共享的授权与后果
+
+从真实拖入、游戏管理、选择同名游戏、确认共享一直核对到文件系统。普通复制和写时复制保持独立写入，硬链接单独授权。预览失效时不再提前打开全局共享。单个游戏退出与全部游戏停止新增分开显示。完整判定、故障及卷类型见[三种写入方式复查](MATERIALIZATION-PRODUCT-2026-12-11.md#6y--三种写入方式复查)。

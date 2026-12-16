@@ -72,6 +72,10 @@ impl CheckedFile {
         Ok((hex::encode(sha1.finalize()), hex::encode(sha256.finalize())))
     }
 
+    pub fn block_clone_capable(&self) -> bool {
+        crate::materialize::block_clone_capable(&self.0)
+    }
+
     pub fn eligible_volume(&self) -> bool {
         #[cfg(windows)]
         {

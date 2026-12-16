@@ -303,3 +303,95 @@ async fn unavailable_sharing_records_preserve_both_aliases_and_allow_independent
     assert_eq!(state(&peer).id, identity);
     assert_eq!(fs::read(&peer).unwrap(), bytes);
 }
+
+#[tokio::test]
+async fn confirmed_pair_rejects_new_physical_inputs_and_stale_pool_authority() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("profile");
+    let app = AppService::new(AppConfig {
+        data_dir: Some(data.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let pack = temp.path().join("one.mrpack");
+    archive(&pack);
+    let req = || ImportModpackRequest {
+        path: pack.clone(),
+        name: Some("同名".into()),
+        java: None,
+        keep_repair_materials: Some(false),
+        update_from: None,
+    };
+    let a = app.import_modpack(req()).await.unwrap().instance;
+    let b = app.import_modpack(req()).await.unwrap().instance;
+    let l = a.game_dir.join("mods/00.jar");
+    let r = b.game_dir.join("mods/00.jar");
+    let initial = fs::read(&l).unwrap();
+    let state = |p: &Path| CheckedFile::open(p).unwrap().state().unwrap();
+    let ledger = data.join("managed-sharing/ledger.json");
+    let preview = || app.preview_sharing(&a.id, &b.id);
+    let review = preview().await.unwrap();
+    assert!(review.enables_pool());
+    assert_eq!(review.candidates, 20);
+    fs::write(&l, vec![99; initial.len()]).unwrap();
+    assert!(app.confirm_sharing(review).await.is_err());
+    assert!(!ledger.exists(), "no new policy before verification");
+    assert!(!a.game_dir.join(".ylmcl/managed-sharing.json").exists());
+    assert!(!b.game_dir.join(".ylmcl/managed-sharing.json").exists());
+    assert_ne!(state(&l).id, state(&r).id);
+    fs::write(&l, &initial).unwrap();
+
+    let review = preview().await.unwrap();
+    fs::rename(&l, a.game_dir.join("source-aside")).unwrap();
+    fs::write(&l, &initial).unwrap();
+    assert!(
+        app.confirm_sharing(review).await.is_err(),
+        "same bytes do not authorize a different file"
+    );
+    assert!(!ledger.exists());
+    let review = preview().await.unwrap();
+    app.managed_sharing(SharingAction::Enable).await.unwrap();
+    assert!(app.confirm_sharing(review).await.is_err());
+    let approved = preview().await.unwrap();
+    app.managed_sharing(SharingAction::Disable).await.unwrap();
+    let original = fs::read(&ledger).unwrap();
+    assert!(app.confirm_sharing(approved).await.is_err());
+    assert_eq!(
+        fs::read(&ledger).unwrap(),
+        original,
+        "another window stopped sharing"
+    );
+    // A later batch can fail after the first batch is durable. It must
+    // remain discoverable, protected, and independently resumable.
+    let approval = preview().await.unwrap();
+    let tail = a.game_dir.join("mods/19.jar");
+    let last = fs::read(&tail).unwrap();
+    fs::write(&tail, vec![73; last.len()]).unwrap();
+    assert!(app.confirm_sharing(approval).await.is_err());
+    let reopened = AppService::new(AppConfig {
+        data_dir: Some(data.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let remaining = reopened
+        .managed_sharing(SharingAction::Status)
+        .await
+        .unwrap();
+    assert!(!remaining.enabled);
+    assert!(remaining.issues.is_empty());
+    assert_eq!(remaining.instances[&a.id].remaining, 16);
+    assert_eq!(remaining.instances[&b.id].remaining, 16);
+    assert_eq!(state(&tail).links, 1);
+    assert_eq!(fs::read(&tail).unwrap(), vec![73; last.len()]);
+    assert_eq!(fs::read(b.game_dir.join("mods/19.jar")).unwrap(), last);
+    fs::write(&tail, last).unwrap();
+    let retry = reopened.preview_sharing(&a.id, &b.id).await.unwrap();
+    assert!(retry.enables_pool());
+    assert_eq!(retry.candidates, 4);
+    let report = reopened.confirm_sharing(retry).await.unwrap();
+    assert!(report.enabled);
+    assert_eq!(report.projected, 8);
+    assert_eq!(state(&l).id, state(&r).id);
+    assert_eq!(state(&r).links, 3);
+    assert!(report.issues.is_empty());
+}
