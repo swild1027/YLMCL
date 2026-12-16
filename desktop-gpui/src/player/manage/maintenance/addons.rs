@@ -81,6 +81,36 @@ impl Addons {
         result
     }
 
+    pub(super) fn receive(
+        &mut self,
+        path: PathBuf,
+        kind: ylmcl_app::intake::Kind,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ylmcl_app::intake::Kind;
+        let leaf = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let destination = match kind {
+            Kind::Shaders => format!("shaderpacks/{leaf}"),
+            Kind::ResourcePack => format!("resourcepacks/{leaf}"),
+            _ => String::new(),
+        };
+        self.expand = destination.is_empty()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+        self.source = Some(path);
+        self.name.update(cx, |i, cx| i.set_value(name, w, cx));
+        self.mapping
+            .update(cx, |i, cx| i.set_value(destination, w, cx));
+        cx.notify();
+    }
+
     pub(super) fn committing(&self) -> bool {
         self.committing
     }
@@ -500,6 +530,26 @@ impl Render for Addons {
             Mode::Reuse => "从其他实例复用",
         };
         let body = div().flex().flex_col().gap_3()
+            .child(crate::intake::form_target(cx,|s,paths:&ExternalPaths,w,cx|{
+                if s.busy()||s.source.is_some()||!matches!(s.mode,Mode::Install|Mode::Revise(_)|Mode::Replace(_)){return}
+                let mode=s.mode;
+                crate::intake::modal_file(paths,&s.target.files,w,cx,move|s,k,path,w,cx|{
+                    use ylmcl_app::intake::Kind;
+                    if s.busy()||s.mode!=mode||s.source.is_some(){return}
+                    if matches!(k,Kind::Suite|Kind::Material|Kind::Server|Kind::Game|Kind::Instance){
+                        w.push_notification("请关闭附加内容窗口后拖入此项。",cx);
+                        return;
+                    }
+                    if s.mode==Mode::Install && s.name.read(cx).value().is_empty() && s.mapping.read(cx).value().is_empty(){
+                        s.receive(path,k,w,cx)
+                    }else{
+                        s.expand=matches!(k,Kind::Addons|Kind::Archive)&&path.extension().is_some_and(|e|e.eq_ignore_ascii_case("zip"));
+                        s.source=Some(path);
+                        s.review=None;
+                        cx.notify()
+                    }
+                });
+            }))
             .child(quiet("集合越靠上，重叠文件的优先级越高。游戏仍读写普通文件；撤销不覆盖你后来编辑过的内容。", cx))
             .when(self.mode != Mode::Reuse, |d| d.child(
                 Button::new("addon-reuse").outline().label("从其他实例复用").disabled(busy)

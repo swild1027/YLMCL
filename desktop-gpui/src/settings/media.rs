@@ -98,25 +98,35 @@ impl Panel {
         cx.notify();
     }
 
+    pub(super) fn receive(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+        if self.work.is_some() || self.preview.is_some() {
+            return false;
+        }
+        self.choose_from(Some(path), cx);
+        true
+    }
     fn choose(&mut self, cx: &mut Context<Self>) {
+        self.choose_from(None, cx)
+    }
+    fn choose_from(&mut self, supplied: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.work.is_some() {
             return;
         }
         self.work = Some("正在选择媒体迁移包…");
         self.feedback.clear();
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("选择导出的 .ylmcl-media 文件".into()),
-        });
+        let picker = crate::intake::select(
+            cx,
+            supplied,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("选择导出的 .ylmcl-media 文件".into()),
+            },
+        );
         let files = self.files.clone();
         cx.spawn(async move |view, cx| {
-            let result = match picker
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.to_string()))
-            {
+            let result = match picker.await {
                 Ok(Some(paths)) => {
                     if let Some(path) = paths.into_iter().next() {
                         let _ = view.update(cx, |s, cx| {

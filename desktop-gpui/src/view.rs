@@ -175,9 +175,10 @@ impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width: f32 = window.viewport_size().width.into();
         if self.page == Page::Operator {
-            return div()
+            let workspace = div()
                 .size_full()
                 .child(self.operator.as_ref().expect("operator opened").clone());
+            return self.drop_target(workspace,window,cx);
         }
         let home = self.page == Page::Player;
         let height: f32 = window.viewport_size().height.into();
@@ -308,7 +309,7 @@ impl Render for Desktop {
                             }),
                     ),
             );
-        self.pack_drop_target(workspace, window, cx)
+        self.drop_target(workspace, window, cx)
     }
 }
 

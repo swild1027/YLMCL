@@ -285,6 +285,7 @@ pub(super) struct ModDesk {
     scroll: UniformListScrollHandle,
     busy: bool,
     pending: Option<DownloadTaskSnapshot>,
+    dropped: Option<PathBuf>,
     last_task: Option<String>,
     notice: Option<String>,
     error: Option<String>,
@@ -329,6 +330,7 @@ impl ModDesk {
             scroll: UniformListScrollHandle::new(),
             busy: false,
             pending: None,
+            dropped: None,
             last_task: None,
             notice: None,
             error: None,
@@ -477,6 +479,10 @@ impl ModDesk {
         })
         .detach();
         cx.notify();
+    }
+    pub(super) fn review_drop(&mut self,path:PathBuf,cx:&mut Context<Self>){
+        self.dropped=Some(path);
+        cx.notify()
     }
     fn choose_jar(&mut self, cx: &mut Context<Self>) {
         if self.blocked() || !self.writable() {

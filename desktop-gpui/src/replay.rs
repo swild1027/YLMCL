@@ -542,6 +542,11 @@ fn run_session(args: Args) -> Result<()> {
         });
     runtime.block_on(fixture.service.shutdown());
     if let Some(s)=&mut sample {s.finish()?;}
+    else if is_agent && data.path().join("server-suite/program/current").is_file(){
+        // A suite may have been enabled by dropping its signed ZIP in this
+        // temporary profile. End the matching manager before retiring it.
+        ylmcl_desktop_host::suite_install::deactivate(data.path()).map_err(io::Error::other)?;
+    }
     drop(sample);
     let (result, steps, frames, motion_analysis) = outcome
         .borrow_mut()

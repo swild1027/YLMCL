@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::component::WindowExt as _;
 use crate::picker::{self, Choice, Confirm, Picker};
 use gpui_kit::{
     component::input::{InputEvent, InputState},
@@ -281,6 +282,29 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn receive_material(&self,path:&std::path::Path,w:&mut Window,cx:&mut Context<Self>)->bool{
+        if self.tab!=Tab::Backups||!self.active||self.writing{return false}
+        self.workshop.as_ref().is_some_and(|p|p.receive_material(path,w,cx))
+    }
+    pub(crate) fn local_destination(&self)->Option<(String,String)>{
+        self.selected_row().filter(|row|self.active && self.installed && !self.writing && row.provider.is_none())
+            .map(|row|(row.id.clone(),row.caption()))
+    }
+    pub(crate) fn receive_extension(&mut self,id:String,path:PathBuf,cx:&mut Context<Self>){
+        if self.local_destination().is_none_or(|row|row.0!=id){
+            self.notice=Some(Err("请先选择目标本机服务器。".into()));
+            cx.notify();
+            return;
+        }
+        self.goto(Tab::Extensions,cx);
+        self.with_window(cx,move|s,w,cx|{
+            if !s.active||s.tab!=Tab::Extensions || s.selected.as_ref()!=Some(&id){return}
+            if !s.workshop.as_ref().is_some_and(|work|work.receive_extension(&id,path,cx)){
+                w.push_notification("当前服务器正在处理其他操作，请稍后再拖入。",cx)
+            }
+        });
+    }
+
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.release_intro(cx);
         self.core.update(cx,|core,_|core.leave());
@@ -385,7 +409,14 @@ impl Workspace {
         self.reload_to(Some(id),Some(Tab::Changes),cx);
     }
 
+    pub(crate) fn choose_extension_target(&mut self,id:String,path:PathBuf,cx:&mut Context<Self>){
+        if !self.active||self.writing{return}
+        self.reload_destination(Some(id.clone()),Some(Tab::Extensions),Some((id,path)),cx)
+    }
     fn reload_to(&mut self,wanted:Option<String>,destination:Option<Tab>,cx:&mut Context<Self>){
+        self.reload_destination(wanted,destination,None,cx)
+    }
+    fn reload_destination(&mut self,wanted:Option<String>,destination:Option<Tab>,extension:Option<(String,PathBuf)>,cx:&mut Context<Self>){
         let origin=self.tab;
         let key = self.next_read();
         self.loading = true;
@@ -452,7 +483,9 @@ impl Workspace {
                             picker::sync(&s.selector, choices, selected.as_ref(), w, cx);
                             s.change_selection(selected, w, cx);
                             if let Some(tab)=destination && !missing && s.selected_row().is_some_and(|r|r.provider.is_none()){
-                                s.goto(tab,cx);
+                                if let Some((id,path))=extension {
+                                    s.receive_extension(id,path,cx)
+                                }else{s.goto(tab,cx)}
                             }
                             if missing {
                                 s.notice =

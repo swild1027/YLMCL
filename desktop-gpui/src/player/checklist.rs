@@ -44,6 +44,18 @@ struct Checklist {
 }
 
 pub(super) fn open(target: Target, purpose: Purpose, window: &mut Window, cx: &mut App) {
+    present(target, purpose, None, window, cx)
+}
+pub(super) fn dropped(target: Target, path: PathBuf, w: &mut Window, cx: &mut App) {
+    present(target, Purpose::Friends, Some(path), w, cx)
+}
+fn present(
+    target: Target,
+    purpose: Purpose,
+    incoming: Option<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let panel = cx.new(|cx| {
         let mut panel = Checklist {
             target,
@@ -53,6 +65,9 @@ pub(super) fn open(target: Target, purpose: Purpose, window: &mut Window, cx: &m
             recipe: None,
         };
         panel.select(purpose, window, cx);
+        if let (Some(friends), Some(path)) = (&panel.friends, incoming) {
+            friends.update(cx, |s, _| s.incoming = Some(path));
+        }
         panel
     });
     window.open_dialog(cx, move |dialog, _, cx| {

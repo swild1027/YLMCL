@@ -18,6 +18,10 @@ mod system_settings;
 mod util;
 mod vsync;
 mod window;
+#[cfg(feature = "test-support")]
+mod replay_drop;
+#[cfg(feature = "test-support")]
+pub use replay_drop::replay_file_drop;
 mod wrapper;
 
 pub(crate) use clipboard::*;

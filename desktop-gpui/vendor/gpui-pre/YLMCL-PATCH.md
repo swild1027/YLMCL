@@ -17,3 +17,10 @@ The image-cache extension pairs eviction with non-blocking preload.
 asset id and invalidation subscriptions as ordinary images. The launcher
 provides the preview for its two built-in panoramas. No global image
 resolution, retry or cache policy is changed.
+
+The YLMCL window can accept a file on any control. The local addition
+`App::active_external_paths` in `src/app.rs` borrows only the current
+`ExternalPaths` gesture. During capture, the launcher checks modal ownership
+and consumes an accepted drop through the existing `stop_active_drag`. It
+never caches file paths from an earlier hover. Internal drags keep their
+normal hit testing.

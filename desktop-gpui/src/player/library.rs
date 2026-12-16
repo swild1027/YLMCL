@@ -214,6 +214,7 @@ impl Desktop {
                     .outline()
                     .icon(ui::icon(IconName::PackagePlus))
                     .label("导入整合包")
+                    .tooltip("可直接拖入整合包或游戏文件夹，确认后再导入。")
                     .h(px(36.))
                     .on_click(cx.listener(|s, _, w, cx| s.import_pack(w, cx))),
             )
@@ -241,7 +242,7 @@ impl Desktop {
                     .tooltip("缩小封面和行距，方便浏览较多版本。只影响本次窗口。")
                     .on_click(cx.listener(|s,on,_,cx|{s.compact_library=Some(*on);s.library_rows.invalidate();cx.notify()})))
                 .child(Checkbox::new("favorites").label("仅收藏").checked(self.only_favorites)
-                    .on_click(cx.listener(|s,v,_,cx|{s.only_favorites=*v;s.library_rows.invalidate();cx.notify()})))
+                    .on_click(cx.listener(|s,v,_,cx|{s.only_favorites = *v;s.library_rows.invalidate();cx.notify()})))
                 .child(Button::new("library-refresh").ghost().icon(ui::icon(IconName::RefreshCw)).accessibility_label("刷新")
                     .tooltip("重新读取游戏和已登记目录").on_click(cx.listener(|s,_,_,cx|{
                         s.refresh_player(None);s.read_pools(cx);cx.notify()

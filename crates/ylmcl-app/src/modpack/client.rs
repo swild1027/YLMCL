@@ -7,28 +7,26 @@ use ylmcl_orchestrator::zip::PackArchive;
 
 use super::{LocalPack, OverridesDir, MAX_INDEX_BYTES};
 
+pub(super) fn version_entry(name: &str) -> Option<(&str, &str)> {
+    let (folder, leaf) = name.rsplit_once('/')?;
+    let (parent, version) = folder.rsplit_once('/')?;
+    let prefix = parent.strip_suffix("versions")?;
+    if (!prefix.is_empty() && !prefix.ends_with('/')) || leaf.strip_suffix(".json") != Some(version)
+    {
+        return None;
+    }
+    Some((prefix, version))
+}
+
 pub(super) fn identify(archive: &mut PackArchive) -> Result<Option<LocalPack>, CommandError> {
     let mut roots: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for name in archive.names() {
-        let parts: Vec<_> = name.split('/').collect();
-        if parts.len() < 3 {
-            continue;
+        if let Some((prefix, id)) = version_entry(name) {
+            roots
+                .entry(prefix.to_owned())
+                .or_default()
+                .push((id.to_owned(), name.into()));
         }
-        let position = parts.len() - 3;
-        if parts[position] != "versions"
-            || parts[position + 2] != format!("{}.json", parts[position + 1])
-        {
-            continue;
-        }
-        let prefix = if position == 0 {
-            String::new()
-        } else {
-            format!("{}/", parts[..position].join("/"))
-        };
-        roots
-            .entry(prefix)
-            .or_default()
-            .push((parts[position + 1].into(), name.into()));
     }
     if roots.is_empty() {
         return Ok(None);

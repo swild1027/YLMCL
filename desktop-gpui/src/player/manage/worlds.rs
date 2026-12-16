@@ -53,6 +53,7 @@ pub(super) struct Panel {
     list: Option<List>,
     review: Option<Arc<Pending>>,
     busy: Option<&'static str>,
+    incoming: Option<PathBuf>,
     accepted: bool,
     error: Option<String>,
     result: Option<Published>,
@@ -166,6 +167,7 @@ impl Panel {
             extras: BTreeSet::new(),
             list: None,
             busy: None,
+            incoming: None,
             review: None,
             error: None,
             result: None,
@@ -231,7 +233,10 @@ impl Panel {
             let _ = v.update(cx, |s, cx| {
                 s.busy = None;
                 match result {
-                    Err(e) => s.error = Some(e),
+                    Err(e) => {
+                        s.incoming = None;
+                        s.error = Some(e)
+                    }
                     Ok(Done::List(l)) => {
                         if s.list.is_none() {
                             s.folder = l.worlds.first().map(|w| w.folder.clone());
@@ -248,6 +253,9 @@ impl Panel {
                         s.extras.retain(|n| l.extras.contains(n));
                         s.list = Some(l);
                         s.update_icon(cx);
+                        if let Some(path) = s.incoming.take() {
+                            s.import_from(false, Some(path), cx);
+                        }
                     }
                     Ok(Done::Ready(plan)) => {
                         s.accepted = false;
@@ -319,32 +327,48 @@ impl Panel {
             s.trim().to_owned()
         }
     }
+    pub(super) fn receive(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+        if self.review.is_some() || self.incoming.is_some() {
+            return false;
+        }
+        if self.busy.is_some() {
+            if self.list.is_some() {
+                return false;
+            }
+            self.incoming = Some(path);
+        } else {
+            self.import_from(false, Some(path), cx)
+        }
+        true
+    }
     fn import(&mut self, folder: bool, cx: &mut Context<Self>) {
-        let dialog = cx.prompt_for_paths(PathPromptOptions {
-            files: !folder,
-            directories: folder,
-            multiple: false,
-            prompt: Some(
-                if folder {
-                    "选择含 level.dat 的世界文件夹"
-                } else {
-                    "选择单世界 ZIP"
-                }
-                .into(),
-            ),
-        });
+        self.import_from(folder, None, cx)
+    }
+    fn import_from(&mut self, folder: bool, source: Option<PathBuf>, cx: &mut Context<Self>) {
+        let dialog = crate::intake::select(
+            cx,
+            source,
+            PathPromptOptions {
+                files: !folder,
+                directories: folder,
+                multiple: false,
+                prompt: Some(
+                    if folder {
+                        "选择含 level.dat 的世界文件夹"
+                    } else {
+                        "选择单世界 ZIP"
+                    }
+                    .into(),
+                ),
+            },
+        );
         let files = self.files.clone();
         let svc = self.service.clone();
         let id = self.id.clone();
         self.run(
             "正在检查导入来源…",
             async move {
-                let Some(path) = dialog
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?
-                    .and_then(|p| p.into_iter().next())
-                else {
+                let Some(path) = dialog.await?.and_then(|p| p.into_iter().next()) else {
                     return Ok(Done::Cancelled);
                 };
                 files
@@ -794,7 +818,7 @@ impl Render for Panel {
                 }
             };
             if require {
-                p=p.child(Checkbox::new("accept-world-version").label("我已核对目标环境。加载器和游戏版本相同也可能丢失方块、物品或模组数据。").checked(self.accepted).disabled(busy).on_click(cx.listener(|s,on,_,cx|{s.accepted=*on;cx.notify()})))
+                p=p.child(Checkbox::new("accept-world-version").label("我已核对目标环境。加载器和游戏版本相同也可能丢失方块、物品或模组数据。").checked(self.accepted).disabled(busy).on_click(cx.listener(|s,on,_,cx|{s.accepted = *on;cx.notify()})))
             }
             return d.child(
                 p.child(

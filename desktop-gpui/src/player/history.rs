@@ -54,6 +54,7 @@ impl Action {
 }
 struct Panel {
     history_base: Option<PathBuf>,
+    incoming_repository: Option<PathBuf>,
     svc: Arc<AppService>,
     files: FileWork,
     owner: Option<WeakEntity<Desktop>>,
@@ -97,7 +98,7 @@ pub(crate) fn open(
     w: &mut Window,
     cx: &mut App,
 ) {
-    show(svc, files, Some(owner), world, None, w, cx)
+    show(svc, files, Some(owner), world, None, w, cx);
 }
 pub(crate) fn open_server(
     svc: Arc<AppService>,
@@ -106,7 +107,27 @@ pub(crate) fn open_server(
     w: &mut Window,
     cx: &mut App,
 ) {
-    show(svc, files, None, None, Some(root), w, cx)
+    show(svc, files, None, None, Some(root), w, cx);
+}
+pub(crate) fn dropped(
+    svc: Arc<AppService>,
+    files: FileWork,
+    owner: WeakEntity<Desktop>,
+    path: PathBuf,
+    kind: ylmcl_app::intake::Kind,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let panel = show(svc, files, Some(owner), None, None, w, cx);
+    panel.update(cx, |s, cx| {
+        if kind == ylmcl_app::intake::Kind::Repository {
+            s.incoming_repository = Some(path);
+            s.skip_auto = true;
+            cx.notify()
+        } else {
+            s.review_dropped(path, kind, cx)
+        }
+    });
 }
 fn show(
     svc: Arc<AppService>,
@@ -116,7 +137,7 @@ fn show(
     server: Option<PathBuf>,
     w: &mut Window,
     cx: &mut App,
-) {
+) -> Entity<Panel> {
     let panel = cx.new(|cx| {
         let picker = picker::new(w, cx);
         let sub = cx.subscribe(&picker, |s: &mut Panel, _, e: &Confirm, cx| {
@@ -130,6 +151,7 @@ fn show(
         });
         Panel {
             history_base: None,
+            incoming_repository: None,
             svc,
             files,
             owner,
@@ -157,6 +179,7 @@ fn show(
             output: None,
         }
     });
+    let result = panel.clone();
     w.open_dialog(cx, move |dlg, _, cx| {
         let idle = !panel.read(cx).busy;
         dlg.title("世界历史")
@@ -167,6 +190,7 @@ fn show(
             .close_button(idle)
             .child(panel.clone())
     });
+    result
 }
 fn row() -> Div {
     div().flex().items_center().flex_wrap().gap_2()
@@ -241,12 +265,21 @@ impl Panel {
         };
         let history_base = self.history_base.clone();
         let choose = prompt.map(|p| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: false,
-                directories: true,
-                multiple: false,
-                prompt: Some(p.into()),
-            })
+            let supplied = if a == Action::Open {
+                self.incoming_repository.clone()
+            } else {
+                None
+            };
+            crate::intake::select(
+                cx,
+                supplied,
+                PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some(p.into()),
+                },
+            )
         });
         let skip_auto = self.skip_auto;
         let server = self.external.server.clone();
@@ -266,12 +299,7 @@ impl Panel {
                 let routed = a == Action::Create && history_base.is_some();
                 let mut path = history_base.unwrap_or_default();
                 if let Some(rx) = choose {
-                    let Some(p) = rx
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?
-                        .and_then(|v| v.into_iter().next())
-                    else {
+                    let Some(p) = rx.await?.and_then(|v| v.into_iter().next()) else {
                         return Ok(Outcome::Cancel);
                     };
                     path = p;
@@ -410,6 +438,7 @@ impl Panel {
                             Ok(v) => s.cycle = Some(v),
                             Err(e) => s.message = Some(Err(format!("自动归档不可用：{e}"))),
                         }
+                        s.incoming_repository = None;
                         s.store = Some(repo);
                         s.select(c);
                     }
@@ -481,6 +510,32 @@ impl Render for Panel {
             .gap_3();
         if self.confirm.is_none() && !self.managing {
             d = d.child(self.source_tabs(cx));
+        }
+        if let Some(root) = &self.incoming_repository {
+            d = d
+                .child(
+                    ui::row()
+                        .child(
+                            ui::note(format!("已选择  {}", root.display()), cx)
+                                .flex_1()
+                                .truncate(),
+                        )
+                        .child(
+                            Button::new("clear-dropped-history")
+                                .ghost()
+                                .label("取消选择")
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.incoming_repository = None;
+                                    s.message = None;
+                                    cx.notify()
+                                })),
+                        ),
+                )
+                .child(ui::note(
+                    "本机历史库可在下方输入恢复口令。第三方仓库请在「外部来源」中选择 Restic。",
+                    cx,
+                ));
         }
         if let Some((_, folder, target)) = &self.world {
             let current = folder.as_deref().unwrap_or("未选择存档");
@@ -632,7 +687,7 @@ impl Render for Panel {
                     .child(ui::explain("history-ownership","恢复口令",
                         "恢复口令用来解锁加密的世界历史。无法通过登录找回。",
                         "请另行保管口令，并在另一块磁盘上留一份副本。换机时可使用 YLMCL 或 restic 独立恢复。",cx)))
-                .child(ui::note("输入恢复口令，再选择仓库目录。第一次使用可直接新建。",cx));
+                .child(ui::note(if self.incoming_repository.is_some(){"打开后可核对历史记录。"}else{"输入恢复口令，再选择仓库目录。第一次使用可直接新建。"},cx));
             d = d.child(
                 gpui_kit::component::checkbox::Checkbox::new("skip-archive")
                     .checked(self.skip_auto)

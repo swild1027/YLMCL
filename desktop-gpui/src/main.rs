@@ -13,6 +13,7 @@ mod download_center;
 mod entry;
 mod file_work;
 mod home_layout;
+mod intake;
 mod home_scene;
 mod legacy_media;
 mod music;
@@ -148,7 +149,7 @@ struct Desktop {
     last_launch: Option<String>,
     launch_message: String,
     player_note: String,
-    pack_drop_hint: Option<Result<(), &'static str>>,
+    intake: intake::State,
     home_scene: Entity<home_scene::HomeScene>,
     chrome: Entity<player_chrome::Panel>,
     _chrome_updates: Subscription,
@@ -242,6 +243,8 @@ impl Desktop {
                                 }
                                 if let Some(id) = this.player_pending.take() {
                                     this.refresh_player(id)
+                                } else {
+                                    this.continue_file_drop(cx);
                                 }
                             }
                             Event::InstallStarted(from, owner, result) => {
@@ -363,6 +366,22 @@ impl Desktop {
             |s: &mut Self, _, change: &player::library::discovery::Changed, cx| {
                 use player::library::discovery::Changed;
                 match change {
+                    Changed::DroppedPrism(id,path) if s.page==Page::Library => {
+                        let id=id.clone();
+                        let path=path.clone();
+                        let view=cx.weak_entity();
+                        let window=s.window;
+                        cx.defer(move |cx|{
+                            let _=window.update(cx,|_,w,cx|{
+                                let _=view.update(cx,|s,cx|{
+                                    if s.page==Page::Library&&!w.has_active_dialog(cx)&&!w.has_active_sheet(cx){
+                                        s.discovery.update(cx,|d,cx|d.review_drop(&id,&path,w,cx));
+                                    }
+                                });
+                            });
+                        });
+                    }
+                    Changed::DroppedPrism(..)=>{}
                     Changed::CopyStarted(id) => {
                         s.observe_new_job(id.clone(), s.page == Page::Library, cx);
                     }
@@ -572,7 +591,7 @@ impl Desktop {
             last_launch: None,
             launch_message: String::new(),
             player_note: String::new(),
-            pack_drop_hint: None,
+            intake: Default::default(),
             grass: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 include_bytes!("../../frontend/src/assets/covers/Grass.png").to_vec(),
@@ -678,7 +697,7 @@ impl Desktop {
             self.selected_at = None;
             self.portrait.update(cx, |p,cx| p.set_visible(next==Page::Player && !self.account_overlay,cx));
             self.manage_resources(false, cx);
-            self.pack_drop_hint = None;
+            self.intake.reset();
             self.home_scene.update(cx, |s, cx| s.set_home_visible(next == Page::Player, cx));
             self.home_layout.update(cx, |s, cx| s.player_mode(next != Page::Operator, cx));
             self.music.update(cx, |m, cx| m.player_mode(next != Page::Operator, cx));

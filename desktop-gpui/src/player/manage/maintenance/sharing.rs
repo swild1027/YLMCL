@@ -237,42 +237,41 @@ impl Panel {
                 app.managed_sharing(action).await.map_err(|e| e.message)
             };
             let mut result = files.run_async(work).await.and_then(|r| r);
-            while leaving {
-                let Ok(report) = &result else {
-                    break;
-                };
-                let left = report.instances.get(&id).map_or(0, |i| i.pending_paths);
-                if left == 0 {
-                    break;
-                }
-                let stop = view
-                    .update(cx, |s, cx| {
-                        s.notice = Some(format!("还需处理 {left} 个条目。"));
-                        if let Some(view) = &mut s.overview {
-                            view.report.free_bytes = report.free_bytes;
-                            view.report.saved_file_allocation_bytes =
-                                report.saved_file_allocation_bytes;
-                            if let Some(row) = report.instances.get(&id) {
-                                view.report.instances.insert(id.clone(), row.clone());
+            if leaving {
+                while let Ok(report) = &result {
+                    let left = report.instances.get(&id).map_or(0, |i| i.pending_paths);
+                    if left == 0 {
+                        break;
+                    }
+                    let stop = view
+                        .update(cx, |s, cx| {
+                            s.notice = Some(format!("还需处理 {left} 个条目。"));
+                            if let Some(view) = &mut s.overview {
+                                view.report.free_bytes = report.free_bytes;
+                                view.report.saved_file_allocation_bytes =
+                                    report.saved_file_allocation_bytes;
+                                if let Some(row) = report.instances.get(&id) {
+                                    view.report.instances.insert(id.clone(), row.clone());
+                                }
                             }
-                        }
-                        cx.notify();
-                        s.pause
-                    })
-                    .unwrap_or(true);
-                if stop {
-                    break;
+                            cx.notify();
+                            s.pause
+                        })
+                        .unwrap_or(true);
+                    if stop {
+                        break;
+                    }
+                    let app = target.app.clone();
+                    let instance = id.clone();
+                    result = files
+                        .run_async(async move {
+                            app.managed_sharing(SharingAction::Leave { instance })
+                                .await
+                                .map_err(|e| e.message)
+                        })
+                        .await
+                        .and_then(|r| r);
                 }
-                let app = target.app.clone();
-                let instance = id.clone();
-                result = files
-                    .run_async(async move {
-                        app.managed_sharing(SharingAction::Leave { instance })
-                            .await
-                            .map_err(|e| e.message)
-                    })
-                    .await
-                    .and_then(|r| r);
             }
             let window = target.window;
             let snapshot = target
@@ -384,7 +383,7 @@ impl Panel {
             return;
         }
         self.busy = true;
-        let chosen = archive_picker("选择这个实例的原始整合包", cx);
+        let chosen = archive_picker("选择这个实例的原始整合包", None, cx);
         cx.spawn(async move |view, cx| {
             let result = chosen.await;
             let _ = view.update(cx, |s, cx| {

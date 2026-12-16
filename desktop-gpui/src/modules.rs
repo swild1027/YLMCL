@@ -1,6 +1,7 @@
 //! Optional signed workspaces belong to the title bar. Never start a manager
 //! (or accept an unverified package) to decide which navigation tab to paint.
 use crate::file_work::FileWork;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, WindowExt,
@@ -26,7 +27,9 @@ pub(crate) struct Modules {
     reading: u64,
     busy: Option<&'static str>,
     opened: bool,
+    sheet_epoch: u64,
     confirm: bool,
+    incoming: Option<(PathBuf, suite_install::LocalReview)>,
     note: Option<Result<String, String>>,
 }
 impl Modules {
@@ -40,7 +43,9 @@ impl Modules {
             reading: 0,
             busy: None,
             opened: false,
+            sheet_epoch: 0,
             confirm: false,
+            incoming: None,
             note: None,
         };
         s.refresh(cx);
@@ -77,18 +82,30 @@ impl Modules {
         .detach()
     }
     pub(crate) fn show(view: &Entity<Self>, w: &mut Window, cx: &mut App) {
+        Self::show_inner(view, true, w, cx)
+    }
+
+    pub(crate) fn dropped(view: &Entity<Self>, path: PathBuf, w: &mut Window, cx: &mut App) {
+        Self::show_inner(view, false, w, cx);
+        view.update(cx, |s, cx| s.review(path, cx));
+    }
+
+    fn show_inner(view: &Entity<Self>, online: bool, w: &mut Window, cx: &mut App) {
         if w.has_active_dialog(cx) || w.has_active_sheet(cx) {
             return;
         }
-        view.update(cx, |s, cx| {
-            if let Some(panel) = &s.official {
+        let epoch = view.update(cx, |s, cx| {
+            if online && let Some(panel) = &s.official {
                 panel.update(cx, |p, cx| p.discover(cx));
             }
             s.opened = true;
+            s.sheet_epoch = s.sheet_epoch.wrapping_add(1);
+            s.incoming = None;
             s.confirm = false;
             s.note = None;
             s.refresh(cx);
-            cx.notify()
+            cx.notify();
+            s.sheet_epoch
         });
         let v = view.clone();
         let trigger = w.focused(cx);
@@ -103,8 +120,12 @@ impl Modules {
                 .resizable(false)
                 .child(v.clone())
                 .on_close(move |_, w, cx| {
+                    if c.read(cx).sheet_epoch != epoch {
+                        return;
+                    }
                     c.update(cx, |s, _| {
                         s.opened = false;
+                        s.incoming = None;
                         s.confirm = false
                     });
                     if let Some(f) = focus.clone() {
@@ -118,31 +139,92 @@ impl Modules {
         w.close_sheet(cx);
         cx.emit(d)
     }
+    pub(crate) fn accepts_drop(&self) -> bool {
+        self.opened && self.busy.is_none() && self.incoming.is_none() && !self.confirm
+    }
+    pub(crate) fn review(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.busy.is_some() || !self.opened || self.confirm {
+            return;
+        }
+        self.incoming = None;
+        if !suite_install::verification_configured() {
+            self.note = Some(Err("无法确认签名。请使用带套件公钥的启动器。".into()));
+            cx.notify();
+            return;
+        }
+        self.busy = Some("正在核对发行清单和签名…");
+        self.note = None;
+        self.reading += 1;
+        let root = self.root.clone();
+        let epoch = self.sheet_epoch;
+        let work = self.files.run(move || {
+            if ylmcl_app::intake::identify(&path)? != ylmcl_app::intake::Kind::Suite {
+                return Err("这里可拖入服主套件 ZIP。其他内容请先关闭套件面板。".into());
+            }
+            let proof = suite_install::review_local(&root, &path)?;
+            Ok::<_, String>((path, proof))
+        });
+        cx.spawn(async move |v, cx| {
+            let answer = work.await.and_then(|v| v);
+            let _ = v.update(cx, |s, cx| {
+                s.busy = None;
+                if s.opened && s.sheet_epoch == epoch {
+                    match answer {
+                        Ok(item) => s.incoming = Some(item),
+                        Err(e) => s.note = Some(Err(e)),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     fn pick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.install(None, w, cx)
+    }
+    fn install(
+        &mut self,
+        dropped: Option<(PathBuf, suite_install::LocalReview)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy.is_some() {
             return;
         }
-        self.busy = Some("请选择签名套件 ZIP。");
+        self.busy = Some(if dropped.is_some() {
+            "正在校验并载入套件…"
+        } else {
+            "请选择签名套件 ZIP。"
+        });
         self.note = None;
         self.reading += 1;
-        let p = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("载入签名套件 ZIP".into()),
+        let p = dropped.is_none().then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("载入签名套件 ZIP".into()),
+            })
         });
         let root = self.root.clone();
         let files = self.files.clone();
         let win = w.window_handle();
         cx.spawn(async move |v, cx| {
             let r = async {
-                let Some(file) = p
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?
-                    .and_then(|mut ps| ps.pop())
-                else {
-                    return Ok(false);
+                let (file, proof) = if let Some((path, proof)) = dropped {
+                    (path, Some(proof))
+                } else {
+                    let Some(file) = p
+                        .ok_or("没有选择套件")?
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?
+                        .and_then(|mut ps| ps.pop())
+                    else {
+                        return Ok(false);
+                    };
+                    (file, None)
                 };
                 let live = v
                     .update(cx, |s, cx| {
@@ -155,7 +237,10 @@ impl Modules {
                     return Ok(false);
                 }
                 files
-                    .run(move || suite_install::install(&root, &file))
+                    .run(move || match proof {
+                        Some(review) => suite_install::install_reviewed(&root, &file, &review),
+                        None => suite_install::install(&root, &file),
+                    })
                     .await
                     .map_err(|e| e.to_string())??;
                 Ok::<_, String>(true)
@@ -306,12 +391,71 @@ impl Render for Modules {
             body=body.child(crate::ui::message("此构建未配置套件验证公钥，无法载入本地签名包或在线安装。请使用支持服主套件的构建。",false,cx));
         } else if !online {
             body = body.child(crate::ui::note(
-                "当前构建支持本地签名套件，在线安装未配置。",
+                "可直接将签名套件 ZIP 拖到此处。当前构建未配置在线安装。",
                 cx,
             ));
         }
-        body = body.child(actions);
-        if online {
+        if let Some((path, proof)) = &self.incoming {
+            let label = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let detail = proof.replaces.as_ref().map_or_else(
+                || "载入后即可进入服主端。".to_owned(),
+                |old| format!("将切换当前套件 {old}，保留服务器资料。"),
+            );
+            body = body.child(
+                crate::ui::column()
+                    .gap_2()
+                    .p_3()
+                    .bg(t.secondary)
+                    .rounded(px(12.))
+                    .id("suite-drop-preview")
+                    .test_support()
+                    .child(crate::ui::section("发行清单签名已验证"))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("服主套件 {}", proof.version)),
+                    )
+                    .child(div().text_sm().truncate().child(label))
+                    .child(crate::ui::note(detail, cx))
+                    .child(crate::ui::note("确认后会逐项核对套件文件。", cx))
+                    .child(
+                        crate::ui::row()
+                            .gap_2()
+                            .child(
+                                Button::new("suite-drop-commit")
+                                    .primary()
+                                    .disabled(busy)
+                                    .label("确认载入")
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        if s.busy.is_none()
+                                            && let Some(review) = s.incoming.take()
+                                        {
+                                            s.install(Some(review), w, cx)
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("suite-drop-cancel")
+                                    .ghost()
+                                    .disabled(busy)
+                                    .label("取消")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.incoming = None;
+                                        s.refresh(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        } else {
+            body = body.child(actions)
+        }
+        if online && self.incoming.is_none() {
             body = body.children(self.official.clone());
         }
         if self.confirm {
@@ -344,6 +488,7 @@ impl Render for Modules {
         }
         body.id("suite-actions")
             .overflow_y_scroll()
+            .test_support()
             .children(self.busy.map(|l| div().text_sm().child(l)))
             .children(self.note.as_ref().map(|n| {
                 let (text, color) = match n {

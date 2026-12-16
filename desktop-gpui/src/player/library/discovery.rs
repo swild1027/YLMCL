@@ -31,6 +31,7 @@ impl Global for IsolatedPreview {}
 
 pub(crate) enum Changed {
     Import,
+    DroppedPrism(String, PathBuf),
     CopyStarted(String),
     Filter,
     Registry,
@@ -68,6 +69,7 @@ pub(crate) struct Discovery {
     candidate_scroll: UniformListScrollHandle,
     tools: crate::disclosure::Disclosure,
     issues: crate::disclosure::Disclosure,
+    dropped_prism: Option<PathBuf>,
     cancelling: bool,
 }
 
@@ -123,6 +125,7 @@ impl Discovery {
             candidate_scroll: Default::default(),
             tools: Default::default(),
             issues: Default::default(),
+            dropped_prism: None,
             cancelling: false,
         };
         this.sync_source(w, cx);
@@ -260,7 +263,41 @@ impl Discovery {
         }
     }
 
+    pub(crate) fn receive_folder(
+        &mut self,
+        path: PathBuf,
+        prism: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.busy || self.scan_id.is_some() {
+            return false;
+        }
+        self.show_search(cx);
+        self.start(GameSearchRequest::Folder { root: path.clone() }, cx);
+        self.dropped_prism = prism.then_some(path);
+        true
+    }
+
+    pub(crate) fn review_drop(
+        &self,
+        id: &str,
+        path: &Path,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.searching()
+            && self.scan.as_ref().is_some_and(|scan| scan.scan_id == id)
+            && let Some(item) = self
+                .candidates
+                .iter()
+                .find(|x| x.root == path && x.layout == GameLayout::Prism)
+        {
+            self.review_prism(item, w, cx);
+        }
+    }
+
     fn start(&mut self, request: GameSearchRequest, cx: &mut Context<Self>) {
+        self.dropped_prism = None;
         if self.scan_id.is_some() || self.busy {
             return;
         }
@@ -302,6 +339,13 @@ impl Discovery {
                     return;
                 }
                 s.scan_id = None;
+                let dropped=s.dropped_prism.take();
+                if result.is_ok() && !s.cancelling
+                    && let Some(path)=dropped
+                    && s.scan.as_ref().is_some_and(|v|v.state==ylmcl_contract::VersionScanState::Completed)
+                    && matches!(&s.report.request,Some(GameSearchRequest::Folder{root}) if root==&path){
+                    cx.emit(Changed::DroppedPrism(id.clone(),path))
+                }
                 s.cancelling = false;
                 s.watching = None;
                 match result {

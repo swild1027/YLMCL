@@ -88,6 +88,7 @@ pub(in crate::server) struct Extensions {
     notice: Option<Result<String, String>>,
     environment: Option<Entity<environment::Tools>>,
     show_environment: bool,
+    drop_jar: Option<PathBuf>,
     _subs: Vec<Subscription>,
 }
 impl Extensions {
@@ -132,6 +133,7 @@ impl Extensions {
             notice: None,
             environment: None,
             show_environment: false,
+            drop_jar: None,
             _subs: subs,
         }
     }
@@ -202,6 +204,25 @@ impl Extensions {
         .detach();
         cx.notify()
     }
+    pub(super) fn dropped(&mut self, id: &str, path: PathBuf, cx: &mut Context<Self>) -> bool {
+        if self.b.id != id || self.writing {
+            return false;
+        }
+        self.show_environment = false;
+        self.drop_jar = Some(path);
+        cx.notify();
+        true
+    }
+
+    fn stage_local(&mut self, p: &std::path::Path, cx: &mut Context<Self>) {
+        self.mutate(
+            "stageLocalExtension",
+            json!({"jar":p}),
+            "扩展已加入维护草稿，尚未装入运行中的服务器。".into(),
+            cx,
+        )
+    }
+
     fn pick(&mut self, cx: &mut Context<Self>) {
         if self.writing || self.busy {
             return;
@@ -223,12 +244,7 @@ impl Extensions {
                 match r {
                     Ok(Some(ps)) => {
                         if let Some(p) = ps.first() {
-                            s.mutate(
-                                "stageLocalExtension",
-                                json!({"jar":p}),
-                                "扩展已加入维护草稿，尚未装入运行中的服务器。".into(),
-                                cx,
-                            )
+                            s.stage_local(p, cx)
                         }
                     }
                     Ok(None) => {}
@@ -377,6 +393,21 @@ impl Render for Extensions {
                             ),
                     ),
             )
+            .children(self.drop_jar.as_ref().map(|p|{
+                let path=p.clone();
+                crate::ui::panel(cx).gap_2()
+                .child(div().truncate().child(p.file_name().unwrap_or_default().to_string_lossy().into_owned()))
+                .child(crate::ui::note(format!("目标为 {}。只加入维护草稿，应用前不会加载。请核实 JAR 来源。",self.b.caption),cx))
+                .child(row()
+                   .child(Button::new("drop-extension-add").primary().label("加入维护草稿").disabled(locked||self.snap.is_none())
+                      .on_click(cx.listener(move |s,_,_,cx|{
+                        if !s.writing&&!s.busy&&s.snap.is_some()&&s.drop_jar.as_ref()==Some(&path){
+                            s.drop_jar=None;
+                            s.stage_local(&path,cx);
+                        }
+                      })))
+                   .child(Button::new("drop-extension-cancel").ghost().label("取消").on_click(cx.listener(|s,_,_,cx|{s.drop_jar=None;cx.notify()}))))
+            }))
             .child(message(&self.notice, cx));
         let Some(snap) = &self.snap else {
             return d.when(self.busy, |d| d.child("正在读取服务器扩展…"));

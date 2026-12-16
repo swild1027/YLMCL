@@ -24,6 +24,20 @@ pub(in crate::server) struct Preview {
 }
 
 impl Workspace {
+    pub(crate) fn drop_server(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.active || self.import.reading || self.writing {
+            self.notice = Some(Err("操作尚未完成，请稍后再拖入服务器目录。".into()));
+            cx.notify();
+            return;
+        }
+        self.goto(Tab::Library, cx);
+        self.import.open = true;
+        self.import.path = Some(path);
+        self.import.preview = None;
+        self.import.issue = None;
+        self.inspect_import(cx);
+    }
+
     pub(in crate::server) fn browse_import(&mut self, cx: &mut Context<Self>) {
         if self.import.reading || self.writing {
             return;

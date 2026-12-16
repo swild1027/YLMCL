@@ -96,6 +96,19 @@ impl Panel {
         }
     }
 
+    pub(super) fn receive(
+        &mut self,
+        path: std::path::PathBuf,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.work.is_some() || self.plan.is_some() {
+            return false;
+        }
+        self.read_preview(backup::Target::File(path), true, w, cx);
+        true
+    }
+
     fn choose(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.work.is_some() {
             return;
@@ -597,7 +610,11 @@ fn appearance(p: Preferences) -> String {
     let biome = BIOMES[p.biome as usize].1;
     format!(
         "{theme} · {biome} · {} · 特效{}{}",
-        if p.classic_valley { "松林夕照" } else { "晨曦瞭望塔" },
+        if p.classic_valley {
+            "松林夕照"
+        } else {
+            "晨曦瞭望塔"
+        },
         p.effects.label(),
         if p.reduce_motion {
             " · 减少动效"

@@ -723,6 +723,15 @@ impl HomeScene {
         cx.notify();
     }
 
+    pub(crate) fn receive(&mut self,paths:Vec<PathBuf>,folder:bool,frame:bool,w:&mut Window,cx:&mut Context<Self>){
+        if self.working||self.config.is_none(){
+            self.ensure_loaded(cx);
+            w.push_notification("图库正在读取或保存，请完成后再拖入。",cx);
+        }else if frame{
+            self.open(storage::Selection::New(paths[0].clone()),w,cx)
+        }else{self.collect(paths,folder,cx)}
+    }
+
     fn collect(&mut self, paths: Vec<PathBuf>, folder: bool, cx: &mut Context<Self>) {
         let Some(expected) = self.config.clone() else {
             return;

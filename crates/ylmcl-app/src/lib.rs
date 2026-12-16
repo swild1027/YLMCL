@@ -68,7 +68,7 @@ pub use managed_sharing::{
 };
 mod server_hangar;
 pub use cache_maintenance::{CacheCleanup, CacheCleanupResult, CacheReview, SharedCacheReview};
-pub use modpack::PackMaterialUsage;
+pub use modpack::{intake, PackMaterialUsage};
 mod mods;
 pub use mods::{ModBatchReport, ModToggleOutcome};
 mod player;

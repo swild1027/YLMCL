@@ -116,6 +116,43 @@ impl Archive {
         .detach();
         cx.notify()
     }
+    pub(in crate::server::workshop) fn receive_material(
+        &mut self,
+        path: &std::path::Path,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.materials.external.open()
+            || self.selected.is_none()
+            || self.inventory.is_none()
+            || self.materials.kind != "held"
+        {
+            return false;
+        }
+        if self.loading || self.writing || !self.materials.file.read(cx).value().trim().is_empty() {
+            self.notice = Some(Err(
+                "请先完成当前操作或清空原材料路径，再拖入新文件。".into()
+            ));
+        } else {
+            self.materials
+                .file
+                .update(cx, |v, cx| v.set_value(path.display().to_string(), w, cx));
+            if self.materials.name.read(cx).value().trim().is_empty() {
+                let label = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                self.materials
+                    .name
+                    .update(cx, |v, cx| v.set_value(label, w, cx));
+            }
+            self.notice = Some(Ok("已选本地文件。确认「记入这份备份」后才会保存。".into()));
+        }
+        cx.notify();
+        true
+    }
+
     fn pick_material(
         &mut self,
         existing: Option<(String, u64, String)>,

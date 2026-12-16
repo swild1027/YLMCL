@@ -220,8 +220,66 @@ pub(crate) fn identity(data: &Path) -> Result<Option<(String, String)>, String> 
     Ok(Some((id, signed["version"].as_str().unwrap().to_owned())))
 }
 
+/// A locally dropped suite is only offered after the release manifest has
+/// passed the same signature and compatibility checks as installation. All
+/// payloads are rechecked at commit time, under the ordinary activation lease.
+#[derive(Clone)]
+pub struct LocalReview {
+    pub version: String,
+    pub replaces: Option<String>,
+    id: String,
+    previous: Option<String>,
+}
+
+pub fn review_local(data: &Path, package: &Path) -> Result<LocalReview, String> {
+    let mut archive = zip::ZipArchive::new(fs::File::open(package).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if !matches!(archive.len(), 6..=8) {
+        return Err("套件文件数量错误。请使用单独的服主套件 ZIP。".into());
+    }
+    let mut read = |name: &str| -> Result<Vec<u8>, String> {
+        let file = archive
+            .by_name(name)
+            .map_err(|_| "套件缺少签名或发行清单。")?;
+        let mut bytes = Vec::new();
+        file.take(16385)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 16384 {
+            return Err("套件清单或签名过大。".into());
+        }
+        Ok(bytes)
+    };
+    let bytes = read("release.json")?;
+    let sig = read("release.sig")?;
+    let signed = manifest(&bytes, &sig)?;
+    let id = hex::encode(Sha256::digest(&bytes));
+    let min = match minimum(&signed)? {
+        Some(v) => Some(v),
+        None => crate::distribution::legacy_minimum(data, &base(data).join(&id))?,
+    };
+    if let Some(host) = HOST.get() {
+        host.accepts(&signed, min.as_ref())?;
+    }
+    let old = identity(data)?;
+    Ok(LocalReview {
+        version: signed["version"].as_str().ok_or("缺少版本号")?.to_owned(),
+        replaces: old.as_ref().map(|o| o.1.clone()),
+        id,
+        previous: old.map(|o| o.0),
+    })
+}
+
+pub fn install_reviewed(
+    data: &Path,
+    package: &Path,
+    review: &LocalReview,
+) -> Result<String, String> {
+    install_checked(data, package, None, Some(review))
+}
+
 pub fn install(data: &Path, package: &Path) -> Result<String, String> {
-    install_checked(data, package, None)
+    install_checked(data, package, None, None)
 }
 
 pub(crate) fn install_release(
@@ -230,13 +288,14 @@ pub(crate) fn install_release(
     proof: &crate::distribution::SuiteProof,
     previous: Option<&str>,
 ) -> Result<String, String> {
-    install_checked(data, package, Some((proof, previous)))
+    install_checked(data, package, Some((proof, previous)), None)
 }
 
 fn install_checked(
     data: &Path,
     package: &Path,
     expected: Option<(&crate::distribution::SuiteProof, Option<&str>)>,
+    local: Option<&LocalReview>,
 ) -> Result<String, String> {
     let dir = base(data);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -287,6 +346,11 @@ fn install_checked(
     let id = hex::encode(Sha256::digest(&bytes));
     let _lease = switch_lease(data)?;
     let declared = minimum(&signed)?;
+    if let Some(review) = local {
+        if id != review.id || identity(data)?.map(|o| o.0) != review.previous {
+            return Err("套件文件或当前安装状态已变化，请重新拖入核对。".into());
+        }
+    }
     if let Some((proof, previous)) = expected {
         if signed["version"] != proof.version
             || declared.as_ref().is_some_and(|v| v != &proof.minimum)

@@ -38,12 +38,13 @@ async fn file_drop_requires_confirmation_and_replacing_path_keeps_the_draft(
 ) {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("profile");
-    let archive = tmp.path().join("岛屿.ZIP");
+    let archive = tmp.path().join("岛屿.json");
     let next = tmp.path().join("河谷.json");
-    let unrelated = tmp.path().join("照片.png");
+    let unrelated = tmp.path().join("不可执行.exe");
     for file in [&archive, &next, &unrelated] {
         fs::write(file, b"synthetic").unwrap();
     }
+    fs::write(&archive, r#"{"targets":[]}"#).unwrap();
     let app = Arc::new(
         AppService::new(AppConfig {
             data_dir: Some(data.clone()),
@@ -75,8 +76,8 @@ async fn file_drop_requires_confirmation_and_replacing_path_keeps_the_draft(
     })
     .unwrap();
     cx.wait_for(window.into(), limit, |w, _| {
-        w.try_find("modpack-drop-hint")
-            .is_some_and(|r| r.label() == Some("松开以导入整合包"))
+        w.try_find("local-drop-hint")
+            .is_some_and(|r| r.label() == Some("松开以识别内容"))
     })
     .await;
     cx.update_window(window.into(), |_, w, cx| {
@@ -84,21 +85,21 @@ async fn file_drop_requires_confirmation_and_replacing_path_keeps_the_draft(
     })
     .unwrap();
     cx.wait_for(window.into(), limit, |w, _| {
-        w.try_find("modpack-drop-hint").is_none() && w.try_find("pack-install").is_none()
+        w.try_find("local-drop-hint").is_none() && w.try_find("pack-install").is_none()
     })
     .await;
 
     cx.update_window(window.into(), |_, w, cx| enter(w, &[&unrelated], cx))
         .unwrap();
     cx.wait_for(window.into(), limit, |w, _| {
-        w.try_find("modpack-drop-hint")
+        w.try_find("local-drop-hint")
             .is_some_and(|r| r.label() == Some("无法导入这项内容"))
     })
     .await;
     cx.update_window(window.into(), |_, w, cx| drop_here(w, cx))
         .unwrap();
     cx.wait_for(window.into(), limit, |w, _| {
-        w.try_find("modpack-drop-hint").is_none()
+        w.try_find("local-drop-hint").is_none()
     })
     .await;
     cx.update_window(window.into(), |_, w, _| {
@@ -109,7 +110,7 @@ async fn file_drop_requires_confirmation_and_replacing_path_keeps_the_draft(
     cx.update_window(window.into(), |_, w, cx| enter(w, &[&archive], cx))
         .unwrap();
     cx.wait_for(window.into(), limit, |w, _| {
-        w.try_find("modpack-drop-hint").is_some()
+        w.try_find("local-drop-hint").is_some()
     })
     .await;
     cx.update_window(window.into(), |_, w, cx| drop_here(w, cx))
@@ -119,6 +120,7 @@ async fn file_drop_requires_confirmation_and_replacing_path_keeps_the_draft(
     })
     .await;
     cx.update_window(window.into(), |_, w, cx| {
+        assert_eq!(w.find("pack-recognized").label(), Some("FTB"));
         assert!(w.try_find("keep-material-estimate").is_none());
         w.click("keep-material", cx);
     })

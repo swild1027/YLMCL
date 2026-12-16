@@ -31,12 +31,19 @@ struct Target {
 impl Manage {
     pub(super) fn maintenance_actions(&self, cx: &Context<Self>) -> Div {
         let local_pack = self.row.instance.source.kind == ylmcl_contract::InstanceSourceKind::Local;
-        crate::ui::panel(cx).gap_3()
-            .child(crate::ui::row()
-                .child(crate::ui::section("版本资料与修复"))
-                .child(crate::ui::explain("materials-guide","修复材料",
-                    "启动器能用现有文件找回缺少的模组或资源。",
-                    "核对不会重装整合包。修复前可检查具体文件，取得新版会创建一份独立的游戏。",cx)))
+        crate::ui::panel(cx)
+            .gap_3()
+            .child(
+                crate::ui::row()
+                    .child(crate::ui::section("版本资料与修复"))
+                    .child(crate::ui::explain(
+                        "materials-guide",
+                        "修复材料",
+                        "启动器能用现有文件找回缺少的模组或资源。",
+                        "核对不会重装整合包。修复前可检查具体文件，取得新版会创建一份独立的游戏。",
+                        cx,
+                    )),
+            )
             .child(
                 div()
                     .flex()
@@ -56,27 +63,36 @@ impl Manage {
                     .child(
                         Button::new("open-material-origin")
                             .outline()
-                            .label("查看文件来历").tooltip("查看版本、下载收据与本机文件的对应关系，不改动文件")
+                            .label("查看文件来历")
+                            .tooltip("查看版本、下载收据与本机文件的对应关系，不改动文件")
                             .on_click(cx.listener(|s, _, w, cx| {
                                 let target = s.maintenance_target(w);
                                 let view = cx.new(|cx| origin::Origin::new(target, w, cx));
                                 show(view, "查看文件来历".into(), |_| false, w, cx);
                             })),
                     )
-                    .when(cfg!(windows), |d| d.child(
-                        Button::new("open-storage-sharing").outline().label("存储共享").tooltip("查看可共享的发行文件、影响范围和退出方式。不会自动启用共享。")
-                            .on_click(cx.listener(|s,_,w,cx| {
-                                let target=s.maintenance_target(w);
-                                let title=format!("{} · 存储共享",target.instance.name);
-                                let view=cx.new(|cx|sharing::Panel::new(target,w,cx));
-                                show(view,title,sharing::Panel::committing,w,cx);
-                            })),
-                    ))
+                    .when(cfg!(windows), |d| {
+                        d.child(
+                            Button::new("open-storage-sharing")
+                                .outline()
+                                .label("存储共享")
+                                .tooltip(
+                                    "查看可共享的发行文件、影响范围和退出方式。不会自动启用共享。",
+                                )
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    let target = s.maintenance_target(w);
+                                    let title = format!("{} · 存储共享", target.instance.name);
+                                    let view = cx.new(|cx| sharing::Panel::new(target, w, cx));
+                                    show(view, title, sharing::Panel::committing, w, cx);
+                                })),
+                        )
+                    })
                     .when(local_pack, |d| {
                         d.child(
                             Button::new("open-pack-repair")
                                 .outline()
-                                .label("核对修复材料").tooltip("先列出缺失的文件和可用来源，确认后才会修复")
+                                .label("核对修复材料")
+                                .tooltip("先列出缺失的文件和可用来源，确认后才会修复")
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     let target = s.maintenance_target(w);
                                     let title = format!("{} · 修复材料", target.instance.name);
@@ -87,7 +103,8 @@ impl Manage {
                         .child(
                             Button::new("open-pack-update")
                                 .outline()
-                                .label("版本来源与更新").tooltip("比较新旧整合包，决定哪些本机变更需要带到新版")
+                                .label("版本来源与更新")
+                                .tooltip("比较新旧整合包，决定哪些本机变更需要带到新版")
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     let target = s.maintenance_target(w);
                                     let title =
@@ -100,6 +117,19 @@ impl Manage {
             )
     }
 
+    pub(super) fn dropped_addons(
+        &self,
+        kind: ylmcl_app::intake::Kind,
+        source: PathBuf,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.maintenance_target(w);
+        let title = format!("{} · 附加内容", target.instance.name);
+        let view = cx.new(|cx| addons::Addons::new(target, w, cx));
+        view.update(cx, |s, cx| s.receive(source, kind, w, cx));
+        show(view, title, addons::Addons::committing, w, cx)
+    }
     fn maintenance_target(&self, w: &Window) -> Target {
         Target {
             instance: self.row.instance.clone(),
@@ -192,20 +222,23 @@ fn actions(cx: &App) -> Div {
 
 fn archive_picker(
     label: &'static str,
+    supplied: Option<PathBuf>,
     cx: &App,
 ) -> impl Future<Output = Result<Option<PathBuf>, String>> + use<> {
-    let prompt = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some(label.into()),
-    });
+    let prompt = crate::intake::select(
+        cx,
+        supplied,
+        PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(label.into()),
+        },
+    );
     async move {
         prompt
             .await
-            .map_err(|e| e.to_string())?
             .map(|paths| paths.and_then(|v| v.into_iter().next()))
-            .map_err(|e| e.to_string())
     }
 }
 

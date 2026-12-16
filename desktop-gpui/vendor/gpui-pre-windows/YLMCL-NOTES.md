@@ -43,3 +43,9 @@ When updating the vendor, check the Windows diffs for placement
 upstream. Recheck dialogs/windows with normal and hidden placement, and inspect
 real composited output at intermediate sizes. A faster implementation that
 stretches or freezes the client is not equivalent.
+
+With `test-support`, `src/replay_drop.rs` holds the registered drop target
+on its own GUI thread until its window closes. The integration driver can
+exercise that same receiver on a hidden replay window with a Shell file
+data object. Normal builds do not retain the test reference. No system
+clipboard or physical pointer is involved.

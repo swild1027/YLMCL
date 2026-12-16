@@ -10,7 +10,7 @@ publish = false
 
 [features]
 headless-ui = ["gpui-kit/test-support"]
-ui-replay = ["headless-ui"]
+ui-replay = ["headless-ui", "dep:gpui_windows"]
 
 [dependencies]
 gpui-kit = "=0.12.0"
@@ -36,6 +36,8 @@ ylmcl-desktop-host = { path = "../crates/ylmcl-desktop-host" }
 
 [target.'cfg(windows)'.dependencies]
 anyhow = "1"
+# The current Windows backend, used only by the opt-in replay driver.
+gpui_windows = { package = "gpui-pre-windows", version = "=0.3.15", features = ["test-support"], optional = true }
 ylmcl-session = { path = "../crates/ylmcl-session" }
 raw-window-handle = "0.6"
 windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }

@@ -120,22 +120,58 @@ impl Panel {
         let mut tabs = row();
         for (external, label) in [(false, "自主历史库"), (true, "外部来源")] {
             tabs = tabs.child(
-                crate::ui::tab(label,label,if external{assets::IconName::FolderOpen}else{assets::IconName::ArchiveRestore},self.external.visible==external,cx)
-                    .tooltip(if external{"浏览第三方备份或只读来源，按需取回或收录"}else{"打开自己的离线历史库，保存或恢复世界"})
-                    .disabled(self.busy)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.external.visible = external;
-                        s.output = None;
-                        s.message = None;
-                        s.external.confirmed = false;
-                        s.external.associate = false;
-                        cx.notify()
-                    })),
+                crate::ui::tab(
+                    label,
+                    label,
+                    if external {
+                        assets::IconName::FolderOpen
+                    } else {
+                        assets::IconName::ArchiveRestore
+                    },
+                    self.external.visible == external,
+                    cx,
+                )
+                .tooltip(if external {
+                    "浏览第三方备份或只读来源，按需取回或收录"
+                } else {
+                    "打开自己的离线历史库，保存或恢复世界"
+                })
+                .disabled(self.busy)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.external.visible = external;
+                    s.output = None;
+                    s.message = None;
+                    s.external.confirmed = false;
+                    s.external.associate = false;
+                    cx.notify()
+                })),
             );
         }
         tabs
     }
+    pub(super) fn review_dropped(
+        &mut self,
+        path: PathBuf,
+        kind: ylmcl_app::intake::Kind,
+        cx: &mut Context<Self>,
+    ) {
+        self.external.visible = true;
+        let op = match kind {
+            ylmcl_app::intake::Kind::Folder => Op::Folder,
+            ylmcl_app::intake::Kind::Git => Op::Git,
+            _ => Op::File,
+        };
+        self.external_source(op, Some(path), cx)
+    }
     fn external_op(&mut self, op: Op, cx: &mut Context<Self>) {
+        let supplied = if matches!(op, Op::Restic) {
+            self.incoming_repository.clone()
+        } else {
+            None
+        };
+        self.external_source(op, supplied, cx)
+    }
+    fn external_source(&mut self, op: Op, supplied: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -149,12 +185,16 @@ impl Panel {
             _ => None,
         };
         let choose = prompt.map(|text| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: matches!(op, Op::File),
-                directories: !matches!(op, Op::File),
-                multiple: false,
-                prompt: Some(text.into()),
-            })
+            crate::intake::select(
+                cx,
+                supplied,
+                PathPromptOptions {
+                    files: matches!(op, Op::File),
+                    directories: !matches!(op, Op::File),
+                    multiple: false,
+                    prompt: Some(text.into()),
+                },
+            )
         });
         let server = self.external.server.clone();
         let id = self.world.as_ref().map(|t| t.0.clone());
@@ -180,12 +220,7 @@ impl Panel {
             let result = async move {
                 let mut path = PathBuf::new();
                 if let Some(rx) = choose {
-                    let Some(p) = rx
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?
-                        .and_then(|v| v.into_iter().next())
-                    else {
+                    let Some(p) = rx.await?.and_then(|v| v.into_iter().next()) else {
                         return Ok(Reply::Cancel);
                     };
                     path = p;

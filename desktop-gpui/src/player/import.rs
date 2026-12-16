@@ -1,6 +1,7 @@
 //! Home's local-pack confirmation. Estimation never creates a task; only the
 //! explicit confirmation hands a durable recipe to the shared installer.
 use super::super::{Desktop, Event};
+use crate::file_work::FileWork;
 use crate::transfers::bytes;
 use gpui_kit::{
     base::TestSupportExt as _,
@@ -15,7 +16,6 @@ use gpui_kit::{
 };
 use std::path::Path;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::runtime::Handle;
 use ylmcl_app::AppService;
 use ylmcl_contract::{
     DownloadRecipe, ImportModpackRequest, LocalPackDownloadRequest,
@@ -23,13 +23,6 @@ use ylmcl_contract::{
 };
 #[cfg(all(test, feature = "headless-ui"))]
 mod tests;
-
-fn dropped_pack(paths: &ExternalPaths) -> Result<&str, &'static str> {
-    let [path] = paths.paths() else {
-        return Err("一次只能拖入一个整合包文件。");
-    };
-    pack_path(path)
-}
 
 pub(crate) fn pack_path(path: &Path) -> Result<&str, &'static str> {
     if !path.is_absolute() || !ordinary_path(path) {
@@ -66,8 +59,9 @@ fn ordinary_path(_: &Path) -> bool {
 }
 
 struct Import {
+    recognized: Option<(PathBuf, &'static str)>,
     service: Arc<AppService>,
-    runtime: Handle,
+    files: FileWork,
     path: Entity<InputState>,
     name: Entity<InputState>,
     keep: bool,
@@ -90,14 +84,22 @@ impl Desktop {
     }
 
     pub(crate) fn open_import(&self, initial_path: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.import_with_hint(initial_path, None, w, cx)
+    }
+
+    pub(crate) fn import_with_hint(
+        &self,
+        initial_path: String,
+        hint: Option<&'static str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let owner = cx.weak_entity();
         let s = self.service.clone();
-        let rt = self.runtime.clone();
+        let rt = self.files.clone();
         let form = cx.new(|cx| {
             let mut import = Import::new(s, rt, owner, initial_path, w, cx);
-            if !import.path(cx).as_os_str().is_empty() {
-                import.path_changed(cx);
-            }
+            import.recognized = hint.map(|label| (import.path(cx), label));
             import
         });
         w.open_dialog(cx, move |d, _, cx| {
@@ -111,103 +113,11 @@ impl Desktop {
                 .child(form.clone())
         });
     }
-
-    pub(crate) fn pack_drop_target(
-        &self,
-        root: Div,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let accepts_drop = !w.has_active_dialog(cx) && !w.has_active_sheet(cx);
-        let hint = if cx.has_active_drag() && accepts_drop {
-            self.pack_drop_hint
-        } else {
-            None
-        };
-        root.relative()
-            .when(accepts_drop, |root| {
-                root.on_drag_move::<ExternalPaths>(cx.listener(
-                    |s, drag: &DragMoveEvent<ExternalPaths>, w, cx| {
-                        let hover = !w.has_active_dialog(cx)
-                            && !w.has_active_sheet(cx)
-                            && drag.bounds.contains(&drag.event.position);
-                        let next = hover.then(|| dropped_pack(drag.drag(cx)).map(|_| ()));
-                        if s.pack_drop_hint != next {
-                            s.pack_drop_hint = next;
-                            cx.notify();
-                        }
-                    },
-                ))
-                .on_file_drop_exit(cx.listener(|s, _, _, cx| {
-                    if s.pack_drop_hint.take().is_some() {
-                        cx.notify();
-                    }
-                }))
-                .can_drop(|item, w, cx| {
-                    item.is::<ExternalPaths>()
-                        && !w.has_active_dialog(cx)
-                        && !w.has_active_sheet(cx)
-                })
-                .on_drop(cx.listener(|s, paths: &ExternalPaths, w, cx| {
-                    s.pack_drop_hint = None;
-                    if !w.has_active_dialog(cx) && !w.has_active_sheet(cx) {
-                        match dropped_pack(paths) {
-                            Ok(path) => s.open_import(path.to_owned(), w, cx),
-                            Err(e) => w.push_notification(e, cx),
-                        }
-                    }
-                    cx.notify();
-                }))
-            })
-            .children(hint.map(|hint| drop_overlay(hint, cx)))
-    }
-}
-
-fn drop_overlay(hint: Result<(), &'static str>, cx: &App) -> impl IntoElement {
-    let t = cx.theme();
-    let (title, detail) = match hint {
-        Ok(()) => (
-            "松开以导入整合包",
-            "将打开导入确认，可先核对文件和保留选项；不会自动安装。",
-        ),
-        Err(e) => ("无法导入这项内容", e),
-    };
-    div()
-        .id("modpack-drop-hint")
-        .role(Role::Status)
-        .aria_label(title)
-        .test_support()
-        .absolute()
-        .inset_0()
-        .bg(t.background.opacity(0.76))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(t.primary.opacity(0.7))
-                .bg(t.secondary)
-                .px_8()
-                .py_6()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.primary)
-                        .child(title),
-                )
-                .child(div().text_sm().text_color(t.muted_foreground).child(detail)),
-        )
 }
 impl Import {
     fn new(
         service: Arc<AppService>,
-        runtime: Handle,
+        files: FileWork,
         owner: WeakEntity<Desktop>,
         initial_path: String,
         w: &mut Window,
@@ -215,7 +125,7 @@ impl Import {
     ) -> Self {
         let path = cx.new(|cx| {
             InputState::new(w, cx)
-                .placeholder("选择或粘贴 .mrpack、.zip 或 .json 文件路径")
+                .placeholder("拖入整合包，或粘贴 .mrpack、.zip、.json 路径")
                 .default_value(initial_path)
         });
         let name = cx.new(|cx| InputState::new(w, cx).placeholder("留空使用整合包自带的名称"));
@@ -225,8 +135,9 @@ impl Import {
             }
         });
         let mut panel = Self {
+            recognized: None,
             service,
-            runtime,
+            files,
             path,
             name,
             owner,
@@ -250,6 +161,13 @@ impl Import {
         PathBuf::from(self.path.read(cx).value().trim())
     }
     fn path_changed(&mut self, cx: &mut Context<Self>) {
+        if self
+            .recognized
+            .as_ref()
+            .is_some_and(|(p, _)| *p != self.path(cx))
+        {
+            self.recognized = None;
+        }
         self.revision += 1;
         self.keep = false;
         self.cost = None;
@@ -264,7 +182,7 @@ impl Import {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("mrpack") || e.eq_ignore_ascii_case("zip"))
         {
-            let rt = self.runtime.clone();
+            let rt = self.files.clone();
             cx.spawn(async move |v, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
@@ -273,7 +191,7 @@ impl Import {
                     return;
                 }
                 let notice = rt
-                    .spawn_blocking(move || AppService::pack_manual_notice(&path))
+                    .run(move || AppService::pack_manual_notice(&path))
                     .await
                     .ok()
                     .flatten();
@@ -296,13 +214,13 @@ impl Import {
         let rev = self.revision;
         let path = self.path(cx);
         if keep && !path.as_os_str().is_empty() {
-            let rt = self.runtime.clone();
+            let rt = self.files.clone();
             self.timer = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
                     .await;
                 let size = rt
-                    .spawn_blocking(move || AppService::pack_reserve_estimate(&path))
+                    .run(move || AppService::pack_reserve_estimate(&path))
                     .await;
                 let label = match size {
                     Ok(Ok(s)) => match s.declared_bytes {
@@ -374,10 +292,9 @@ impl Import {
         let rev = self.revision;
         let svc = self.service.clone();
         let archive = self.path(cx);
-        let task = self
-            .runtime
-            .spawn(async move { svc.player_tool(PlayerRequest::PackCost { archive }).await });
-        cx.spawn(async move|v,cx|{let result=task.await.map_err(|e|e.to_string()).and_then(|r|r.map_err(|e|e.message));
+        let files = self.files.clone();
+        cx.spawn(async move|v,cx|{
+            let result=files.run_async(async move {svc.player_tool(PlayerRequest::PackCost {archive}).await}).await.and_then(|r|r.map_err(|e|e.message));
             let _=v.update(cx,|s,cx|{if s.revision!=rev{return} s.estimating=false;match result {
                 Ok(PlayerResult::Cost(c))=>s.cost=Some(format!("已知内容预计下载 {} · 本机已有 {} · 预计可借用 {}\n仅计算包内成员，不含游戏本体、Java 和加载器。{}",bytes(c.estimated_network_bytes),bytes(c.installed_bytes.saturating_add(c.cache_bytes)),bytes(c.estimated_donor_bytes),if c.unknown_sizes>0||!c.unresolved.is_empty(){"还有未确定的项目。"}else{""})),
                 Ok(_)=>s.error=Some("未能估算此整合包，仍可尝试导入。".into()),Err(e)=>s.error=Some(format!("未能估算下载量，仍可尝试导入：{e}"))}cx.notify()});
@@ -403,7 +320,7 @@ impl Import {
         let w = self.window;
         let owner = self.owner.clone();
         cx.notify();
-        let task = self.runtime.spawn_blocking(move || {
+        let task = self.files.run(move || {
             svc.start_download(DownloadRecipe::ImportPack(LocalPackDownloadRequest {
                 pack,
                 installer_java: None,
@@ -449,6 +366,18 @@ impl Render for Import {
             .flex()
             .flex_col()
             .gap_3()
+            .child(crate::intake::form_target(cx,|s,paths:&ExternalPaths,w,cx|{
+                if s.busy||s.picking||!s.path(cx).as_os_str().is_empty(){return}
+                let revision=s.revision;
+                crate::intake::modal_file(paths,&s.files,w,cx,move|s,kind,path,w,cx|{
+                    if s.busy||s.picking||s.revision!=revision||!s.path(cx).as_os_str().is_empty(){return}
+                    if let ylmcl_app::intake::Kind::Pack(pack)=kind{
+                        s.path.update(cx,|p,cx|p.set_value(path.display().to_string(),w,cx));
+                        s.recognized=Some((path,crate::intake::label(pack)));
+                    }else{s.error=Some("这里接受整合包。其他内容请关闭此窗口后再拖入。".to_owned());}
+                    cx.notify();
+                })
+            }))
             .child(crate::ui::note("只导入你信任的整合包。安装器、模组和随包 Java 可能以你的权限读写本机文件。",cx))
             .child({
                 // A long path input often shows only the directory prefix.
@@ -456,6 +385,8 @@ impl Render for Import {
                     .map_or_else(|| "整合包文件".to_owned(), |name| format!("整合包文件　{name}"));
                 crate::ui::row().gap_3().p_3().bg(cx.theme().accent).rounded(px(11.))
                     .child(crate::ui::icon(assets::IconName::Package).text_color(cx.theme().primary))
+                    .children(self.recognized.as_ref().map(|&(_,format)|div().id("pack-recognized").role(Role::Status)
+                        .test_support().aria_label(format).child(crate::ui::tag(format,cx.theme().primary))))
                     .child(div().id("pack-file-name").role(Role::Status).test_support()
                         .aria_label(file.clone()).min_w_0().flex_1().font_weight(FontWeight::SEMIBOLD)
                         .truncate().child(file.clone()).tooltip(move|w,cx|component::tooltip::Tooltip::new(file.clone()).build(w,cx)))

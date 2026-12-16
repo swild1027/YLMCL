@@ -29,6 +29,7 @@ enum Busy {
 pub(super) struct Friends {
     target: Target,
     snapshot: Option<Arc<Snapshot>>,
+    pub(super) incoming: Option<PathBuf>,
     comparison: Option<Compared>,
     busy: Option<Busy>,
     error: Option<String>,
@@ -43,6 +44,7 @@ impl Friends {
         let mut view = Self {
             target,
             snapshot: None,
+            incoming: None,
             comparison: None,
             busy: None,
             error: None,
@@ -84,7 +86,12 @@ impl Friends {
             let _ = view.update(cx, |s, cx| {
                 s.busy = None;
                 match result {
-                    Ok(snapshot) => s.snapshot = Some(Arc::new(snapshot)),
+                    Ok(snapshot) => {
+                        s.snapshot = Some(Arc::new(snapshot));
+                        if let Some(path) = s.incoming.take() {
+                            s.choose_from(Some(path), cx);
+                        }
+                    }
                     Err(error) => s.error = Some(error),
                 }
                 cx.notify();
@@ -132,27 +139,31 @@ impl Friends {
     }
 
     fn choose_friend(&mut self, cx: &mut Context<Self>) {
+        self.choose_from(None, cx)
+    }
+    fn choose_from(&mut self, source: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
         let Some(local) = self.snapshot.clone() else {
             return;
         };
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("选择朋友的对单清单".into()),
-        });
+        let picker = crate::intake::select(
+            cx,
+            source,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("选择朋友的对单清单".into()),
+            },
+        );
         self.busy = Some(Busy::PickPeer);
         self.error = None;
         self.notice = None;
         let files = self.target.files.clone();
         cx.spawn(async move |view, cx| {
-            let pick = picker
-                .await
-                .map_err(|_| "文件选择器已关闭。".to_owned())
-                .and_then(|v| v.map_err(|e| e.to_string()));
+            let pick = picker.await;
             let result = match pick {
                 Ok(paths) => match paths.and_then(|mut paths| paths.pop()) {
                     Some(path) => {

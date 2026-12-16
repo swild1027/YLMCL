@@ -157,3 +157,18 @@ $out = Join-Path ([IO.Path]::GetTempPath()) ("ylmcl-picker-" + [guid]::NewGuid()
 - [游戏详情](../scripts/gpui/game-details-replay.mjs)覆盖筛选、密度、情境帮助、同名世界、取消复制、精细导出预览及返回。
 - [获取游戏](../scripts/gpui/acquisition-replay.mjs)覆盖空库创建、可选加载器不可用、安装收据、取消移除和不可安装的资源。普通文件与整合包另用[连续下载](../scripts/gpui/download-completion-replay.mjs)。
 - [设置与位置](../scripts/gpui/settings-experience-replay.mjs)用 `YLMCL_REPLAY_LIBRARY=storage` 新建隔离资料及临时自选根，分别模拟已移走、同名替换。实际清理仅针对这次回环下载产生的缓存。在测试目录以外不要随意替换脚本的目标。均以 `node <脚本> <回放程序> <新目录>` 运行。
+
+### 拖入本机文件
+
+[拖放回放](../scripts/gpui/drop-intake-replay.mjs)使用 `--features ui-replay` 开发构建和新目录，安装用例需要允许回环夹具的 Debug 配置。每种模式使用不同输出目录。
+
+```powershell
+node scripts/gpui/drop-intake-replay.mjs <exe> <新目录> player
+node scripts/gpui/drop-intake-replay.mjs <exe> <新目录> write
+node scripts/gpui/drop-intake-replay.mjs <exe> <新目录> operator <本机测试签名套件.zip>
+node scripts/gpui/drop-intake-replay.mjs <exe> <新目录> extra <本机测试签名套件.zip>
+```
+
+`file_drop` 的 `action` 可为 `enter`、`submit`、`cancel` 或 `shell`。只接收该回放目录下带测试标记的 `drop-samples` 内的文件名。前三者使用 GPUI 窗内事件，可以观察拖入而不松手、取消和批量选择。最后一种由 Windows Shell 创建单项文件数据对象，在同一 GUI 线程上调用本窗口注册的 OLE 接收器。回放不触碰系统剪贴板，不移动系统鼠标。它未验证资源管理器到启动器的物理手势、跨进程权限差异和窗口管理器行为。
+
+`player` 核对格式、去向与取消，`write` 在隔离资料中验证实际写入。服主验收要求构建时嵌入对应测试公钥。套件会在本次资料内启用和停用，服务器只使用新建的测试目录。禁止把真实服务器或玩家资料放进该目录。测试结束后回收输入，保留截图与回执。

@@ -670,6 +670,50 @@ impl Render for ModDesk {
             .gap_3()
             .w_full()
             .min_w_0()
+            .children(self.dropped.as_ref().map(|path| {
+                let path = path.clone();
+                crate::ui::panel(cx)
+                    .gap_2()
+                    .child(
+                        div().font_weight(FontWeight::SEMIBOLD).truncate().child(
+                            path.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                        ),
+                    )
+                    .child(crate::ui::note(
+                        "仅安装可信来源的模组。启动游戏时，模组将能以你的权限运行。",
+                        cx,
+                    ))
+                    .child(
+                        crate::ui::row()
+                            .child(
+                                Button::new("drop-mod-install")
+                                    .primary()
+                                    .label("确认添加模组")
+                                    .disabled(busy || !self.writable())
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if !s.blocked()
+                                            && s.writable()
+                                            && s.dropped.as_ref() == Some(&path)
+                                        {
+                                            s.dropped = None;
+                                            s.change(Change::Import(path.clone()), cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("drop-mod-cancel")
+                                    .ghost()
+                                    .label("取消")
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.dropped = None;
+                                        cx.notify()
+                                    })),
+                            ),
+                    )
+            }))
             .child(
                 div()
                     .flex()

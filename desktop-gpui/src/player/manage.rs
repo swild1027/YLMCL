@@ -575,6 +575,48 @@ impl Manage {
         cx.notify()
     }
 
+    fn show_worlds(&mut self,w:&mut Window,cx:&mut Context<Self>){
+        if self.worlds.is_none() {
+            self.worlds=Some(cx.new(|cx|worlds::Panel::new(self,w,cx)));
+        }
+        self.tab=Section::Worlds;
+        cx.notify()
+    }
+
+    pub(crate) fn receive_local(&mut self,kind:ylmcl_app::intake::Kind,path:std::path::PathBuf,w:&mut Window,cx:&mut Context<Self>){
+        use ylmcl_app::intake::Kind;
+        self.scroll.set_offset(point(px(0.),px(0.)));
+        match kind {
+            Kind::Mod=>{
+                self.show_mods(w,cx);
+                if let Some(desk)=&self.mods{desk.update(cx,|s,cx|s.review_drop(path,cx))}
+            }
+            Kind::World=>{
+                self.show_worlds(w,cx);
+                if let Some(worlds)=&self.worlds && !worlds.update(cx,|s,cx|s.receive(path,cx)){
+                    w.push_notification("请先完成当前的世界操作，再拖入存档。",cx)
+                }
+            }
+            Kind::Checklist=>super::checklist::dropped(super::checklist::Target {
+                id:self.row.instance.id.clone(),name:Some(self.row.display_name()),
+                directory:self.data.clone(),service:self.service.clone(),files:self.files.clone()
+            },path,w,cx),
+            Kind::Selection=>{
+                self.show_archive(cx);
+                if let Some(editor)=&self.archive{
+                    editor.update(cx,|s,cx|s.dropped_plan(path,w,cx));
+                }
+            }
+            Kind::ResourcePack|Kind::Shaders|Kind::Addons|Kind::Archive|Kind::Folder=>self.dropped_addons(kind,path,w,cx),
+            Kind::Image=>{
+                self.tab=Section::Overview;
+                self.presentation.update(cx,|s,cx|s.drop_cover(path,cx));
+            }
+            _=>return,
+        }
+        cx.notify()
+    }
+
     fn show_mods(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let was_open = self.tab == Section::Mods;
         self.tab = Section::Mods;
@@ -589,7 +631,7 @@ impl Manage {
                     self.data.clone(),
                     self.service.clone(),
                     self.runtime.clone(),
-                    crate::file_work::FileWork::Tokio(self.runtime.clone()),
+                    self.files.clone(),
                     w,
                     cx,
                 )
@@ -994,11 +1036,7 @@ impl Render for Manage {
                                 return;
                             }
                             if tab == Section::Worlds {
-                                if s.worlds.is_none() {
-                                    s.worlds = Some(cx.new(|cx| worlds::Panel::new(s, w, cx)));
-                                }
-                                s.tab = tab;
-                                cx.notify();
+                                s.show_worlds(w,cx);
                                 return;
                             }
                             if tab == Section::Archive {

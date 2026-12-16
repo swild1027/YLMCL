@@ -492,6 +492,11 @@ impl Music {
         self.request_play(wanted, cx);
     }
 
+    pub(crate) fn receive(&mut self,paths:Vec<PathBuf>,cx:&mut Context<Self>)->bool{
+        if self.working||self.config.is_none(){return false}
+        self.change(Change::Collect(paths),cx);
+        true
+    }
     fn choose(&mut self, action: Choose, cx: &mut Context<Self>) {
         if self.working || self.config.is_none() {
             return;

@@ -3160,6 +3160,13 @@ impl App {
         self.active_drag.is_some()
     }
 
+    /// YLMCL: observe a live, typed file drag during the capture phase.
+    /// Neither internal widget drags nor a cancelled drag expose any paths.
+    /// This does not consume the payload or change event propagation.
+    pub fn active_external_paths(&self) -> Option<&crate::ExternalPaths> {
+        self.active_drag.as_ref()?.value.downcast_ref()
+    }
+
     /// Gets the cursor style of the currently active drag operation.
     pub fn active_drag_cursor_style(&self) -> Option<CursorStyle> {
         self.active_drag.as_ref().and_then(|drag| drag.cursor_style)

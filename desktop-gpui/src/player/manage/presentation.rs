@@ -274,11 +274,17 @@ impl Presentation {
     }
 
     fn set_cover(&mut self, pick: bool, cx: &mut Context<Self>) {
+        self.cover_source(pick,None,cx)
+    }
+    pub(super) fn drop_cover(&mut self,path:std::path::PathBuf,cx:&mut Context<Self>){
+        self.cover_source(true,Some(path),cx)
+    }
+    fn cover_source(&mut self,pick:bool,supplied:Option<std::path::PathBuf>,cx:&mut Context<Self>){
         if self.cover == Some(VersionCoverKind::Broken) || !self.begin(cx) {
             return;
         }
         let prompt = pick.then(|| {
-            cx.prompt_for_paths(PathPromptOptions {
+            crate::intake::select(cx,supplied,PathPromptOptions {
                 files: true,
                 directories: false,
                 multiple: false,
@@ -291,11 +297,7 @@ impl Presentation {
         cx.spawn(async move |panel, cx| {
             let result = async {
                 let source = if let Some(prompt) = prompt {
-                    let Some(path) = prompt
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?
-                        .and_then(|paths| paths.into_iter().next())
+                    let Some(path) = prompt.await?.and_then(|paths| paths.into_iter().next())
                     else {
                         return Ok(None);
                     };

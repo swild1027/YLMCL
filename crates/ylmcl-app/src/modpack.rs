@@ -35,6 +35,7 @@ mod atlauncher;
 mod client;
 mod ftb;
 mod hmcl;
+pub mod intake;
 pub(crate) mod independent;
 mod lineage;
 mod packwiz;
@@ -136,7 +137,7 @@ impl AppService {
     pub fn pack_manual_notice(path: &Path) -> Option<String> {
         let mut pack = PackArchive::open(path).ok()?;
         if !pack
-            .names()
+            .entry_names()
             .any(|name| name == ylmcl_core::MODRINTH_INDEX_ENTRY)
         {
             return None;
@@ -171,16 +172,13 @@ pub(crate) async fn import_local(
         }
         let json: Value = serde_json::from_slice(&bytes)
             .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
-        let (format, pack) = if json.get("targets").is_some() {
-            (PackFormat::Ftb, ftb::parse(&bytes)?)
-        } else if json.get("configs").is_some() || json.get("noConfigs").is_some() {
-            (PackFormat::Atlauncher, atlauncher::parse(&bytes)?)
-        } else if json.get("minecraft").is_some() && json.get("mods").is_some() {
-            (PackFormat::Solder, solder::parse(&bytes)?)
-        } else {
-            return Err(CommandError::invalid_argument(
+        let (format, pack) = match intake::distribution(&json) {
+            Some(intake::Pack::Ftb) => (PackFormat::Ftb, ftb::parse(&bytes)?),
+            Some(intake::Pack::AtLauncher) => (PackFormat::Atlauncher, atlauncher::parse(&bytes)?),
+            Some(intake::Pack::Solder) => (PackFormat::Solder, solder::parse(&bytes)?),
+            _=>return Err(CommandError::invalid_argument(
                 "无法识别此分发清单，请选择具体版本的 FTB、Solder 或 ATLauncher 清单。",
-            ));
+            )),
         };
         return import_plan(service, job, data_dir, request, None, pack, format).await;
     }
@@ -1750,7 +1748,7 @@ mod tests {
     }
 
     /// A stored (uncompressed) zip with the given entries.
-    fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(super) fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut local = Vec::new();
         let mut central = Vec::new();
         for (name, content) in entries {

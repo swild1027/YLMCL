@@ -256,13 +256,16 @@ impl Update {
     }
 
     fn choose(&mut self, cx: &mut Context<Self>) {
+        self.pick_input(None,cx)
+    }
+    fn pick_input(&mut self,source:Option<PathBuf>,cx:&mut Context<Self>){
         if self.busy() {
             return;
         }
         self.checking = Some("正在选择本地候选包…");
         self.error = None;
         cx.notify();
-        let chosen = archive_picker("选择新版本的本地整合包", cx);
+        let chosen = archive_picker("选择新版本的本地整合包",source,cx);
         let target = self.target.clone();
         let window = target.window;
         cx.spawn(async move |view, cx| {
@@ -577,7 +580,14 @@ impl Update {
 impl Render for Update {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy();
-        let mut body = div().flex().flex_col().gap_3();
+        let mut body=div().flex().flex_col().gap_3().child(crate::intake::form_target(cx,|s,paths:&ExternalPaths,w,cx|{
+            if s.busy() || s.candidate.is_some(){return}
+            crate::intake::modal_file(paths,&s.target.files,w,cx,|s,kind,path,w,cx|{
+                if s.busy() || s.candidate.is_some(){return}
+                if matches!(kind,ylmcl_app::intake::Kind::Pack(_)){s.pick_input(Some(path),cx)}
+                else{w.push_notification("请拖入需要核对的整合包。",cx)}
+            });
+        }));
         if self.reading_origin {
             body = body.child(message(
                 "reading-pack-origin",

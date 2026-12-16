@@ -72,6 +72,16 @@ impl Panel {
             .child(muted("分享包可从「导入整合包」安装。只想分享来源时，使用公开引用清单。",cx))
             .child(line().child(select).child(public).child(div().flex_1()).child(restore))
     }
+    pub(in crate::player) fn dropped_plan(
+        &mut self,
+        path: PathBuf,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.open_selection(w, cx);
+        editor.update(cx, |e, cx| e.choose_input(Action::Load, Some(path), cx));
+        cx.notify();
+    }
     fn target(&self, cx: &App) -> checklist::Target {
         let m = self.manager.read(cx);
         checklist::Target {
@@ -282,6 +292,9 @@ impl Editor {
         cx.notify()
     }
     fn pick(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.choose_input(action, None, cx)
+    }
+    fn choose_input(&mut self, action: Action, supplied: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
@@ -298,26 +311,24 @@ impl Editor {
         > = match action {
             Action::Load | Action::Restore | Action::Extract => {
                 let folder = matches!(action, Action::Extract);
-                let rx = cx.prompt_for_paths(PathPromptOptions {
-                    files: !folder,
-                    directories: folder,
-                    multiple: false,
-                    prompt: Some(
-                        match action {
-                            Action::Load => "读取导出方案 JSON",
-                            Action::Extract => "选择父目录，将新建 Minecraft-资料",
-                            _ => "选择私人迁移或旧版导出 ZIP",
-                        }
-                        .into(),
-                    ),
-                });
-                Box::pin(async move {
-                    Ok(rx
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?
-                        .and_then(|p| p.into_iter().next()))
-                })
+                let rx = crate::intake::select(
+                    cx,
+                    supplied,
+                    PathPromptOptions {
+                        files: !folder,
+                        directories: folder,
+                        multiple: false,
+                        prompt: Some(
+                            match action {
+                                Action::Load => "读取导出方案 JSON",
+                                Action::Extract => "选择父目录，将新建 Minecraft-资料",
+                                _ => "选择私人迁移或旧版导出 ZIP",
+                            }
+                            .into(),
+                        ),
+                    },
+                );
+                Box::pin(async move { Ok(rx.await?.and_then(|p| p.into_iter().next())) })
             }
             _ => {
                 let name = if matches!(action, Action::Save) {

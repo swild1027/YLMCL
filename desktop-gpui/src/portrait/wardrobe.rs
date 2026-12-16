@@ -83,6 +83,31 @@ impl Portrait {
             self.reset = None
         }
     }
+    pub(crate) fn drop_identity(&self) -> Option<(AppearanceTarget, bool)> {
+        let target = self.target.clone()?;
+        let offline =
+            !matches!(&target,AppearanceTarget::Account(id) if !id.starts_with("offline-"));
+        (!self.saving && !self.picker_open && self.skin.is_some()).then_some((target, offline))
+    }
+    pub(crate) fn receive_skin(
+        &mut self,
+        expected: &AppearanceTarget,
+        path: std::path::PathBuf,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.target.as_ref() != Some(expected)
+            || !self.wardrobe
+            || self.saving
+            || self.picker_open
+        {
+            self.notice = Some("身份已变化或正在保存，未更换皮肤。".into());
+            cx.notify();
+            return;
+        }
+        self.save(Some(path), preview, cx);
+    }
+
     fn choose_png(&mut self, preview: bool, cx: &mut Context<Self>) {
         if self.saving || self.picker_open {
             return;

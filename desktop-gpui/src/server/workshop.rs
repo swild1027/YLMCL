@@ -90,6 +90,21 @@ impl Workshop {
             }
         }
     }
+    pub(super) fn receive_material(
+        &self,
+        path: &std::path::Path,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.backups
+            .as_ref()
+            .is_some_and(|v| v.update(cx, |s, cx| s.receive_material(path, w, cx)))
+    }
+    pub(super) fn receive_extension(&self, id: &str, path: PathBuf, cx: &mut App) -> bool {
+        self.extensions
+            .as_ref()
+            .is_some_and(|view| view.update(cx, |s, cx| s.dropped(id, path, cx)))
+    }
     pub fn suspend(&self, cx: &mut App) {
         if let Some(points) = &self.points {
             points.update(cx, |p, _| p.suspend());

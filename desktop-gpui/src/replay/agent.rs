@@ -2,6 +2,7 @@
 //! fixture window. Commands are data: there is no shell, eval, network
 //! listener, or path for attaching to the user's launcher.
 mod timeline;
+mod files;
 
 use super::{Driver, Page, write_png};
 use gpui_kit::{
@@ -40,6 +41,10 @@ enum Action {
     },
     Screenshot,
     PreviewBackgroundNotice,
+    FileDrop {
+        #[serde(default)] names: Vec<String>,
+        action:files::Phase,
+    },
     PreviewInventoryMotion { enabled:bool },
     PreviewCoreMotion { enabled:bool },
     PreviewMemoryPressure,
@@ -234,6 +239,7 @@ fn locate_pointer(window: &Window, target: &Target) -> Result<Point<Pixels>> {
 #[derive(Default)]
 struct Input {
     pressed: bool,
+    dropping: bool,
     tainted: bool,
     position: Option<Point<Pixels>>,
     images: u32,
@@ -371,6 +377,7 @@ fn describe() -> Value {
         "protocol":1, "backend":"gpui", "scope":"hidden fixture window only; not an OS sandbox",
         "workflow":"inspect current controls or take a screenshot, pick an action, then inspect or wait for the result",
         "actions":[
+            {"op":"file_drop","required":["action"],"optional":["names"],"purpose":"enter, submit, cancel or replay a Windows shell file drop (shell) from this session's drop-samples folder"},
             {"op":"preview_core_motion","required":["enabled"],"purpose":"Animate the decorative operator block inside the hidden replay window"},
             {"op":"preview_inventory_motion","required":["enabled"],"purpose":"Use window-local mouse events to drive the hidden avatar, observing the system motion setting"},
             {"op":"preview_memory_pressure","purpose":"Apply one low-memory sample to the fixture only"},
@@ -573,6 +580,24 @@ impl Driver {
                     Ok(parked)
                 })
             }),
+            Action::FileDrop{names,action:files::Phase::Shell}=>{
+                if input.pressed||input.dropping||names.len()!=1 {
+                    return Err(issue("Shell replay needs one sample and a free pointer").into());
+                }
+                let path=files::sample_root(output,&names)?.join(&names[0]);
+                let hwnd=self.update(cx,|w,cx|{
+                    if w.is_window_active()||cx.has_active_drag(){return Err(issue("Only idle, inactive test windows accept shell files").into())}
+                    w.render_frame(cx);
+                    let raw=HasWindowHandle::window_handle(w)?;
+                    let RawWindowHandle::Win32(handle)=raw.as_raw() else{return Err(issue("Expected Windows").into())};
+                    Ok(handle.hwnd.get())
+                })?;
+                gpui_windows::replay_file_drop(hwnd,&path)?;
+                Ok(json!({"shell_copy":true}))
+            }
+            Action::FileDrop{names,action}=>self.update(cx,|w,cx|{
+                files::dispatch(w,cx,input,output,names,action)
+            }),
             Action::PreviewMemoryPressure => self.update(cx, |_, cx| {
                 self.desktop.update(cx, |s, cx| s.apply_capacity(false, Some((16384, 512)), cx));
                 Ok(json!({}))
@@ -699,9 +724,21 @@ impl Driver {
                     Action::Inspect { query, limit } => {
                         use gpui_kit::component::WindowExt as _;
                         let notifications = w.notifications(cx).len();
+                        let dialog=w.has_active_dialog(cx);
+                        let sheet=w.has_active_sheet(cx);
                         let desktop = self.desktop.read(cx);
                         let mut value = inspection(w, desktop.page, input, query, limit)?;
                         value["notifications"] = json!(notifications);
+                        if value["query"].as_str()==Some("intake"){
+                            value["intake"]=json!({
+                                "pending":desktop.intake.pending(),
+                                "drag":cx.has_active_drag(),
+                                "suite":desktop.modules.read(cx).installed(),
+                                "dialog":dialog,
+                                "sheet":sheet,
+                                "tasks":desktop.service.active_downloads().tasks.len()
+                            });
+                        }
                         if value["query"].as_str()==Some("operator-stage"){
                             value["operator"]=desktop.operator.as_ref().map(|s|s.read(cx).replay_status(cx)).unwrap_or(serde_json::Value::Null);
                         }

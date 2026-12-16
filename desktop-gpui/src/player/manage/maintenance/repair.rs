@@ -124,13 +124,16 @@ impl Repair {
     }
 
     fn choose(&mut self, cx: &mut Context<Self>) {
+        self.pick_input(None, cx)
+    }
+    fn pick_input(&mut self, source: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.blocked() {
             return;
         }
         self.picking = true;
         self.error = None;
         cx.notify();
-        let selected = archive_picker("选择当时的整合包", cx);
+        let selected = archive_picker("选择当时的整合包", source, cx);
         cx.spawn(async move |view, cx| {
             let result = selected.await;
             let _ = view.update(cx, |s, cx| {
@@ -200,10 +203,38 @@ impl Repair {
 impl Render for Repair {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let disabled = self.blocked();
-        let mut body = div().flex().flex_col().gap_3().child(quiet(
-            "只补已核对的缺失文件。已修改或停用的文件、存档和私人配置保留现状。",
-            cx,
-        ));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(crate::intake::form_target(
+                cx,
+                |s, paths: &ExternalPaths, w, cx| {
+                    if s.blocked() || s.source.is_some() {
+                        return;
+                    }
+                    crate::intake::modal_file(
+                        paths,
+                        &s.target.files,
+                        w,
+                        cx,
+                        |s, kind, path, w, cx| {
+                            if s.blocked() || s.source.is_some() {
+                                return;
+                            }
+                            if matches!(kind, ylmcl_app::intake::Kind::Pack(_)) {
+                                s.pick_input(Some(path), cx)
+                            } else {
+                                w.push_notification("请拖入需要核对的整合包。", cx)
+                            }
+                        },
+                    );
+                },
+            ))
+            .child(quiet(
+                "只补已核对的缺失文件。已修改或停用的文件、存档和私人配置保留现状。",
+                cx,
+            ));
         if self.source.is_some() || self.review.as_ref().is_some_and(|r| r.unavailable) {
             body = body
                 .children(

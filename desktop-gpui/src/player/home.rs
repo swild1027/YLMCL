@@ -521,6 +521,7 @@ impl Desktop {
                             .child(
                                 on_art(Button::new("first-import"), artwork, cx)
                                     .label("导入本地整合包")
+                    .tooltip("也可以把整合包、世界、模组或其他本地资料直接拖进窗口。")
                                     .h(px(44.))
                                     .on_click(cx.listener(|s, _, w, cx| s.import_pack(w, cx))),
                             )
@@ -645,6 +646,7 @@ impl Desktop {
                     .ghost()
                     .icon(glyph(IconName::PackagePlus))
                     .label("导入整合包")
+                    .tooltip("也可以把整合包、世界、模组或其他本地资料直接拖进窗口。")
                     .on_click(cx.listener(|s, _, w, cx| s.import_pack(w, cx))),
             )
             .child(

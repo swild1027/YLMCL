@@ -11017,6 +11017,7 @@ dependencies = [
  "bytemuck",
  "chrono",
  "gpui-kit",
+ "gpui-pre-windows",
  "image",
  "raw-window-handle",
  "reqwest",

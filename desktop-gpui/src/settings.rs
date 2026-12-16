@@ -7,6 +7,7 @@ mod media;
 mod portable;
 use crate::preferences::{self, BIOMES, Change, ColorMode, Preferences};
 use crate::{file_work::FileWork, ui};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     assets::IconName as Glyph,
     component::{
@@ -32,6 +33,8 @@ pub(crate) enum Tab {
     Maintenance,
     Storage,
 }
+#[derive(Clone,Copy,Default,PartialEq)]
+pub(crate) enum SceneLead {#[default] Artwork, Layout, Music}
 use editor::Kind;
 pub(crate) use editor::{Editor, LaunchOptionsSaved};
 pub(crate) struct Workspace {
@@ -53,6 +56,8 @@ pub(crate) struct Workspace {
     extra: Option<Entity<maintenance::Tools>>,
     backup: Option<(Entity<portable::Panel>, Subscription)>,
     media_import: Option<Entity<media::Panel>>,
+    media_first: bool,
+    scene_lead:SceneLead,
 }
 pub(crate) fn title(label: &'static str) -> Div {
     div()
@@ -146,7 +151,14 @@ fn tab(label: &'static str, active: bool, cx: &App) -> Button {
         )
 }
 impl Workspace {
+    pub(crate) fn focus_scene(&mut self,lead:SceneLead,w:&mut Window,cx:&mut Context<Self>){
+        self.select(Tab::Scene,w,cx);
+        self.scene_lead=lead;
+        cx.notify();
+    }
+
     pub(crate) fn show_appearance(&mut self, cx: &mut Context<Self>) {
+        self.scene_lead=SceneLead::Artwork;
         self.tab = Tab::Scene;
         cx.notify();
     }
@@ -209,9 +221,13 @@ impl Workspace {
             extra: None,
             backup: None,
             media_import: None,
+            media_first: false,
+            scene_lead:SceneLead::Artwork,
         }
     }
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.scene_lead=SceneLead::Artwork;
+        self.media_first=false;
         if let Some(e) = &self.extra {
             e.update(cx, |s, cx| s.leave(cx))
         }
@@ -337,7 +353,7 @@ impl Workspace {
         let visual_owner = self.prefs.clone();
         use preferences::Effects;
         let rich = p.effects.rich(p.resources);
-        let controls=ui::column().gap_4()
+        ui::column().gap_4()
             .child(ui::panel(cx)
                 .child(ui::toolbar().child(ui::section("显示模式"))
                        .child(modes.min_w(px(286.)).flex_1()))
@@ -361,8 +377,7 @@ impl Workspace {
                 .child(Checkbox::new("reduce-motion").label("减少动态效果").checked(p.reduce_motion)
                     .disabled(busy).on_click(move|checked,_,cx|owner.update(cx,|s,cx|s.save(Change::Motion(*checked),cx))))
                 .child(muted("停止人物跟随和界面过渡。系统关闭动画时也会生效。",cx)))
-            .children(self.prefs.read(cx).error.as_ref().map(|e|ui::message(e.clone(),true,cx)));
-        controls
+            .children(self.prefs.read(cx).error.as_ref().map(|e|ui::message(e.clone(),true,cx)))
     }
     pub(crate) fn community_settings(&mut self, cx: &mut Context<Self>) {
         self.tab = Tab::Download;
@@ -457,6 +472,24 @@ impl Workspace {
                 })
             })
             .clone()
+    }
+
+    fn media(&mut self,cx:&mut Context<Self>)->Entity<media::Panel>{
+        self.media_import.get_or_insert_with(||cx.new(|_|media::Panel::new(
+            self.data.clone(),self.files.clone(),self.home_scene.clone(),self.music.clone()
+        ))).clone()
+    }
+
+    pub(crate) fn dropped_backup(&mut self,path:PathBuf,is_media:bool,w:&mut Window,cx:&mut Context<Self>){
+        self.select(Tab::Backup,w,cx);
+        self.media_first=is_media;
+        let accepted=if is_media{
+            self.media(cx).update(cx,|s,cx|s.receive(path,cx))
+        }else{
+            self.backup(cx).update(cx,|s,cx|s.receive(path,w,cx))
+        };
+        if !accepted{w.push_notification("请先处理当前迁移预览，再拖入新文件。",cx)}
+        cx.notify();
     }
 
     fn backup(&mut self, cx: &mut Context<Self>) -> Entity<portable::Panel> {
@@ -582,13 +615,13 @@ impl Render for Workspace {
                     .overflow_y_scroll()
                     .pb_3()
                     .child(
-                        ui::column()
-                            .w_full()
-                            .gap_4()
+                        ui::column().w_full().gap_4()
+                            .when(self.scene_lead==SceneLead::Music, |d|d.child(section(cx).child(self.music.clone())))
+                            .when(self.scene_lead==SceneLead::Layout, |d|d.child(self.home_layout.clone()))
                             .child(section(cx).child(self.home_scene.clone()))
-                            .child(self.home_layout.clone())
+                            .when(self.scene_lead!=SceneLead::Layout,|d|d.child(self.home_layout.clone()))
                             .child(self.chrome.clone())
-                            .child(section(cx).child(self.music.clone())),
+                            .when(self.scene_lead!=SceneLead::Music,|d|d.child(section(cx).child(self.music.clone()))),
                     ),
             ),
             Tab::Window => body.child(
@@ -621,26 +654,16 @@ impl Render for Workspace {
             ),
             Tab::Backup => {
                 let backup = self.backup(cx);
-                let media = self
-                    .media_import
-                    .get_or_insert_with(|| {
-                        cx.new(|_| {
-                            media::Panel::new(
-                                self.data.clone(),
-                                self.files.clone(),
-                                self.home_scene.clone(),
-                                self.music.clone(),
-                            )
-                        })
-                    })
-                    .clone();
+                let media = self.media(cx);
+                let content=div().flex().flex_col().gap_3();
+                let content=if self.media_first{content.child(media).child(backup)}else{content.child(backup).child(media)};
                 body.child(
                     div()
                         .id("maintenance-scroll")
                         .min_h_0()
                         .flex_1()
                         .overflow_y_scroll()
-                        .child(div().flex().flex_col().gap_3().child(backup).child(media)),
+                        .child(content),
                 )
             }
             Tab::Game | Tab::Download => {

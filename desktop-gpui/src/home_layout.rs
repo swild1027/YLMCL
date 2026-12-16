@@ -257,6 +257,9 @@ impl Panel {
     }
 
     fn choose_local(&mut self, cx: &mut Context<Self>) {
+        self.choose_file(None,cx)
+    }
+    pub(crate) fn choose_file(&mut self,supplied:Option<PathBuf>,cx:&mut Context<Self>){
         if self.working.is_some() {
             return;
         }
@@ -264,7 +267,7 @@ impl Panel {
         self.fetch = None;
         self.error = None;
         self.notice = None;
-        let picker = cx.prompt_for_paths(PathPromptOptions {
+        let picker = crate::intake::select(cx,supplied,PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
@@ -272,10 +275,7 @@ impl Panel {
         });
         let files = self.files.clone();
         cx.spawn(async move |view, cx| {
-            let selection = picker
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.to_string()));
+            let selection = picker.await;
             let result = match selection {
                 Ok(Some(paths)) => match paths.into_iter().next() {
                     Some(path) => files

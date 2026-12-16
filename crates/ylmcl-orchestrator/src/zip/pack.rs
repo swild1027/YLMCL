@@ -167,6 +167,28 @@ impl PackArchive {
         self.zip.has_duplicate_names()
     }
 
+    /// Read the already validated central directory without building a second
+    /// sorted name index. Callers may only use this for order-independent
+    /// recognition. Extraction and precedence-sensitive paths retain names().
+    pub fn entry_names(&self) -> impl Iterator<Item = &str> {
+        let normalized = self.names.get();
+        normalized
+            .into_iter()
+            .flat_map(|map| map.keys().map(String::as_str))
+            .chain(
+                normalized
+                    .is_none()
+                    .then_some(&self.zip)
+                    .into_iter()
+                    .flat_map(|archive| {
+                        archive.file_names_raw().map(|raw| {
+                            std::str::from_utf8(raw)
+                                .expect("opening the archive validated canonical entry names")
+                        })
+                    }),
+            )
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &str> {
         sorted_names(&self.names, &self.zip)
             .keys()
@@ -564,6 +586,41 @@ fn copy_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_does_not_force_sorted_names_and_respects_normalized_paths() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("sample.zip");
+        for (name, normalized) in [
+            ("library/version.json", false),
+            (r"library\version.json", true),
+        ] {
+            let mut output = zip::ZipWriter::new(File::create(&path).unwrap());
+            for entry in ["z.txt", name, "other"] {
+                output
+                    .start_file(entry, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                output.write_all(b"ok").unwrap();
+            }
+            output.finish().unwrap();
+            let mut input = PackArchive::open(&path).unwrap();
+            let indexed = input.names.get().is_some();
+            let seen = input
+                .entry_names()
+                .map(String::from)
+                .collect::<BTreeSet<_>>();
+            assert!(seen.contains("library/version.json"));
+            if !normalized {
+                assert!(!indexed)
+            }
+            assert_eq!(input.names.get().is_some(), indexed);
+            assert_eq!(input.read("library/version.json", 3).unwrap(), b"ok");
+            assert_eq!(
+                input.names().map(String::from).collect::<BTreeSet<_>>(),
+                seen
+            );
+        }
+    }
 
     #[test]
     fn producer_proof_records_written_bytes_but_never_claims_portable_aliases() {

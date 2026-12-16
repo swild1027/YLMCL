@@ -627,6 +627,8 @@ impl rwh::HasDisplayHandle for WindowsWindow {
 
 impl Drop for WindowsWindow {
     fn drop(&mut self) {
+        #[cfg(feature = "test-support")]
+        crate::replay_drop::forget(self.0.hwnd);
         self.0.dialog_owner.close();
         unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
@@ -1547,6 +1549,8 @@ fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
         RegisterDragDrop(window_handle, &drag_drop_handler)
             .context("unable to register drag-drop event")?;
     }
+    #[cfg(feature = "test-support")]
+    crate::replay_drop::remember(window_handle, &drag_drop_handler);
     Ok(())
 }
 
