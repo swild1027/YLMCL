@@ -986,7 +986,7 @@ impl Service {
                 out.write_all(report.as_bytes())
                     .and_then(|_| out.as_file().sync_all())
                     .map_err(|e| e.to_string())?;
-                out.persist_noclobber(&dest).map_err(|e| e.to_string())?;
+                ylmcl_storage::atomic::publish_new_file(out, &dest).map_err(|e| e.to_string())?;
                 return Ok(json!({"path":dest}));
             }
             "detach" => {

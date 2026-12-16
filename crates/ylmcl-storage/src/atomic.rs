@@ -530,6 +530,64 @@ pub fn atomic_replace_blocking(temp: &Path, target: &Path) -> Result<(), Storage
     Ok(())
 }
 
+// tempfile 3.27 calls SetFileAttributesW and MoveFileExW with the raw paths.
+// Both the private stage and the destination may be beyond MAX_PATH. Keep
+// the fast path for ordinary absolute names and never dereference the leaf.
+#[cfg(windows)]
+fn absolute_entry(path: &Path) -> std::io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    Ok(parent.canonicalize()?.join(name))
+}
+
+fn stage_endpoints(
+    temp: TempPath,
+    dest: &Path,
+) -> std::io::Result<(TempPath, std::borrow::Cow<'_, Path>)> {
+    #[cfg(windows)]
+    {
+        let needs_extended = |p: &Path| !p.is_absolute() || p.as_os_str().len() >= 248;
+        if needs_extended(&temp) || needs_extended(dest) {
+            let dest = absolute_entry(dest)?;
+            let converted = TempPath::try_from_path(absolute_entry(&temp)?)?;
+            // Transfer cleanup ownership only after both conversions succeed.
+            let mut original = temp;
+            original.disable_cleanup(true);
+            return Ok((converted, std::borrow::Cow::Owned(dest)));
+        }
+    }
+    Ok((temp, std::borrow::Cow::Borrowed(dest)))
+}
+
+/// Publish a private stage without clobbering a path created concurrently.
+/// The caller still owns verification, sync and publication admission.
+pub fn publish_new_path(temp: TempPath, dest: impl AsRef<Path>) -> std::io::Result<()> {
+    let (temp, dest) = stage_endpoints(temp, dest.as_ref())?;
+    temp.persist_noclobber(dest).map_err(|e| e.error)
+}
+
+/// Keep the file handle open during publication, including on Windows.
+pub fn publish_new_file(
+    file: tempfile::NamedTempFile,
+    dest: impl AsRef<Path>,
+) -> std::io::Result<std::fs::File> {
+    let (file, temp) = file.into_parts();
+    publish_new_path(temp, dest)?;
+    Ok(file)
+}
+
+/// Only for callers whose existing contract explicitly authorizes replacement.
+pub fn publish_replacing_file(
+    file: tempfile::NamedTempFile,
+    dest: impl AsRef<Path>,
+) -> std::io::Result<std::fs::File> {
+    let (file, temp) = file.into_parts();
+    let (temp, dest) = stage_endpoints(temp, dest.as_ref())?;
+    temp.persist(dest).map_err(|e| e.error)?;
+    Ok(file)
+}
+
 /// Give an existing file a new name without replacing the destination.
 /// Unlike tempfile publication, do not change Windows file attributes:
 /// changing them on one hard-link name changes the shared file object.
@@ -539,12 +597,7 @@ pub fn rename_noclobber_blocking(from: &Path, to: &Path) -> Result<(), StorageEr
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
         let wide = |path: &Path| -> std::io::Result<Vec<u16>> {
-            let path = std::path::absolute(path)?;
-            let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-            let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
-            // Resolve the parent for long-path support, but do not follow a link
-            // at the final component; the directory entry is being renamed.
-            let resolved = parent.canonicalize()?.join(name);
+            let resolved = absolute_entry(path)?;
             let mut wide: Vec<_> = resolved.as_os_str().encode_wide().collect();
             if wide.contains(&0) {
                 return Err(std::io::ErrorKind::InvalidInput.into());
@@ -607,6 +660,44 @@ fn sync_parent_blocking(_path: &Path) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn long_paths_preserve_no_replace_collision_cleanup_and_explicit_replace() {
+        use std::os::windows::fs::MetadataExt as _;
+        let lab = tempfile::tempdir().unwrap();
+        let deep = (0..9).fold(lab.path().to_owned(), |dir, i| {
+            dir.join(format!("世界-{i}-a-long-save-and-pack-directory"))
+        });
+        std::fs::create_dir_all(&deep).unwrap();
+        let target = deep.join("材质包.zip");
+        let stage = |bytes: &[u8]| {
+            let mut tmp = tempfile::NamedTempFile::new_in(&deep).unwrap();
+            tmp.write_all(bytes).unwrap();
+            tmp.as_file().sync_all().unwrap();
+            tmp
+        };
+        let a = stage(b"first");
+        let old = a.path().to_owned();
+        publish_new_file(a, &target).unwrap();
+        assert!(!old.exists());
+        assert_eq!(target.metadata().unwrap().file_attributes() & 0x100, 0);
+        let b = stage(b"second");
+        let staged = b.path().to_owned();
+        assert_eq!(
+            publish_new_path(b.into_temp_path(), &target)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(!staged.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"first");
+        publish_replacing_file(stage(b"confirmed"), &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"confirmed");
+        let plain = lab.path().join("normal");
+        publish_new_path(stage(b"normal").into_temp_path(), &plain).unwrap();
+        assert_eq!(std::fs::read(plain).unwrap(), b"normal");
+    }
 
     #[test]
     fn no_clobber_rename_keeps_both_files_and_does_not_change_shared_attributes() {

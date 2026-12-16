@@ -343,9 +343,9 @@ fn publish_export(
         .sync_all()
         .map_err(|e| storage_error(target, "sync", e))?;
     if replace {
-        temp.persist(target)
+        ylmcl_storage::atomic::publish_replacing_file(temp, target)
     } else {
-        temp.persist_noclobber(target)
+        ylmcl_storage::atomic::publish_new_file(temp, target)
     }
     .map_err(|e| storage_error(target, "publish", e))?;
     Ok(())

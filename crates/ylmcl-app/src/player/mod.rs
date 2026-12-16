@@ -69,7 +69,7 @@ fn insert<T: Serialize>(p: &Path, v: &T) -> Result<()> {
     serde_json::to_writer(&mut tmp, v).map_err(error)?;
     tmp.flush().map_err(error)?;
     tmp.as_file().sync_all().map_err(error)?;
-    tmp.persist_noclobber(p).map_err(error)?;
+    ylmcl_storage::atomic::publish_new_file(tmp, p).map_err(error)?;
     Ok(())
 }
 fn list<T: DeserializeOwned>(dir: &Path) -> Result<Vec<T>> {

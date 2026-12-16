@@ -371,11 +371,11 @@ pub(crate) fn export(svc: &AppService, dir: &Path, target: &Path) -> Result<(), 
         .write_all(&bytes)
         .and_then(|()| output.as_file().sync_all())
         .map_err(|e| e.to_string())?;
-    output.persist_noclobber(target).map_err(|e| {
-        if e.error.kind() == io::ErrorKind::AlreadyExists {
+    ylmcl_storage::atomic::publish_new_file(output, target).map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
             "选定的文件已存在。请另取一个备份名称。".into()
         } else {
-            format!("导出设置失败：{}", e.error)
+            format!("导出设置失败：{e}")
         }
     })?;
     Ok(())

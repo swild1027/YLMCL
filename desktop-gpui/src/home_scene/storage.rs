@@ -466,7 +466,7 @@ pub(super) fn select(
             temp.write_all(bytes.as_slice())
                 .and_then(|()| temp.as_file().sync_all())
                 .map_err(|e| e.to_string())?;
-            temp.persist_noclobber(&path).map_err(|e| e.to_string())?;
+            ylmcl_storage::atomic::publish_new_file(temp, &path).map_err(|e| e.to_string())?;
             next.assets.push(asset.clone());
             added = Some(path);
         } else if !is_present(root, asset) {
@@ -646,7 +646,7 @@ fn commit_batch(
     let result: Result<(), String> = (|| {
         for (asset, temp) in staged {
             let path = photo_path(root, asset.copy_id());
-            temp.persist_noclobber(&path).map_err(|e| e.to_string())?;
+            ylmcl_storage::atomic::publish_new_file(temp, &path).map_err(|e| e.to_string())?;
             published.push(path);
             next.assets.push(asset);
         }

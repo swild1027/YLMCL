@@ -449,13 +449,13 @@ impl AppService {
         job.begin_file_commit().await?;
         let destination = path.clone();
         tokio::task::spawn_blocking(move || {
-            temp.persist_noclobber(&destination).map_err(|e| {
-                if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            ylmcl_storage::atomic::publish_new_path(temp, &destination).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
                     CommandError::invalid_argument(
                         "目标文件已存在。请选择其他文件夹，已有文件不会覆盖。",
                     )
                 } else {
-                    file_error(&destination, e.error)
+                    file_error(&destination, e)
                 }
             })
         })

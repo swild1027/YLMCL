@@ -338,7 +338,7 @@ fn commit(root: &Path, expected: Config, batch: Batch) -> Result<Update, String>
         }
         for (track, temp) in batch.staged {
             let target = path(root, &track);
-            temp.persist_noclobber(&target).map_err(|e| e.to_string())?;
+            ylmcl_storage::atomic::publish_new_file(temp, &target).map_err(|e| e.to_string())?;
             published.push(target);
             if let Some(id) = &batch.replacement {
                 let prior = config

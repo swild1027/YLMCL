@@ -364,7 +364,7 @@ pub async fn dispatch(data: &Path, req: &Value) -> Result<Value, String> {
             temp.write_all(text.as_bytes())
                 .and_then(|()| temp.as_file().sync_all())
                 .map_err(|e| e.to_string())?;
-            temp.persist_noclobber(&dest).map_err(|e| e.to_string())?;
+            ylmcl_storage::atomic::publish_new_file(temp, &dest).map_err(|e| e.to_string())?;
             Ok(json!({"destination":dest}))
         }
         "panelLog" => {

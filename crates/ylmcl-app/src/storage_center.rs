@@ -855,8 +855,8 @@ mod tests {
             two.logical, two.allocated
         );
     }
-    #[test]
-    fn library_and_actions_resolve_the_same_registration_across_roots() {
+    #[tokio::test]
+    async fn library_and_actions_resolve_the_same_registration_across_roots() {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("profile");
         let svc = AppService::new(crate::AppConfig {
@@ -906,12 +906,13 @@ mod tests {
         );
         assert_eq!(fs::read(previous).unwrap(), saved);
         fs::rename(&current, temp.path().join("unplugged")).unwrap();
-        let list = svc.list_instances().unwrap();
+        let (list, attention) = svc.open_instances_with_storage().await.unwrap();
+        assert_eq!(attention, Some(Instances));
         assert_eq!(list.instances[0].game_dir, row.game_dir);
         assert!(list
             .issues
             .iter()
-            .any(|i| i.path == current && i.message.contains("存储中心")));
+            .any(|i| i.path == current && i.message.contains("离线")));
     }
 
     #[test]

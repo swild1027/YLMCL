@@ -119,7 +119,7 @@ pub(crate) fn add_recovery_key(dir: &Path, password: &str) -> Result<Value> {
     tmp.write_all(&data)
         .and_then(|_| tmp.as_file().sync_all())
         .map_err(err)?;
-    tmp.persist_noclobber(keys.join(&encoded)).map_err(err)?;
+    ylmcl_storage::atomic::publish_new_file(tmp, keys.join(&encoded)).map_err(err)?;
     Ok(json!({"id":encoded}))
 }
 

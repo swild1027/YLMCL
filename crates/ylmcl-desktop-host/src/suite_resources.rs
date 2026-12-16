@@ -540,10 +540,11 @@ async fn acquire_hangar(
         {
             return Err("Hangar 的原发行文件已变化，不会覆盖原下载回执。".into());
         }
-        tempfile::TempPath::try_from_path(tmp.path().join(&saved.file_name))
-            .map_err(err)?
-            .persist_noclobber(&path)
-            .map_err(err)?;
+        ylmcl_storage::atomic::publish_new_path(
+            tempfile::TempPath::try_from_path(tmp.path().join(&saved.file_name)).map_err(err)?,
+            &path,
+        )
+        .map_err(err)?;
         return Ok(row);
     }
     let row = json!({
@@ -597,10 +598,11 @@ async fn acquire(
             let repair = tempfile::tempdir_in(root).map_err(err)?;
             let (_, verified, _) = fetch_file(service, &choice, repair.path(), transfer).await?;
             transfer.seal().await?;
-            tempfile::TempPath::try_from_path(verified)
-                .map_err(err)?
-                .persist_noclobber(&path)
-                .map_err(err)?;
+            ylmcl_storage::atomic::publish_new_path(
+                tempfile::TempPath::try_from_path(verified).map_err(err)?,
+                &path,
+            )
+            .map_err(err)?;
         }
         if sha1_file(&path).await.map_err(err)? != choice.sha1 {
             return Err(

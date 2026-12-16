@@ -67,7 +67,7 @@ fn ensure_agent(dir: &Path) -> Result<()> {
         file.write_all(AGENT)
             .and_then(|_| file.as_file().sync_all())
             .map_err(err)?;
-        file.persist_noclobber(path).map_err(err)?;
+        ylmcl_storage::atomic::publish_new_file(file, path).map_err(err)?;
     }
     if !installed(dir) {
         return Err("管理目录中的组件与内置文件不同，未覆盖".into());
@@ -251,7 +251,7 @@ pub fn take(
             &note,
             &json!({"requestId":id,"name":name,"generation":generation}),
         )?;
-        if let Err(e) = tmp.persist_noclobber(session.join("request")) {
+        if let Err(e) = ylmcl_storage::atomic::publish_new_file(tmp, session.join("request")) {
             if !undelivered {
                 store(&note, &Value::Null)?;
             }

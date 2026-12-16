@@ -393,7 +393,7 @@ fn install_checked(
     ptr.write_all(id.as_bytes())
         .and_then(|_| ptr.as_file().sync_all())
         .map_err(|e| e.to_string())?;
-    ptr.persist(dir.join("current"))
+    ylmcl_storage::atomic::publish_replacing_file(ptr, dir.join("current"))
         .map_err(|e| e.to_string())?;
     if let Some(host) = HOST.get() {
         *host.checked.lock().unwrap_or_else(|e| e.into_inner()) = None;

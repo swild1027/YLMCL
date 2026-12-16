@@ -12,8 +12,11 @@ for (const branch of ["mod", "curse", "twins"]) {
   const root = join(output, branch);
   await mkdir(root);
   await withTestWindow(root, async (work) => {
-    const data = join(work, "data");
-    await mkdir(data);
+    // Cover both a normal profile and a long unprefixed Windows path.
+    const data = branch === "twins" && process.platform === "win32"
+      ? join(work, "data", "资料库-" + "very-long-profile-".repeat(Math.max(1, Math.ceil((197 - work.length) / 18))))
+      : join(work, "data");
+    await mkdir(data, { recursive: true });
     for (const k of ["TEMP", "TMP", "APPDATA"]) process.env[k] = data;
     process.env.YLMCL_REPLAY_LIBRARY = branch === "twins" ? "twins" : "installed";
     delete process.env.YLMCL_CURSEFORGE_API_KEY;

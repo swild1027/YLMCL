@@ -5,13 +5,18 @@ import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { startReplay } from "./agent-client.mjs";
+import { zip } from "./sample-zip.mjs";
 const [binary, output, ...extra] = process.argv.slice(2);
 if (!binary || !output || extra.length) {
   console.error("Usage: node scripts/gpui/download-completion-replay.mjs <ui-replay exe> <new output directory>");
   process.exit(2);
 }
 const bytes = Buffer.from("completion toast replay\n");
-const pack = await readFile(new URL("../../fixtures/m4/fabulously-optimized-5.4.1.mrpack", import.meta.url));
+// Self-contained public fixture. No external distribution is required.
+const pack=zip({"modrinth.index.json": JSON.stringify({
+  formatVersion:1,game:"minecraft",versionId:"receipt",name:"山谷来信",
+  dependencies:{minecraft:"1.21.1"},files:[]
+})});
 const handler = createServer((request, response) => {
   const archive = request.url.startsWith("/pack?");
   const content = archive ? pack : bytes;
@@ -83,7 +88,9 @@ try {
   assert.equal((await call({op:"inspect",limit:1})).notifications,1,"success messages should share one visible notification");
   await call({op:"screenshot"});
   await click(id("task-import"));
-  await call({op:"wait_for",target:label("整合包文件　selected.mrpack"),timeout_ms:4000});
+  await call({op:"wait_for",target:id("pack-file-name"),timeout_ms:4000});
+  const picked=(await call({op:"inspect",query:"pack-file-name"})).elements.find(e=>e.id==="pack-file-name");
+  assert.equal(picked.label,"selected.mrpack");
   await call({op:"wait_for",target:id("pack-cost"),timeout_ms:4000});
   await call({op:"wait_for",target:id("pack-install"),timeout_ms:4000});
   await call({op:"pause",ms:450}); // let the dialog finish moving before clicking

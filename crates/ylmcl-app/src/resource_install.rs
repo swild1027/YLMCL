@@ -424,20 +424,19 @@ pub(crate) fn publish_resource(
     }
     let staged = staged.expect("new bytes require a stage");
     let put = match placement {
-        Placement::New { .. } => staged.persist_noclobber(&installed).map_err(|error| {
-            CommandError::new(
-                ErrorCode::InstallFailed,
-                format!(
-                    "无法安装 {}，不会覆盖现有文件：{}",
-                    installed.display(),
-                    error.error
-                ),
-            )
-        }),
-        Placement::Replace(_) => {
-            ylmcl_storage::atomic::atomic_replace_blocking(staged.as_ref(), &installed)
-                .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))
-        }
+        Placement::New { .. } => ylmcl_storage::atomic::publish_new_path(staged, &installed)
+            .map_err(|error| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!(
+                        "无法安装 {}，不会覆盖现有文件：{}",
+                        installed.display(),
+                        error
+                    ),
+                )
+            }),
+        Placement::Replace(_) => ylmcl_storage::atomic::publish_staged_blocking(staged, &installed)
+            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string())),
     };
     let settled = match (&put, previous) {
         (Ok(()), _) => write_receipt(data_dir, next),

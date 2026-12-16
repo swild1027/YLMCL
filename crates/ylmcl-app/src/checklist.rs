@@ -319,8 +319,7 @@ impl AppService {
         let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(save_error)?;
         temp.write_all(text.as_bytes()).map_err(save_error)?;
         temp.as_file().sync_all().map_err(save_error)?;
-        temp.persist_noclobber(target)
-            .map_err(|error| save_error(error.error))?;
+        ylmcl_storage::atomic::publish_new_file(temp, target).map_err(save_error)?;
         Ok(())
     }
 

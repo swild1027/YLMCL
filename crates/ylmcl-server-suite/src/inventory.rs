@@ -123,10 +123,11 @@ pub(crate) fn save_file(dir: &Path, req: &Value, destination: &Path) -> Result<V
     if digest(&staged)?.0 != hash {
         return Err("文件与这份备份的指纹不符，未导出".into());
     }
-    tempfile::TempPath::try_from_path(staged)
-        .map_err(|e| e.to_string())?
-        .persist_noclobber(destination)
-        .map_err(|e| e.to_string())?;
+    ylmcl_storage::atomic::publish_new_path(
+        tempfile::TempPath::try_from_path(staged).map_err(|e| e.to_string())?,
+        destination,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(json!({"destination":destination,"sha256":hash}))
 }
 
@@ -385,7 +386,7 @@ pub(crate) fn add_material(dir: &Path, req: &Value) -> Result<Value, String> {
                     return Err("之前留存的同指纹材料已损坏".into());
                 }
             } else {
-                staged.persist_noclobber(dest).map_err(|e| e.to_string())?;
+                ylmcl_storage::atomic::publish_new_file(staged, dest).map_err(|e| e.to_string())?;
             }
             row["sha256"] = json!(hash);
             row["bytes"] = json!(bytes);

@@ -287,7 +287,7 @@ impl AppService {
             }
             zip.finish().map_err(error)?.flush().map_err(error)?;
             file.as_file().sync_all().map_err(error)?;
-            file.persist_noclobber(target).map_err(error)?;
+            ylmcl_storage::atomic::publish_new_file(file, target).map_err(error)?;
             Ok(())
         })
         .await

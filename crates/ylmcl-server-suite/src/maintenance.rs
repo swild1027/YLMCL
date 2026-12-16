@@ -192,7 +192,7 @@ fn stage_plugin_checked(
     }
     let payload = store.join(&digest);
     if !payload.exists() {
-        tmp.persist_noclobber(payload).map_err(|e| e.to_string())?;
+        ylmcl_storage::atomic::publish_new_file(tmp, payload).map_err(|e| e.to_string())?;
     }
     let mut rows = pending(store)?;
     let arr = rows.as_array_mut().unwrap();
@@ -547,7 +547,7 @@ pub fn apply(
             .map_err(|e| e.to_string())?;
         }
         tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-        tmp.persist(dest).map_err(|e| e.to_string())?;
+        ylmcl_storage::atomic::publish_replacing_file(tmp, dest).map_err(|e| e.to_string())?;
         written(row)?;
     }
     write_pending(store, &json!([]))?;

@@ -216,10 +216,19 @@ mod supervisor {
             .record
             .parent()
             .ok_or_else(|| invalid("invalid receipt path"))?;
+        // Keep the standalone supervisor small. tempfile passes both names
+        // straight to Windows, so extend their shared parent, never the leaf.
+        let dir = dir.canonicalize()?;
+        let record = dir.join(
+            request
+                .record
+                .file_name()
+                .ok_or_else(|| invalid("missing receipt name"))?,
+        );
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer_pretty(&mut temp, &receipt)?;
         temp.as_file().sync_all()?;
-        temp.persist(&request.record).map_err(|error| error.error)?;
+        temp.persist(record).map_err(|error| error.error)?;
         Ok(())
     }
 }

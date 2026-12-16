@@ -9,9 +9,9 @@ pub(crate) fn cache(data: &Path, bytes: &[u8]) -> io::Result<String> {
         fs::create_dir_all(&dir)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         temp.write_all(bytes)?;
-        if let Err(error) = temp.persist_noclobber(target) {
-            if error.error.kind() != io::ErrorKind::AlreadyExists {
-                return Err(error.error);
+        if let Err(error) = ylmcl_storage::atomic::publish_new_file(temp, target) {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
             }
         }
     }

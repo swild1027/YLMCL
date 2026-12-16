@@ -259,7 +259,7 @@ impl AppService {
             }
             temp.flush().map_err(error)?;
             temp.as_file().sync_all().map_err(error)?;
-            temp.persist_noclobber(target)
+            ylmcl_storage::atomic::publish_new_file(temp, target)
                 .map_err(|e| error(format!("不能保存配方（不会覆盖已有文件）：{e}")))?;
             Ok(())
         })

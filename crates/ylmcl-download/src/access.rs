@@ -97,7 +97,7 @@ pub(crate) fn mark(cache: &Path, key: &str, now: SystemTime) -> io::Result<()> {
     // A lost marker does not invalidate an artifact or pin; no durable sync.
     let staged = tempfile::NamedTempFile::new_in(dir)?;
     staged.as_file().set_modified(now)?;
-    staged.persist(marker)?;
+    ylmcl_storage::atomic::publish_replacing_file(staged, marker)?;
     Ok(())
 }
 

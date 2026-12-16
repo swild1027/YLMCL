@@ -627,9 +627,9 @@ fn copy_from(
     }
     temp.as_file().sync_all().map_err(error)?;
     if replace {
-        temp.persist(to).map_err(error)?;
+        ylmcl_storage::atomic::publish_replacing_file(temp, to).map_err(error)?;
     } else {
-        temp.persist_noclobber(to).map_err(error)?;
+        ylmcl_storage::atomic::publish_new_file(temp, to).map_err(error)?;
     }
     Ok(())
 }

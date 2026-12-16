@@ -1106,11 +1106,10 @@ impl AppService {
                     &relative_path,
                 )?;
             }
-            ylmcl_storage::atomic::atomic_replace_blocking(&staged, &destination)
+            ylmcl_storage::atomic::publish_staged_blocking(staged, &destination)
                 .map_err(|error| storage_error(&destination, "publish", error))?;
         } else {
-            staged
-                .persist_noclobber(&destination)
+            ylmcl_storage::atomic::publish_new_path(staged, &destination)
                 .map_err(|error| storage_error(&destination, "publish", error))?;
         }
         if let Some(choice) = choice {

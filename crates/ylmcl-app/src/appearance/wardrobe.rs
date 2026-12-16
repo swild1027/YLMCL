@@ -336,9 +336,8 @@ impl AppService {
                 .write_all(bytes)
                 .and_then(|_| staging.as_file().sync_all())
                 .map_err(|e| storage_error(&dir, "save", e))?;
-            let handle = staging
-                .persist_noclobber(&path)
-                .map_err(|e| storage_error(&dir, "publish", e.error))?;
+            let handle = ylmcl_storage::atomic::publish_new_file(staging, &path)
+                .map_err(|e| storage_error(&dir, "publish", e))?;
             drop(handle);
             return load(&path);
         }
