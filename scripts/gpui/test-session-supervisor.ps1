@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Supervisor, [Parameter(Mandatory)][string]$Output)
+param([Parameter(Mandatory)][string]$Supervisor, [Parameter(Mandatory)][string]$Output, [switch]$LongProfile)
 $ErrorActionPreference = 'Stop'
 $Supervisor = (Resolve-Path -LiteralPath $Supervisor).Path
 if (Test-Path -LiteralPath $Output) { throw 'Choose a new session test directory.' }
@@ -40,6 +40,11 @@ function Start-Child($Path, [string[]]$Arguments, [bool]$Pipes = $false) {
     $info.RedirectStandardInput = $Pipes
     $info.RedirectStandardOutput = $Pipes
     $info.RedirectStandardError = $Pipes
+    # The wire protocol is UTF-8 regardless of the host console code page.
+    if ($Pipes) {
+        $info.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+        $info.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    }
     foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
     [Diagnostics.Process]::Start($info)
 }
@@ -53,6 +58,11 @@ function Await([scriptblock]$Condition, [string]$ErrorMessage) {
     throw $ErrorMessage
 }
 
+# Keep the toolchain's EXE output short. Only the launcher's data is under test.
+if ($LongProfile) {
+    while ($root.Length -lt 270) { $root = Join-Path $root '世界与会话记录' }
+    $root = (New-Item -ItemType Directory -Path $root).FullName
+}
 foreach ($case in 'abort', 'handoff') {
     $profile = (New-Item -ItemType Directory -Path (Join-Path $root $case)).FullName
     $parentSignal = Join-Path $profile 'stop-parent'
@@ -75,7 +85,8 @@ foreach ($case in 'abort', 'handoff') {
         $ready = [byte[]]::new(1)
         $read = $monitor.StandardOutput.BaseStream.ReadAsync($ready, 0, 1)
         if (!$read.Wait(5000) -or $read.Result -ne 1 -or $ready[0] -ne 82) {
-            throw 'Supervisor did not acknowledge the exact process identities.'
+            $detail = if ($monitor.HasExited) { $monitor.StandardError.ReadToEnd() } else { 'timeout' }
+            throw "Supervisor did not acknowledge the exact process identities. $detail"
         }
 
         if ($case -eq 'abort') {

@@ -114,7 +114,7 @@ async fn draft_applies_and_local_import_replaces_only_the_home_layout(
         .enable_all()
         .build()
         .unwrap();
-    cx.update(|cx| gpui_kit::init(cx));
+    cx.update(gpui_kit::init);
     let (window, panel) = {
         let mut entity = None;
         let window = cx.open_window(size(px(900.), px(750.)), |w, cx| {

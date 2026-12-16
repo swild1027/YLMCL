@@ -134,23 +134,6 @@ pub(crate) fn landmarks<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<usize> {
     }
     result
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn unrelated_ids_with_the_same_slot_get_separate_automatic_art() {
-        let same = (0..1000)
-            .map(|k| format!("instance-{k}"))
-            .filter(|id| landmark_index(id) == 0)
-            .take(7)
-            .collect::<Vec<_>>();
-        let picks = landmarks(same.iter().map(String::as_str));
-        assert_eq!(picks, [0, 1, 2, 3, 4, 5, 0]);
-        assert_eq!(picks, landmarks(same.iter().map(String::as_str)));
-        assert!(landmarks(std::iter::empty()).is_empty());
-    }
-}
-
 pub(crate) fn island(index: usize) -> std::sync::Arc<gpui_kit::Image> {
     use gpui_kit::{Image, ImageFormat};
     use std::sync::{Arc, OnceLock};
@@ -167,4 +150,21 @@ pub(crate) fn island(index: usize) -> std::sync::Arc<gpui_kit::Image> {
     IMAGES[i]
         .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Webp, scenes[i].to_vec())))
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unrelated_ids_with_the_same_slot_get_separate_automatic_art() {
+        let same = (0..1000)
+            .map(|k| format!("instance-{k}"))
+            .filter(|id| landmark_index(id) == 0)
+            .take(7)
+            .collect::<Vec<_>>();
+        let picks = landmarks(same.iter().map(String::as_str));
+        assert_eq!(picks, [0, 1, 2, 3, 4, 5, 0]);
+        assert_eq!(picks, landmarks(same.iter().map(String::as_str)));
+        assert!(landmarks(std::iter::empty()).is_empty());
+    }
 }

@@ -53,8 +53,11 @@ impl Action {
     }
 }
 struct Panel {
+    // Keep a stable focus target while the dialog changes its controls.
+    focus: FocusHandle,
     history_base: Option<PathBuf>,
     incoming_repository: Option<PathBuf>,
+    opening_existing: bool,
     svc: Arc<AppService>,
     files: FileWork,
     owner: Option<WeakEntity<Desktop>>,
@@ -150,8 +153,10 @@ fn show(
             }
         });
         Panel {
+            focus: cx.focus_handle(),
             history_base: None,
             incoming_repository: None,
+            opening_existing: false,
             svc,
             files,
             owner,
@@ -225,6 +230,8 @@ impl Panel {
         self.output = None;
         if !matches!(a, Action::Open | Action::Check | Action::Extract) && self.confirm != Some(a) {
             if a == Action::Create {
+                self.password = secret(w, cx);
+                self.repeat = secret(w, cx);
                 self.history_base = self
                     .svc
                     .history_destination()
@@ -233,6 +240,11 @@ impl Panel {
                     .filter(|p| !p.join("YLMCL-History").exists());
             }
             self.confirm = Some(a);
+            if matches!(a, Action::Create | Action::Export) {
+                self.password.read(cx).focus_handle(cx).focus(w, cx);
+            } else {
+                self.focus.focus(w, cx);
+            }
             cx.notify();
             return;
         }
@@ -289,6 +301,7 @@ impl Panel {
         let files = self.files.clone();
         let point = self.current().cloned();
         let note = self.note.read(cx).value().to_string();
+        self.focus.focus(w, cx);
         self.password = secret(w, cx);
         self.repeat = secret(w, cx);
         self.busy = true;
@@ -503,6 +516,7 @@ impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut d = div()
             .id("history-body")
+            .track_focus(&self.focus)
             .max_h(w.viewport_size().height * 0.68)
             .overflow_y_scroll()
             .flex()
@@ -525,8 +539,13 @@ impl Render for Panel {
                                 .ghost()
                                 .label("取消选择")
                                 .disabled(self.busy)
-                                .on_click(cx.listener(|s, _, _, cx| {
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.focus.focus(w, cx);
                                     s.incoming_repository = None;
+                                    s.opening_existing = false;
+                                    s.password = secret(w, cx);
+                                    s.external.clear_secret(w, cx);
+                                    s.skip_auto = false;
                                     s.message = None;
                                     cx.notify()
                                 })),
@@ -579,18 +598,21 @@ impl Render for Panel {
         if let Some(a) = self.confirm {
             if matches!(a, Action::Create | Action::Export) {
                 d = d.child(if a == Action::Create {
-                    "新建独立历史仓库"
+                    "创建加密历史库"
                 } else {
-                    "迁出全部已发布历史 · 新仓库独立加密"
+                    "导出全部已保存的历史，单独设置恢复口令"
                 });
                 if a == Action::Create
                     && let Some(path) = &self.history_base
                 {
                     d = d.child(muted(
-                        format!(
-                            "按存储中心设置，新建于 {}",
-                            path.join("YLMCL-History").display()
-                        ),
+                        format!("新历史库将保存在 {}", path.join("YLMCL-History").display()),
+                        cx,
+                    ));
+                }
+                if a == Action::Create && self.history_base.is_none() {
+                    d = d.child(ui::note(
+                        "下一步选择存放位置，新建 YLMCL-History 文件夹。",
                         cx,
                     ));
                 }
@@ -664,12 +686,18 @@ impl Render for Panel {
                     .child(
                         Button::new("history-confirm")
                             .primary()
-                            .label(a.title())
+                            .label(match a {
+                                Action::Create if self.history_base.is_none() => "选择保存位置…",
+                                Action::Create => "确认创建",
+                                _ => a.title(),
+                            })
                             .on_click(cx.listener(move |s, _, w, cx| s.act(a, w, cx))),
                     )
                     .child(Button::new("history-back").ghost().label("取消").on_click(
                         cx.listener(|s, _, w, cx| {
+                            s.focus.focus(w, cx);
                             s.confirm = None;
+                            s.message = None;
                             s.password = secret(w, cx);
                             s.repeat = secret(w, cx);
                             cx.notify()
@@ -678,42 +706,72 @@ impl Render for Panel {
             );
         }
         let (Some(c), Some(repo)) = (&self.catalog, &self.store) else {
-            d=d.child(ui::row().gap_4()
-                .child(img(crate::art::landmark("history")).size(px(74.)).object_fit(ObjectFit::Contain))
-                .child(ui::column().flex_1().gap_1()
-                    .child(ui::section("把世界留在不同的时刻"))
-                    .child(ui::note("历史库独立于游戏。即使原游戏移走，仍能打开整个仓库取回世界。",cx))))
-                .child(ui::row().child(div().font_weight(FontWeight::SEMIBOLD).child("已有历史库"))
-                    .child(ui::explain("history-ownership","恢复口令",
-                        "恢复口令用来解锁加密的世界历史。无法通过登录找回。",
-                        "请另行保管口令，并在另一块磁盘上留一份副本。换机时可使用 YLMCL 或 restic 独立恢复。",cx)))
-                .child(ui::note(if self.incoming_repository.is_some(){"打开后可核对历史记录。"}else{"输入恢复口令，再选择仓库目录。第一次使用可直接新建。"},cx));
-            d = d.child(
-                gpui_kit::component::checkbox::Checkbox::new("skip-archive")
+            let dropped = self.incoming_repository.is_some();
+            if !self.opening_existing && !dropped {
+                return d.child(ui::row().gap_4()
+                    .child(img(crate::art::landmark("history")).size(px(80.)).object_fit(ObjectFit::Contain))
+                    .child(ui::column().flex_1().gap_1()
+                        .child(ui::section("留住世界的每个时刻"))
+                        .child(ui::note("把不同时间的存档放进独立的加密历史库。以后可以取回一份副本，继续探索。",cx))))
+                    .child(row()
+                        .child(self.button(Action::Create,cx).primary().label("新建历史库…")
+                            .icon(ui::icon(assets::IconName::Plus)))
+                        .child(Button::new("history-existing").outline().label("打开已有历史库")
+                            .icon(ui::icon(assets::IconName::FolderOpen))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s,_,w,cx|{
+                                s.opening_existing=true;
+                                s.password.read(cx).focus_handle(cx).focus(w,cx);
+                                s.message=None;
+                                cx.notify()
+                            }))));
+            }
+            d=d.child(ui::row()
+                .child(ui::section("打开已有历史库"))
+                .child(ui::explain("history-ownership","恢复口令",
+                    "解锁时使用建库时设置的口令。登录游戏账号无法找回口令。",
+                    "请另行保管口令，并在另一块磁盘上留一份副本。换机时可使用 YLMCL 或 restic 独立恢复。",cx)));
+            if !dropped {
+                d = d.child(ui::note("输入恢复口令，再选择历史库所在的文件夹。", cx));
+            }
+            d=self.credentials(d,false,cx)
+                .child(gpui_kit::component::checkbox::Checkbox::new("skip-archive")
                     .checked(self.skip_auto)
-                    .label("这次仅打开历史库，跳过自动接收")
-                    .tooltip(
-                        "有订阅时，解锁会接收符合条件的第三方归档。勾选只跳过本次，不会停用订阅。",
-                    )
+                    .label("跳过这次自动收录")
+                    .tooltip("有订阅时，解锁会接收符合条件的第三方归档。勾选只跳过本次，不会停用订阅。")
                     .disabled(self.busy)
                     .on_click(cx.listener(|s, on, _, cx| {
                         s.skip_auto = *on;
                         cx.notify()
-                    })),
+                    })))
+                .child(ui::note(if self.skip_auto{"本次解锁不会接收订阅中的备份。"}else{"如已开启备份订阅，解锁时会自动收录新备份。"},cx));
+            let mut actions = row().child(
+                self.button(Action::Open, cx)
+                    .primary()
+                    .label(if dropped {
+                        "解锁历史库"
+                    } else {
+                        "选择历史库并解锁…"
+                    })
+                    .icon(ui::icon(assets::IconName::FolderOpen)),
             );
-            return self.credentials(d, false, cx).child(
-                row()
-                    .child(
-                        self.button(Action::Open, cx)
-                            .primary()
-                            .icon(ui::icon(assets::IconName::FolderOpen)),
-                    )
-                    .child(
-                        self.button(Action::Create, cx)
-                            .ghost()
-                            .icon(ui::icon(assets::IconName::Plus)),
-                    ),
-            );
+            if !dropped {
+                actions = actions.child(
+                    Button::new("history-return")
+                        .ghost()
+                        .label("返回")
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.focus.focus(w, cx);
+                            s.opening_existing = false;
+                            s.password = secret(w, cx);
+                            s.skip_auto = false;
+                            s.message = None;
+                            cx.notify()
+                        })),
+                );
+            }
+            return d.child(actions);
         };
         d = d.child(muted(
             format!(

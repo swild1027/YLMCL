@@ -292,10 +292,10 @@ impl Feed {
             return None;
         }
         let mut limit = base;
-        if offset != 0 {
-            if let Some((lead, remaining)) = self.motion.buffering(lane.latency(), Instant::now()) {
-                limit = limit.max(((lead - remaining + row) / row).ceil() as u32);
-            }
+        if offset != 0
+            && let Some((lead, remaining)) = self.motion.buffering(lane.latency(), Instant::now())
+        {
+            limit = limit.max(((lead - remaining + row) / row).ceil() as u32);
         }
         self.providers[i].request_page(offset, limit.min(MAX_BATCH))
     }

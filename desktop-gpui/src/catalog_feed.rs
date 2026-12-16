@@ -70,12 +70,12 @@ impl ViewportProbe {
         &self,
         cx: &Context<V>,
         list: &ListState,
-        generation: u64,
-        count: usize,
+        feed: &Feed,
         header: usize,
         row_height: f32,
         apply: fn(&mut V, u64, Viewport, &mut Context<V>),
     ) -> impl IntoElement + use<V> {
+        let (generation, count) = (feed.generation(), feed.len());
         let previous = self.0.clone();
         let list = list.clone();
         let view = cx.weak_entity();

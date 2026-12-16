@@ -451,8 +451,7 @@ impl Intake {
                 .child(p.probe.overlay(
                     cx,
                     &p.list,
-                    p.feed.generation(),
-                    p.feed.len(),
+                    &p.feed,
                     1,
                     PACK_STRIDE,
                     Self::apply_pack_viewport,

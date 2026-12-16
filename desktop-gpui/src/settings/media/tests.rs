@@ -79,7 +79,7 @@ async fn blue_camp_media_export_applies_only_when_selected(cx: &mut TestAppConte
         .unwrap(),
     );
     let scene_path = data.join("native-desktop/home-scene/scene.json");
-    cx.update(|cx| gpui_kit::init(cx));
+    cx.update(gpui_kit::init);
     let window = cx.open_window(size(px(900.), px(680.)), |w, cx| {
         let files = FileWork::Headless(cx.background_executor().clone());
         let home = cx.new(|_| HomeScene::new(data.clone(), files.clone()));
@@ -155,7 +155,7 @@ async fn media_migration_previews_before_writing_and_merges_without_duplicates(
 
     let scene_path = data.join("native-desktop/home-scene/scene.json");
     let music_path = data.join("native-desktop/music/library.json");
-    cx.update(|cx| gpui_kit::init(cx));
+    cx.update(gpui_kit::init);
     let window = cx.open_window(size(px(900.), px(630.)), |w, cx| {
         let files = FileWork::Headless(cx.background_executor().clone());
         let home = cx.new(|_| HomeScene::new(data.clone(), files.clone()));

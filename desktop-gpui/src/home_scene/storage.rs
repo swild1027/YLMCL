@@ -186,7 +186,7 @@ impl Photo {
 
 fn texture_from_rgba(mut image: RgbaImage) -> Arc<RenderImage> {
     let bytes: &mut [u8] = image.as_mut();
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     texture_from_bgra(image)
@@ -259,43 +259,6 @@ fn raster(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-#[cfg(test)]
-mod source_buffer_tests {
-    use super::{Framing, import_bytes, photo_path, raster, read, select};
-    use std::{fs, sync::Arc};
-
-    #[test]
-    fn import_adopts_the_bounded_read_and_saves_the_original_encoding() {
-        use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
-
-        let temp = tempfile::tempdir().unwrap();
-        let input = temp.path().join("source.png");
-        let profile = temp.path().join("profile");
-        fs::create_dir(&profile).unwrap();
-        let rgba = RgbaImage::from_pixel(24, 16, Rgba([26, 119, 223, 171]));
-        let mut encoded = Vec::new();
-        PngEncoder::new(&mut encoded)
-            .write_image(rgba.as_raw(), 24, 16, ExtendedColorType::Rgba8)
-            .unwrap();
-        fs::write(&input, &encoded).unwrap();
-
-        let bytes = raster(&input).unwrap();
-        assert!(bytes.capacity() <= bytes.len() + 1);
-        let original = bytes.as_ptr();
-        let photo = import_bytes("source.png".into(), bytes).unwrap();
-        assert_eq!(photo.source.as_ref().unwrap().as_ptr(), original);
-        assert!(Arc::ptr_eq(
-            photo.source.as_ref().unwrap(),
-            photo.clone().source.as_ref().unwrap(),
-        ));
-        let before = read(&profile).unwrap();
-        let saved = select(&profile, before, Some(&photo), Framing::default()).unwrap();
-        let asset = saved.selected().unwrap();
-        assert_eq!(fs::read(photo_path(&profile, &asset.id)).unwrap(), encoded);
-        assert!(photo.saved().source.is_none());
-    }
-}
-
 fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
     decode_raster(bytes, Some(MAX_SIDE), MAX_PIXELS, TEXTURE_SIDE)
 }
@@ -346,9 +309,14 @@ fn prepared(asset: Asset, pixels: RgbaImage, source: Option<Arc<Vec<u8>>>) -> Ph
 }
 
 pub(super) fn open_preset(preset: Preset) -> Result<Photo, String> {
-    let svg: &[u8] = match preset {
-        Preset::BlueCamp => include_bytes!("../../../frontend/src/assets/blue-camp.svg"),
-    };
+    if let Some(bytes) = preset.webp() {
+        return Ok(Photo {
+            picture: Picture::Builtin(preset),
+            original: texture_from_rgba(decode(bytes)?),
+            source: None,
+        });
+    }
+    let svg: &[u8] = include_bytes!("../../../frontend/src/assets/blue-camp.svg");
     // Only the bundled art enters the SVG decoder. Use the locked GPUI
     // renderer on FileWork, with a bounded texture reused by home and editor.
     let renderer = SvgRenderer::new(Arc::new(()));
@@ -670,4 +638,41 @@ fn commit_batch(
         });
     }
     Ok(next)
+}
+
+#[cfg(test)]
+mod source_buffer_tests {
+    use super::{Framing, import_bytes, photo_path, raster, read, select};
+    use std::{fs, sync::Arc};
+
+    #[test]
+    fn import_adopts_the_bounded_read_and_saves_the_original_encoding() {
+        use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
+
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("source.png");
+        let profile = temp.path().join("profile");
+        fs::create_dir(&profile).unwrap();
+        let rgba = RgbaImage::from_pixel(24, 16, Rgba([26, 119, 223, 171]));
+        let mut encoded = Vec::new();
+        PngEncoder::new(&mut encoded)
+            .write_image(rgba.as_raw(), 24, 16, ExtendedColorType::Rgba8)
+            .unwrap();
+        fs::write(&input, &encoded).unwrap();
+
+        let bytes = raster(&input).unwrap();
+        assert!(bytes.capacity() <= bytes.len() + 1);
+        let original = bytes.as_ptr();
+        let photo = import_bytes("source.png".into(), bytes).unwrap();
+        assert_eq!(photo.source.as_ref().unwrap().as_ptr(), original);
+        assert!(Arc::ptr_eq(
+            photo.source.as_ref().unwrap(),
+            photo.clone().source.as_ref().unwrap(),
+        ));
+        let before = read(&profile).unwrap();
+        let saved = select(&profile, before, Some(&photo), Framing::default()).unwrap();
+        let asset = saved.selected().unwrap();
+        assert_eq!(fs::read(photo_path(&profile, &asset.id)).unwrap(), encoded);
+        assert!(photo.saved().source.is_none());
+    }
 }

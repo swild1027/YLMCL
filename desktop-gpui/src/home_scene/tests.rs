@@ -47,7 +47,7 @@ fn imported_photo_reuses_its_original_frame_and_preserves_blur_pixels() {
                 image::imageops::fast_blur(&rgba, f32::from(blur) * scale.max(0.5))
             }
             .into_raw();
-            for pixel in reference.chunks_exact_mut(4) {
+            for pixel in reference.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
 
@@ -409,6 +409,55 @@ async fn blue_camp_uses_builtin_art_and_retains_framing_without_gallery_copy(
     assert_eq!(restored.active, edited.active);
     assert_eq!(restored.assets, gallery.assets);
     assert_eq!(restored.framing, edited.framing);
+
+    // Opening a default image must not silently edit the previously pinned camp.
+    cx.update_window(window.into(), |_, w, cx| w.click("scene-adjust", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("scene-apply").is_some()
+    })
+    .await;
+    assert_eq!(storage::read(&root).unwrap(), restored);
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click("scene-contain", cx);
+        w.click("scene-apply", cx);
+    })
+    .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("scene-apply").is_none()
+    })
+    .await;
+    let custom = storage::read(&root).unwrap();
+    assert_eq!(custom.mode(), Mode::Custom);
+    assert_eq!(custom.active.as_deref(), Some(Preset::Daybreak.id()));
+    assert_eq!(custom.framing.fit, Fit::Contain);
+    assert_eq!(custom.framing.dim, Preset::Daybreak.framing().dim);
+    assert_eq!(custom.assets, gallery.assets);
+}
+
+#[test]
+fn both_default_landscapes_reload_their_own_crop_without_collecting_a_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("profile");
+    for preset in [Preset::Daybreak, Preset::Valley] {
+        let photo = storage::open_preset(preset).unwrap();
+        let frame = Framing {
+            x: 72,
+            y: 29,
+            dim: 10,
+            ..preset.framing()
+        };
+        let saved =
+            storage::select(&root, storage::read(&root).unwrap(), Some(&photo), frame).unwrap();
+        let config = storage::read(&root).unwrap();
+        assert_eq!(config, saved);
+        assert!(config.assets.is_empty());
+        assert_eq!(config.framing, frame);
+        assert_eq!(config.scene_name(), preset.name());
+        let active = super::pinned(&root, &config).unwrap().unwrap();
+        assert_eq!(active.photo.picture.id(), preset.id());
+        assert_eq!(active.image.as_bytes(0), photo.render(0).as_bytes(0));
+    }
 }
 
 #[test]

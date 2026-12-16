@@ -193,7 +193,7 @@ fn measure_command_block() -> Result<()> {
             identical == raw && frame.session.draws() == 1,
             "static pixels must be cached"
         );
-        for p in raw.chunks_exact_mut(4) {
+        for p in raw.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
         }
         image::save_buffer(
@@ -227,7 +227,7 @@ fn measure_command_block() -> Result<()> {
                 frame.pose.lamps[k] = 1.7;
             }
             let mut pixels = bench.read(&frame, &readback)?;
-            for p in pixels.chunks_exact_mut(4) {
+            for p in pixels.as_chunks_mut::<4>().0 {
                 p.swap(0, 2);
             }
             let stem = selected.map_or("off".to_string(), |v| v.to_string());

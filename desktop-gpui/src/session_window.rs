@@ -106,10 +106,11 @@ pub fn on_game_window(
             false
         }
     };
-    if parked && has_background_work {
-        if let Some(native) = native {
-            park_graphics_after_destroy(cx, parked_view, native);
-        }
+    if parked
+        && has_background_work
+        && let Some(native) = native
+    {
+        park_graphics_after_destroy(cx, parked_view, native);
     }
     parked
 }

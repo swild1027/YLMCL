@@ -43,13 +43,11 @@ const LABELS: [&str; 4] = ["水平取景", "垂直取景", "压暗", "模糊"];
 
 impl Draft {
     pub fn new(
-        data: PathBuf,
-        files: FileWork,
+        scene: &HomeScene,
         owner: WeakEntity<HomeScene>,
         expected: Config,
         applied: Applied,
         framing: Framing,
-        sample: Sample,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -97,8 +95,8 @@ impl Draft {
             })
             .collect();
         Self {
-            data,
-            files,
+            data: scene.data.clone(),
+            files: scene.files.clone(),
             owner,
             expected,
             photo: applied.photo,
@@ -107,7 +105,7 @@ impl Draft {
             framing,
             comparing: false,
             ready_blur: framing.blur,
-            sample,
+            sample: scene.sample.clone(),
             sliders,
             _changes: changes,
             blur_task: None,

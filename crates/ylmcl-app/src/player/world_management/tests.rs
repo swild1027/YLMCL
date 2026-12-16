@@ -168,6 +168,61 @@ async fn persistent_candidate_is_independent_selected_and_launchable() {
         .exists());
 }
 #[tokio::test]
+async fn reviews_bind_both_the_label_and_storage_location_before_publishing() {
+    let (tmp, app, a, b) = fixture();
+    let w = a.game_dir.join("saves/花园");
+    let import = app.review_world_import(&b.id, &w).unwrap();
+    let copy = app
+        .review_world_copy(
+            &a.id,
+            Some("花园"),
+            &b.id,
+            Destination::World {
+                folder: "不能写入".into(),
+                extras: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(import.saves_directory(), b.game_dir.join("saves"));
+    assert_eq!(import.target().id, b.id);
+    assert_eq!(copy.source().id, a.id);
+    assert_eq!(copy.source_directory(), a.game_dir);
+    assert_eq!(copy.target_directory(), b.game_dir);
+    assert_eq!(copy.target(), import.target());
+    assert!(copy.new_game_root().is_none());
+    app.rename_instance(ylmcl_contract::RenameInstanceRequest {
+        instance_id: b.id.clone(),
+        name: "另一个名称".into(),
+    })
+    .unwrap();
+    assert!(app.import_world(&import, "不能写入").is_err());
+    assert!(app.apply_world_copy(&copy, true).await.is_err());
+    assert!(!b.game_dir.join("saves/不能写入").exists());
+
+    let preview = app
+        .review_world_copy(
+            &a.id,
+            Some("花园"),
+            &b.id,
+            Destination::Playable {
+                name: "已确认的副本".into(),
+                extras: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let alternate = tmp.path().join("new-location");
+    fs::create_dir_all(&alternate).unwrap();
+    let new = app
+        .set_future_storage(crate::storage_center::Area::Instances, Some(&alternate))
+        .unwrap();
+    assert_ne!(preview.new_game_root(), Some(new.as_path()));
+    let error = app.apply_world_copy(&preview, true).await.unwrap_err();
+    assert!(error.message.contains("存储位置"));
+    assert_eq!(app.list_instances().unwrap().instances.len(), 2);
+    assert_eq!(fs::read(w.join("level.dat")).unwrap(), LEVEL);
+}
+
+#[tokio::test]
 async fn world_copy_rechecks_activity_changes_and_conflicts() {
     let (_t, app, a, b) = fixture();
     let preview = || {

@@ -345,15 +345,15 @@ impl Panel {
         let mut out=crate::ui::panel(cx).gap_2()
             .child(crate::ui::row()
                 .child(crate::ui::icon(if migration{assets::IconName::Archive}else{assets::IconName::Box}).text_color(t.primary))
-                .child(crate::ui::section(if migration {"迁出玩家资料"} else {"旧版 ZIP"}))
-                .child(crate::ui::tag(if migration{"私人迁移"}else{"本地取回"},t.muted_foreground)))
+                .child(crate::ui::section(if migration {"备份我的游戏资料"} else {"只带走模组与配置"}))
+                .child(crate::ui::tag(if migration{"私人迁移"}else{"旧版 ZIP"},t.muted_foreground)))
             .child(crate::ui::note(if migration {
                 "包含存档、设置、模组和常见资料。请先退出游戏。游戏程序、Java、账号和未列出的目录不在包内。文件可能含私有地址和配置，请勿直接分享。"
             }else{
-                "仅包含已启用的模组和配置。要与朋友分享，请先选择内容或使用公开引用清单。"
+                "沿用旧版 ZIP 格式，仅包含已启用的模组和配置。分享前请先核对隐私和文件许可。"
             },cx))
             .child(div().flex().child(Button::new(start_id).outline()
-                .label(match phase {Phase::Choosing=>"选择保存位置…",Phase::Writing=>"正在导出…",Phase::Idle if migration=>"迁出为 ZIP…",Phase::Idle=>"导出旧版 ZIP…"})
+                .label(match phase {Phase::Choosing=>"选择保存位置…",Phase::Writing=>"正在导出…",Phase::Idle if migration=>"备份为 ZIP…",Phase::Idle=>"导出旧版 ZIP…"})
                 .disabled(phase!=Phase::Idle).on_click(cx.listener(move |s,_,_,cx|s.start(kind, cx)))))
             .when(phase==Phase::Writing,|d|d.child(div().id(writing_id).role(Role::Status)
                 .aria_label("正在写入 ZIP").child("正在写入 ZIP。可以离开此页，回来后仍可查看结果。")))

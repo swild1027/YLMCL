@@ -65,11 +65,11 @@ impl Panel {
                 .child(line().child(public).child(restore));
         }
         crate::ui::panel(cx).gap_2()
-            .child(crate::ui::row().child(crate::ui::section("分享游戏或选择要带走的内容"))
+            .child(crate::ui::row().child(crate::ui::section("选择要带走的内容"))
                 .child(crate::ui::explain("export-guide","分享与迁移",
                     "给朋友分享配置时，只选必要文件或使用公开下载引用。",
                     "私人迁移包可能含地址和个人配置，请妥善保管。完整的世界历史需在历史库中单独迁出。",cx)))
-            .child(muted("分享包可从「导入整合包」安装。只想分享来源时，使用公开引用清单。",cx))
+            .child(muted("给朋友做整合包，或只挑一部分资料留给自己。只想分享下载来源时，选择公开引用清单。",cx))
             .child(line().child(select).child(public).child(div().flex_1()).child(restore))
     }
     pub(in crate::player) fn dropped_plan(

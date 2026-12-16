@@ -9,8 +9,7 @@ enum FromWorld {
     },
 }
 pub struct Incoming {
-    instance: String,
-    root: PathBuf,
+    target: ReviewedGame,
     source: PathBuf,
     from: FromWorld,
     level: Level,
@@ -18,6 +17,12 @@ pub struct Incoming {
     bytes: u64,
 }
 impl Incoming {
+    pub fn target(&self) -> &InstanceSummary {
+        &self.target.row
+    }
+    pub fn saves_directory(&self) -> PathBuf {
+        self.target.writable.join("saves")
+    }
     pub fn level(&self) -> &Level {
         &self.level
     }
@@ -88,14 +93,14 @@ fn paths(zip: &PackArchive) -> Result<(BTreeMap<String, String>, BTreeSet<String
 }
 impl AppService {
     pub fn review_world_import(&self, id: &str, path: &Path) -> Result<Incoming> {
-        ordinary(self, id)?;
-        let root = export_selection::source_root(self, id)?.writable;
+        let target = ReviewedGame::read(&ordinary(self, id)?)?;
+        target.saves()?;
         let meta = fs::symlink_metadata(path).map_err(error)?;
         if !path.is_absolute() || is_link(&meta) {
             return Err(invalid("请选择普通世界目录或 ZIP 文件"));
         }
         let (from, level, count, bytes) = if meta.is_dir() {
-            no_overlap(path, &root)?;
+            no_overlap(path, &target.writable)?;
             let _lock = world_lock(path)?;
             let level = probe::level(path).map_err(invalid)?;
             let mut facts = BTreeMap::new();
@@ -141,9 +146,8 @@ impl AppService {
             return Err(invalid("请选择普通文件"));
         };
         Ok(Incoming {
-            instance: id.into(),
+            target,
             source: path.into(),
-            root,
             level,
             from,
             files: count,
@@ -151,19 +155,16 @@ impl AppService {
         })
     }
     pub fn import_world(&self, review: &Incoming, name: &str) -> Result<Published> {
-        let instance = ordinary(self, &review.instance)?;
+        let instance = review.target.reload(self)?;
         let _guard = self.stopped(&instance)?;
-        let root = export_selection::source_root(self, &review.instance)?.writable;
-        if review.root != root {
-            return Err(invalid("目标目录已经变化，请重新预览"));
-        }
-        let saves = location(self, &review.instance)?;
+        let root = &review.target.writable;
+        let saves = review.target.saves()?;
         let dest = new_world(&saves, name)?;
-        let stage = tempfile::tempdir_in(&root).map_err(error)?;
+        let stage = tempfile::tempdir_in(root).map_err(error)?;
         match &review.from {
             FromWorld::Folder(expected) => {
                 normal(&review.source)?;
-                no_overlap(&review.source, &root)?;
+                no_overlap(&review.source, root)?;
                 let _lock = world_lock(&review.source)?;
                 let mut facts = BTreeMap::new();
                 tree(
@@ -200,11 +201,12 @@ impl AppService {
         if probe::level(stage.path()).map_err(invalid)? != review.level {
             return Err(invalid("世界元数据已改变"));
         }
+        review.target.reload(self)?;
         fs::create_dir_all(&saves).map_err(error)?;
         normal(&saves)?;
         publish(stage, &dest)?;
         Ok(Published {
-            instance_id: review.instance.clone(),
+            instance_id: review.target.row.id.clone(),
             path: dest,
             created: false,
         })

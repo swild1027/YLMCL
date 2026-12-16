@@ -5,6 +5,7 @@ use history::external::{self as sources, Discovery, Provenance, Reference, Verif
 pub(super) struct Browser {
     pub server: Option<PathBuf>,
     pub visible: bool,
+    show_repositories: bool,
     picker: Picker,
     _sub: Subscription,
     password: Entity<InputState>,
@@ -32,14 +33,11 @@ impl Browser {
         });
         Self {
             visible: server.is_some(),
+            show_repositories: false,
             server,
             picker,
             _sub: sub,
-            password: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .placeholder("外部 Restic 口令")
-                    .masked(true)
-            }),
+            password: Self::secret(w, cx),
             found: Discovery::default(),
             index: 0,
             verified: None,
@@ -47,6 +45,16 @@ impl Browser {
             associate: false,
             page: 0,
         }
+    }
+    fn secret(w: &mut Window, cx: &mut App) -> Entity<InputState> {
+        cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("外部 Restic 口令")
+                .masked(true)
+        })
+    }
+    pub(super) fn clear_secret(&mut self, w: &mut Window, cx: &mut App) {
+        self.password = Self::secret(w, cx);
     }
     fn reset(&mut self) {
         self.verified = None;
@@ -122,7 +130,11 @@ impl Panel {
             tabs = tabs.child(
                 crate::ui::tab(
                     label,
-                    label,
+                    if external {
+                        "外部来源"
+                    } else {
+                        "我的历史库"
+                    },
                     if external {
                         assets::IconName::FolderOpen
                     } else {
@@ -137,7 +149,10 @@ impl Panel {
                     "打开自己的离线历史库，保存或恢复世界"
                 })
                 .disabled(self.busy)
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if s.external.visible != external {
+                        s.focus.focus(w, cx);
+                    }
                     s.external.visible = external;
                     s.output = None;
                     s.message = None;
@@ -156,6 +171,7 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         self.external.visible = true;
+        self.external.show_repositories = kind == ylmcl_app::intake::Kind::Git;
         let op = match kind {
             ylmcl_app::intake::Kind::Folder => Op::Folder,
             ylmcl_app::intake::Kind::Git => Op::Git,
@@ -324,22 +340,47 @@ impl Panel {
             .child(self.ext_button("浏览备份集合…", Op::Choose, cx))
             .child(self.ext_button("选择归档…", Op::File, cx))
             .child(self.ext_button("选择备份目录…", Op::Folder, cx));
-        let repository_actions = row()
-            .child(self.ext_button("Git / FastBack…", Op::Git, cx))
-            .child(
-                div().flex_1().child(
-                    Input::new(&b.password)
-                        .id("external-password")
-                        .aria_label("外部 Restic 口令")
-                        .disabled(self.busy),
+        let selected_repository = self.incoming_repository.is_some();
+        let expanded = b.show_repositories || selected_repository;
+        let mut d = div().flex().flex_col().gap_2().child(actions).child(muted(
+            "只读查找，不会触发保存。请选已完成的备份，并先核对内容和来源。",
+            cx,
+        ));
+        if !selected_repository {
+            d = d.child(
+                row().child(
+                    Button::new("more-backup-tools")
+                        .ghost()
+                        .label(if expanded {
+                            "收起仓库工具"
+                        } else {
+                            "Git、FastBack 和 Restic…"
+                        })
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.external.show_repositories = !s.external.show_repositories;
+                            cx.notify()
+                        })),
                 ),
-            )
-            .child(self.ext_button("Restic 仓库…", Op::Restic, cx));
-        let mut d = div().flex().flex_col().gap_2()
-            .child(actions)
-            .child(muted("只读查找，不触发保存。请选择可信的静止备份。目录名和组件存在都不能证明实际启用或捕获完整。",cx))
-            .child(repository_actions)
-            .child(muted("Git 与 Restic 仅原位读取，本地对象缺失不会联网。操作期间请勿整理来源。",cx));
+            );
+        }
+        if expanded {
+            let repository_actions = row()
+                .child(self.ext_button("Git / FastBack…", Op::Git, cx))
+                .child(
+                    div().flex_1().child(
+                        Input::new(&b.password)
+                            .id("external-password")
+                            .aria_label("外部 Restic 口令")
+                            .disabled(self.busy),
+                    ),
+                )
+                .child(self.ext_button("Restic 仓库…", Op::Restic, cx));
+            d = d.child(repository_actions).child(muted(
+                "Git 和 Restic 只读取本机已有的内容。请勿在操作中移动或整理来源。",
+                cx,
+            ));
+        }
         for hint in b.found.signals.iter().take(8) {
             d = d.child(muted(hint.clone(), cx))
         }

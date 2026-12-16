@@ -390,7 +390,7 @@ impl Diagnostics {
                 .map(|r| {
                     Choice::new(
                         &r.instance.id,
-                        &r.display_name(),
+                        r.display_name(),
                         crate::player::subtitle(&r.instance),
                     )
                 })
@@ -602,9 +602,7 @@ impl Diagnostics {
                     }
                     s.log_busy = false;
                     match result {
-                        Ok(text) => {
-                            s.log_text = Some(text)
-                        }
+                        Ok(text) => s.log_text = Some(text),
                         Err(e) => s.log_error = Some(e),
                     }
                     cx.notify()

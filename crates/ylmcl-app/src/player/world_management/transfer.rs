@@ -18,13 +18,14 @@ pub(super) fn check(root: &Path, extras: &BTreeSet<String>) -> Result<()> {
 }
 pub(super) async fn write(
     plan: &CopyReview,
-    game: &Path,
+    app: &AppService,
     source_world: &Path,
     name: &str,
     extras: &BTreeSet<String>,
     facts: &BTreeMap<PathBuf, String>,
 ) -> Result<()> {
-    let root = &plan.target_root;
+    let game = &plan.target.row.game_dir;
+    let root = &plan.target.writable;
     let prefix = root.strip_prefix(game).map_err(error)?;
     let _lease = ylmcl_orchestrator::lock_client_root(game)
         .await
@@ -46,7 +47,7 @@ pub(super) async fn write(
                 Ok(rest) => dest.join(rest),
                 Err(_) => prefix.join(rel),
             };
-            let src = checked_under(&plan.source_root, rel)?;
+            let src = checked_under(&plan.source.writable, rel)?;
             let sha = ylmcl_storage::sha1_file_blocking(&src).map_err(error)?;
             tx.require_current(&out, None).map_err(error)?;
             tx.stage_path(
@@ -58,9 +59,12 @@ pub(super) async fn write(
             .await
             .map_err(error)?;
         }
-        if inspect_files(&plan.source_root, plan.world.as_deref(), extras, None)?.0 != plan.digest {
+        if inspect_files(&plan.source.writable, plan.world.as_deref(), extras, None)?.0
+            != plan.digest
+        {
             return Err(invalid("复制过程中来源资料发生变化"));
         }
+        plan.check_registration(app)?;
         let marker = Path::new(".ylmcl/world-transfers").join(format!("{}.json", tx.id()));
         tx.require_current(&marker, None).map_err(error)?;
         tx.stage_json(

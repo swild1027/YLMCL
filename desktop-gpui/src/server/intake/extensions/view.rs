@@ -295,8 +295,7 @@ impl Intake {
                     .child(e.probe.overlay(
                         cx,
                         &e.list,
-                        e.feed.generation(),
-                        e.feed.len(),
+                        &e.feed,
                         0,
                         EXTENSION_STRIDE,
                         Self::apply_extension_viewport,

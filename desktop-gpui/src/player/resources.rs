@@ -1274,8 +1274,7 @@ impl Render for Resources {
             .child(self.probe.overlay(
                 cx,
                 &self.results_list,
-                self.feed.generation(),
-                self.feed.len(),
+                &self.feed,
                 1,
                 RESULT_STRIDE,
                 Self::apply_viewport,

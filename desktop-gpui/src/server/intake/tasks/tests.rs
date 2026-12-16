@@ -53,15 +53,14 @@ impl Drop for Tasks<'_> {
         }
         let deadline = Instant::now() + Duration::from_secs(25);
         loop {
-            if let Ok(row) = self.row() {
-                if row["actions"]
+            if let Ok(row) = self.row()
+                && row["actions"]
                     .as_array()
                     .is_some_and(|v| v.iter().any(|a| a == "stop"))
-                {
-                    let _ = self.call(json!({
-                        "op":"creationControl","job":self.job,"attempt":row["attempt"],"action":"stop"
-                    }));
-                }
+            {
+                let _ = self.call(json!({
+                    "op":"creationControl","job":self.job,"attempt":row["attempt"],"action":"stop"
+                }));
             }
             if suite_install::deactivate(self.profile).is_ok() {
                 break;

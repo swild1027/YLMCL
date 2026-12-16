@@ -195,32 +195,20 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn new(
-        prefs: Entity<preferences::Panel>,
-        home_scene: Entity<crate::home_scene::HomeScene>,
-        home_layout: Entity<crate::home_layout::Panel>,
-        chrome: Entity<crate::player_chrome::Panel>,
-        music: Entity<crate::music::Music>,
-        notices: Entity<crate::notices::Panel>,
-        svc: Arc<AppService>,
-        rt: Handle,
-        files: FileWork,
-        data: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let sub = cx.observe(&prefs, |_, _, cx| cx.notify());
+    pub(crate) fn new(desktop: &crate::Desktop, cx: &mut Context<Self>) -> Self {
+        let sub = cx.observe(&desktop.settings, |_, _, cx| cx.notify());
         Self {
-            prefs,
-            home_scene,
-            home_layout,
-            chrome,
-            music,
-            notices,
+            prefs: desktop.settings.clone(),
+            home_scene: desktop.home_scene.clone(),
+            home_layout: desktop.home_layout.clone(),
+            chrome: desktop.chrome.clone(),
+            music: desktop.music.clone(),
+            notices: desktop.notices.clone(),
             _prefs: sub,
-            svc,
-            rt,
-            files,
-            data,
+            svc: desktop.service.clone(),
+            rt: desktop.runtime.clone(),
+            files: desktop.files.clone(),
+            data: desktop.data.clone(),
             tab: Tab::Look,
             isolation: false,
             community: false,

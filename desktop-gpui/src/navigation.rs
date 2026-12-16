@@ -351,21 +351,7 @@ impl Desktop {
         self.home_layout.update(cx, |s, cx| s.prepare(w, cx));
         self.chrome.update(cx, |s, cx| s.prepare(w, cx));
         if self.settings_page.is_none() {
-            self.settings_page = Some(cx.new(|cx| {
-                crate::settings::Workspace::new(
-                    self.settings.clone(),
-                    self.home_scene.clone(),
-                    self.home_layout.clone(),
-                    self.chrome.clone(),
-                    self.music.clone(),
-                    self.notices.clone(),
-                    self.service.clone(),
-                    self.runtime.clone(),
-                    self.files.clone(),
-                    self.data.clone(),
-                    cx,
-                )
-            }));
+            self.settings_page = Some(cx.new(|cx| crate::settings::Workspace::new(self, cx)));
         }
         self.set_page(Page::Settings, cx);
         self.scroll.set_offset(point(px(0.), px(0.)));

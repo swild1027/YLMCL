@@ -6,6 +6,7 @@ use crate::{
     resource_install,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use ylmcl_contract::InstanceSummary;
 use ylmcl_core::world::probe::{self, Level};
 use ylmcl_storage::atomic::rename_noclobber_blocking;
 mod history;
@@ -37,8 +38,11 @@ fn location(app: &AppService, id: &str) -> Result<PathBuf> {
     checked_under(&dirs.writable, Path::new("saves"))
 }
 fn folder(app: &AppService, id: &str, name: &str) -> Result<PathBuf> {
-    let saves = location(app, id)?;
-    let p = checked_under(&saves, Path::new(leaf(name)?))?;
+    in_saves(&location(app, id)?, name)
+}
+
+fn in_saves(saves: &Path, name: &str) -> Result<PathBuf> {
+    let p = checked_under(saves, Path::new(leaf(name)?))?;
     normal(&p)?;
     Ok(p)
 }
@@ -90,16 +94,49 @@ pub const CONTENT: &[&str] = &[
     "configdefaults",
     "crafttweaker",
 ];
+
+// Resolve the display identity and writable path from one registration.
+// Selection is deliberately irrelevant to a reviewed, ID-bound operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReviewedGame {
+    row: Box<InstanceSummary>,
+    writable: PathBuf,
+}
+impl ReviewedGame {
+    fn read(instance: &instances::LoadedInstance) -> Result<Self> {
+        let dirs = export_selection::checked_dirs(resource_install::ResourceDirs::for_instance(
+            instance,
+        )?)?;
+        Ok(Self {
+            row: Box::new(instance.summary(false)),
+            writable: dirs.writable,
+        })
+    }
+
+    fn verify(&self, instance: &instances::LoadedInstance) -> Result<()> {
+        if Self::read(instance)? != *self {
+            return Err(invalid("游戏名称、环境或存档位置已改变，请重新预览"));
+        }
+        Ok(())
+    }
+
+    fn saves(&self) -> Result<PathBuf> {
+        checked_under(&self.writable, Path::new("saves"))
+    }
+    fn reload(&self, app: &AppService) -> Result<instances::LoadedInstance> {
+        let current = ordinary(app, &self.row.id)?;
+        self.verify(&current)?;
+        Ok(current)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CopyReview {
-    source: String,
-    target: String,
+    source: ReviewedGame,
+    target: ReviewedGame,
     world: Option<String>,
     destination: Destination,
-    source_root: PathBuf,
-    target_root: PathBuf,
-    source_revision: u64,
-    target_revision: u64,
+    new_game_root: Option<PathBuf>,
     digest: String,
     files: usize,
     bytes: u64,
@@ -119,7 +156,42 @@ impl CopyReview {
         &self.destination
     }
     pub fn cross_instance(&self) -> bool {
-        self.source != self.target
+        self.source.row.id != self.target.row.id
+    }
+    pub fn source(&self) -> &InstanceSummary {
+        &self.source.row
+    }
+    pub fn target(&self) -> &InstanceSummary {
+        &self.target.row
+    }
+    /// Writable locations used by the review, including per-version isolation.
+    pub fn source_directory(&self) -> &Path {
+        &self.source.writable
+    }
+    pub fn target_directory(&self) -> &Path {
+        &self.target.writable
+    }
+    pub fn new_game_root(&self) -> Option<&Path> {
+        self.new_game_root.as_deref()
+    }
+    fn check_new_root(&self, app: &AppService) -> Result<()> {
+        if let Some(dir) = &self.new_game_root {
+            if crate::storage_center::active(
+                app.require_data_dir()?,
+                crate::storage_center::Area::Instances,
+            )? != *dir
+            {
+                return Err(invalid("新游戏的存储位置已改变，请重新预览"));
+            }
+        }
+        Ok(())
+    }
+    fn check_registration(&self, app: &AppService) -> Result<()> {
+        self.source.reload(app)?;
+        if self.cross_instance() {
+            self.target.reload(app)?;
+        }
+        self.check_new_root(app)
     }
 }
 #[derive(Debug)]
@@ -319,47 +391,54 @@ impl AppService {
         destination: Destination,
     ) -> Result<CopyReview> {
         let source = ordinary(self, id)?;
-        let base = ordinary(self, target)?;
         let _guard = self.stopped(&source)?;
-        let origin = export_selection::source_root(self, id)?.writable;
-        let root = export_selection::source_root(self, target)?.writable;
+        let source = ReviewedGame::read(&source)?;
+        let base = if id == target {
+            source.clone()
+        } else {
+            ReviewedGame::read(&ordinary(self, target)?)?
+        };
+        let origin = &source.writable;
+        let root = &base.writable;
         if id != target
             && root.canonicalize().map_err(error)? == origin.canonicalize().map_err(error)?
         {
             return Err(invalid("两个实例指向同一资料目录，请使用独立的候选环境"));
         }
         let _lock = world
-            .map(|name| world_lock(&folder(self, id, name)?))
+            .map(|name| world_lock(&in_saves(&source.saves()?, name)?))
             .transpose()?;
 
+        let mut new_game_root = None;
         let extra = match &destination {
             Destination::World { folder, extras } => {
                 if world.is_none() {
                     return Err(invalid("请选择世界"));
                 }
-                new_world(&location(self, target)?, folder)?;
+                new_world(&base.saves()?, folder)?;
                 if !extras.is_empty() {
-                    transfer::check(&root, extras)?;
+                    transfer::check(root, extras)?;
                 }
                 extras
             }
             Destination::Playable { name, extras } => {
-                if name.trim().is_empty() || !base.is_installed() {
-                    return Err(invalid("需要已安装的候选环境和副本名称"));
+                if name.trim().is_empty() || !base.row.installed {
+                    return Err(invalid("需要已安装的游戏和副本名称"));
                 }
+                new_game_root = Some(crate::storage_center::active(
+                    self.require_data_dir()?,
+                    crate::storage_center::Area::Instances,
+                )?);
                 extras
             }
         };
-        let (digest, files, bytes, level) = inspect_files(&origin, world, extra, None)?;
+        let (digest, files, bytes, level) = inspect_files(origin, world, extra, None)?;
         Ok(CopyReview {
-            source: id.into(),
-            target: target.into(),
+            source,
+            target: base,
             world: world.map(str::to_owned),
             destination,
-            source_root: origin,
-            target_root: root,
-            source_revision: source.document.updated_unix_ms,
-            target_revision: base.document.updated_unix_ms,
+            new_game_root,
             digest,
             files,
             bytes,
@@ -382,8 +461,13 @@ impl AppService {
             return Err(invalid("请自行核对游戏版本、加载器、模组与世界兼容性"));
         }
         let data = self.require_data_dir()?;
-        let source = ordinary(self, &plan.source)?;
-        let base = ordinary(self, &plan.target)?;
+        plan.check_new_root(self)?;
+        let source = plan.source.reload(self)?;
+        let base = if plan.cross_instance() {
+            plan.target.reload(self)?
+        } else {
+            source.clone()
+        };
         let _source = self.stopped(&source)?;
         let _base = if source.game_dir().canonicalize().map_err(error)?
             != base.game_dir().canonicalize().map_err(error)?
@@ -392,40 +476,30 @@ impl AppService {
         } else {
             None
         };
-        let origin = export_selection::source_root(self, &plan.source)?.writable;
-        let root = export_selection::source_root(self, &plan.target)?.writable;
-        if origin != plan.source_root
-            || root != plan.target_root
-            || source.document.updated_unix_ms != plan.source_revision
-            || base.document.updated_unix_ms != plan.target_revision
-        {
-            return Err(invalid("实例已改变，请重新预览"));
-        }
+        let origin = &plan.source.writable;
+        let root = &plan.target.writable;
         let world = plan.world.as_deref();
-        let _world = world
-            .map(|name| world_lock(&folder(self, &plan.source, name)?))
+        let original = world
+            .map(|name| in_saves(&plan.source.saves()?, name))
             .transpose()?;
+        let _world = original.as_deref().map(world_lock).transpose()?;
         match &plan.destination {
             Destination::World {
                 folder: name,
                 extras,
             } => {
-                let saves = location(self, &plan.target)?;
+                let saves = plan.target.saves()?;
                 let dest = new_world(&saves, name)?;
-                let parent = folder(
-                    self,
-                    &plan.source,
-                    world.ok_or_else(|| invalid("未选择世界"))?,
-                )?;
-                no_overlap(&parent, &root)?;
+                let parent = original.ok_or_else(|| invalid("未选择世界"))?;
+                no_overlap(&parent, root)?;
                 if !extras.is_empty() {
-                    transfer::check(&root, extras)?;
+                    transfer::check(root, extras)?;
                     let mut facts = BTreeMap::new();
                     let rel = Path::new("saves").join(world.unwrap());
                     tree(&parent, None, &rel, &mut facts)?;
                     for extra in extras {
                         tree(
-                            &checked_under(&origin, Path::new(extra))?,
+                            &checked_under(origin, Path::new(extra))?,
                             None,
                             Path::new(extra),
                             &mut facts,
@@ -434,34 +508,29 @@ impl AppService {
                     if stamp(&facts)? != plan.digest {
                         return Err(invalid("世界或附带资料已更改"));
                     }
-                    tokio::runtime::Handle::current().block_on(transfer::write(
-                        plan,
-                        &base.game_dir(),
-                        &rel,
-                        name,
-                        extras,
-                        &facts,
-                    ))?;
+                    tokio::runtime::Handle::current()
+                        .block_on(transfer::write(plan, self, &rel, name, extras, &facts))?;
                     return Ok(Published {
-                        instance_id: plan.target.clone(),
+                        instance_id: plan.target.row.id.clone(),
                         path: dest,
                         created: false,
                     });
                 }
-                let stage = tempfile::tempdir_in(&root).map_err(error)?;
+                let stage = tempfile::tempdir_in(root).map_err(error)?;
                 let mut facts = BTreeMap::new();
                 let rel = Path::new("saves").join(world.unwrap());
                 tree(&parent, Some(stage.path()), &rel, &mut facts)?;
                 if stamp(&facts)? != plan.digest
-                    || inspect_files(&origin, world, &BTreeSet::new(), None)?.0 != plan.digest
+                    || inspect_files(origin, world, &BTreeSet::new(), None)?.0 != plan.digest
                 {
                     return Err(invalid("世界已改变，请重新预览"));
                 }
+                plan.check_registration(self)?;
                 fs::create_dir_all(&saves).map_err(error)?;
                 normal(&saves)?;
                 publish(stage, &dest)?;
                 Ok(Published {
-                    instance_id: plan.target.clone(),
+                    instance_id: plan.target.row.id.clone(),
                     path: dest,
                     created: false,
                 })
@@ -471,21 +540,22 @@ impl AppService {
                     return Err(invalid("候选环境尚未安装"));
                 }
                 no_overlap(&base.game_dir(), data)?;
-                no_overlap(&origin, data)?;
-                let parent =
-                    crate::storage_center::active(data, crate::storage_center::Area::Instances)?;
-                fs::create_dir_all(&parent).map_err(error)?;
-                no_overlap(&origin, &parent)?;
-                no_overlap(&base.game_dir(), &parent)?;
+                no_overlap(origin, data)?;
+                let parent = plan
+                    .new_game_root()
+                    .ok_or_else(|| invalid("缺少新游戏的存放位置"))?;
+                fs::create_dir_all(parent).map_err(error)?;
+                no_overlap(origin, parent)?;
+                no_overlap(&base.game_dir(), parent)?;
                 let stage = tempfile::tempdir_in(parent.parent().unwrap_or(data)).map_err(error)?;
-                let (dst, version) = stage_environment(&base, &root, stage.path())?;
-                if inspect_files(&origin, world, extras, Some(&dst))?.0 != plan.digest
-                    || inspect_files(&origin, world, extras, None)?.0 != plan.digest
+                let (dst, version) = stage_environment(&base, root, stage.path())?;
+                if inspect_files(origin, world, extras, Some(&dst))?.0 != plan.digest
+                    || inspect_files(origin, world, extras, None)?.0 != plan.digest
                 {
                     return Err(invalid("世界或附带资料已改变，请重新预览"));
                 }
 
-                let id = instances::new_instance_id(&parent);
+                let id = instances::new_instance_id(parent);
                 instances::independent_document(
                     &base,
                     stage.path(),
@@ -494,6 +564,7 @@ impl AppService {
                     Some((name.trim(), &source.document.identity)),
                 )?;
                 let dest = parent.join(&id);
+                plan.check_registration(self)?;
                 publish(stage, &dest)?;
                 Ok(Published {
                     instance_id: id,

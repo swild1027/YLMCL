@@ -117,6 +117,12 @@ try{
   await click("首页与音乐");
   await change("松林夕照","classic",true);
   await shot("home-settings");
+  await click("scene-adjust");
+  await wait("scene-apply");
+  await shot("default-frame");
+  await click("scene-cancel");
+  await wait("scene-cancel",true);
+  await pause(300);
   await click("player");
   await wait("play");
   await shot("classic");

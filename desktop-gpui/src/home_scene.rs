@@ -25,6 +25,8 @@ use storage::{Config, Mode, Photo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Preset {
+    Daybreak,
+    Valley,
     BlueCamp,
 }
 
@@ -32,23 +34,55 @@ impl Preset {
     pub(crate) const BLUE_CAMP_ID: &str = "blue-camp";
 
     pub(crate) fn from_id(id: &str) -> Option<Self> {
-        (id == Self::BLUE_CAMP_ID).then_some(Self::BlueCamp)
+        match id {
+            Self::BLUE_CAMP_ID => Some(Self::BlueCamp),
+            "ylmcl-valley" => Some(Self::Valley),
+            "ylmcl-daybreak" => Some(Self::Daybreak),
+            _ => None,
+        }
     }
 
     fn id(self) -> &'static str {
         match self {
             Self::BlueCamp => Self::BLUE_CAMP_ID,
+            Self::Valley => "ylmcl-valley",
+            Self::Daybreak => "ylmcl-daybreak",
         }
     }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::BlueCamp => "蓝夜营地",
+            Self::Valley => "松林夕照",
+            Self::Daybreak => "晨曦瞭望塔",
         }
     }
 
+    fn landscape(classic: bool) -> Self {
+        if classic {
+            Self::Valley
+        } else {
+            Self::Daybreak
+        }
+    }
+    fn webp(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Daybreak => Some(include_bytes!("../assets/daybreak.webp")),
+            Self::Valley => Some(include_bytes!(
+                "../../frontend/src/assets/taiga-valley.webp"
+            )),
+            Self::BlueCamp => None,
+        }
+    }
     fn framing(self) -> Framing {
         match self {
+            Self::Daybreak | Self::Valley => Framing {
+                fit: Fit::Cover,
+                x: 50,
+                y: 50,
+                dim: 0,
+                blur: 0,
+            },
             Self::BlueCamp => Framing {
                 fit: Fit::Cover,
                 x: 60,
@@ -418,12 +452,13 @@ impl HomeScene {
         cx.spawn(async move |view, cx| {
             let result = job.await.and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
-                if s.at_home && !s.pending_visit {
-                    if let Some(config) = s.config.clone() {
-                        match result {
-                            Ok(image) => s.install(config, image, None, cx),
-                            Err(e) => s.install(config, None, Some(Err(e)), cx),
-                        }
+                if s.at_home
+                    && !s.pending_visit
+                    && let Some(config) = s.config.clone()
+                {
+                    match result {
+                        Ok(image) => s.install(config, image, None, cx),
+                        Err(e) => s.install(config, None, Some(Err(e)), cx),
                     }
                 }
                 s.settle(cx);
@@ -512,11 +547,9 @@ impl HomeScene {
     fn prepare_valley(&mut self, cx: &mut App) {
         self.classic = cx.try_global::<crate::preferences::Preferences>().is_some_and(|p| p.classic_valley);
         let valley = self.valley.get_or_insert_with(|| {
-            let bytes: &[u8] = if self.classic {
-                include_bytes!("../../frontend/src/assets/taiga-valley.webp")
-            } else {
-                include_bytes!("../assets/daybreak.webp")
-            };
+            let bytes = Preset::landscape(self.classic)
+                .webp()
+                .expect("bundled landscape");
             Arc::new(Image::from_bytes(ImageFormat::Webp, bytes.to_vec()))
         });
         if self.at_home { valley.prime_decode(cx); }
@@ -788,12 +821,20 @@ impl HomeScene {
                     .map(|p| (p.framed(Framing::default()), Framing::default())),
                 storage::Selection::New(path) => storage::import(path)
                     .map(|p| (p.framed(Framing::default()), Framing::default())),
-                storage::Selection::Preset(preset) => cached
-                    .map_or_else(
-                        || storage::open_preset(*preset).map(|p| p.framed(snapshot.framing)),
-                        Ok,
-                    )
-                    .map(|loaded| (loaded, snapshot.framing)),
+                storage::Selection::Preset(preset) => {
+                    let frame = if current.as_deref() == Some(preset.id()) {
+                        snapshot.framing
+                    } else {
+                        preset.framing()
+                    };
+                    cached
+                        .filter(|art| art.photo.picture.id() == preset.id())
+                        .map_or_else(
+                            || storage::open_preset(*preset).map(|p| p.framed(frame)),
+                            Ok,
+                        )
+                        .map(|loaded| (loaded, frame))
+                }
             }?;
             Ok::<_, String>((snapshot, framed))
         });
@@ -843,19 +884,7 @@ impl HomeScene {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.weak_entity();
-        let draft = cx.new(|cx| {
-            editor::Draft::new(
-                self.data.clone(),
-                self.files.clone(),
-                owner,
-                expected,
-                applied,
-                framing,
-                self.sample.clone(),
-                w,
-                cx,
-            )
-        });
+        let draft = cx.new(|cx| editor::Draft::new(self, owner, expected, applied, framing, w, cx));
         w.open_dialog(cx, move |d, w, cx| {
             let idle = !draft.read(cx).saving();
             d.centered()
@@ -1156,10 +1185,14 @@ impl Render for HomeScene {
         let name = preset
             .map(Preset::name)
             .or_else(|| selected_asset.map(|a| a.name.as_str()));
-        let adjust = preset
-            .map(storage::Selection::Preset)
-            .or_else(|| selected_asset.cloned().map(storage::Selection::Known));
         let mode = self.config.as_ref().map(Config::mode);
+        let adjust = if mode == Some(Mode::Default) {
+            Some(storage::Selection::Preset(Preset::landscape(self.classic)))
+        } else {
+            preset
+                .map(storage::Selection::Preset)
+                .or_else(|| selected_asset.cloned().map(storage::Selection::Known))
+        };
         let rotating = self.config.as_ref().is_some_and(Config::rotates_on_visit);
         let busy = self.working;
         let choices = [
@@ -1242,6 +1275,7 @@ impl Render for HomeScene {
                         Button::new("scene-adjust")
                             .outline()
                             .label("调整当前取景…")
+                            .tooltip("拖动画面调整焦点，可先比较效果。保存后切换到自定义取景，图库原件不变。")
                             .disabled(busy)
                             .on_click(
                                 cx.listener(move |s, _, w, cx| s.open(selection.clone(), w, cx)),

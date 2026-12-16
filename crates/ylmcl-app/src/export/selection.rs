@@ -323,7 +323,15 @@ impl Evidence {
     }
 }
 pub(crate) fn source_root(app: &AppService, id: &str) -> Result<resource_install::ResourceDirs> {
-    let dirs = resource_install::resource_root(app.require_data_dir()?, id)?;
+    checked_dirs(resource_install::resource_root(
+        app.require_data_dir()?,
+        id,
+    )?)
+}
+
+pub(crate) fn checked_dirs(
+    dirs: resource_install::ResourceDirs,
+) -> Result<resource_install::ResourceDirs> {
     resource_install::ensure_writable(&dirs)?;
     plain(&dirs.root)?;
     let rel = dirs.writable.strip_prefix(&dirs.root).map_err(bad)?;

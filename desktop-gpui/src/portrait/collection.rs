@@ -24,6 +24,8 @@ use ylmcl_app::{
 use ylmcl_contract::{AppearanceSnapshot, AppearanceSource, AppearanceTarget, SkinModel};
 
 mod view;
+#[cfg(all(test, feature = "headless-ui"))]
+mod tests;
 
 struct Card {
     asset: SavedSkin,
