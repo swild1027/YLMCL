@@ -11,6 +11,18 @@ fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
 }
+fn issue_text(raw: &str) -> &str {
+    if raw.starts_with("metadata_unreadable:") {
+        "模组信息格式不完整，部分信息可能只显示文件名"
+    } else if raw.starts_with("unreadable_jar:") {
+        "无法读取模组文件，请检查文件是否完整"
+    } else if raw.starts_with("managed receipt ") {
+        "安装记录还在，但对应文件已找不到"
+    } else {
+        raw
+    }
+}
+
 fn heading(text: impl Into<SharedString>) -> Div {
     div()
         .text_lg()
@@ -33,6 +45,63 @@ fn status(id: &'static str, text: String, alert: bool, cx: &App) -> impl IntoEle
 }
 
 impl ModDesk {
+    fn show_issues(&self, w: &mut Window, cx: &mut App) {
+        let Some(list) = &self.listing else { return };
+        let lines = Arc::new(list.listing.issues.clone());
+        w.open_dialog(cx, move |d, _, cx| {
+            let lines = lines.clone();
+            let n = lines.len();
+            let color = cx.theme().muted_foreground;
+            d.title(format!("需要核对的模组信息 · {n} 项"))
+                .w(px(628.))
+                .child(
+                    uniform_list("mod-issues-list", n, move |range, _, _| {
+                        range
+                            .map(|i| {
+                                let issue = &lines[i];
+                                let name = issue
+                                    .path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .to_string();
+                                let detail = format!("{}\n{}", issue.path.display(), issue.message);
+                                div()
+                                    .id(("mod-issue", i))
+                                    .test_support()
+                                    .role(Role::Group)
+                                    .aria_label(format!("{name} · {}", issue_text(&issue.message)))
+                                    .w_full()
+                                    .h(px(67.))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_sm()
+                                            .text_color(color)
+                                            .child(issue_text(&issue.message).to_string()),
+                                    )
+                                    .tooltip(move |w, cx| {
+                                        component::tooltip::Tooltip::new(detail.clone())
+                                            .build(w, cx)
+                                    })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .w_full()
+                    .h(px(67. * n.min(5) as f32)),
+                )
+        });
+    }
     fn filter_strip(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
@@ -60,6 +129,7 @@ impl ModDesk {
                     }))
             }))
             .child(div().flex_1())
+            .child(self.bulk(cx))
             .child(
                 Button::new("check-mod-updates")
                     .outline()
@@ -83,12 +153,13 @@ impl ModDesk {
         let all = !self.visible_rows.is_empty() && visible.len() == self.visible_rows.len();
         let blocked = self.blocked();
         let mut pane = div().flex().flex_wrap().gap_2().items_center().child(
-            Button::new("select-visible-mods")
-                .ghost()
+            Checkbox::new("select-visible-mods")
+                .checked(all)
+                .indeterminate(!all && !visible.is_empty())
                 .label(if all {
-                    "取消全选可见项"
+                    "取消全选"
                 } else {
-                    "选择全部可见项"
+                    "全选筛选结果"
                 })
                 .disabled(blocked || self.visible_rows.is_empty())
                 .on_click(cx.listener(move |s, _, _, cx| {
@@ -203,6 +274,7 @@ impl ModDesk {
         let title = title.clone();
         let version = row.metadata.version.as_deref().unwrap_or("");
         let mut main = div()
+            .w_full()
             .h(px(ROW_HEIGHT))
             .flex()
             .items_center()
@@ -211,7 +283,8 @@ impl ModDesk {
             .min_w_0()
             .border_b_1()
             .border_color(cx.theme().border)
-            .when(picked, |d| d.bg(cx.theme().secondary))
+            .hover(|s| s.bg(cx.theme().muted.opacity(0.48)))
+            .when(picked, |d| d.bg(cx.theme().accent))
             .child(
                 Checkbox::new(SharedString::from(format!("select-mod:{id}")))
                     .aria_label(format!("选择 {}", row.metadata.name))
@@ -296,7 +369,7 @@ impl ModDesk {
         )
         .child(
             Button::new(SharedString::from(format!("details-mod:{id}")))
-                .ghost()
+                .outline()
                 .label("详情")
                 .accessibility_label(format!("查看 {} 的详情", row.metadata.name))
                 .on_click(cx.listener({
@@ -372,7 +445,26 @@ impl ModDesk {
                         ))
                     },
                 )
-                .children(row.issues.iter().map(|e| muted(e.message.clone(), cx)));
+                .children(row.issues.iter().map(|e| {
+                    let detail = e.message.clone();
+                    let label = match e.code {
+                        ylmcl_contract::ModIssueCode::MetadataUnreadable => {
+                            "无法完整读取模组介绍。文件名仍可用于识别。"
+                        }
+                        ylmcl_contract::ModIssueCode::UnreadableJar => {
+                            "无法读取模组内容，请检查文件是否完整。"
+                        }
+                        ylmcl_contract::ModIssueCode::ReceiptFileMissing => {
+                            "找不到安装记录中的文件。"
+                        }
+                    };
+                    div()
+                        .id(SharedString::from(format!("mod-issue-{}", e.code.as_str())))
+                        .child(muted(label, cx))
+                        .tooltip(move |w, cx| {
+                            component::tooltip::Tooltip::new(detail.clone()).build(w, cx)
+                        })
+                }));
             if let Some(update) = &update {
                 detail = detail
                     .child(muted(update_label(update.state), cx))
@@ -660,6 +752,7 @@ impl Render for ModDesk {
                     .collect::<Vec<_>>()
             }),
         )
+        .w_full()
         .track_scroll(&self.scroll)
         .h(px(
             (ROW_HEIGHT * show as f32).min((w.viewport_size().height.as_f32() * 0.55).max(200.))
@@ -722,6 +815,18 @@ impl Render for ModDesk {
                     .gap_2()
                     .child(crate::ui::section("模组"))
                     .children(count.map(|v| muted(v, cx)))
+                    .children(
+                        self.listing
+                            .as_ref()
+                            .filter(|i| !i.listing.issues.is_empty())
+                            .map(|i| {
+                                Button::new("mod-read-issues").outline()
+                            .icon(crate::ui::icon(IconName::TriangleAlert))
+                            .label(format!("{} 项需核对",i.listing.issues.len()))
+                            .tooltip("查看受影响的文件和具体原因。介绍读取失败不代表模组无法使用。")
+                            .on_click(cx.listener(|s,_,w,cx|s.show_issues(w,cx)))
+                            }),
+                    )
                     .child(div().flex_1())
                     .child(
                         Button::new("open-player-server-declaration")
@@ -843,16 +948,8 @@ impl Render for ModDesk {
                 self.listing
                     .as_ref()
                     .is_some_and(|i| !i.listing.rows.is_empty()),
-                |d| d.child(self.filter_strip(cx)).child(self.bulk(cx)),
+                |d| d.child(self.filter_strip(cx)),
             )
-            .children(self.listing.as_ref().map(|i| {
-                div().flex().flex_col().gap_1().children(
-                    i.listing
-                        .issues
-                        .iter()
-                        .map(|e| muted(e.message.clone(), cx)),
-                )
-            }))
             .when(show > 0, |d| d.child(list))
             .when(show == 0, |d| {
                 let text = match &self.listing {

@@ -180,10 +180,10 @@ try {
   await delay(260);
   await click("导出");
   await shot("export");
-  await click("export-select");
-  await shot("presets");
+  await wait("preset-1");
   await click("preset-1");
   await wait("review-files");
+  await shot("presets");
   await click("review-files");
   await wait("edit-selection");
   await shot("personal-preview");

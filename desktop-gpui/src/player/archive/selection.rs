@@ -17,60 +17,144 @@ fn line() -> Div {
 }
 impl Panel {
     pub(super) fn selection_bar(&self, cx: &Context<Self>) -> Div {
-        let active = self.editor.is_some();
-        let select = Button::new("export-select")
-            .primary()
-            .label(if active {
-                "返回快捷导出"
-            } else {
-                "按内容导出…"
-            })
-            .on_click(cx.listener(|s, _, w, cx| {
-                if s.editor.take().is_none() {
-                    s.open_selection(w, cx);
-                }
-                cx.notify()
-            }));
-        let public = Button::new("export-public")
-            .outline()
-            .label("公开引用清单…")
-            .on_click(cx.listener(|s, _, w, cx| {
-                checklist::open(s.target(cx), checklist::Purpose::Recipe, w, cx);
-            }));
-        let restore = Button::new("restore-archive")
-            .outline()
-            .label("迁入资料 ZIP…")
-            .on_click(cx.listener(|s, _, w, cx| {
-                let editor = s.open_selection(w, cx);
-                editor.update(cx, |e, cx| e.pick(Action::Restore, cx));
-                cx.notify();
-            }));
-        let select = select
-            .when(active, |b| b.ghost())
-            .icon(crate::ui::icon(if active {
-                assets::IconName::ArrowLeft
-            } else {
-                assets::IconName::Package
-            }))
-            .tooltip("按类别、来源和文件挑选内容。可以先预览，再决定是否写入");
-        let public = public
-            .icon(crate::ui::icon(assets::IconName::FileText))
-            .tooltip("只分享已核对过来源的下载引用，不会打包游戏文件或个人存档");
-        let restore = restore
-            .icon(crate::ui::icon(assets::IconName::FolderInput))
-            .tooltip("先预览 ZIP，确认后解到新目录，不覆盖原实例");
-        if active {
-            return crate::ui::toolbar()
-                .child(select)
-                .child(line().child(public).child(restore));
+        use crate::ui;
+        if let Some(editor) = &self.editor {
+            return ui::row()
+                .child(
+                    Button::new("export-select")
+                        .outline()
+                        .icon(ui::icon(assets::IconName::ArrowLeft))
+                        .label("返回导出选项")
+                        .disabled(editor.read(cx).busy.is_some())
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.editor = None;
+                            cx.notify()
+                        })),
+                )
+                .child(div().flex_1())
+                .child(ui::note("仅导出副本，原游戏保持不变", cx));
         }
-        crate::ui::panel(cx).gap_2()
-            .child(crate::ui::row().child(crate::ui::section("选择要带走的内容"))
-                .child(crate::ui::explain("export-guide","分享与迁移",
-                    "给朋友分享配置时，只选必要文件或使用公开下载引用。",
-                    "私人迁移包可能含地址和个人配置，请妥善保管。完整的世界历史需在历史库中单独迁出。",cx)))
-            .child(muted("给朋友做整合包，或只挑一部分资料留给自己。只想分享下载来源时，选择公开引用清单。",cx))
-            .child(line().child(select).child(public).child(div().flex_1()).child(restore))
+        let previous = self
+            .manager
+            .read(cx)
+            .editors
+            .get(&self.id)
+            .map(|e| e.read(cx));
+        let card = |index: usize, preset: Preset, glyph: assets::IconName, detail: &'static str| {
+            let title = purpose(preset);
+            let resume = previous.is_some_and(|s| s.catalog.is_some() && s.plan.preset == preset);
+            Button::new(("preset", index))
+                .outline()
+                .flex_1()
+                .min_w_0()
+                .h(px(88.))
+                .rounded(px(12.))
+                .px_4()
+                .accessibility_label(title)
+                .child(
+                    ui::row()
+                        .w_full()
+                        .gap_3()
+                        .child(ui::icon(glyph).size(px(22.)).text_color(cx.theme().primary))
+                        .child(
+                            ui::column()
+                                .flex_1()
+                                .gap_1()
+                                .child(
+                                    ui::row().child(ui::section(title)).when(resume, |r| {
+                                        r.child(ui::tag("继续", cx.theme().primary))
+                                    }),
+                                )
+                                .child(ui::note(detail, cx).truncate()),
+                        )
+                        .child(ui::icon(assets::IconName::ChevronRight)),
+                )
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    let editor = s.open_selection(w, cx);
+                    editor.update(cx, |e, cx| {
+                        if e.busy.is_none() && !resume {
+                            e.restore = None;
+                            e.extra_open = false;
+                            e.preset(preset, w, cx)
+                        }
+                    });
+                    cx.notify()
+                }))
+        };
+        ui::column()
+            .gap_3()
+            .child(
+                ui::toolbar().child(ui::section("你想怎样导出？")).child(
+                    Button::new("restore-archive")
+                        .outline()
+                        .icon(ui::icon(assets::IconName::FolderInput))
+                        .label("从备份恢复…")
+                        .tooltip("解压到新目录，保留原有文件")
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            let editor = s.open_selection(w, cx);
+                            editor.update(cx, |e, cx| e.pick(Action::Restore, cx));
+                            cx.notify()
+                        })),
+                ),
+            )
+            .child(
+                ui::row()
+                    .gap_3()
+                    .child(card(
+                        0,
+                        Preset::Share,
+                        assets::IconName::Package,
+                        "做成整合包，不带个人存档",
+                    ))
+                    .child(card(
+                        1,
+                        Preset::Private,
+                        assets::IconName::HardDrive,
+                        "带上模组、设置和存档",
+                    )),
+            )
+            .child(
+                ui::row()
+                    .gap_3()
+                    .child(card(
+                        2,
+                        Preset::Personal,
+                        assets::IconName::UserRound,
+                        "优先选中世界、设置和个人记录",
+                    ))
+                    .child(card(
+                        3,
+                        Preset::Custom,
+                        assets::IconName::SlidersHorizontal,
+                        "从空白开始，按需勾选",
+                    )),
+            )
+            .when(previous.is_some_and(|e| e.catalog.is_some()), |d| {
+                d.child(ui::note("选择其他用途会重新勾选内容。", cx))
+            })
+            .child(
+                line()
+                    .child(
+                        Button::new("export-public")
+                            .outline()
+                            .icon(ui::icon(assets::IconName::FileText))
+                            .label("只分享下载清单…")
+                            .tooltip("只列出有公开来源的下载引用，不打包游戏文件")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                checklist::open(s.target(cx), checklist::Purpose::Recipe, w, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("load-saved-selection")
+                            .outline()
+                            .label("读取勾选方案…")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let editor = s.open_selection(w, cx);
+                                editor.update(cx, |e, cx| e.pick(Action::Load, cx));
+                                cx.notify()
+                            })),
+                    ),
+            )
     }
     pub(in crate::player) fn dropped_plan(
         &mut self,
@@ -147,6 +231,8 @@ pub(super) struct Editor {
     allowed: bool,
     extra_open: bool,
     advanced: bool,
+    contents: contents::Contents,
+    inspect_files: bool,
 }
 impl Editor {
     fn new(target: checklist::Target, w: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -180,6 +266,8 @@ impl Editor {
             allowed: false,
             extra_open: false,
             advanced: false,
+            contents: Default::default(),
+            inspect_files: false,
         }
     }
     fn reset_view(&mut self) {
@@ -200,13 +288,32 @@ impl Editor {
         }
         self.edit();
         self.reset_view();
+        if let Some(p) = preset {
+            self.plan.preset = p;
+        }
         self.busy = Some("正在核对文件和来源…");
         let t = self.target.clone();
-        let requested = extra.clone();
+        let keep = preset.is_none().then(|| self.plan.clone());
         let task = t.files.run(move || {
-            t.service
-                .export_catalog(&t.id, &requested)
-                .map_err(|e| e.message)
+            let c = t
+                .service
+                .export_catalog(&t.id, &extra)
+                .map_err(|e| e.message)?;
+            let mut p = keep.unwrap_or_else(|| Plan::new(&c, preset.unwrap_or(Preset::Custom)));
+            p.extra = extra;
+            let old = p.files.len();
+            if preset.is_none() {
+                let allowed: BTreeSet<_> = c
+                    .items
+                    .iter()
+                    .filter(|i| i.reason(p.preset).is_none())
+                    .map(|i| i.path.as_str())
+                    .collect();
+                p.files.retain(|name| allowed.contains(name.as_str()));
+            }
+            let removed = old - p.files.len();
+            let contents = contents::Contents::new(&c, &p);
+            Ok::<_, String>((c, p, contents, removed))
         });
         cx.spawn(async move |v, cx| {
             let r = task.await.and_then(|r| r);
@@ -214,27 +321,11 @@ impl Editor {
                 s.busy = None;
                 match r {
                     Err(e) => s.notice = Some(Err(e)),
-                    Ok(c) => {
-                        let mut p = if let Some(preset) = preset {
-                            Plan::new(&c, preset)
-                        } else {
-                            s.plan.clone()
-                        };
-                        p.extra = extra;
-                        let old = p.files.len();
-                        let mut allowed = BTreeSet::new();
-                        for i in &c.items {
-                            if i.reason(p.preset).is_none() {
-                                allowed.insert(i.path.as_str());
-                            }
+                    Ok((c, p, contents, removed)) => {
+                        if removed > 0 {
+                            s.notice = Some(Ok(format!("已移除 {removed} 个缺失或不允许的选择。")))
                         }
-                        p.files.retain(|name| allowed.contains(name.as_str()));
-                        if old != p.files.len() {
-                            s.notice = Some(Ok(format!(
-                                "已移除 {} 个缺失或不允许的选择。",
-                                old - p.files.len()
-                            )))
-                        }
+                        s.contents = contents;
                         s.plan = p;
                         s.catalog = Some(Arc::new(c));
                     }
@@ -252,8 +343,10 @@ impl Editor {
         self.filter.update(cx, |i, cx| i.set_value("", w, cx));
         self.edit();
         self.reset_view();
+        self.inspect_files = false;
         if let Some(c) = &self.catalog {
             self.plan = Plan::new(c, p);
+            self.contents = contents::Contents::new(c, &self.plan);
             cx.notify()
         } else {
             self.scan(Some(p), BTreeSet::new(), cx)
@@ -279,6 +372,7 @@ impl Editor {
                 s.busy = None;
                 match result {
                     Ok(r) => {
+                        s.inspect_files = false;
                         s.review = Some(Arc::new(r));
                         s.reset_view();
                         s.view = View::Selected;
@@ -430,6 +524,9 @@ impl Editor {
                         s.load_filter = true;
                         // A file cannot authorize enumeration of new roots. Ask in the editor first.
                         s.catalog = None;
+                        s.restore = None;
+                        s.inspect_files = false;
+                        s.contents = Default::default();
                         s.extra_open = true;
                         s.notice =
                             Some(Ok("已读取方案，请确认目录后扫描。不会自动授权分发。".into()));
@@ -442,6 +539,16 @@ impl Editor {
         })
         .detach();
         cx.notify()
+    }
+}
+
+mod contents;
+fn purpose(p: Preset) -> &'static str {
+    match p {
+        Preset::Share => "分享给朋友",
+        Preset::Private => "换台电脑继续玩",
+        Preset::Personal => "带走个人资料",
+        Preset::Custom => "自己选内容",
     }
 }
 
@@ -489,10 +596,13 @@ impl Editor {
                 continue;
             }
             let p = &i.path;
-            if on {
-                self.plan.files.insert(p.clone());
+            let changed = if on {
+                self.plan.files.insert(p.clone())
             } else {
-                self.plan.files.remove(p);
+                self.plan.files.remove(p)
+            };
+            if changed {
+                self.contents.change(i, on)
             }
         }
         self.page = 0;
@@ -800,15 +910,15 @@ impl Render for Editor {
         if let Some(r) = &self.review {
             d = d.child(title("确认导出范围")).child(muted(
                 format!(
-                    "{} · {} 项 · 约 {}（另有 ZIP 目录开销） · 自动写入 {}",
+                    "{} · {} 项 · 约 {}，包含 {} 份说明文件。",
                     if r.sharing() {
-                        "Prism ZIP"
+                        "整合包 ZIP"
                     } else {
-                        "私人 ZIP"
+                        "私人备份 ZIP"
                     },
                     r.entries(),
                     bytes(r.bytes()),
-                    r.headers().collect::<Vec<_>>().join("、")
+                    r.headers().count()
                 ),
                 cx,
             ));
@@ -825,7 +935,7 @@ impl Render for Editor {
                 );
             } else {
                 d = d.child(muted(
-                    "可能包含存档、地址和个人配置，仅限私人迁移。部分选择不保证游戏可用。",
+                    "私人备份可能包含个人设置和服务器地址，请勿公开分享。到新电脑后需要先准备对应的游戏版本。",
                     cx,
                 ));
             }
@@ -844,6 +954,7 @@ impl Render for Editor {
                             .label("返回选择")
                             .disabled(busy)
                             .on_click(cx.listener(|s, _, _, cx| {
+                                s.inspect_files = false;
                                 s.edit();
                                 s.reset_view();
                                 cx.notify()
@@ -851,76 +962,83 @@ impl Render for Editor {
                     ),
             );
         } else {
-            let beginner = self.catalog.is_none() && !self.extra_open;
-            let mut presets = if beginner {
-                crate::ui::column().gap_2()
-            } else {
-                line()
-            };
-            for (idx, p) in [
-                Preset::Share,
-                Preset::Private,
-                Preset::Personal,
-                Preset::Custom,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let (glyph, detail) = match p {
-                    Preset::Share => (
-                        assets::IconName::Package,
-                        "给朋友安装。只预选有发行证据的常用内容，分享前仍需核对许可。",
-                    ),
-                    Preset::Private => (
-                        assets::IconName::HardDrive,
-                        "换台电脑继续玩。包含常见游戏资料，可能含有私人配置。",
-                    ),
-                    Preset::Personal => (
-                        assets::IconName::UserRound,
-                        "只带走存档、设置和自己的改动，预览时可以继续调整。",
-                    ),
-                    Preset::Custom => (
-                        assets::IconName::SlidersHorizontal,
-                        "从空白开始，自己挑选需要的文件和目录。",
-                    ),
+            if let Some(c) = &self.catalog {
+                let share = self.plan.preset == Preset::Share;
+                let desc = if share {
+                    "朋友可直接导入整合包 ZIP。已排除个人世界、地图和服务器列表，分享前请检查配置里的私人信息。"
+                } else {
+                    "保存为私人备份。只带走所选资料，不包含启动器、Java 和游戏账号。"
                 };
-                presets = presets.child(
-                    Button::new(("preset", idx))
+                let bar = crate::ui::toolbar()
+                    .child(crate::ui::section(purpose(self.plan.preset)))
+                    .child(div().flex_1())
+                    .child(muted(
+                        format!(
+                            "已选 {} 项 · 约 {}",
+                            self.plan.files.len(),
+                            bytes(self.contents.selected_bytes)
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        Button::new("review-files")
+                            .primary()
+                            .label("预览导出")
+                            .disabled(busy || self.plan.files.is_empty())
+                            .on_click(cx.listener(|s, _, _, cx| s.preview(cx))),
+                    );
+                d = d
+                    .child(
+                        bar.id("export-summary")
+                            .role(Role::Status)
+                            .aria_label(format!("已选 {} 项", self.plan.files.len()))
+                            .test_support(),
+                    )
+                    .child(crate::ui::note(desc, cx));
+                if self.plan.files.is_empty() {
+                    d = d.child(
+                        crate::ui::note(
+                            if share {
+                                "没有可自动勾选的发行文件。请勾选你有权分享的内容。"
+                            } else {
+                                "请勾选下方需要的内容。"
+                            },
+                            cx,
+                        )
+                        .w_full(),
+                    );
+                }
+                if !self.inspect_files {
+                    d = d.child(self.overview(cx));
+                    if self.contents.excluded > 0 {
+                        d = d.child(crate::ui::note(
+                            format!(
+                                "另有 {} 项不参与本次选择。可在「逐个选文件」里查看原因。",
+                                self.contents.excluded
+                            ),
+                            cx,
+                        ));
+                    }
+                    if !c.warnings.is_empty() {
+                        d = d.child(crate::ui::note(
+                            format!("扫描有 {} 条提示，详见逐个选文件。", c.warnings.len()),
+                            cx,
+                        ));
+                    }
+                }
+            } else if !self.extra_open && !busy {
+                d = d.child(
+                    Button::new("read-plan-roots")
                         .outline()
-                        .accessibility_label(p.label())
-                        .tooltip(detail)
-                        .when(!beginner, |b| b.label(p.label()))
-                        .when(beginner, |b| {
-                            b.w_full().h(px(62.)).px_4().child(
-                                crate::ui::row()
-                                    .w_full()
-                                    .gap_4()
-                                    .child(crate::ui::icon(glyph).text_color(cx.theme().primary))
-                                    .child(
-                                        div()
-                                            .w(px(114.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(p.label()),
-                                    )
-                                    .child(crate::ui::note(detail, cx).flex_1().truncate())
-                                    .child(crate::ui::icon(assets::IconName::ChevronRight)),
-                            )
-                        })
-                        .selected(self.catalog.is_some() && self.plan.preset == p)
-                        .disabled(busy)
-                        .on_click(cx.listener(move |s, _, w, cx| s.preset(p, w, cx))),
+                        .label("重新读取文件")
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.scan(Some(s.plan.preset), BTreeSet::new(), cx)
+                        })),
                 );
-            }
-            d = d.child(title("按用途选择内容")).child(presets);
-            if !beginner {
-                d = d.child(muted(
-                    "切换预设会重置勾选。公开分享前请核对许可和隐私。",
-                    cx,
-                ));
             }
             let mut tools = line().child(
                 Button::new("load-selection")
-                    .ghost()
+                    .outline()
                     .label("读取方案…")
                     .disabled(busy)
                     .on_click(cx.listener(|s, _, _, cx| s.pick(Action::Load, cx))),
@@ -929,14 +1047,14 @@ impl Render for Editor {
                 tools = tools
                     .child(
                         Button::new("save-selection")
-                            .ghost()
+                            .outline()
                             .label("保存方案…")
                             .disabled(busy)
                             .on_click(cx.listener(|s, _, _, cx| s.pick(Action::Save, cx))),
                     )
                     .child(
                         Button::new("refresh-files")
-                            .ghost()
+                            .outline()
                             .label("重新扫描")
                             .disabled(busy)
                             .on_click(
@@ -953,13 +1071,6 @@ impl Render for Editor {
                                 s.extra_open = !s.extra_open;
                                 cx.notify()
                             })),
-                    )
-                    .child(
-                        Button::new("review-files")
-                            .primary()
-                            .label("预览导出")
-                            .disabled(busy || self.plan.files.is_empty())
-                            .on_click(cx.listener(|s, _, _, cx| s.preview(cx))),
                     );
             } else if self.extra_open {
                 d = d.child(muted(
@@ -986,8 +1097,12 @@ impl Render for Editor {
                         ),
                 );
             }
-            d = d.child(tools);
-            if let Some(c) = &self.catalog {
+            if self.catalog.is_none() || self.inspect_files {
+                d = d.child(tools);
+            }
+            if let Some(c) = &self.catalog
+                && self.inspect_files
+            {
                 for warning in &c.warnings {
                     d = d.child(muted(warning.clone(), cx))
                 }
@@ -1020,7 +1135,57 @@ impl Render for Editor {
             }
         }
         if let Some(c) = &self.catalog {
-            d = d.child(self.browser(c, cx))
+            if self.review.is_some() && !self.inspect_files {
+                d = d.child(self.overview(cx));
+            }
+            let label = match (self.inspect_files, self.review.is_some()) {
+                (true, _) => "按类别查看",
+                (false, true) => "查看文件清单",
+                _ => "逐个选文件",
+            };
+            let mut lower = line().child(
+                Button::new("inspect-export-files")
+                    .outline()
+                    .label(label)
+                    .icon(crate::ui::icon(if self.inspect_files {
+                        assets::IconName::ArrowLeft
+                    } else {
+                        assets::IconName::FolderSearch
+                    }))
+                    .disabled(busy)
+                    .on_click(cx.listener(|e, _, _, cx| {
+                        e.inspect_files = !e.inspect_files;
+                        e.reset_view();
+                        if e.review.is_some() {
+                            e.view = View::Selected;
+                        }
+                        cx.notify()
+                    })),
+            );
+            if self.review.is_none() && !self.inspect_files {
+                lower = lower
+                    .child(
+                        Button::new("save-group-selection")
+                            .outline()
+                            .label("保存勾选方案…")
+                            .disabled(busy)
+                            .on_click(cx.listener(|s, _, _, cx| s.pick(Action::Save, cx))),
+                    )
+                    .child(
+                        Button::new("refresh-groups")
+                            .outline()
+                            .label("刷新文件")
+                            .disabled(busy)
+                            .on_click(
+                                cx.listener(|s, _, _, cx| s.scan(None, s.plan.extra.clone(), cx)),
+                            ),
+                    );
+            }
+            if self.inspect_files {
+                d = d.child(lower).child(self.browser(c, cx));
+            } else {
+                d = d.child(lower);
+            }
         }
         d
     }
@@ -1080,9 +1245,29 @@ mod tests {
         let e = editor.unwrap();
         let wait = Duration::from_secs(6);
         cx.wait_for(window.into(), wait, |w, _| {
-            w.try_find("select-filtered").is_some()
+            w.try_find("inspect-export-files").is_some()
         })
         .await;
+        cx.update_window(window.into(), |_, w, cx| {
+            assert!(w.try_find("select-filtered").is_none());
+            assert!(w.try_find("include-服务器列表").is_none());
+            w.click("include-配置", cx);
+        })
+        .unwrap();
+        cx.wait_for(window.into(), wait, |_, cx| {
+            e.read(cx).plan.files.len() == 2
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| w.click("include-配置", cx))
+            .unwrap();
+        cx.wait_for(window.into(), wait, |_, cx| {
+            e.read(cx).plan.files.is_empty()
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| {
+            w.click("inspect-export-files", cx)
+        })
+        .unwrap();
         cx.update_window(window.into(), |_, w, cx| w.click("filter-options", cx))
             .unwrap();
         cx.update_window(window.into(), |_, w, cx| {

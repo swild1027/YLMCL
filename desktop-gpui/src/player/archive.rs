@@ -232,6 +232,7 @@ pub(super) struct Panel {
     title: String,
     _archive: Subscription,
     editor: Option<Entity<selection::Editor>>,
+    more: bool,
     skipped: crate::disclosure::Disclosure,
     migration_skipped: crate::disclosure::Disclosure,
     copied: Option<PathBuf>,
@@ -253,6 +254,7 @@ impl Panel {
             title,
             _archive: subscription,
             editor: None,
+            more: false,
             skipped: Default::default(),
             migration_skipped: Default::default(),
             copied: None,
@@ -280,21 +282,50 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.selection_bar(cx));
+        let page = div().w_full().min_w_0().flex().flex_col().gap_3();
         if let Some(editor) = &self.editor {
-            return page.child(editor.clone());
+            return page.child(self.selection_bar(cx)).child(editor.clone());
         }
-        let page = page
-            .child(self.zip_card(Kind::GameData, w, cx))
-            .child(self.zip_card(Kind::Zip, w, cx));
+        let current = self.manager.read(cx).entries.get(&self.id);
+        let has = |kind| {
+            current.is_some_and(|e| {
+                let s = e.entry(kind);
+                s.phase != Phase::Idle || s.receipt.is_some() || s.error.is_some()
+            })
+        };
+        let active_data = has(Kind::GameData);
+        let active_zip = has(Kind::Zip);
         #[cfg(windows)]
-        let page = page.child(self.script_card(cx));
+        let active_script = has(Kind::Script);
+        let mut page = page;
+        if !self.more {
+            page = page.child(self.selection_bar(cx));
+        }
+        let page = page.child(
+            crate::ui::settings_row(
+                "other-exports",
+                "更多工具",
+                "快速备份、旧版 ZIP 和启动脚本",
+                assets::IconName::Archive,
+                self.more,
+                cx,
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.more = !s.more;
+                cx.notify()
+            })),
+        );
+        let mut page = page;
+        if self.more || active_data {
+            page = page.child(self.zip_card(Kind::GameData, w, cx));
+        }
+        if self.more || active_zip {
+            page = page.child(self.zip_card(Kind::Zip, w, cx));
+        }
+        #[cfg(windows)]
+        if self.more || active_script {
+            page = page.child(self.script_card(cx));
+        }
         page
     }
 }
@@ -581,6 +612,8 @@ mod tests {
         });
         cx.update_window(window.into(), |_, w, cx| {
             w.render_frame(cx);
+            w.click("other-exports", cx);
+            w.render_frame(cx);
             w.click("export-instance-zip", cx);
         })
         .unwrap();
@@ -635,8 +668,12 @@ mod tests {
             let panel = cx.new(|cx| Panel::new(manager, row.id, row.name, cx));
             Root::new(panel, w, cx)
         });
-        cx.update_window(window.into(), |_, w, cx| w.click("export-game-data", cx))
-            .unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.click("other-exports", cx);
+            w.render_frame(cx);
+            w.click("export-game-data", cx)
+        })
+        .unwrap();
         let zip = root.path().join("player.zip");
         cx.simulate_new_path_selection(|_| Some(zip.clone()));
         cx.wait_for(window.into(), Duration::from_secs(5), |w, _| {
@@ -680,6 +717,8 @@ mod tests {
             });
             Root::new(panel, w, cx)
         });
+        cx.update_window(window.into(), |_, w, cx| w.click("other-exports", cx))
+            .unwrap();
         let start = |cx: &mut TestAppContext| {
             cx.update_window(window.into(), |_, w, cx| {
                 w.click("export-instance-launch-script", cx)

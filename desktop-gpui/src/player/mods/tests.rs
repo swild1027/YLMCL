@@ -222,6 +222,54 @@ async fn mod_desk_imports_filters_toggles_and_confirms_removal_in_the_selected_i
 }
 
 #[gpui_kit::test]
+async fn unreadable_files_have_one_entry_and_leave_the_first_rows_aligned(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = Builder::new_current_thread().build().unwrap();
+    let data = temp.path().join("data");
+    let app = app(data.clone());
+    let id = create(&app, "异常列表");
+    let dir = mods(&app, &id);
+    fs::create_dir_all(&dir).unwrap();
+    for i in 0..24 {
+        fs::write(
+            dir.join(format!("{i:02}-{}.jar", "x".repeat(i + 1))),
+            b"not a zip",
+        )
+        .unwrap();
+    }
+    let rows = listing(&app, &id);
+    let window = open(cx, runtime.handle().clone(), app, &data, &id);
+    cx.wait_for(window.into(), Duration::from_secs(5), |w, _| {
+        w.try_find("mod-read-issues").is_some()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| {
+        let a = w
+            .find(SharedString::from(format!(
+                "details-mod:{}",
+                rows[0].row_id
+            )))
+            .bounds();
+        let b = w
+            .find(SharedString::from(format!(
+                "details-mod:{}",
+                rows[1].row_id
+            )))
+            .bounds();
+        assert!(a.origin.x > px(800.) && a.origin.y < px(360.));
+        assert_eq!(a.origin.x, b.origin.x);
+        w.click("mod-read-issues", cx);
+    })
+    .unwrap();
+    cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
+        w.try_find(("mod-issue", 0usize)).is_some_and(|item| {
+            item.label().is_some_and(|text| text.contains(".jar") && text.contains("无法读取"))
+        })
+    })
+    .await;
+}
+
+#[gpui_kit::test]
 async fn batch_disable_reports_only_the_rows_reaching_the_requested_state(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let runtime = Builder::new_current_thread().build().unwrap();

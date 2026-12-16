@@ -267,12 +267,48 @@ fn parse_mods_toml(
     })
 }
 
+// Legacy Forge packs were often written with literal line breaks inside
+// descriptions or credits. Preserve them for display without weakening
+// the parser for any other manifest, or accepting malformed escapes.
+fn mcmod_document(bytes: &[u8]) -> Option<Value> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if bytes.len() > MAX_METADATA_BYTES {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_slice(bytes) {
+        return Some(value);
+    }
+    let mut clean = Vec::with_capacity(bytes.len());
+    let (mut quoted, mut escaped, mut changed) = (false, false, false);
+    for &b in bytes {
+        if escaped {
+            escaped = false;
+        } else if b == b'"' {
+            quoted = !quoted;
+        } else if quoted {
+            match b {
+                b'\\' => escaped = true,
+                b'\r' | b'\n' => {
+                    clean.extend_from_slice(if b == b'\n' { b"\\n" } else { b"\\r" });
+                    changed = true;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        clean.push(b);
+    }
+    if !changed {
+        return None;
+    }
+    serde_json::from_slice(&clean).ok()
+}
+
 fn parse_mcmod_info(
     bytes: &[u8],
     icon: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> Option<LocalModMetadata> {
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let value = mcmod_document(bytes)?;
     let entries = value
         .as_array()
         .or_else(|| value.get("modList")?.as_array())?;
@@ -1662,6 +1698,20 @@ mod tests {
             metadata.contained_mods,
             vec!["one".to_string(), "two".to_string()]
         );
+    }
+
+    #[test]
+    fn raw_line_breaks_are_local_to_legacy_strings() {
+        let data=b"\xef\xbb\xbf[\n{\"modid\":\"a\",\"name\":\"A\",\"description\":\"first \\\"x\\\"\r\nsecond \\\\ end\"},\n{\"modid\":\"b\",\"credits\":\"raw\nline\"}]";
+        let result = parse_mcmod_info(data, |_| None).unwrap();
+        assert_eq!(
+            result.description.as_deref(),
+            Some("first \"x\"\r\nsecond \\ end")
+        );
+        assert_eq!(result.contained_mods, ["a", "b"]);
+        assert!(mcmod_document(b"[{\"name\":\"bad\\\nline\"}]").is_none());
+        assert!(mcmod_document(b"[{\"name\":\"bad\nline\",}]").is_none());
+        assert!(mcmod_document(b"[{\"name\":\"bad\0name\"}]").is_none());
     }
 
     #[test]
