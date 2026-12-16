@@ -1,7 +1,7 @@
 use super::{Align, Nav, Panel};
 use crate::{
     picker::Field,
-    settings::{muted, section, title},
+    settings::{muted, section},
 };
 use gpui_kit::{
     component::{
@@ -71,45 +71,27 @@ impl Render for Panel {
                             cx.notify();
                         })))))
         });
-        section(cx)
+        crate::ui::column()
+            .gap_2()
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .items_center()
-                    .gap_2()
-                    .child(title("标题栏与导航"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(muted(
-                                if self.hidden_count() == 0 {
-                                    "所有入口可见".into()
-                                } else {
-                                    format!("隐藏 {} 项", self.hidden_count())
-                                },
-                                cx,
-                            ))
-                            .child(
-                                Button::new("chrome-disclosure")
-                                    .ghost()
-                                    .label(if self.expanded { "收起" } else { "展开" })
-                                    .accessibility_label(if self.expanded {
-                                        "收起标题栏与导航"
-                                    } else {
-                                        "展开标题栏与导航"
-                                    })
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.expanded = !s.expanded;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
+                crate::ui::settings_row(
+                    "chrome-disclosure",
+                    "标题栏与导航",
+                    if self.hidden_count() == 0 {
+                        "所有入口可见".to_owned()
+                    } else {
+                        format!("隐藏 {} 项", self.hidden_count())
+                    },
+                    assets::IconName::SlidersHorizontal,
+                    self.expanded,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.expanded = !s.expanded;
+                    cx.notify();
+                })),
             )
-            .children(body)
+            .children(body.map(|content| section(cx).child(content)))
             .children(self.error.as_ref().map(|error| {
                 div()
                     .flex()

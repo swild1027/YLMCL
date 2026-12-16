@@ -1,5 +1,5 @@
 use super::{Config, Panel, Shelf, Source, store};
-use crate::settings::{muted, section, title};
+use crate::settings::{muted, section};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable,
@@ -287,38 +287,23 @@ impl Render for Panel {
                             })),
                     )
             });
-        section(cx)
+        crate::ui::column()
+            .gap_2()
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .items_center()
-                    .gap_2()
-                    .child(title("主页内容"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(muted(status, cx))
-                            .child(
-                                Button::new("home-layout-disclosure")
-                                    .ghost()
-                                    .label(if self.expanded { "收起" } else { "展开" })
-                                    .accessibility_label(if self.expanded {
-                                        "收起主页内容"
-                                    } else {
-                                        "展开主页内容"
-                                    })
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.expanded = !s.expanded;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
+                crate::ui::settings_row(
+                    "home-layout-disclosure",
+                    "主页内容",
+                    status,
+                    assets::IconName::LayoutDashboard,
+                    self.expanded,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.expanded = !s.expanded;
+                    cx.notify();
+                })),
             )
-            .children(form)
+            .children(form.map(|content| section(cx).child(content)))
             .children(
                 self.working
                     .or(self.fetch.as_ref().map(|_| "正在读取订阅布局…"))

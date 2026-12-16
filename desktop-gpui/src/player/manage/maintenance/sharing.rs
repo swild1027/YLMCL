@@ -6,6 +6,7 @@ use gpui_kit::component::Disableable;
 use ylmcl_app::{SharingAction, SharingOverview, SharingPreview, SharingReport, SharingState};
 
 pub(super) struct Panel {
+    games: Option<(Picker, Subscription)>,
     target: Target,
     peers: Picker,
     files: Picker,
@@ -50,6 +51,7 @@ impl Panel {
             }
         });
         let mut panel = Self {
+            games: None,
             target,
             peers,
             files,
@@ -67,6 +69,45 @@ impl Panel {
             error: None,
         };
         panel.refresh(cx);
+        panel
+    }
+
+    pub(super) fn with_games(
+        target: Target,
+        rows: Arc<Vec<crate::player::Row>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let games = picker::new(w, cx);
+        let choices = rows
+            .iter()
+            .map(|row| {
+                Choice::new(
+                    &row.instance.id,
+                    row.display_name(),
+                    format!(
+                        "{} · {}",
+                        crate::player::subtitle(&row.instance),
+                        row.instance.game_dir.display()
+                    ),
+                )
+            })
+            .collect();
+        picker::sync(&games, choices, Some(&target.instance.id), w, cx);
+        let sub = cx.subscribe(&games, move |s: &mut Self, _, event: &Confirm, cx| {
+            if s.busy || s.target.instance.id == event.0 {
+                return;
+            }
+            let Some(row) = rows.iter().find(|r| r.instance.id == event.0) else {
+                return;
+            };
+            s.target.instance = row.instance.clone();
+            s.overview = None;
+            s.file = None;
+            s.refresh(cx);
+        });
+        let mut panel = Self::new(target, w, cx);
+        panel.games = Some((games, sub));
         panel
     }
 
@@ -119,7 +160,7 @@ impl Panel {
             &self.peers,
             view.choices
                 .iter()
-                .map(|p| Choice::new(&p.id, &p.label, "已导入整合包"))
+                .map(|p| Choice::new(&p.id, &p.label, "受管游戏"))
                 .collect(),
             self.peer.as_ref(),
             w,
@@ -132,7 +173,7 @@ impl Panel {
                 .map(|f| {
                     Choice::new(
                         &f.name,
-                        f.name.trim_start_matches("mods/"),
+                        &f.name,
                         if f.disabled {
                             format!("停用 · {}", bytes(f.size))
                         } else {
@@ -369,7 +410,7 @@ impl Panel {
     ) -> Option<String> {
         if leaving {
             return match &current.state {
-                SharingState::Independent => Some("这份游戏已退出 Mod 共享。".into()),
+                SharingState::Independent => Some("这份游戏已退出受管硬链接。".into()),
                 SharingState::Enrolled => {
                     let pending = current
                         .report
@@ -393,7 +434,7 @@ impl Panel {
             }
         } else if report.projected > 0 {
             format!(
-                "已完成共享，这份游戏目前有 {} 个共享 Mod。",
+                "已完成共享，这份游戏目前有 {} 个共享文件。",
                 current.files.len()
             )
         } else if report.detached > 0 {
@@ -422,12 +463,27 @@ impl Panel {
         }
     }
 
+    fn runtime_file(&self) -> bool {
+        self.file.as_ref().is_some_and(|p| {
+            p.starts_with("libraries/")
+                || p.starts_with("assets/")
+                || (p.starts_with("versions/") && !p.contains("/mods/"))
+        })
+    }
     fn choose_repair_archive(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.busy = true;
-        let chosen = archive_picker("选择这个实例的原始整合包", None, cx);
+        let chosen = archive_picker(
+            if self.runtime_file() {
+                "选择与安装记录匹配的独立原文件"
+            } else {
+                "选择这个实例的原始整合包"
+            },
+            None,
+            cx,
+        );
         cx.spawn(async move |view, cx| {
             let result = chosen.await;
             let _ = view.update(cx, |s, cx| {
@@ -448,6 +504,21 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = div().flex().flex_col().gap_3();
+        if let Some((games, _)) = &self.games {
+            body = body.child(
+                crate::ui::column()
+                    .gap_1()
+                    .child(quiet("要管理的游戏", cx))
+                    .child(
+                        Field::new(games)
+                            .accessibility_label("选择要管理的游戏")
+                            .disabled(self.busy),
+                    ),
+            );
+        }
+        if self.busy && self.overview.is_none() {
+            body = body.child(quiet("正在核对这份游戏的存放位置与共享记录…", cx));
+        }
         if let Some(view) = &self.overview {
             let report = &view.report;
             let row = report.instances.get(&self.target.instance.id);
@@ -460,13 +531,22 @@ impl Render for Panel {
                         cx,
                     ));
             } else if !view.supported {
-                body = body.child(crate::ui::section("未启用 Mod 硬链接"));
+                body = body.child(crate::ui::section("未启用受管硬链接"));
                 if view.block_clone_capable {
                     body=body.child(message("sharing-cow","此卷支持 ReFS 写时复制",false,cx))
                         .child(quiet("复制已校验的同卷大文件时，启动器会自动尝试块克隆。两份文件能独立修改，条件不符时使用普通复制。",cx))
                         .child(quiet("卷支持这项技术，不能据此判断每一个文件都使用了克隆。",cx));
                 } else {
-                    body=body.child(quiet("硬链接仅适用于启动器资料区内、位于同一块本机 NTFS 卷上的受管游戏。外部游戏和单独指定的存储位置仍可正常管理。",cx));
+                    body = body
+                        .child(quiet(
+                            view.unavailable_reason
+                                .unwrap_or("硬链接仅适用于资料区内同一 NTFS 卷上的受管游戏。"),
+                            cx,
+                        ))
+                        .child(quiet(
+                            "可在启动器资料区安装或导入两份游戏，再从这里选择。原目录不用搬动。",
+                            cx,
+                        ));
                 }
             } else {
                 let members = row.map_or(0, |r| r.remaining);
@@ -476,13 +556,18 @@ impl Render for Panel {
                 body = body
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(
                         match (members, stopped, &view.state) {
-                            (0, _, SharingState::Independent) => "未启用 Mod 硬链接".into(),
+                            (0, _, SharingState::Independent) => "未启用受管硬链接".into(),
                             (0, _, _) => "已登记，当前没有正在共享的文件".into(),
                             (_, true, _) => format!("已停止新增 · 仍有 {members} 个共享文件"),
-                            (_, false, _) => format!("当前通过硬链接共享 {members} 个发行 Mod"),
+                            (_, false, _) => format!("当前通过硬链接共享 {members} 个文件"),
                         },
                     ))
-                    .when(!enrolled && !stopped,|d|d.child(quiet("默认各自保存游戏文件。若两份整合包重复使用相同的原始 Mod，可以选择硬链接来节省磁盘空间。",cx)))
+                    .when(!enrolled && !stopped, |d| {
+                        d.child(quiet(
+                            "只在你选择的两份游戏之间查找重复文件。版本隔离保持不变。",
+                            cx,
+                        ))
+                    })
                     .when(report.enrolled_instances > 0, |d| {
                         d.child(quiet(
                             format!(
@@ -550,15 +635,15 @@ impl Render for Panel {
                             })),
                     );
                 } else if !view.choices.is_empty() {
-                    body = body.child(
+                    body = body.child(quiet("与哪份游戏共享？", cx)).child(
                         Field::new(&self.peers)
                             .accessibility_label("选择另一个实例")
-                            .placeholder("选择另一份游戏以预估节省空间")
+                            .placeholder("选择另一份游戏，预览可节省的空间")
                             .disabled(self.busy),
                     );
                     if let Some(estimate) = &self.preview {
                         body = if estimate.candidates == 0 {
-                            body.child(quiet("两份游戏中没有可新增共享的原始 Mod。", cx))
+                            body.child(quiet("没有新的可共享文件。内容不一致、记录不完整、缺少独立修复材料或已退出共享的文件会保留原状。", cx))
                         } else {
                             body.child(
                                 div().flex().flex_col().gap_1()
@@ -566,19 +651,21 @@ impl Render for Panel {
                                         format!("预计最多节省 {}", bytes(estimate.logical_savings_bytes)),
                                     ))
                                     .child(quiet(format!(
-                                        "预计有 {} 个相同的原始 Mod 可使用 NTFS 硬链接。存档和配置保持独立。",
-                                        estimate.candidates
+                                        "共 {} 个文件　{}",
+                                        estimate.candidates,
+                                        [("游戏资源",estimate.assets),("程序与依赖",estimate.game_files),("模组",estimate.mods),("资源包与光影",estimate.packs)].into_iter().filter(|(_,n)|*n>0).map(|(s,n)|format!("{s} {n}")).collect::<Vec<_>>().join(" · ")
                                     ), cx))
                                     .child(quiet(
-                                        "在启动器内可照常更新、停用或删除。用外部工具编辑前，请先把文件转为独立，避免同时改到另一份游戏。",
+                                        "存档、配置和手改文件不共享。用启动器替换文件只改当前游戏，停用 Mod 也只影响这一份。",
                                         cx,
                                     )),
                             )
-                            .when(estimate.enables_pool(),|d|d.child(quiet("将允许启动器新增共享。本次只处理上面选中的两份游戏。",cx)))
+                            .child(crate::ui::message("请用启动器管理共享文件。直接在文件夹中改写可能影响另一份游戏。手动编辑前，请先把该文件转为独立文件，不要解除写保护。",true,cx))
+                            .when(estimate.enables_pool(),|d|d.child(quiet("这次只为选中的两份游戏启用硬链接。不会合并游戏目录或更改版本隔离。",cx)))
                             .child(
                                 Button::new("sharing-deploy")
                                     .primary()
-                                    .label(if estimate.enables_pool(){"启用共享并应用到这两份游戏"}else{"共享这些 Mod"})
+                                    .label(if estimate.enables_pool(){"为这两份游戏启用硬链接"}else{"共享这些文件"})
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         if let Some(right) = s.peer.clone() {
@@ -598,7 +685,7 @@ impl Render for Panel {
                     }
                 } else if pending == 0 {
                     body = body.child(quiet(
-                        "当前没有其他可配对的整合包。只有保留了发行记录、未被修改的 Mod 才可共享。",
+                        view.unavailable_reason.unwrap_or("还需要另一份由启动器安装或导入的游戏。两份游戏都要在资料区内的同一 NTFS 卷上。"),
                         cx,
                     ));
                 }
@@ -674,7 +761,7 @@ impl Render for Panel {
                                 .label("核对所有共享文件").disabled(self.busy)
                                 .on_click(cx.listener(|s,_,_,cx|s.run(SharingAction::Status,"正在核对共享文件内容…",cx)))))
                             .when(report.enabled,|d|d.child(Button::new("sharing-stop-new").ghost()
-                                .label("停止新增共享…").disabled(self.busy)
+                                .label("停止所有游戏新增共享…").disabled(self.busy)
                                 .on_click(cx.listener(|s,_,_,cx|{s.confirm=Some(Confirmation::StopAll);cx.notify()}))))
                             .when(report.unused_anchor_allocation_bytes>0,|d|d.child(Button::new("sharing-collect").ghost()
                                 .label(format!("回收未使用的文件 · {}",bytes(report.unused_anchor_allocation_bytes)))
@@ -731,7 +818,11 @@ impl Render for Panel {
                             d.child(
                                 Button::new("sharing-repair-archive")
                                     .outline()
-                                    .label("提供原包修复")
+                                    .label(if self.runtime_file() {
+                                        "提供原文件修复"
+                                    } else {
+                                        "提供原包修复"
+                                    })
                                     .disabled(self.busy)
                                     .on_click(
                                         cx.listener(|s, _, _, cx| s.choose_repair_archive(cx)),
@@ -799,9 +890,10 @@ impl Render for Panel {
                 )
             })
             .when(
-                self.overview.as_ref().is_none_or(|v| {
-                    !matches!(v.state, SharingState::Independent) || !v.report.issues.is_empty()
-                }),
+                self.games.is_none()
+                    && self.overview.as_ref().is_none_or(|v| {
+                        !matches!(v.state, SharingState::Independent) || !v.report.issues.is_empty()
+                    }),
                 |d| {
                     d.child(
                         Button::new("sharing-migrate")

@@ -89,6 +89,7 @@ pub struct InstanceSharing {
 
 /// Read on explicit entry to the storage screen, never on ordinary launch.
 pub struct SharingOverview {
+    pub unavailable_reason: Option<&'static str>,
     pub supported: bool,
     /// A property of the managed instance volume, not a receipt for any file.
     pub block_clone_capable: bool,
@@ -121,6 +122,10 @@ pub struct SharingFile {
 }
 
 pub struct SharingPreview {
+    pub mods: usize,
+    pub packs: usize,
+    pub assets: usize,
+    pub game_files: usize,
     pub candidates: usize,
     pub logical_savings_bytes: u64,
     pool_enabled: bool,
@@ -141,6 +146,7 @@ struct ReviewedGame {
     id: String,
     name: String,
     directory: PathBuf,
+    publication: Option<String>,
 }
 impl ReviewedGame {
     fn from_game(game: &LoadedInstance, directory: &Path) -> Self {
@@ -148,10 +154,12 @@ impl ReviewedGame {
             id: game.id().to_owned(),
             name: game.display_name().to_owned(),
             directory: directory.to_owned(),
+            publication: game.last_publication().map(str::to_owned),
         }
     }
 }
 struct ReviewedFile {
+    digest: String,
     sha1: String,
     bytes: u64,
     ids: [Identity; 2],
@@ -216,12 +224,109 @@ fn failure(e: impl std::fmt::Display) -> CommandError {
     CommandError::new(ErrorCode::InstallFailed, format!("受管共享：{e}"))
 }
 
+// Paths here name ordinary files only. Installation metadata, loader scripts,
+// native extraction trees, loose resource pack folders and user data stay out.
+fn runtime_path(s: &str) -> bool {
+    if s.contains('\\') || ylmcl_core::SafeRelativePath::parse(s).is_err() {
+        return false;
+    }
+    if let Some(rest) = s.strip_prefix("assets/objects/") {
+        return rest
+            .split_once('/')
+            .is_some_and(|(prefix, digest)| hex(digest, 40) && prefix == &digest[..2]);
+    }
+    if let Some(rest) = s.strip_prefix("libraries/") {
+        return rest.contains('/') && rest.ends_with(".jar");
+    }
+    if let Some(rest) = s.strip_prefix("versions/") {
+        return rest
+            .split_once('/')
+            .is_some_and(|(version, file)| file.strip_suffix(".jar") == Some(version));
+    }
+    false
+}
+
 pub(crate) fn member_path(s: &str) -> bool {
-    s.strip_prefix("mods/").is_some_and(|name| {
-        !name.contains('/')
-            && name.to_ascii_lowercase().ends_with(".jar")
-            && ylmcl_core::SafeRelativePath::parse(s).is_ok()
-    })
+    runtime_path(s) || (!s.contains('\\') && ylmcl_core::pack_repair::eligible(s))
+}
+
+fn has_receipt(instance: &LoadedInstance) -> bool {
+    instance.last_publication().is_some()
+        || instance.dir.join("pack-materials/index.json").is_file()
+}
+
+type Materials = BTreeMap<String, (String, u64)>;
+
+fn runtime_materials(instance: &LoadedInstance, game: &Path) -> Result<Materials, CommandError> {
+    use ylmcl_storage::revision;
+    let Some(publication) = instance.last_publication() else {
+        return Ok(BTreeMap::new());
+    };
+    checked(game, &revision::head_path(instance.id()))?;
+    checked(
+        game,
+        &revision::manifest_path(instance.id(), publication).map_err(failure)?,
+    )?;
+    let head = revision::read_head(game, instance.id())
+        .map_err(failure)?
+        .ok_or_else(stale_pair)?;
+    if head.publication != publication || head.number != instance.document.install_revision {
+        return Err(stale_pair());
+    }
+    let map = revision::current_materials(game, instance.id())
+        .map_err(failure)?
+        .ok_or_else(stale_pair)?;
+    if revision::read_head(game, instance.id())
+        .map_err(failure)?
+        .as_ref()
+        != Some(&head)
+    {
+        return Err(stale_pair());
+    }
+    let mut files = BTreeMap::new();
+    for (path, material) in map {
+        if !material.owned || !runtime_path(&path) || !hex(&material.sha1, 40) {
+            continue;
+        }
+        if path.starts_with("assets/") && !path.ends_with(&material.sha1) {
+            continue;
+        }
+        // Revisions carry digests, not lengths. Delay all game-file I/O
+        // until after intersecting the two receipt maps and excluding claims.
+        files.insert(path, (material.sha1, 0));
+    }
+    Ok(files)
+}
+
+fn issued(
+    instance: &LoadedInstance,
+    game: &Path,
+) -> Result<(Option<String>, Materials), CommandError> {
+    let (release, mut files) = if instance.dir.join("pack-materials/index.json").is_file() {
+        let (release, files) = crate::modpack::sharing_release(instance)?;
+        (Some(release), files)
+    } else {
+        (None, BTreeMap::new())
+    };
+    files.extend(runtime_materials(instance, game)?);
+    Ok((release, files))
+}
+
+// Independently addressed assets have an official recovery URL. Other
+// runtime artifacts require a separate validated copy in the download cache.
+// Never link to that copy. Check its opened handle, link count and both digests.
+fn recoverable(cache: Option<&Path>, path: &str, sha1: &str, size: u64, strong: &str) -> bool {
+    if !runtime_path(path) || path.starts_with("assets/objects/") {
+        return true;
+    }
+    let Some(cache) = cache else { return false };
+    let Some(mut source) = CheckedFile::open(&cache.join(format!("{sha1}.blob"))).ok() else {
+        return false;
+    };
+    source.state().is_ok_and(|s| s.links == 1 && s.len == size)
+        && source
+            .digest()
+            .is_ok_and(|(weak, key)| weak == sha1 && key == strong)
 }
 
 fn hex(s: &str, size: usize) -> bool {
@@ -642,7 +747,9 @@ impl Store {
 
 fn names_for(game: &Path, name: &str) -> Result<Vec<(String, PathBuf, CheckedFile)>, CommandError> {
     let mut files = Vec::new();
-    for path in [name.to_owned(), format!("{name}.disabled")] {
+    for path in std::iter::once(name.to_owned())
+        .chain((!runtime_path(name)).then(|| format!("{name}.disabled")))
+    {
         let target = checked(game, Path::new(&path))?;
         match CheckedFile::open(&target) {
             Ok(f) => files.push((path, target, f)),
@@ -661,10 +768,13 @@ pub(crate) fn is_deployment_stage(name: &str) -> bool {
 fn stage_name(game: &Path, name: &str) -> Result<PathBuf, CommandError> {
     checked(
         game,
-        &Path::new("mods").join(format!(
-            "{STAGE_NAME_PREFIX}{}",
-            ylmcl_storage::sha1_hex(name.as_bytes())
-        )),
+        &Path::new(name)
+            .parent()
+            .ok_or_else(stale_pair)?
+            .join(format!(
+                "{STAGE_NAME_PREFIX}{}",
+                ylmcl_storage::sha1_hex(name.as_bytes())
+            )),
     )
 }
 
@@ -698,8 +808,8 @@ fn paired_materials(
     if games[0] == games[1] {
         return Err(failure("请选择两个独立实例"));
     }
-    let (left_release, a) = crate::modpack::sharing_release(left)?;
-    let (right_release, b) = crate::modpack::sharing_release(right)?;
+    let (left_release, a) = issued(left, games[0])?;
+    let (right_release, b) = issued(right, games[1])?;
     let claims = [
         crate::addons::claims(games[0])?.1,
         crate::addons::claims(games[1])?.1,
@@ -711,21 +821,33 @@ fn paired_materials(
             "有实例已经退出共享；要重新参与，请先明确允许再次共享",
         ));
     }
-    let files = a
-        .into_iter()
-        .filter(|(name, identity)| {
-            b.get(name) == Some(identity)
-                && !claims
-                    .iter()
-                    .any(|paths| paths.contains(&name.to_ascii_lowercase()))
-                && !enrolled
-                    .iter()
-                    .flatten()
-                    .any(|row| row.opted_out.contains(name))
-        })
-        .collect();
+    let common = a.into_iter().filter(|(name, identity)| {
+        b.get(name) == Some(identity)
+            && !claims
+                .iter()
+                .any(|paths| paths.contains(&name.to_ascii_lowercase()))
+            && !enrolled
+                .iter()
+                .flatten()
+                .any(|row| row.opted_out.contains(name))
+    });
+    let mut files = Vec::new();
+    for (name, (sha, recorded)) in common {
+        let bytes = if runtime_path(&name) {
+            let p = checked(games[0], Path::new(&name))?;
+            match fs::symlink_metadata(p) {
+                Ok(m) if m.is_file() && m.len() > 0 => m.len(),
+                Ok(_) => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(failure(e)),
+            }
+        } else {
+            recorded
+        };
+        files.push((name, (sha, bytes)));
+    }
     Ok(PairMaterials {
-        same_release: left_release == right_release,
+        same_release: left_release.is_some() && left_release == right_release,
         files,
     })
 }
@@ -736,6 +858,7 @@ fn project_pair(
     right: LoadedInstance,
     archive: Option<&Path>,
     review: Option<&SharingPreview>,
+    cache: Option<&Path>,
 ) -> Result<SharingReport, CommandError> {
     if !cfg!(windows) || (!store.ledger.enabled && review.is_none()) {
         return Err(failure("请先显式开启全局试点（仅本机 NTFS）"));
@@ -831,6 +954,13 @@ fn project_pair(
             return Err(stale_pair());
         }
         let key = inputs[0].2.clone();
+        if expected.is_some_and(|e| e.digest != key) || !recoverable(cache, &name, &sha, size, &key)
+        {
+            if review.is_some() {
+                return Err(stale_pair());
+            }
+            continue;
+        }
         let old_id = store.ledger.objects.get(&key).and_then(|o| o.identity);
         // Refuse aliases outside this game's recorded deployment.
         if inputs.iter().enumerate().any(|(i, (_, s, _))| {
@@ -1001,7 +1131,11 @@ fn commit_batch(
         let physical = if let Some(id) = verified.get(&item.key) {
             *id
         } else {
-            let id = store.verify(&item.key)?;
+            let id = if newly_sealed.contains(&item.key) {
+                store.verify_anchor(&item.key, 1)?
+            } else {
+                store.verify(&item.key)?
+            };
             verified.insert(item.key.clone(), id);
             id
         };
@@ -1147,8 +1281,8 @@ async fn detach(
         .get_mut(id)
         .expect("enrollment just checked");
     if let Some(name) = &one {
-        if !member_path(name) {
-            return Err(failure("请输入 mods/ 下的原始发行 JAR 路径"));
+        if !member_path(name) || !row.files.contains_key(name) {
+            return Err(failure("请选择已登记的受管文件"));
         }
         row.opted_out.insert(name.clone());
     } else {
@@ -1329,7 +1463,7 @@ async fn repair(
     keep_changed: bool,
 ) -> Result<SharingReport, CommandError> {
     if !member_path(&name) {
-        return Err(failure("请输入发行 JAR 的相对路径"));
+        return Err(failure("请选择已登记的受管文件"));
     }
     let instance = instances::load(data, id)?;
     let _guard = GameWriteGuard::acquire(
@@ -1358,20 +1492,37 @@ async fn repair(
     }
     store.settle_stage(&game, &name, &key)?;
     let object = &store.ledger.objects[&key];
-    let member = crate::modpack::sharing_member(&instance, &name, &object.sha1, object.size)?;
+    let runtime = runtime_path(&name);
+    let member = if runtime {
+        if runtime_materials(&instance, &game)?
+            .get(&name)
+            .is_none_or(|(sha, _)| sha != &object.sha1)
+        {
+            return Err(failure("安装记录已改变，请先检查游戏文件"));
+        }
+        None
+    } else {
+        Some(crate::modpack::sharing_member(
+            &instance,
+            &name,
+            &object.sha1,
+            object.size,
+        )?)
+    };
     let pool = store.dir.clone();
     let hint = row.archive_hint.clone().or_else(|| {
-        (object.release.as_deref() == Some(&member.release))
+        (object.release.as_deref() == Some(&member.as_ref()?.release))
             .then(|| object.source.clone())
             .flatten()
     });
     let local_archive = instance.dir.join("pack-materials/source.pack");
+    let original = instance.dir.join("pack-materials/blobs").join(&object.sha1);
     let _install = ylmcl_orchestrator::lock_client_root(&game)
         .await
         .map_err(crate::install_events::install_error)?;
     let mut found = names_for(&game, &name)?;
     if found.len() != 1 {
-        return Err(failure("原路径状态不唯一或已缺失，请使用整合包的缺件修复"));
+        return Err(failure("原文件已缺失或状态不唯一，请先核对游戏文件"));
     }
     let (relative, path, mut file) = found.pop().unwrap();
     let seen = file.state().map_err(failure)?;
@@ -1397,18 +1548,49 @@ async fn repair(
     let part = tx.scratch_dir().join("original-member");
     let material = async {
         let hash = ylmcl_storage::FileHash::sha1(&sha);
-        let acquire = if archive.is_none() {
-            let available =
-                crate::modpack::RepairAcquisition::discover(service, &game, [hash.clone()]).await?;
-            available
-                .may_supply(&hash, member.url.as_deref())
-                .then_some(available)
+        let asset_url = name.starts_with("assets/objects/").then(|| {
+            format!(
+                "https://resources.download.minecraft.net/{}/{sha}",
+                &sha[..2]
+            )
+        });
+        let url = asset_url
+            .as_deref()
+            .or_else(|| member.as_ref().and_then(|m| m.url.as_deref()));
+        let local_file = if runtime {
+            archive.clone()
+        } else if archive.is_none() && original.is_file() {
+            Some(original)
         } else {
             None
         };
-        if let Some(acquire) = acquire {
+        let acquire = if archive.is_none() && local_file.is_none() {
+            let available =
+                crate::modpack::RepairAcquisition::discover(service, &game, [hash.clone()]).await?;
+            available.may_supply(&hash, url).then_some(available)
+        } else {
+            None
+        };
+        if let Some(source) = local_file {
+            let dest = part.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut input = deployment::open_independent_source(&source)
+                    .map_err(failure)?
+                    .take(size.saturating_add(1));
+                if let Some(p) = dest.parent() {
+                    fs::create_dir_all(p).map_err(failure)?;
+                }
+                let mut out = fs::File::create_new(dest).map_err(failure)?;
+                if std::io::copy(&mut input, &mut out).map_err(failure)? != size {
+                    return Err(failure("提供的原文件长度不符"));
+                }
+                out.sync_all().map_err(failure)
+            })
+            .await
+            .map_err(failure)??;
+        } else if let Some(acquire) = acquire {
             acquire
-                .materialize(service, hash, size, member.url.as_deref(), &part)
+                .materialize(service, hash, size, url, &part)
                 .await
                 .map_err(|e| {
                     failure(format!(
@@ -1417,6 +1599,8 @@ async fn repair(
                     ))
                 })?;
         } else {
+            let member = member
+                .ok_or_else(|| failure("没有独立的修复材料。请提供原文件，或使用补全游戏文件。"))?;
             let archive = archive
                 .or_else(|| local_archive.is_file().then_some(local_archive))
                 .or(hint)
@@ -1424,7 +1608,7 @@ async fn repair(
             let entry = member.entry.ok_or_else(|| {
                 failure(format!("{name} 不在原包内，且当前没有可用的下载或独立供体"))
             })?;
-            let dest = part.clone();
+            let dest = part.to_path_buf();
             tokio::task::spawn_blocking(move || {
                 let archive = local(&archive)?;
                 if archive.starts_with(&pool)
@@ -1484,7 +1668,7 @@ async fn repair(
         format!(
             ".ylmcl/sharing-preserved/{}/{}",
             tx.id(),
-            name.strip_prefix("mods/").unwrap()
+            name.strip_prefix("mods/").unwrap_or(&name)
         )
     });
     let transition = async {
@@ -1620,7 +1804,18 @@ impl AppService {
                 && file.as_ref().is_some_and(CheckedFile::eligible_volume);
             let block_clone_capable = !instance.preserves_existing_layout()
                 && file.as_ref().is_some_and(CheckedFile::block_clone_capable);
+            let has_materials = has_receipt(instance);
+            let unavailable_reason = if instance.preserves_existing_layout() {
+                Some("这份游戏使用原目录，文件仍由原启动器或你自己管理。打开版本隔离也不会让它加入硬链接。")
+            } else if !instance.dir.starts_with(&data) {
+                Some("这份游戏在启动器资料区之外，无法参与受保护的硬链接。更改新游戏位置不会移动它。")
+            } else if !supported {
+                Some("无法确认这份游戏位于可用的本机 NTFS 目录。")
+            } else if !has_materials {
+                Some("这份游戏还没有可核对的安装或整合包记录。请先完成安装。")
+            } else { None };
             let mut view = SharingOverview {
+                unavailable_reason,
                 supported,
                 block_clone_capable,
                 state: SharingState::Independent,
@@ -1677,7 +1872,7 @@ impl AppService {
                 id: row.id().to_owned(),
                 label: row.display_name().to_owned(),
             };
-            if instance.dir.join("pack-materials/index.json").is_file() {
+            if has_materials {
                 view.choices = registry
                     .instances
                     .iter()
@@ -1685,7 +1880,7 @@ impl AppService {
                         row.id() != id
                             && !row.preserves_existing_layout()
                             && row.dir.starts_with(&data)
-                            && row.dir.join("pack-materials/index.json").is_file()
+                            && has_receipt(row) && visible_game(&data,row).is_ok()
                             && !store.as_ref().is_some_and(|s| {
                                 s.ledger.instances.get(row.id()).is_some_and(|r| !r.enabled)
                             })
@@ -1778,6 +1973,7 @@ impl AppService {
     ) -> Result<SharingPreview, CommandError> {
         let data = self.require_data_dir()?.to_owned();
         let (left, right) = (left.to_owned(), right.to_owned());
+        let service = self.clone();
         tokio::task::spawn_blocking(move || {
             let data = local(&data)?;
             let left = instances::load(&data, &left)?;
@@ -1794,7 +1990,12 @@ impl AppService {
                 return Err(failure("只支持本机 NTFS 独立实例"));
             }
             let volume = owner.state().map_err(failure)?.id;
+            let cache = service.configured_file_cache(None).ok().flatten();
             let mut preview = SharingPreview {
+                mods: 0,
+                assets: 0,
+                packs: 0,
+                game_files: 0,
                 candidates: 0,
                 logical_savings_bytes: 0,
                 games: [
@@ -1806,8 +2007,9 @@ impl AppService {
             };
             for (name, (sha1, size)) in materials.files {
                 let mut ids = Vec::new();
+                let mut digest = String::new();
                 for (game, id) in [(&l, left.id()), (&r, right.id())] {
-                    let f = match CheckedFile::open(&checked(game, Path::new(&name))?) {
+                    let mut f = match CheckedFile::open(&checked(game, Path::new(&name))?) {
                         Ok(file) => file,
                         Err(e) if e.kind() == ErrorKind::NotFound => break,
                         Err(e) => return Err(failure(e)),
@@ -1832,12 +2034,30 @@ impl AppService {
                     {
                         break;
                     }
+                    let (actual, strong) = f.digest().map_err(failure)?;
+                    if actual != sha1 || (!digest.is_empty() && digest != strong) {
+                        break;
+                    }
+                    digest = strong;
                     ids.push(seen.id);
                 }
-                if ids.len() == 2 && ids[0] != ids[1] {
+                if ids.len() == 2
+                    && ids[0] != ids[1]
+                    && recoverable(cache.as_deref(), &name, &sha1, size, &digest)
+                {
+                    if name.starts_with("assets/") {
+                        preview.assets += 1
+                    } else if runtime_path(&name) {
+                        preview.game_files += 1
+                    } else if name.to_ascii_lowercase().ends_with(".zip") {
+                        preview.packs += 1
+                    } else {
+                        preview.mods += 1
+                    }
                     preview.candidates_by_path.insert(
                         name,
                         ReviewedFile {
+                            digest,
                             sha1,
                             bytes: size,
                             ids: [ids[0], ids[1]],
@@ -2028,7 +2248,15 @@ impl AppService {
                                 Some(Approval::Pair(plan)) => Some(plan.as_ref()),
                                 _ => None,
                             };
-                            project_pair(&mut store, left, right, archive.as_deref(), review)
+                            let cache = service.configured_file_cache(None).ok().flatten();
+                            project_pair(
+                                &mut store,
+                                left,
+                                right,
+                                archive.as_deref(),
+                                review,
+                                cache.as_deref(),
+                            )
                         }
                         _ => unreachable!("async actions handled before spawning"),
                     }

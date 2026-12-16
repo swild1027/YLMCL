@@ -620,6 +620,56 @@ impl Tools {
         card
     }
 
+    fn file_modes(&self, cx: &Context<Self>) -> Div {
+        let t = cx.theme();
+        let count = self
+            .owner
+            .upgrade()
+            .and_then(|d| d.read(cx).shelf.as_ref().map(|s| s.rows.len()));
+        let volume = match self.volume {
+            Some("ReFS") => {
+                "新游戏位置支持 ReFS 块克隆，符合条件的同卷文件自动使用，修改时各自保存。"
+            }
+            Some("NTFS") => {
+                "新游戏位置为 NTFS。换用支持块克隆的 ReFS 卷后，符合条件的同卷文件自动使用。"
+            }
+            _ => {
+                "同一 ReFS 卷支持块克隆时自动使用，改动各自保存。没能确认当前新游戏位置支持此功能。"
+            }
+        };
+        let mode = |glyph, label: &'static str, kind: &'static str, detail: &'static str| {
+            ui::row()
+                .gap_3()
+                .child(ui::icon(glyph).text_color(t.primary))
+                .child(
+                    ui::column()
+                        .flex_1()
+                        .gap_1()
+                        .child(
+                            ui::row()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                                .child(ui::tag(kind, t.muted_foreground)),
+                        )
+                        .child(ui::note(detail, cx)),
+                )
+        };
+        let owner = self.owner.clone();
+        ui::panel(cx).p_4().gap_3()
+            .child(ui::row()
+                .child(ui::section("游戏文件的存放方式"))
+                .child(ui::explain("storage-modes-guide","版本隔离与文件共享",
+                    "版本隔离决定游戏到哪个目录读写。受管硬链接只共享能校验、能恢复的相同文件，不改变版本隔离。",
+                    "在应用内替换共享文件时会单独写入。退出硬链接可恢复独立文件。停止新增只影响以后的共享。ReFS 写时复制会保留独立文件，是否命中取决于每次复制。",cx)))
+            .child(mode(Glyph::Folder,"独立复制","默认","每份游戏保留自己的文件，无需开启。"))
+            .child(mode(Glyph::Layers,"受管硬链接","按游戏启用",
+                if count==Some(0){"先在启动器资料区安装或导入两份游戏。"}else{"共享游戏资源、程序文件与 Mod，存档、配置和手改文件除外。"})
+                .child(Button::new("manage-hardlinks").primary().label("管理硬链接")
+                    .icon(ui::icon(Glyph::ChevronRight))
+                    .disabled(count.is_none_or(|n|n==0)||self.reading)
+                    .on_click(move|_,w,cx|crate::player::manage::maintenance::open_sharing(&owner,w,cx))))
+            .child(mode(Glyph::HardDrive,"ReFS 快速克隆","自动 · 写时复制",volume))
+    }
+
     pub(super) fn storage(&self, d: Div, cx: &mut Context<Self>) -> Div {
         let busy = self.reading;
         let root = self.root.clone();
@@ -671,6 +721,10 @@ impl Tools {
             .filter(|(_, e)| self.locations_view.includes(e));
         let mut content = d
             .gap_3()
+            .when(
+                cfg!(windows) && self.locations_view == Group::Current,
+                |d| d.child(self.file_modes(cx)),
+            )
             .child(ui::toolbar().child(groups).child(toolbar))
             .children(
                 self.error

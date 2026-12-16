@@ -542,7 +542,13 @@ impl Render for Presentation {
                     )
                     .child(
                         Button::new("toggle-instance-presentation")
-                            .ghost()
+                            .outline()
+                            .aria_expanded(self.opened)
+                            .icon(crate::ui::icon(if self.opened {
+                                gpui_kit::assets::IconName::ChevronDown
+                            } else {
+                                gpui_kit::assets::IconName::Pencil
+                            }))
                             .label(if self.opened { "收起" } else { "编辑…" })
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.opened = !s.opened;

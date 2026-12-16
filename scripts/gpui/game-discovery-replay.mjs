@@ -130,6 +130,17 @@ try {
   assert.equal((await element("result-local")).label,"原地添加 2");
   assert(!(await row("accept-library-candidate:","白桦林")));
   assert.equal((await state()).selected,selected);
+  await click("window-preferences");
+  await click("存储中心");
+  await wait("manage-hardlinks");
+  await settle();
+  await click("manage-hardlinks");
+  await wait("sharing-close");
+  await capture("12-external");
+  assert(!(await element("sharing-deploy")));
+  await click("sharing-close");
+  await wait("sharing-close",true);
+  assert.equal((await state()).selected,selected);
   await writeFile(join(output,"checks.json"),JSON.stringify({disks:disks.length,confirmedDisks:0,locations:6,accepted:1,frames:evidence},null,2));
   console.log("PASS folder discovery, scope cancellation, filters, guidance, one explicit registration, "+evidence.length+" frames");
 } finally {

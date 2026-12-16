@@ -29,6 +29,40 @@ struct Target {
     window: AnyWindowHandle,
 }
 
+pub(crate) fn open_sharing(owner: &WeakEntity<Desktop>, w: &mut Window, cx: &mut App) {
+    let Some(desktop) = owner.upgrade() else {
+        return;
+    };
+    let d = desktop.read(cx);
+    let Some(shelf) = d.shelf.as_ref() else {
+        return;
+    };
+    let Some(first) = shelf
+        .rows
+        .iter()
+        .find(|r| Some(&r.instance.id) == shelf.selected.as_ref())
+        .or_else(|| shelf.rows.first())
+    else {
+        return;
+    };
+    let target = Target {
+        instance: first.instance.clone(),
+        app: d.service.clone(),
+        files: d.files.clone(),
+        desktop: owner.clone(),
+        window: w.window_handle(),
+    };
+    let rows = shelf.rows.clone();
+    let view = cx.new(|cx| sharing::Panel::with_games(target, rows, w, cx));
+    show(
+        view,
+        "管理 受管硬链接".into(),
+        sharing::Panel::committing,
+        w,
+        cx,
+    );
+}
+
 impl Manage {
     pub(super) fn maintenance_actions(&self, cx: &Context<Self>) -> Div {
         let local_pack = self.row.instance.source.kind == ylmcl_contract::InstanceSourceKind::Local;
@@ -87,13 +121,13 @@ impl Manage {
                         d.child(
                             Button::new("open-storage-sharing")
                                 .outline()
-                                .label("存储共享")
+                                .label("受管硬链接")
                                 .tooltip(
                                     "查看可共享的发行文件、影响范围和退出方式。不会自动启用共享。",
                                 )
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     let target = s.maintenance_target(w);
-                                    let title = format!("{} · 存储共享", s.row.display_name());
+                                    let title = format!("{} · 受管硬链接", s.row.display_name());
                                     let view = cx.new(|cx| sharing::Panel::new(target, w, cx));
                                     show(view, title, sharing::Panel::committing, w, cx);
                                 })),

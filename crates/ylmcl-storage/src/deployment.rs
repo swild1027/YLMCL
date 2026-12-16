@@ -6,6 +6,29 @@ use std::{fs, io, path::Path};
 
 pub use crate::file_identity::Identity;
 
+/// Advisory only. The actual write checks the source and the destination
+/// handles again. Never create a probe file or infer a volume from its letter.
+pub fn directory_volume(path: &Path) -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = fs::OpenOptions::new()
+            .access_mode(0x80) // FILE_READ_ATTRIBUTES
+            .custom_flags(0x02000000) // FILE_FLAG_BACKUP_SEMANTICS
+            .open(path)
+            .ok()?;
+        if windows::is_ntfs(&dir) {
+            return Some("NTFS");
+        }
+        if crate::materialize::block_clone_capable(&dir) {
+            return Some("ReFS");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    None
+}
+
 /// A read handle used for candidate donor material, not deployment aliases.
 pub fn open_independent_source(path: &Path) -> io::Result<fs::File> {
     let file = file_identity::open(path, true)?;

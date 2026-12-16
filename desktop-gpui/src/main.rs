@@ -62,6 +62,12 @@ enum Page {
     Operator,
 }
 
+impl Page {
+    fn has_portrait(self) -> bool {
+        matches!(self, Self::Player | Self::Library | Self::Manage)
+    }
+}
+
 enum Event {
     Shelf(u64, u64, Result<player::Shelf, String>),
     InstallStarted(Page, String, Result<String, String>),
@@ -686,7 +692,9 @@ impl Desktop {
             }
             self.page = next;
             self.selected_at = None;
-            self.portrait.update(cx, |p,cx| p.set_visible(next==Page::Player && !self.account_overlay,cx));
+            self.portrait.update(cx, |p, cx| {
+                p.set_visible(next.has_portrait() && !self.account_overlay, cx)
+            });
             self.manage_resources(false, cx);
             self.intake.reset();
             self.home_scene.update(cx, |s, cx| s.set_home_visible(next == Page::Player, cx));
@@ -932,7 +940,8 @@ impl Desktop {
                     if s.shelf.is_none() {
                         s.refresh_player()
                     }
-                    s.portrait.update(cx, |p, cx| p.set_visible(s.page==Page::Player, cx));
+                    s.portrait
+                        .update(cx, |p, cx| p.set_visible(s.page.has_portrait(), cx));
                     view::install_theme(s.page, cx);
                     cx.notify();
                 },

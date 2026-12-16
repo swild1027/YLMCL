@@ -5,8 +5,8 @@ use ylmcl_cli::{EXIT_ARGS, EXIT_INSTALL, EXIT_OK};
 const USAGE: &str = "ylmcl-cli sharing status|enable|disable|drain|collect --data-dir DIR
 ylmcl-cli sharing deploy --data-dir DIR --left INSTANCE --right INSTANCE [--archive ORIGINAL.zip]
 ylmcl-cli sharing leave --data-dir DIR --instance INSTANCE
-ylmcl-cli sharing detach --data-dir DIR --instance INSTANCE --file mods/NAME.jar [--keep-changed]
-ylmcl-cli sharing repair --data-dir DIR --instance INSTANCE --file mods/NAME.jar [--archive ORIGINAL.zip] [--keep-changed]
+ylmcl-cli sharing detach --data-dir DIR --instance INSTANCE --file RELATIVE_PATH [--keep-changed]
+ylmcl-cli sharing repair --data-dir DIR --instance INSTANCE --file RELATIVE_PATH [--archive ORIGINAL_FILE_OR_PACK] [--keep-changed]
 ylmcl-cli sharing resume --data-dir DIR --instance INSTANCE
 明确启用的 NTFS 试点。disable 立即停止新增；leave 每次最多独立化 16 项，可重复。";
 

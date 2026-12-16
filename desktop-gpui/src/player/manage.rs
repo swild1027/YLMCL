@@ -1,4 +1,4 @@
-mod maintenance;
+pub(crate) mod maintenance;
 mod presentation;
 mod worlds;
 
@@ -1013,7 +1013,15 @@ impl Render for Manage {
                             );
                         })),
                 )
-            });
+            })
+            .children(loaded.map(|d| {
+                d.wardrobe_shortcut(
+                    self.owner.clone(),
+                    Page::Manage,
+                    if compact { 70. } else { 84. },
+                    cx,
+                )
+            }));
         let tabs = ui::row()
             .w_full()
             .flex_shrink_0()

@@ -4,12 +4,13 @@ use crate::{
     Desktop, Page,
     player::{self, Row},
     preferences::Preferences,
+    ui,
 };
 use gpui_kit::{
     assets::IconName,
     base::TestSupportExt as _,
     component::{
-        ActiveTheme, Disableable, Icon,
+        ActiveTheme, Disableable, Icon, WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
     },
@@ -219,6 +220,88 @@ impl Desktop {
                     .icon(glyph(IconName::SlidersHorizontal).text_color(t.muted_foreground))
                     .on_click(cx.listener(move |s, _, w, cx| s.manage(&manage, false, w, cx))),
             )
+    }
+
+    /// A shortcut to the same wardrobe across the player workspace. It
+    /// represents the launcher character, never a promise of a game's login.
+    pub(super) fn wardrobe_shortcut(
+        &self,
+        owner: WeakEntity<Desktop>,
+        page: Page,
+        height: f32,
+        cx: &App,
+    ) -> Button {
+        let library = page == Page::Library;
+        let visible = !self.portrait.read(cx).wardrobe && !self.account_overlay;
+        let t = cx.theme();
+        let width = height * 0.71;
+        let trigger = self.portrait_trigger.clone();
+        Button::new(if library {
+            "library-wardrobe"
+        } else {
+            "game-wardrobe"
+        })
+        .track_focus(&self.portrait_trigger)
+        .ghost()
+        .p_0()
+        .rounded(px(11.))
+        .h(px(height))
+        .w(px(width))
+        .flex_shrink_0()
+        .accessibility_label("我的衣柜")
+        .tooltip("打开我的衣柜。这里展示启动器角色，每份游戏的启动身份可单独设置。")
+        .child(
+            div()
+                .size_full()
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(0.19))
+                        .right(relative(0.19))
+                        .bottom(relative(0.033))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(t.foreground.opacity(0.12)),
+                )
+                .when(visible, |d| d.child(self.portrait.clone()))
+                .when(!visible, |d| {
+                    d.children(
+                        self.sidebar_poster
+                            .clone()
+                            .map(|im| img(im).object_fit(ObjectFit::Contain).size_full()),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .bottom_0()
+                        .rounded_full()
+                        .bg(t.background.opacity(0.92))
+                        .p(px(3.))
+                        .child(
+                            ui::icon(IconName::Shirt)
+                                .size(px(12.))
+                                .text_color(t.primary),
+                        ),
+                ),
+        )
+        .on_click(move |_, w, cx| {
+            let owner = owner.clone();
+            let trigger = trigger.clone();
+            w.defer(cx, move |w, cx| {
+                if w.has_active_dialog(cx) || w.has_active_sheet(cx) {
+                    return;
+                }
+                let _ = owner.update(cx, |s, cx| {
+                    if s.page == page && !s.account_overlay && !s.portrait.read(cx).wardrobe {
+                        trigger.focus(w, cx);
+                        s.open_wardrobe(false, w, cx);
+                    }
+                });
+            });
+        })
     }
 
     fn dressing_room(&self, height: f32, artwork: bool, cx: &Context<Self>) -> Div {

@@ -470,6 +470,12 @@ impl Tools {
             out = out.child(
                 row().child(
                     Button::new(("show-server-trial-group", i))
+                        .aria_expanded(expanded)
+                        .icon(crate::ui::icon(if expanded {
+                            gpui_kit::assets::IconName::ChevronDown
+                        } else {
+                            gpui_kit::assets::IconName::ChevronRight
+                        }))
                         .outline()
                         .label(format!(
                             "{}测试组 {} · 保留 {} · 停用 {}",

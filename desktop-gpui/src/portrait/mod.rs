@@ -360,10 +360,13 @@ impl Portrait {
         let skin = self.skin.clone();
         let view = cx.weak_entity();
         let outside = self.outside;
-        div().size_full().child(
+        div().track_focus(&self.focus).size_full().child(
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, cx| {
+                    if !bounds.intersects(&window.content_mask().bounds) {
+                        return;
+                    }
                     // Read the most recent pointer at the frame's paint phase instead
                     // of presenting a background result from an older input sample.
                     let mut pointer = outside.unwrap_or_else(|| window.mouse_position());

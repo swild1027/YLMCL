@@ -17,6 +17,8 @@ use ylmcl_app::{
 mod storage;
 
 pub(super) struct Tools {
+    owner: WeakEntity<crate::Desktop>,
+    volume: Option<&'static str>,
     svc: Arc<AppService>,
     rt: Handle,
     root: PathBuf,
@@ -38,8 +40,15 @@ pub(super) struct Tools {
     notice: Option<&'static str>,
 }
 impl Tools {
-    pub(super) fn new(svc: Arc<AppService>, rt: Handle, root: PathBuf) -> Self {
+    pub(super) fn new(
+        svc: Arc<AppService>,
+        rt: Handle,
+        root: PathBuf,
+        owner: WeakEntity<crate::Desktop>,
+    ) -> Self {
         Self {
+            owner,
+            volume: None,
             svc,
             rt,
             root,
@@ -108,6 +117,7 @@ impl Tools {
             .expanded
             .and_then(|i| self.entries.get(i))
             .map(|entry| (entry.area, entry.previous, entry.path.clone()));
+        self.volume = None;
         self.entries.clear();
         self.impact = None;
         let seq = self.seq;
@@ -115,9 +125,14 @@ impl Tools {
         self.usage.clear();
         self.cleanup = None;
         self.pending = None;
-        let t = self
-            .rt
-            .spawn_blocking(move || svc.storage_locations().map_err(|e| e.message));
+        let t = self.rt.spawn_blocking(move || {
+            let entries = svc.storage_locations().map_err(|e| e.message)?;
+            let volume = entries
+                .iter()
+                .find(|e| e.area == Some(Area::Instances) && !e.previous && e.online)
+                .and_then(|e| ylmcl_storage::deployment::directory_volume(&e.path));
+            Ok::<_, String>((entries, volume))
+        });
         cx.spawn(async move |v, cx| {
             let r = t.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = v.update(cx, |s, cx| {
@@ -126,7 +141,8 @@ impl Tools {
                 }
                 s.reading = false;
                 match r {
-                    Ok(v) => {
+                    Ok((v, volume)) => {
+                        s.volume = volume;
                         s.entries = v;
                         if let Some((area, previous, path)) = expanded {
                             s.expanded = s.entries.iter().position(|entry| {

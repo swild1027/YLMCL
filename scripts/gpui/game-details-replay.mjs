@@ -42,6 +42,31 @@ const shot=async name=>{
   await copyFile(image.path,join(root,name+".png"));
   shots.push({name,page:data.page,viewport:data.viewport,selected:data.selected});
 };
+async function character(route, id){
+  await wait(id);
+  const {reduced}=await call("preview_inventory_motion",{enabled:true});
+  const positions=[];
+  for(const [name,x,y] of [["left",0.03,0.12],["right",0.97,0.68]]){
+    await call("move",{target:point(x,y)});
+    await delay(170);
+    const pose=(await state()).portrait;
+    assert(pose&&pose.width>0);
+    assert.equal(pose.head,pose.body);
+    assert(Math.abs(pose.nod+pose.pitch)<0.0001);
+    positions.push(pose);
+    await shot(route+"-"+name);
+  }
+  if(!reduced)assert.notEqual(positions[0].head,positions[1].head);
+  assert.equal((await state()).portrait.renders,positions[1].renders);
+  await call("preview_inventory_motion",{enabled:false});
+  await click(id);
+  await wait("my-skins");
+  await shot(route+"-wardrobe");
+  await key("escape");
+  await wait("my-skins",true);
+  await delay(340);
+  await wait(id);
+}
 try {
   await call("resize",{width:1120,height:790});
   await wait("play");
@@ -51,6 +76,7 @@ try {
   const row="library-row:"+original;
   await wait(row);
   await shot("library");
+  await character("library","library-wardrobe");
   const large=(await find(row)).bounds.height;
   await click("library-compact");
   await delay(250);
@@ -74,6 +100,8 @@ try {
   await click("choose-"+original);
   await wait("back-instance");
   await shot("overview");
+  await character("overview","game-wardrobe");
+  assert.equal((await state()).selected,original);
   await click("世界");
   await wait("export-world");
   await wait("selected-world-icon");

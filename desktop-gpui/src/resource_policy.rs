@@ -179,7 +179,7 @@ impl Desktop {
         }
         if expired(
             &mut r.inventory,
-            hidden(Page::Player) && self.portrait.read(cx).inventory_cached(),
+            (parked || !self.page.has_portrait()) && self.portrait.read(cx).inventory_cached(),
             now,
             if self.page == Page::Operator {
                 Duration::ZERO

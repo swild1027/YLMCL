@@ -38,6 +38,7 @@ pub(crate) enum SceneLead {#[default] Artwork, Layout, Music}
 use editor::Kind;
 pub(crate) use editor::{Editor, LaunchOptionsSaved};
 pub(crate) struct Workspace {
+    owner: WeakEntity<crate::Desktop>,
     prefs: Entity<preferences::Panel>,
     home_scene: Entity<crate::home_scene::HomeScene>,
     home_layout: Entity<crate::home_layout::Panel>,
@@ -195,9 +196,14 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn new(desktop: &crate::Desktop, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        desktop: &crate::Desktop,
+        owner: WeakEntity<crate::Desktop>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let sub = cx.observe(&desktop.settings, |_, _, cx| cx.notify());
         Self {
+            owner,
             prefs: desktop.settings.clone(),
             home_scene: desktop.home_scene.clone(),
             home_layout: desktop.home_layout.clone(),
@@ -465,7 +471,12 @@ impl Workspace {
         self.extra
             .get_or_insert_with(|| {
                 cx.new(|_| {
-                    maintenance::Tools::new(self.svc.clone(), self.rt.clone(), self.data.clone())
+                    maintenance::Tools::new(
+                        self.svc.clone(),
+                        self.rt.clone(),
+                        self.data.clone(),
+                        self.owner.clone(),
+                    )
                 })
             })
             .clone()

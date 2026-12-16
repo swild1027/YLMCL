@@ -22,6 +22,20 @@ pub(crate) struct RepairAcquisition {
     donors: InstalledArtifacts,
 }
 
+// No URL from a local game document is trusted. For Minecraft objects
+// the digest itself determines the complete official address.
+fn repair_url(hash: &FileHash, url: &str) -> bool {
+    crate::recipe::public_url(url)
+        || (hash.algorithm == ylmcl_storage::HashAlgorithm::Sha1
+            && valid_hash(&hash.value)
+            && url
+                == format!(
+                    "https://resources.download.minecraft.net/{}/{}",
+                    &hash.value[..2],
+                    hash.value
+                ))
+}
+
 impl RepairAcquisition {
     pub(crate) async fn discover(
         service: &AppService,
@@ -38,7 +52,7 @@ impl RepairAcquisition {
     }
 
     pub(crate) fn may_supply(&self, hash: &FileHash, url: Option<&str>) -> bool {
-        url.is_some_and(crate::recipe::public_url)
+        url.is_some_and(|u| repair_url(hash, u))
             || self.donors.has_candidate(hash)
             || self
                 .cache
@@ -54,7 +68,7 @@ impl RepairAcquisition {
         url: Option<&str>,
         dest: &Path,
     ) -> Result<(), CommandError> {
-        let url = url.filter(|s| crate::recipe::public_url(s));
+        let url = url.filter(|s| repair_url(&hash, s));
         let manager = service.file_downloader(None)?;
         let options = DownloadOptions {
             installed_artifacts: self.donors.clone(),

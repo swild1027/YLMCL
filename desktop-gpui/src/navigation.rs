@@ -199,7 +199,7 @@ const COMMANDS: &[Command] = &[
     Command {
         to: Destination::Section(crate::settings::Tab::Storage),
         name: "存储中心",
-        keywords: "占用 清理 缓存 空间 路径 旧位置 磁盘",
+        keywords: "占用 清理 缓存 空间 路径 旧位置 磁盘 存储共享 硬链接 硬连接 独立复制 快速克隆 块克隆 写时复制 ReFS CoW NTFS Mod",
         key: "",
         icon: Glyph::HardDrive,
     },
@@ -351,7 +351,9 @@ impl Desktop {
         self.home_layout.update(cx, |s, cx| s.prepare(w, cx));
         self.chrome.update(cx, |s, cx| s.prepare(w, cx));
         if self.settings_page.is_none() {
-            self.settings_page = Some(cx.new(|cx| crate::settings::Workspace::new(self, cx)));
+            let owner = cx.weak_entity();
+            self.settings_page =
+                Some(cx.new(|cx| crate::settings::Workspace::new(self, owner, cx)));
         }
         self.set_page(Page::Settings, cx);
         self.scroll.set_offset(point(px(0.), px(0.)));

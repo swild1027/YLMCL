@@ -172,3 +172,62 @@ pub(crate) fn message(text: impl Into<SharedString>, warning: bool, cx: &App) ->
                 .child(text.into()),
         )
 }
+
+/// The whole header is one keyboard stop and one hit target. Keep the
+/// direction and action visible even before hover and in reduced motion.
+pub(crate) fn settings_row(
+    id: &'static str,
+    title: &'static str,
+    summary: impl Into<SharedString>,
+    icon: IconName,
+    open: bool,
+    cx: &App,
+) -> Button {
+    let t = cx.theme();
+    let verb = if open { "收起" } else { "展开" };
+    let summary = summary.into();
+    let ink = if open { t.primary } else { t.foreground };
+    Button::new(id)
+        .outline()
+        .tab_stop(true)
+        .aria_expanded(open)
+        .accessibility_label(format!("{verb}{title} · {summary}"))
+        .w_full()
+        .h(px(64.))
+        .rounded(px(12.))
+        .bg(t.secondary)
+        .border_color(if open {
+            t.primary.opacity(0.48)
+        } else {
+            t.border
+        })
+        .p_0()
+        .child(
+            row()
+                .size_full()
+                .px_4()
+                .gap_3()
+                .child(crate::ui::icon(icon).text_color(t.primary))
+                .child(section(title).flex_shrink_0().text_color(t.foreground))
+                .child(note(summary, cx).flex_1().text_right().truncate())
+                .child(
+                    row()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .px_3()
+                        .h(px(32.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(ink.opacity(0.23))
+                        .bg(ink.opacity(0.07))
+                        .text_color(ink)
+                        .text_sm()
+                        .child(verb)
+                        .child(crate::ui::icon(if open {
+                            assets::IconName::ChevronDown
+                        } else {
+                            assets::IconName::ChevronRight
+                        })),
+                ),
+        )
+}

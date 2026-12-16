@@ -6,7 +6,7 @@ mod rows;
 use rows::Item;
 pub(crate) use rows::{Anchor, Rows};
 
-use crate::{Desktop, ui};
+use crate::{Desktop, Page, ui};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     assets::IconName,
@@ -247,7 +247,10 @@ impl Desktop {
                         "同一个版本也可以有几份独立配置。点击游戏名称就能管理它。",
                         "首页会记住上次成功打开的游戏。切换卡片只影响这次选择。不同游戏是否共用存档取决于隔离设置。",cx)))
                 .child(quick))
-            .child(ui::panel(cx).px_4().py_3().gap_2().child(ui::row().gap_4()
+            .child(ui::panel(cx).flex_row().items_center().px_3().py_2().gap_3()
+                .child(self.wardrobe_shortcut(cx.weak_entity(),Page::Library,88.,cx))
+                .child(div().w(px(1.)).h(px(65.)).bg(t.border))
+                .child(ui::column().flex_1().min_w_0().gap_2().child(ui::row().gap_4()
                 .child(div().min_w_0().flex_1().child(Input::new(&self.library_search)
                     .id("library-search").aria_label("搜索实例库").prefix(ui::icon(IconName::Search)).h(px(38.))))
                 .child(Checkbox::new("library-compact").label("紧凑列表").checked(self.compact_rows())
@@ -259,7 +262,7 @@ impl Desktop {
                     .tooltip("重新读取游戏和已登记目录").on_click(cx.listener(|s,_,_,cx|{
                         s.refresh_player();s.read_pools(cx);cx.notify()
                     }))))
-                .child(self.discovery.clone()))
+                .child(self.discovery.clone())))
     }
 }
 

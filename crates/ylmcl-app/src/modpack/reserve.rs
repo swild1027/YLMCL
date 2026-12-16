@@ -397,7 +397,13 @@ pub(crate) fn sharing_release(
         .members
         .iter()
         .filter_map(|(path, member)| {
-            (crate::managed_sharing::member_path(path)
+            (eligible(path)
+                && (member.archive_entry.is_some()
+                    || member
+                        .public_url
+                        .as_deref()
+                        .is_some_and(crate::recipe::public_url)
+                    || value.retained)
                 && !intent::suppresses(&value, path)
                 && effective.as_ref().is_none_or(|e| {
                     e.files.get(path).and_then(Option::as_deref) == Some(member.sha1.as_str())

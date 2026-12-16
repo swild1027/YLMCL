@@ -1,5 +1,5 @@
 use super::{Panel, feed, store::AnnouncementMode};
-use crate::settings::{muted, section, title};
+use crate::settings::{muted, section};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable,
@@ -36,38 +36,27 @@ impl Render for Panel {
                 "未订阅"
             }
         });
-        section(cx)
+        crate::ui::column()
+            .gap_2()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(title("更新与公告"))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(muted(summary, cx))
-                            .child(
-                                Button::new("notices-disclosure")
-                                    .ghost()
-                                    .label(if self.expanded { "收起" } else { "展开" })
-                                    .accessibility_label(if self.expanded {
-                                        "收起更新与公告"
-                                    } else {
-                                        "展开更新与公告"
-                                    })
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.expanded = !s.expanded;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
+                crate::ui::settings_row(
+                    "notices-disclosure",
+                    "更新与公告",
+                    summary,
+                    assets::IconName::Bell,
+                    self.expanded,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.expanded = !s.expanded;
+                    cx.notify();
+                })),
             )
-            .children(self.expanded.then(|| self.contents(w, cx)))
+            .children(
+                self.expanded
+                    .then(|| self.contents(w, cx))
+                    .map(|content| section(cx).child(content)),
+            )
     }
 }
 

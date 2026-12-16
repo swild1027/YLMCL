@@ -72,6 +72,36 @@ async fn shared_addon_replacement_batch_exit_and_player_override_do_not_touch_th
     let before = state(&b0);
     assert_eq!(state(&a0).id, before.id);
 
+    // A toggle renames the one directory entry and does not change shared bytes.
+    let original = state(&path(&b.game_dir, 3));
+    let listed = app
+        .list_local_mods(ylmcl_contract::ListLocalModsRequest {
+            instance_id: a.id.clone(),
+        })
+        .unwrap();
+    let entry = listed
+        .rows
+        .iter()
+        .find(|r| r.file_name == "03.jar")
+        .unwrap();
+    let toggle = |row_id, enabled| {
+        app.set_local_mod_enabled(ylmcl_contract::SetLocalModEnabledRequest {
+            instance_id: a.id.clone(),
+            row_id,
+            enabled,
+        })
+        .unwrap()
+    };
+    let disabled = toggle(entry.row_id.clone(), false);
+    assert_eq!(
+        state(&a.game_dir.join("mods/03.jar.disabled")).id,
+        original.id
+    );
+    assert_eq!(state(&path(&b.game_dir, 3)).id, original.id);
+    assert!(!b.game_dir.join("mods/03.jar.disabled").exists());
+    assert!(toggle(disabled.row_id, true).enabled);
+    assert_eq!(state(&path(&a.game_dir, 3)).id, original.id);
+
     let user = temp.path().join("override.jar");
     fs::write(&user, b"player-approved replacement").unwrap();
     let install = AddonRequest {
@@ -394,4 +424,213 @@ async fn confirmed_pair_rejects_new_physical_inputs_and_stale_pool_authority() {
     assert_eq!(state(&l).id, state(&r).id);
     assert_eq!(state(&r).links, 3);
     assert!(report.issues.is_empty());
+}
+
+// An actual installation transaction records the two independently published
+// games. Neither gameplay data nor the cache itself may become a deployment.
+#[tokio::test]
+async fn reviewed_runtime_links_have_separate_recovery_material_and_respect_edits() {
+    use std::collections::BTreeMap;
+    use ylmcl_storage::{revision, sha1_hex, InstallTransaction, Integrity};
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let cache = tmp.path().join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    let svc = AppService::new(AppConfig {
+        data_dir: Some(data.clone()),
+        cache: Some(cache.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let create = |name: &str| {
+        svc.create_instance(ylmcl_contract::CreateInstanceRequest::new(name, "1.20.1"))
+            .unwrap()
+    };
+    let a = create("A");
+    let b = create("B");
+    let sha = sha1_hex(b"sound");
+    let sound = format!("assets/objects/{}/{sha}", &sha[..2]);
+    let library = "libraries/org/sample/lib/1/lib-1.jar";
+    let client = "versions/1.20.1/1.20.1.jar";
+    let items = [
+        (sound.as_str(), "sound", true),
+        (library, "lib", true),
+        (client, "main", true),
+        ("libraries/org/edit.jar", "edit", true),
+        ("libraries/org/unowned.jar", "other", false),
+        ("libraries/org/no-cache.jar", "uncached", true),
+        ("saves/w/level.dat", "save", true),
+        ("config/preferences.json", "config", true),
+        ("versions/1.20.1/other.jar", "unknown", true),
+        ("mods/no-origin.jar", "user", true),
+        ("libraries/org/natives/file.dll", "native", true),
+    ];
+    for row in [&a, &b] {
+        let mut tx = InstallTransaction::begin(&row.game_dir).await.unwrap();
+        let mut materials = BTreeMap::new();
+        for (name, payload, owned) in items {
+            let bytes = payload.as_bytes();
+            let hash = sha1_hex(bytes);
+            tx.stage_file(
+                name,
+                &mut &bytes[..],
+                Integrity::sha1(&hash, Some(bytes.len() as u64)).unwrap(),
+            )
+            .await
+            .unwrap();
+            if payload != "uncached" {
+                fs::write(cache.join(format!("{hash}.blob")), bytes).unwrap();
+            }
+            materials.insert(name.to_owned(), revision::Material { sha1: hash, owned });
+        }
+        let head = revision::RevisionHead {
+            instance: row.id.clone(),
+            publication: tx.id().into(),
+            previous: None,
+            registry_baseline: None,
+            number: 1,
+            marker: "versions/1.20.1/1.20.1.json".into(),
+            isolated: false,
+            written: items.len(),
+            reused: 0,
+            network_bytes: 0,
+            unix_ms: 0,
+        };
+        let record = revision::Revision {
+            head: head.clone(),
+            documents: vec![],
+            materials,
+        };
+        tx.stage_metadata(&revision::manifest_path(&row.id, tx.id()).unwrap(), &record)
+            .await
+            .unwrap();
+        tx.stage_metadata(&revision::head_path(&row.id), &head)
+            .await
+            .unwrap();
+        tx.stage_json(&head.marker, &serde_json::json!({"id":"1.20.1"}))
+            .await
+            .unwrap();
+        tx.commit_retained().await.unwrap().cleanup().await.unwrap();
+    }
+    svc.open_instances().await.unwrap();
+    let state = |p: &Path| CheckedFile::open(p).unwrap().state().unwrap();
+    fs::write(a.game_dir.join("libraries/org/edit.jar"), "mine").unwrap();
+    let view = svc.sharing_overview(&a.id).await.unwrap();
+    assert!(view.choices.iter().any(|r| r.id == b.id));
+    let review = svc.preview_sharing(&a.id, &b.id).await.unwrap();
+    assert_eq!(
+        (review.assets, review.game_files, review.mods, review.packs),
+        (1, 2, 0, 0)
+    );
+    let cache_lib = cache.join(format!("{}.blob", sha1_hex(b"lib")));
+    fs::write(&cache_lib, "bad").unwrap();
+    assert!(svc.confirm_sharing(review).await.is_err());
+    assert!(!data.join("managed-sharing/ledger.json").exists());
+    fs::write(&cache_lib, "lib").unwrap();
+    let review = svc.preview_sharing(&a.id, &b.id).await.unwrap();
+    assert_eq!(svc.confirm_sharing(review).await.unwrap().projected, 6);
+    for (idx, (name, payload, _)) in items.iter().enumerate() {
+        let sa = state(&a.game_dir.join(name));
+        let sb = state(&b.game_dir.join(name));
+        assert_eq!(sa.id == sb.id, idx < 3, "{name}");
+        if idx < 3 {
+            assert_eq!(sa.links, 3);
+            assert_eq!(
+                state(&cache.join(format!("{}.blob", sha1_hex(payload.as_bytes())))).links,
+                1
+            );
+        }
+    }
+    let repair = |name: &str, archive| SharingAction::Repair {
+        instance: a.id.clone(),
+        file: name.into(),
+        archive,
+        keep_changed: false,
+    };
+    svc.managed_sharing(repair(library, None)).await.unwrap();
+    assert_ne!(
+        state(&a.game_dir.join(library)).id,
+        state(&b.game_dir.join(library)).id
+    );
+    let original = tmp.path().join("client.jar");
+    fs::write(&original, b"nope").unwrap();
+    assert!(svc
+        .managed_sharing(repair(client, Some(original.clone())))
+        .await
+        .is_err());
+    assert_eq!(
+        state(&a.game_dir.join(client)).id,
+        state(&b.game_dir.join(client)).id
+    );
+    fs::write(&original, b"main").unwrap();
+    svc.managed_sharing(repair(client, Some(original)))
+        .await
+        .unwrap();
+    fs::write(a.game_dir.join(client), b"mine").unwrap();
+    assert_eq!(fs::read(b.game_dir.join(client)).unwrap(), b"main");
+    svc.managed_sharing(SharingAction::Leave {
+        instance: a.id.clone(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(state(&a.game_dir.join(&sound)).links, 1);
+    assert_eq!(
+        fs::read(a.game_dir.join("libraries/org/edit.jar")).unwrap(),
+        b"mine"
+    );
+}
+
+#[tokio::test]
+async fn issued_resource_and_shader_packs_can_be_shared_and_repaired() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = AppService::new(AppConfig {
+        data_dir: Some(temp.path().join("data")),
+        ..Default::default()
+    })
+    .unwrap();
+    let pack = temp.path().join("resource.mrpack");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&pack).unwrap());
+    let opts = zip::write::SimpleFileOptions::default();
+    zip.start_file("modrinth.index.json", opts).unwrap();
+    zip.write_all(br#"{"formatVersion":1,"game":"minecraft","versionId":"resource","name":"Resource test","dependencies":{"minecraft":"1.20.1"},"files":[]}"#).unwrap();
+    let resources = [
+        "resourcepacks/paint.zip",
+        "shaderpacks/light.zip",
+        "config/skip.zip",
+        "saves/skip.zip",
+    ];
+    for name in resources {
+        zip.start_file(format!("overrides/{name}"), opts).unwrap();
+        zip.write_all(name.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let import = |name: &str| ImportModpackRequest {
+        path: pack.clone(),
+        name: Some(name.into()),
+        java: None,
+        keep_repair_materials: Some(false),
+        update_from: None,
+    };
+    let a = app.import_modpack(import("one")).await.unwrap().instance;
+    let b = app.import_modpack(import("two")).await.unwrap().instance;
+    let r = app.preview_sharing(&a.id, &b.id).await.unwrap();
+    assert_eq!(r.packs, 2);
+    assert_eq!(app.confirm_sharing(r).await.unwrap().projected, 4);
+    let state = |p: &Path| CheckedFile::open(p).unwrap().state().unwrap();
+    for (idx, name) in resources.iter().enumerate() {
+        assert_eq!(
+            state(&a.game_dir.join(name)).id == state(&b.game_dir.join(name)).id,
+            idx < 2
+        )
+    }
+    app.managed_sharing(SharingAction::Repair {
+        instance: a.id.clone(),
+        file: resources[0].into(),
+        archive: Some(pack),
+        keep_changed: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(state(&a.game_dir.join(resources[0])).links, 1);
+    assert_eq!(state(&b.game_dir.join(resources[0])).links, 2);
 }

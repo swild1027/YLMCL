@@ -64,6 +64,9 @@ for (const branch of ["changed", "normal"]) {
           dependencies: { minecraft: "1.21.1" },
         }),
         "overrides/mods/moon.jar": bytes,
+        "overrides/resourcepacks/night.zip": zip({"pack.mcmeta":"{}"}),
+        "overrides/shaderpacks/clouds.zip": zip({"shaders/composite.fsh":"sample"}),
+        "overrides/saves/world/level.dat": Buffer.from("player data"),
         "overrides/config/personal.txt": "initial",
       });
       await writeFile(join(files, "月桂林.mrpack"), pack);
@@ -119,7 +122,19 @@ for (const branch of ["changed", "normal"]) {
       await click("manage-completed");
       await wait("open-storage-sharing");
       await capture("02-manager");
-      await click("open-storage-sharing");
+      if (branch === "normal") {
+        await click("window-preferences");
+        await click("存储中心");
+        await wait("manage-hardlinks");
+        await capture("02-file-modes");
+        await click("manage-hardlinks");
+        await wait("sharing-close");
+        await pause(425);
+        await send("click", {target:{by:"label",role:"ComboBox",name:"选择要管理的游戏"}});
+        await click("option-" + pair[1]);
+      } else {
+        await click("open-storage-sharing");
+      }
       await wait("sharing-close");
       await capture("03-storage");
       await send("click", { target: { by: "label", role: "ComboBox", name: "选择另一个实例" } });
@@ -132,12 +147,17 @@ for (const branch of ["changed", "normal"]) {
       await click("option-" + pair[0]);
       await wait("sharing-deploy");
       await capture("05-preview");
+      const pathState = async rel => Promise.all([0,1].map(i => state(join(game(i),rel))));
       await assert.rejects(readFile(ledger), { code: "ENOENT" });
       if (branch === "changed") await writeFile(mod(1), other);
       await click("sharing-deploy");
       await wait(branch === "normal" ? "sharing-leave" : "sharing-error");
       await capture("06-deployment");
       const after = await Promise.all([state(mod(0)), state(mod(1))]);
+      for(const rel of ["resourcepacks/night.zip","shaderpacks/clouds.zip","saves/world/level.dat","config/personal.txt"]){
+        const files=await pathState(rel);
+        assert.equal(files[0].id===files[1].id,branch==="normal" && rel.endsWith(".zip"),rel);
+      }
       const book = await readFile(ledger, "utf8").then(JSON.parse, (e) => {
         if (e.code !== "ENOENT") throw e;
         return null;

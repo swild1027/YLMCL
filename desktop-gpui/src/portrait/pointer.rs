@@ -51,6 +51,7 @@ impl Portrait {
         use std::time::Duration;
         if self.wardrobe
             || !self.visible
+            || !self.focus.is_rendered(window)
             || cx.reduce_motion()
             || !window.is_window_active()
             || self.outside_task.is_some()
@@ -100,6 +101,7 @@ impl Portrait {
                     entity.update(cx, |s, cx| {
                         if s.outside_epoch != epoch
                             || !s.visible
+                            || !s.focus.is_rendered(window)
                             || s.wardrobe
                             || cx.reduce_motion()
                             || !window.is_window_active()

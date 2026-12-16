@@ -216,7 +216,7 @@ fn open_saved_window(cx: &mut App) {
             }
             v.portrait.update(cx, |p, cx| {
                 p.bind_window(window, cx);
-                p.set_visible(v.page == super::Page::Player, cx)
+                p.set_visible(v.page.has_portrait() && !v.account_overlay, cx)
             });
         });
         view

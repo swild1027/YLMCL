@@ -100,7 +100,7 @@ impl Desktop {
         }
         self.portrait.update(cx, |p, cx| {
             p.close_wardrobe(cx);
-            p.set_visible(self.page == Page::Player, cx)
+            p.set_visible(self.page.has_portrait() && !self.account_overlay, cx)
         });
         if !keep_poster && let Some(im) = self.sidebar_poster.take() {
             crate::portrait::retire_image(im, cx)
@@ -114,7 +114,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         use gpui_kit::component::WindowExt;
-        let trigger = if self.page != Page::Player {
+        let trigger = if self.page != Page::Player && !self.portrait_trigger.is_focused(window) {
             self.account_trigger.clone()
         } else if from_identity {
             self.identity_trigger.clone()
