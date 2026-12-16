@@ -83,6 +83,7 @@ pub struct Shelf {
     pub rows: Arc<Vec<Row>>,
     pub selected: Option<String>,
     pub issues: Arc<[String]>,
+    pub storage_attention: Option<ylmcl_app::storage_center::Area>,
 }
 
 pub async fn shelf(
@@ -90,9 +91,15 @@ pub async fn shelf(
     preview: Option<String>,
     previous: Option<Arc<Vec<Row>>>,
 ) -> Result<Shelf, String> {
-    let list = service.open_instances().await.map_err(|e| e.message)?;
+    let (list, storage_attention) = service
+        .open_instances_with_storage()
+        .await
+        .map_err(|e| e.message)?;
     tokio::task::spawn_blocking(move || {
         let mut issues: Vec<_> = list.issues.into_iter().map(|i| i.message).collect();
+        // Keep per-path diagnostics in the manager but don't repeat identical
+        // advice for adjacent unavailable roots on the home page.
+        issues.dedup();
         let mut covers: HashMap<_, _> = previous
             .iter()
             .flat_map(|rows| rows.iter())
@@ -134,6 +141,7 @@ pub async fn shelf(
             rows: Arc::new(rows),
             selected,
             issues: issues.into(),
+            storage_attention,
         }
     })
     .await

@@ -714,6 +714,7 @@ impl Desktop {
         } else {
             self.launch_message.clone()
         };
+        let storage_attention = shelf.and_then(|s| s.storage_attention);
         let solo = shelves.is_empty()
             && layout.note().is_none()
             && !missing
@@ -776,11 +777,40 @@ impl Desktop {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(quiet(self.player_note.clone(), cx).flex_1().min_w_0())
+                        .flex_wrap()
+                        .when(storage_attention.is_some(), |d| {
+                            d.bg(t.secondary)
+                                .rounded(px(12.))
+                                .p_3()
+                                .child(glyph(IconName::HardDrive).text_color(t.primary))
+                        })
+                        .child(quiet(self.player_note.clone(), cx).flex_1().min_w(px(244.)))
+                        .when_some(storage_attention, |d, area| {
+                            d.child(
+                                Button::new("review-game-storage")
+                                    .outline()
+                                    .label("核对存储位置")
+                                    .tooltip("直接查看需核对的目录。不会移动游戏或写入新位置。")
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.show_preferences(w, cx);
+                                        if s.page == Page::Settings
+                                            && let Some(panel) = &s.settings_page
+                                        {
+                                            panel.update(cx, |p, cx| {
+                                                p.review_locations(area, w, cx)
+                                            });
+                                        }
+                                    })),
+                            )
+                        })
                         .child(
                             Button::new("retry-shelf")
                                 .ghost()
-                                .label("重新读取实例")
+                                .label(if storage_attention.is_some() {
+                                    "重新读取"
+                                } else {
+                                    "重新读取游戏"
+                                })
                                 .disabled(self.player_busy)
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.refresh_player();

@@ -92,6 +92,7 @@ async fn virtual_library_keeps_the_tail_anchor_and_focus_through_the_real_detail
         accounts: app.accounts().map_err(|e| e.message),
         login: Ok(None),
         issues: Arc::default(),
+        storage_attention: None,
     };
     let (window, desktop) = root(cx, app.clone(), dir, runtime.handle().clone(), shelf);
     let initial = cx
@@ -363,6 +364,7 @@ async fn virtual_library_delete_confirms_the_exact_directory_and_preserves_its_n
         accounts: app.accounts().map_err(|e| e.message),
         login: Ok(None),
         issues: Arc::default(),
+        storage_attention: None,
     };
     let (window, desktop) = root(cx, app.clone(), dir, runtime.handle().clone(), shelf);
     let actions: SharedString = format!("library-more:{target}").into();
@@ -471,6 +473,7 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
         accounts: service.accounts().map_err(|e| e.message),
         login: Ok(None),
         issues: Arc::default(),
+        storage_attention: None,
     };
     let (window, desktop) = root(cx, service.clone(), dir, runtime.handle().clone(), shelf);
     cx.update_window(window.into(), |_, w, cx| {
@@ -593,6 +596,7 @@ async fn local_server_history_reads_archives_outside_the_live_tree(cx: &mut Test
         accounts: service.accounts().map_err(|e| e.message),
         login: Ok(None),
         issues: Arc::default(),
+        storage_attention: None,
     };
     let (window, _desktop) = root(cx, service.clone(), dir, runtime.handle().clone(), shelf);
     cx.update_window(window.into(), |_, w, cx| {

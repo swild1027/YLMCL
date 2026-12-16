@@ -730,13 +730,20 @@ impl Render for Manage {
                                 .label("查看全局默认值")
                                 .icon(Icon::from(assets::IconName::ArrowRight).size(px(16.)))
                                 .on_click(cx.listener(|s, _, w, cx| {
-                                    let _ = s.owner.update(cx, |owner, cx| {
-                                        owner.show_preferences(w, cx);
-                                        if owner.page == Page::Settings
-                                            && let Some(p) = &owner.settings_page
-                                        {
-                                            p.update(cx, |panel, cx| panel.show_game_defaults(cx));
-                                        }
+                                    // Saving the current visit reads this editor. Finish
+                                    // handling the click before the host parks the page.
+                                    let owner=s.owner.clone();
+                                    let editor=cx.entity_id();
+                                    w.defer(cx,move |w,cx|{
+                                        let _=owner.update(cx,|desktop,cx|{
+                                            if desktop.page!=Page::Manage || desktop.manager.as_ref().is_none_or(|m|m.entity_id()!=editor) {
+                                                return;
+                                            }
+                                            desktop.show_preferences(w,cx);
+                                            if desktop.page==Page::Settings && let Some(p)=&desktop.settings_page{
+                                                p.update(cx,|panel,cx|panel.show_game_defaults(cx));
+                                            }
+                                        });
                                     });
                                 })),
                         ),

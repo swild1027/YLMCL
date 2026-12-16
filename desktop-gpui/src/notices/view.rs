@@ -8,6 +8,7 @@ use gpui_kit::{
         input::Input,
         radio::RadioGroup,
     },
+    prelude::FluentBuilder as _,
     *,
 };
 
@@ -72,7 +73,11 @@ impl Render for Panel {
 
 impl Panel {
     fn contents(&self, w: &Window, cx: &Context<Self>) -> Div {
-        let mut content = div().flex().flex_col().gap_3().children(self.official.clone());
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(self.official.clone());
         if self.reading {
             return content.child(
                 muted("正在读取订阅偏好…", cx)
@@ -85,6 +90,11 @@ impl Panel {
             let changing = self.saving;
             let dirty = draft.trim() != prefs.feed;
             let checking = self.request.as_ref().is_some_and(|r| !r.automatic);
+            let source_needed = prefs.publisher_enabled() && prefs.feed.is_empty();
+            let show_source = prefs.publisher_enabled()
+                || !draft.is_empty()
+                || !prefs.feed.is_empty()
+                || self.publisher_help;
             let announcement_style = if w.viewport_size().width >= px(900.) {
                 RadioGroup::horizontal("notices-announcements")
             } else {
@@ -92,6 +102,7 @@ impl Panel {
             };
             content = content
                 .child(label("版本提醒"))
+                .when(!prefs.scheduled()&&!source_needed,|d|d.child(muted("选择想收到的提醒。没有勾选时，不会定期检查这些订阅。",cx)))
                 .child(div().flex().flex_wrap().gap_4()
                     .child(Checkbox::new("notices-releases").label("Minecraft 正式版")
                         .checked(prefs.releases).disabled(changing).on_click(cx.listener(|s, checked, _, cx| {
@@ -116,22 +127,27 @@ impl Panel {
                         }
                     })))
                 .child(div().flex().flex_col().gap_2()
-                    .child(label("公告订阅源（仅显示消息，不能安装更新）"))
+                    .child(crate::ui::row().child(
+                        Button::new("notices-guide").ghost()
+                            .label(if self.publisher_help {"收起订阅源说明"}else{"自定义公告与版本消息…"})
+                            .aria_expanded(self.publisher_help)
+                            .on_click(cx.listener(|s,_,_,cx|{s.publisher_help = !s.publisher_help;cx.notify()}))))
+                    .when(show_source,|d|d
+                    .child(label("发行者通知源"))
                     .child(div().flex().flex_wrap().items_center().gap_2()
                         .child(div().w_full().max_w(px(470.)).child(
                             Input::new(&field.input).id("notices-feed").aria_label("发行者通知源").disabled(changing)))
                         .child(Button::new("notices-save").outline().label("保存通知源")
                             .disabled(changing || !dirty).on_click(cx.listener(|s, _, _, cx| s.save_feed(cx)))))
-                    .child(muted("可选填 HTTPS 订阅地址。这里的消息不会改变官方更新来源。", cx))
+                    .child(muted(if source_needed{"请先填写并保存 HTTPS 地址，才能检查你选择的发行者消息。"}else{"通知源只提供消息，不能安装更新。"}, cx))
                     .children(self.address_error.as_ref().map(|e| {
                         div().id("notices-address-error").role(Role::Alert).text_sm()
                             .text_color(cx.theme().danger).child(e.clone())
                     }))
-                    .children((dirty && self.address_error.is_none()).then(|| muted("检查使用已保存的通知源。", cx))))
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(Button::new("notices-check").primary().label(if checking { "正在检查…" } else { "检查已选订阅" })
-                        .disabled(changing || checking).on_click(cx.listener(|s, _, _, cx| s.check(false, cx))))
-                    .child(Button::new("notices-format").ghost().label("复制清单格式")
+                    .children((dirty && self.address_error.is_none()).then(|| muted("检查使用已保存的通知源。", cx)))))
+                .when(self.publisher_help,|d|d.child(crate::ui::column().gap_1()
+                    .child(muted("订阅公告或发行者的版本消息时，使用发行者提供的 HTTPS 地址。它与启动器官方更新分开。",cx))
+                    .child(crate::ui::row().child(Button::new("notices-format").ghost().label("复制发布者用的 JSON 示例")
                         .on_click(cx.listener(|s, _, _, cx| {
                             let example = serde_json::json!({
                                 "format": "ylmcl-notices/1", "version": feed::CURRENT,
@@ -141,7 +157,10 @@ impl Panel {
                                 serde_json::to_string_pretty(&example).expect("built-in notice sample")));
                             s.info = Some("已复制通知源 JSON 示例。".into());
                             cx.notify();
-                        }))));
+                        }))))))
+                .when(prefs.scheduled(),|d|d.child(crate::ui::row()
+                    .child(Button::new("notices-check").primary().label(if checking { "正在检查…" } else { "检查已选订阅" })
+                        .disabled(changing || checking).on_click(cx.listener(|s, _, _, cx| s.check(false, cx))))));
         }
         content = content
             .children(

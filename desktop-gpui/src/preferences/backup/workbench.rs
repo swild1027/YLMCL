@@ -323,7 +323,10 @@ pub(super) fn reset(root: &Path, group: super::ResetGroup) -> Result<Changes, St
                 changes.0.push(Change::Notices(previous, next));
             }
         }
-        ResetGroup::Community | ResetGroup::Launch | ResetGroup::Transfers => (),
+        ResetGroup::Community
+        | ResetGroup::Launch
+        | ResetGroup::Transfers
+        | ResetGroup::Isolation => (),
     }
     Ok(changes)
 }

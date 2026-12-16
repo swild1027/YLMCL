@@ -24,6 +24,7 @@ pub(super) struct Tools {
     entries: Vec<StorageLocation>,
     usage: std::collections::BTreeMap<usize, Result<ylmcl_app::storage_center::Usage, String>>,
     locations_view: storage::Group,
+    attention:Option<Area>,
     expanded: Option<usize>,
     impact: Option<storage::Impact>,
     pending: Option<(Area, Option<PathBuf>)>,
@@ -46,6 +47,7 @@ impl Tools {
             entries: vec![],
             usage: Default::default(),
             locations_view: Default::default(),
+            attention:None,
             expanded: Some(0),
             impact: None,
             pending: None,
@@ -64,6 +66,7 @@ impl Tools {
         self.screen = None;
         self.impact = None;
         self.locations_view = Default::default();
+        self.attention=None;
         self.expanded = Some(0);
         self.cleanup = None;
         self.pending = None;
@@ -73,6 +76,12 @@ impl Tools {
         self.notice = None;
         self.reading = false;
         cx.notify()
+    }
+    pub(super) fn review_locations(&mut self,area:Area,cx:&mut Context<Self>){
+        self.leave(cx);
+        self.attention=Some(area);
+        self.locations_view=storage::Group::Attention;
+        self.locations(cx);
     }
     pub(super) fn locations(&mut self, cx: &mut Context<Self>) {
         if self.screen == Some(false) {

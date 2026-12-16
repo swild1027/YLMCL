@@ -368,6 +368,22 @@ impl Panel {
         };
         let has_changes = self.has_changes(plan, cx);
         let mut extra = Vec::new();
+        if plan.old_game.isolation != plan.game.isolation {
+            let label = |v| match v {
+                ylmcl_contract::IsolationPolicy::Off => "使用游戏根目录",
+                ylmcl_contract::IsolationPolicy::All => "所有版本分开",
+                ylmcl_contract::IsolationPolicy::ModCapable => "仅可安装模组的版本分开",
+                ylmcl_contract::IsolationPolicy::NonRelease => "仅非正式版分开",
+                ylmcl_contract::IsolationPolicy::ModCapableOrNonRelease => {
+                    "可安装模组的版本与非正式版分开"
+                }
+            };
+            extra.push((
+                "默认游戏隔离",
+                label(plan.old_game.isolation).to_owned(),
+                label(plan.game.isolation).to_owned(),
+            ));
+        }
         if plan.old_shell.sources != plan.shell.sources {
             extra.push((
                 "分类下载源",
@@ -495,10 +511,6 @@ impl Panel {
                 "下载、版本列表与目录",
             ),
             (
-                plan.old_game.isolation != plan.game.isolation,
-                "默认隔离策略",
-            ),
-            (
                 plan.old_game.gc != plan.game.gc
                     || plan.old_game.window_title != plan.game.window_title,
                 "默认窗口标题与 GC",
@@ -546,7 +558,7 @@ impl Render for Panel {
         let backup = section(cx)
             .child(title("迁移设置"))
             .child(muted(
-                "用 JSON 备份转移外观、工作台、启动和下载偏好。导入前先预览；不搬动实例、账号、订阅地址或媒体文件。",
+                "换机时若要保留背景和音乐，请先导入媒体，再导入设置。设置文件只包含偏好，游戏和世界历史需单独迁出，账号需重新登录。",
                 cx,
             ))
             .child(

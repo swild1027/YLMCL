@@ -260,6 +260,15 @@ impl Tools {
         cx.notify()
     }
     pub(super) fn regroup(&mut self) {
+        if let Some(area)=self.attention.take(){
+            if let Some(index)=self.entries.iter().position(|item|item.area==Some(area)&&Group::Attention.includes(item)){
+                self.expanded=Some(index);
+            }else{
+                self.status=Some(format!("{}位置已不在异常列表。可以返回游玩页重新读取。",area.label()));
+                self.locations_view=Group::Current;
+                self.expanded=self.entries.iter().position(|item|item.area==Some(area)&&!item.previous);
+            }
+        }
         if !self
             .entries
             .iter()

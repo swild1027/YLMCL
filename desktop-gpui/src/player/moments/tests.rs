@@ -51,6 +51,7 @@ async fn player_moments_saves_and_frames_only_on_explicit_apply(cx: &mut TestApp
         accounts: app.accounts().map_err(|e| e.message),
         login: Ok(None),
         issues: issues.into(),
+        storage_attention: None,
     };
     cx.update(|cx| {
         gpui_kit::init(cx);

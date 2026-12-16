@@ -620,6 +620,8 @@ pub(crate) fn ensure_isolation_change(
 pub(crate) struct Registry {
     pub(crate) instances: Vec<LoadedInstance>,
     pub(crate) issues: Vec<InstanceIssue>,
+    /// Native recovery routing. Do not infer a setting or permission from translated prose.
+    pub(crate) storage_attention: Option<crate::storage_center::Area>,
     pub(crate) selected_instance_id: Option<String>,
 }
 
@@ -1188,13 +1190,17 @@ pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
         data_dir,
         crate::storage_center::Area::Instances,
         |area, path| {
-            registry.issues.push(issue(
-                path,
+            registry.storage_attention.get_or_insert(area);
+            let hint = if area == crate::storage_center::Area::Trials {
+                "诊断试跑位置已离线或被替换。这里的试跑副本暂不可用，其他位置的游戏不受此项影响。"
+                    .to_owned()
+            } else {
                 format!(
-                    "部分{}目录离线或已被替换，请在存储中心核对原位置。",
+                    "部分{}位置已离线或被替换。请连接原磁盘后再核对。",
                     area.label()
-                ),
-            ))
+                )
+            };
+            registry.issues.push(issue(path, hint))
         },
     )
     .unwrap_or_else(|e| {

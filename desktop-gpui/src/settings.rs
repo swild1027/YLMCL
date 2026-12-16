@@ -183,6 +183,12 @@ impl Workspace {
         cx.notify()
     }
 
+    pub(crate) fn review_locations(&mut self,area:ylmcl_app::storage_center::Area,w:&mut Window,cx:&mut Context<Self>){
+        self.select(Tab::Storage,w,cx);
+        self.extra(cx).update(cx,|e,cx|e.review_locations(area,cx));
+        cx.notify();
+    }
+
     pub(crate) fn show_game_defaults(&mut self, cx: &mut Context<Self>) {
         self.tab = Tab::Game;
         self.isolation = false;

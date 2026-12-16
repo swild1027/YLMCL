@@ -13,16 +13,18 @@ pub(crate) enum ResetGroup {
     Notices,
     Launch,
     Transfers,
+    Isolation,
 }
 
 impl ResetGroup {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Appearance,
         Self::MusicWindowNav,
         Self::Community,
         Self::Notices,
         Self::Launch,
         Self::Transfers,
+        Self::Isolation,
     ];
 
     pub(crate) fn id(self) -> &'static str {
@@ -33,6 +35,7 @@ impl ResetGroup {
             Self::Notices => "reset-notices",
             Self::Launch => "reset-launch-defaults",
             Self::Transfers => "reset-transfers",
+            Self::Isolation => "reset-isolation",
         }
     }
 
@@ -43,7 +46,8 @@ impl ResetGroup {
             Self::Community => "社区资源",
             Self::Notices => "通知订阅",
             Self::Launch => "游戏默认值",
-            Self::Transfers => "下载与隔离",
+            Self::Transfers => "下载偏好",
+            Self::Isolation => "默认游戏隔离",
         }
     }
 
@@ -63,7 +67,10 @@ impl ResetGroup {
                 "恢复全局 Java、内存、游戏窗口和 GC，并移除全局自定义参数、启动前命令；实例例外不变。"
             }
             Self::Transfers => {
-                "恢复下载来源、并发、限速、安装与缓存目录设置，以及默认隔离；现有文件和任务不迁移。"
+                "恢复下载来源、并发、限速及下载目录偏好。不会更改默认隔离或搬动文件。"
+            }
+            Self::Isolation => {
+                "只恢复默认游戏隔离。继承默认值的游戏可能改用其他存档和 Mod 目录。已有文件不会移动，单独设置过的游戏不变。"
             }
         }
     }
@@ -115,6 +122,8 @@ pub(super) fn preview(svc: &AppService, dir: &Path, group: ResetGroup) -> Result
         }
         ResetGroup::Transfers => {
             game.transfers = LauncherSettings::default();
+        }
+        ResetGroup::Isolation => {
             game.isolation = Default::default();
         }
     }
@@ -158,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn all_six_groups_flip_only_their_settings_and_keep_existing_content() {
+    fn resetting_downloads_preserves_isolation_and_all_seven_groups_are_independent() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let svc = AppService::new(AppConfig {
@@ -323,7 +332,18 @@ mod tests {
             svc.portable_settings().unwrap().isolation,
             IsolationPolicy::All
         );
+        let isolation = preview(&svc, root, ResetGroup::Isolation).unwrap();
+        assert_eq!(isolation.game.transfers, transfers.transfers);
         apply(ResetGroup::Transfers);
+        let downloads = svc.portable_settings().unwrap();
+        assert_eq!(downloads.isolation, IsolationPolicy::All);
+        assert_eq!(downloads.transfers, LauncherSettings::default());
+        assert!(
+            isolation.apply(&svc, root).is_err(),
+            "stale reset cannot restore old transfer paths"
+        );
+        assert_eq!(svc.portable_settings().unwrap(), downloads);
+        apply(ResetGroup::Isolation);
         assert_eq!(svc.portable_settings().unwrap(), Default::default());
         assert_eq!(fs::read(witness).unwrap(), b"already downloaded");
         assert_eq!(fs::read(picture_path).unwrap(), scene_bytes);

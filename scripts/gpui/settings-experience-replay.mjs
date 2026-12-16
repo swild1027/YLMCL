@@ -54,9 +54,39 @@ try{
   await wait("play");
   const game=(await state()).selected;
   assert(game);
+  await wait("review-game-storage");
+  await shot("storage-warning");
+  await click("review-game-storage");
+  await wait("problem-stores");
+  await until(async()=> (await op("inspect",{query:"storage-area-"})).elements.length===2);
+  const direct=(await op("inspect",{query:"storage-area-"})).elements;
+  assert(direct.some(e=>e.label.includes("诊断试跑")&&e.label.includes("位置已变化")));
+  await shot("direct-check");
+  await click("nav-back");await wait("play");
+  assert.equal((await state()).selected,game);
   await op("press",{key:"ctrl-,"});
+  await click("外观");
   await wait("effects-guide");
   await shot("appearance");
+  await click("通知与维护");
+  await wait("notices-releases");
+  assert(!await control("notices-check"));
+  assert(!await control("notices-format"));
+  await shot("no-subscriptions");
+  await click("notices-guide");await wait("notices-format");
+  await shot("source-example");
+  await click("notices-guide");await wait("notices-format",true);
+  await click("迁移与重置");
+  await wait("reset-transfers");
+  await wait("reset-isolation");
+  await shot("separate-resets");
+  for(const key of ["reset-transfers","reset-isolation"]){
+    await click(key);
+    await wait("backup-cancel");await shot(key);
+    await click("backup-cancel");await wait("backup-cancel",true);await pause(270);
+  }
+  await click("外观");await wait("effects-guide");
+
   await change("轻量","preference","simple");
   assert((await state()).effects.reduced);
   await click("player");
@@ -93,11 +123,11 @@ try{
   await op("preview_inventory_motion",{enabled:false});
   await op("resize",{width:900,height:620});
   await op("press",{key:"ctrl-k"});
-  await wait("dialog-0");
+  await until(async()=> (await op("inspect",{query:"intake",limit:1})).intake.dialog);
   await op("type",{text:"存储"});
   await shot("quick-go");
   await op("press",{key:"enter"});
-  await wait("dialog-0",true);
+  await until(async()=> !(await op("inspect",{query:"intake",limit:1})).intake.dialog);
   await wait("cache-completed");
   await shot("storage");
   await click("problem-stores");

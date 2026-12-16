@@ -95,6 +95,16 @@ impl AppService {
 
     /// Fold a committed game-root receipt back into a stale registry document on reopening.
     pub async fn open_instances(&self) -> Result<ListInstancesResponse, CommandError> {
+        self.open_instances_with_storage()
+            .await
+            .map(|(list, _)| list)
+    }
+
+    /// Same scan and repair pass as open_instances. The optional area permits
+    /// a direct remedy without a second disk traversal or changing the wire DTO.
+    pub async fn open_instances_with_storage(
+        &self,
+    ) -> Result<(ListInstancesResponse, Option<crate::storage_center::Area>), CommandError> {
         let base = self.require_data_dir()?.to_owned();
         let worker_error =
             |e: tokio::task::JoinError| CommandError::new(ErrorCode::InstallFailed, e.to_string());
@@ -130,9 +140,12 @@ impl AppService {
                 });
             }
         }
-        tokio::task::spawn_blocking(move || registry.into_response())
-            .await
-            .map_err(worker_error)
+        tokio::task::spawn_blocking(move || {
+            let attention = registry.storage_attention;
+            (registry.into_response(), attention)
+        })
+        .await
+        .map_err(worker_error)
     }
 
     /// Recheck one explicit selection using the library's visibility rules.
@@ -307,7 +320,9 @@ impl AppService {
     /// when the player reopens the same instance.
     pub fn remember_game_window(&self, id: &str) -> Result<(), CommandError> {
         if self.launcher_state()?.selected_instance_id.as_deref() != Some(id) {
-            self.select_instance(SelectInstanceRequest { instance_id: id.into() })?;
+            self.select_instance(SelectInstanceRequest {
+                instance_id: id.into(),
+            })?;
         }
         Ok(())
     }

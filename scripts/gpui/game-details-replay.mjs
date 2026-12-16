@@ -127,6 +127,14 @@ try {
   await wait("view-launch-defaults");
   await call("resize",{width:900,height:620});
   await shot("game-settings");
+  await click("view-launch-defaults");
+  await wait("运行条件");
+  assert.equal((await state()).page,"settings");
+  await shot("global-defaults");
+  await click("nav-back");
+  await wait("view-launch-defaults");
+  assert.equal((await state()).selected,original);
+  await shot("restored-settings");
   await click("back-instance");
   await wait(row);
   assert.equal((await state()).selected,original);
