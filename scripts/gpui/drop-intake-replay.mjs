@@ -2,6 +2,7 @@
 // contain no runnable game. A local test-signed suite may optionally be supplied.
 import assert from "node:assert/strict";
 import { crc32, deflateSync } from "node:zlib";
+import { u16, u32, zip } from "./sample-zip.mjs";
 import { mkdir, writeFile, readFile, realpath, rm, copyFile, lstat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { startReplay } from "./agent-client.mjs";
@@ -38,8 +39,7 @@ const call = async (op, fields = {}) => {
 const all = async () => (await call("inspect", { limit: 200 })).elements;
 const status = async () => await call("inspect", { query: "intake", limit: 1 });
 const pause = (ms) => call("pause", { ms });
-const wait = (key, absent = false) =>
-  call("wait_for", { target: id(key), timeout_ms: 5000, absent });
+const wait = (key, absent = false) => call("wait_for", { target: id(key), timeout_ms: 5000, absent });
 const click = async (key) => {
   await wait(key);
   let previous = "";
@@ -82,64 +82,6 @@ const drop = async (...names) => {
   await pause(220);
 };
 const write = (name, data) => writeFile(join(files, name), data);
-const u16 = (n) => {
-  const b = Buffer.alloc(2);
-  b.writeUInt16LE(n);
-  return b;
-};
-const u32 = (n) => {
-  const b = Buffer.alloc(4);
-  b.writeUInt32LE(n);
-  return b;
-};
-function zip(data) {
-  const local = [],
-    central = [];
-  let offset = 0;
-  for (const [file, value] of Object.entries(data)) {
-    const name = Buffer.from(file),
-      content = Buffer.from(value);
-    const meta = [
-      u16(20),
-      u16(2048),
-      u16(0),
-      u32(0),
-      u32(crc32(content)),
-      u32(content.length),
-      u32(content.length),
-      u16(name.length),
-      u16(0),
-    ];
-    const entry = Buffer.concat([u32(0x04034b50), ...meta, name, content]);
-    central.push(
-      Buffer.concat([
-        u32(0x02014b50),
-        u16(20),
-        ...meta,
-        u16(0),
-        u16(0),
-        u16(0),
-        u32(0),
-        u32(offset),
-        name,
-      ]),
-    );
-    offset += entry.length;
-    local.push(entry);
-  }
-  const index = Buffer.concat(central);
-  return Buffer.concat([
-    ...local,
-    index,
-    u32(0x06054b50),
-    u32(0),
-    u16(central.length),
-    u16(central.length),
-    u32(index.length),
-    u32(offset),
-    u16(0),
-  ]);
-}
 const buf = (o) => Buffer.from(JSON.stringify(o));
 function png(w, h) {
   const be = (n) => {
@@ -244,9 +186,9 @@ async function createSamples() {
   );
   await write("天光.zip", zip({ "shaders/gbuffers_basic.fsh": "void main(){}" }));
   const level = Buffer.from([
-    31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 227, 98, 96, 224, 98, 96, 113, 73, 44, 73, 228, 96, 224, 244,
-    73, 45, 75, 205, 241, 75, 204, 77, 5, 138, 164, 230, 230, 51, 51, 112, 131, 36, 194, 82, 139,
-    138, 51, 243, 243, 24, 24, 120, 59, 25, 24, 0, 27, 218, 114, 145, 48, 0, 0, 0,
+    31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 227, 98, 96, 224, 98, 96, 113, 73, 44, 73, 228, 96, 224, 244, 73,
+    45, 75, 205, 241, 75, 204, 77, 5, 138, 164, 230, 230, 51, 51, 112, 131, 36, 194, 82, 139, 138, 51,
+    243, 243, 24, 24, 120, 59, 25, 24, 0, 27, 218, 114, 145, 48, 0, 0, 0,
   ]);
   await write("独立世界.zip", zip({ "Demo/level.dat": level }));
   await write("人物.png", png(64, 64));
@@ -451,8 +393,7 @@ async function writeActions() {
   await drop("独立世界.zip");
   await click("drop-game-0");
   await wait("commit-world");
-  if ((await all()).some((x) => x.id === "accept-world-version"))
-    await click("accept-world-version");
+  if ((await all()).some((x) => x.id === "accept-world-version")) await click("accept-world-version");
   await click("commit-world");
   await wait("locate-world-result");
   await capture("world-committed");

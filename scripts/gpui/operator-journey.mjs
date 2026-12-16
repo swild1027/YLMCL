@@ -102,9 +102,11 @@ try {
   assert.equal(Boolean((await controls()).find(e=>e.id==="send-command")?.disabled),false);
   await capture("07-filled");
   await click("players");
-  await wait("permission-bridge");
-  await click("permission-bridge");
-  await wait("permission-bridge-stage");
+  await wait("permission-unavailable");
+  const vanilla=await controls();
+  assert(vanilla.some(e=>e.id==="permission-unavailable"&&e.label.includes("原版")));
+  assert(!vanilla.some(e=>e.id==="permission-bridge-stage"||e.id==="query-permission"));
+  assert(vanilla.some(e=>e.id==="online-players"&&!e.disabled));
   await send("resize",{width:900,height:620});
   await capture("08-permissions");
   await click("operations");

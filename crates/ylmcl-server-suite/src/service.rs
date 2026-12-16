@@ -756,7 +756,12 @@ impl Service {
                 let _worlds = world_locks(&root)?;
                 return crate::player_checks::compare(&self.data, &dir, &root, &req);
             }
-            "previewMaintenance" => return crate::duty::preview(&root, &dir, &req),
+            "previewMaintenance" => {
+                let mut report = crate::duty::preview(&root, &dir, &req)?;
+                report["observedRun"] =
+                    json!({"stopped":stopped,"generation":status["generation"]});
+                return Ok(report);
+            }
             "permissions" => {
                 let probe = server.runtime.permission_query(&root, &req, &status)?;
                 drop(server);
@@ -1172,7 +1177,20 @@ impl Service {
                     serde_json::from_value(req["choice"].clone()).map_err(|e| e.to_string())?,
                 )
             }
-            "stage" => return maintenance::stage(&root, &draft, &path(&req, "jar")?),
+            "stage" => {
+                if let Some(review) = req.get("bridgeReview") {
+                    let observed = inspect::inspect(&root)?;
+                    if review["serverId"] != id
+                        || review["canStage"] != true
+                        || review["kind"] != observed["kind"]
+                        || review["version"] != observed["version"]
+                        || review["draftRevision"] != maintenance::pending_plan(&draft)?["revision"]
+                    {
+                        return Err("服务器或维护草稿已变化，请重新核对查询插件。".into());
+                    }
+                }
+                return maintenance::stage(&root, &draft, &path(&req, "jar")?);
+            }
             "start"
             | "stop"
             | "setOnlinePoints"
@@ -1343,6 +1361,11 @@ impl Service {
                     }
                 }
                 "maintain" => {
+                    if req.get("observedRun").is_some_and(|expected| {
+                        expected != &json!({"stopped":stopped,"generation":status["generation"]})
+                    }) {
+                        return Err("服务器运行状态已改变，请重新预览后再维护。".into());
+                    }
                     if dir.join("clone.json").is_file() && req["reviewedExternal"] != true {
                         return Err("请确认测试副本外部依赖已隔离".into());
                     }

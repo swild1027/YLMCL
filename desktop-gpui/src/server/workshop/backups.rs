@@ -3,7 +3,10 @@ use crate::{
     disclosure::Disclosure,
     picker::{self, Choice, Confirm, Field, Picker},
 };
-use gpui_kit::component::{WindowExt, checkbox::Checkbox};
+use gpui_kit::{
+    base::TestSupportExt as _,
+    component::{WindowExt, checkbox::Checkbox},
+};
 use std::collections::BTreeMap;
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,8 +57,87 @@ struct Rollback {
     token: String,
     count: u64,
     targets: Vec<String>,
+    by_scope: Option<Counts>,
     #[serde(default)]
     preserves_player_ledgers: bool,
+}
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+struct Counts {
+    world: u64,
+    config: u64,
+}
+
+impl Rollback {
+    fn check(&self, world: bool, config: bool) -> Result<(), String> {
+        if self.token.is_empty()
+            || self.targets.len() as u64 > self.count
+            || (self.count > 0 && self.targets.is_empty())
+            || self.by_scope.is_some_and(|n| {
+                n.world.checked_add(n.config) != Some(self.count)
+                    || !world && n.world > 0
+                    || !config && n.config > 0
+            })
+        {
+            return Err("恢复清单和所选范围不一致。未执行，请刷新备份。".into());
+        }
+        Ok(())
+    }
+
+    fn action(&self) -> String {
+        match self.by_scope {
+            Some(Counts {
+                world: 0,
+                config: n,
+            }) => format!("仅恢复配置与模组 {n} 处"),
+            Some(Counts {
+                world: n,
+                config: 0,
+            }) => format!("仅恢复地图 {n} 处"),
+            _ => format!("按清单恢复 {} 处", self.count),
+        }
+    }
+}
+
+fn verified_restore(
+    result: &Value,
+    backup: &str,
+    total: u64,
+    scopes: Option<Counts>,
+) -> Result<String, String> {
+    let actual = result
+        .get("byScope")
+        .map(|v| serde_json::from_value::<Counts>(v.clone()));
+    if result["backupId"] != backup
+        || result["count"].as_u64() != Some(total)
+        || matches!(actual, Some(Err(_)))
+        || actual.and_then(Result::ok) != scopes
+        || !matches!(
+            result.get("safetyBackupId"),
+            Some(Value::Null | Value::String(_))
+        )
+    {
+        return Err(
+            "恢复回执与预览不一致，结果待核对。请查看时间轴和服务器文件，暂勿重复操作。".to_owned(),
+        );
+    }
+    let detail = if result["safetyBackupId"].is_string() {
+        "恢复前的相关内容已在时间轴留底。"
+    } else {
+        "本次未替换既有内容，未创建安全备份。"
+    };
+    let scope = match scopes {
+        Some(Counts {
+            world: 0,
+            config: n,
+        }) => format!("已恢复配置与模组 {n} 处，地图未改动。"),
+        Some(Counts {
+            world: n,
+            config: 0,
+        }) => format!("已恢复地图 {n} 处，配置与模组未改动。"),
+        Some(n) => format!("已恢复地图 {} 处、配置与模组 {} 处。", n.world, n.config),
+        None => format!("已按清单恢复 {total} 处。"),
+    };
+    Ok(format!("{scope}{detail}"))
 }
 const CATEGORIES: [(&str, &str); 7] = [
     ("", "全部文件"),
@@ -563,7 +645,10 @@ impl Restore {
             let _ = v.update(cx, |s, cx| {
                 if s.seq == seq {
                     s.loading = false;
-                    match r {
+                    match r.and_then(|plan| {
+                        plan.check(s.world, s.config)?;
+                        Ok(plan)
+                    }) {
                         Ok(plan) => s.result = Some(plan),
                         Err(e) => s.note = Some(e),
                     }
@@ -578,7 +663,10 @@ impl Restore {
         if self.working {
             return;
         }
-        let Some(token) = self.approved_plan().map(|plan| plan.token.clone()) else {
+        let Some((token, total, by_scope)) = self
+            .approved_plan()
+            .map(|plan| (plan.token.clone(), plan.count, plan.by_scope))
+        else {
             return;
         };
         let still_target = self.owner.upgrade().is_some_and(|s| {
@@ -592,6 +680,7 @@ impl Restore {
             return;
         }
         self.working = true;
+        let backup_id = self.backup.id.clone();
         let args = json!({"backupId":self.backup.id,"scope":{"world":self.world,"config":self.config},"planToken":token,"requestId":self.receipt});
         let b = self.b.clone();
         let owner = self.owner.clone();
@@ -600,14 +689,19 @@ impl Restore {
             let r = b.get::<Value>("restoreScoped", args).await;
             let _ = win.update(cx, |_, w, cx| match r {
                 Ok(r) => {
+                    let verified = verified_restore(&r, &backup_id, total, by_scope);
+                    if let Err(note) = verified {
+                        let _ = v.update(cx, |s, cx| {
+                            s.working = false;
+                            s.result = None;
+                            s.note = Some(note);
+                            cx.notify()
+                        });
+                        return;
+                    }
                     w.close_dialog(cx);
                     let _ = owner.update(cx, |s, cx| {
-                        let detail = if r["safetyBackupId"].as_str().is_some() {
-                            "恢复前的相关内容已在时间轴留底。"
-                        } else {
-                            "本次未替换既有内容，未创建安全备份。"
-                        };
-                        s.notice = Some(Ok(format!("已恢复 {} 处。{detail}", r["count"])));
+                        s.notice = Some(verified);
                         s.load(w, cx)
                     });
                 }
@@ -691,14 +785,53 @@ impl Render for Restore {
             if self.config {
                 d = d.child(quiet("本次不会替换玩家余额账本。", cx));
             }
-            let scope = match (self.world, self.config) {
-                (true, true) => "地图、配置与模组",
-                (true, false) => "地图",
-                _ => "配置与模组",
-            };
-            if p.count == 0 {
-                d = d.child(quiet("备份里没有符合所选范围的内容。", cx));
+            let summary = if let Some(n) = p.by_scope {
+                let mut labels = vec![];
+                if self.world {
+                    labels.push(if n.world == 0 {
+                        "地图 0 处，本次不会恢复地图".to_string()
+                    } else {
+                        format!("地图 {} 处", n.world)
+                    })
+                }
+                if self.config {
+                    labels.push(if n.config == 0 {
+                        "配置与模组 0 处，本次不改动配置与模组".to_string()
+                    } else {
+                        format!("配置与模组 {} 处", n.config)
+                    })
+                }
+                labels.join("  ·  ")
+            } else if self.world && self.config {
+                format!(
+                    "共 {} 处。旧套件无法分别核实地图和配置数量，请查看清单或单独勾选。",
+                    p.count
+                )
             } else {
+                format!(
+                    "{} {} 处",
+                    if self.world {
+                        "地图"
+                    } else {
+                        "配置与模组"
+                    },
+                    p.count
+                )
+            };
+            let missed = p
+                .by_scope
+                .is_some_and(|n| self.world && n.world == 0 || self.config && n.config == 0)
+                || p.count == 0
+                || p.by_scope.is_none() && self.world && self.config;
+            d = d.child(
+                div()
+                    .id("rollback-scope-counts")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(summary.clone())
+                    .child(crate::ui::message(summary, missed, cx)),
+            );
+            if p.count > 0 {
                 d = d.child(
                     crate::ui::panel(cx)
                         .p_3()
@@ -706,7 +839,7 @@ impl Render for Restore {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("已选{scope} · 实际恢复 {} 处", p.count)),
+                                .child(format!("将替换或新增 {} 处", p.count)),
                         )
                         .child(
                             div()
@@ -757,7 +890,7 @@ impl Render for Restore {
                         .label(if self.working {
                             "正在恢复…".to_owned()
                         } else if let Some(plan) = self.approved_plan() {
-                            format!("恢复 {} 处", plan.count)
+                            plan.action()
                         } else {
                             "确认恢复".to_owned()
                         })
@@ -770,3 +903,6 @@ impl Render for Restore {
 mod bookmarks;
 mod materials;
 mod view;
+
+#[cfg(test)]
+mod receipt_tests;

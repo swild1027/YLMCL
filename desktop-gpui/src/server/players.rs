@@ -5,6 +5,7 @@ use super::{
     workspace::{Tab, Workspace},
 };
 use crate::{disclosure::Disclosure, ui};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable,
@@ -15,7 +16,7 @@ use gpui_kit::{
     *,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 use tokio::runtime::Handle;
 use ylmcl_desktop_host::suite::request;
@@ -101,6 +102,8 @@ pub(super) struct Players {
     answer: Option<Result<Answer, String>>,
     details: Disclosure,
     bridge: Disclosure,
+    setup: Option<Result<Value, String>>,
+    checking: bool,
     staging: bool,
     note: Option<String>,
     roster_generation: Option<String>,
@@ -144,6 +147,8 @@ impl Players {
             answer: None,
             details: Default::default(),
             bridge: Default::default(),
+            setup: None,
+            checking: false,
             staging: false,
             note: None,
             roster_generation: None,
@@ -258,21 +263,62 @@ impl Players {
         .detach();
         cx.notify()
     }
-    fn stage(&mut self, cx: &mut Context<Self>) {
-        if self.staging {
+    fn current(&self, cx: &App) -> bool {
+        self.owner.upgrade().is_some_and(|owner| {
+            let view = owner.read(cx);
+            view.selected.as_ref() == Some(&self.id) && view.tab == Tab::Players && view.is_open()
+        })
+    }
+    fn inspect_bridge(&mut self, cx: &mut Context<Self>) {
+        if self.checking || self.staging || !self.current(cx) {
             return;
         }
-        self.staging = true;
+        self.checking = true;
+        self.setup = None;
         self.note = None;
         let id = self.id.clone();
         let data = self.data.clone();
         let task = self
             .rt
-            .spawn_blocking(move || request(&data, json!({"op":"stagePermissionBridge","id":id})));
+            .spawn_blocking(move || request(&data, json!({"op":"permissionSetup","id":id})));
+        cx.spawn(async move |view, cx| {
+            let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                s.checking = false;
+                s.setup = Some(result);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn stage(&mut self, cx: &mut Context<Self>) {
+        if self.staging || self.checking || !self.current(cx) {
+            return;
+        }
+        let Some(Ok(review)) = &self.setup else {
+            return;
+        };
+        if review["canStage"] != true || review["serverId"] != self.id {
+            return;
+        }
+        let review = review.clone();
+        self.staging = true;
+        self.note = None;
+        let id = self.id.clone();
+        let data = self.data.clone();
+        let task = self.rt.spawn_blocking(move || {
+            request(
+                &data,
+                json!({"op":"stagePermissionBridge","id":id,"review":review}),
+            )
+        });
         cx.spawn(async move |v, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = v.update(cx, |s, cx| {
                 s.staging = false;
+                s.setup = None;
                 s.note = Some(match r {
                     Ok(_) => "已加入这台服的维护草稿。尚未安装或重启。".into(),
                     Err(e) => e,
@@ -336,13 +382,42 @@ impl Render for Players {
             && [&self.name, &self.world, &self.node]
                 .iter()
                 .all(|i| !i.read(cx).value().trim().is_empty());
-        let stage = || {
-            Button::new("permission-bridge-stage")
-                .outline()
-                .label("加入插件草稿")
-                .disabled(self.staging)
-                .on_click(cx.listener(|s, _, _, cx| s.stage(cx)))
-        };
+        let core = self.owner.upgrade().and_then(|o| {
+            let view = o.read(cx);
+            if view.selected.as_ref() != Some(&self.id) {
+                return None;
+            }
+            view.details.as_ref().map(|i| i.details.kind.clone())
+        });
+        if let Some(core) = core.filter(|kind| {
+            matches!(
+                kind.as_str(),
+                "Vanilla" | "Fabric" | "Forge" | "NeoForge" | "Quilt"
+            )
+        }) {
+            let name = if core == "Vanilla" {
+                "原版".to_owned()
+            } else {
+                core
+            };
+            let hint = format!(
+                "这台{name}服务器不支持随套件提供的权限查询插件。此功能需要兼容 Paper 的插件环境和 LuckPerms。"
+            );
+            return ui::column().gap_4().child(list).child(
+                ui::panel(cx)
+                    .p_4()
+                    .gap_2()
+                    .child(ui::section("玩家权限"))
+                    .child(
+                        div()
+                            .id("permission-unavailable")
+                            .test_support()
+                            .role(Role::Status)
+                            .aria_label(hint.clone())
+                            .child(ui::note(hint, cx)),
+                    ),
+            );
+        }
         let fields = ui::row().items_start().gap_3().flex_wrap().children(
             [
                 (&self.name, "玩家名或 UUID"),
@@ -369,12 +444,38 @@ impl Render for Players {
                     .disabled(!enabled||!ready)
                     .on_click(cx.listener(|s,_,_,cx|s.permission(cx))))
                 .child(self.bridge.button("permission-bridge","准备只读查询插件",w,cx)
-                    .on_click(cx.listener(|s,_,_,cx|{s.bridge.toggle(cx.reduce_motion());cx.notify()}))))
+                    .on_click(cx.listener(|s,_,_,cx|{
+                        s.bridge.toggle(cx.reduce_motion());
+                        if s.bridge.open(){s.inspect_bridge(cx)}
+                        cx.notify()
+                    }))))
             .when(!ready,|d|d.child(ui::note("可以先填写条件，服务器就绪后再查询。",cx)))
-            .when(self.bridge.open(),|d|d.child(ui::panel(cx).gap_2().p_4()
-                .child(ui::section("Paper 与 LuckPerms"))
-                .child(ui::note("先把签名查询插件放入维护草稿。安装与重启将在维护时另行确认。",cx))
-                .child(div().flex().child(stage()))));
+            .when(self.bridge.open(),|d|{
+                let mut setup=ui::panel(cx).gap_2().p_4()
+                   .child(ui::row().justify_between().child(ui::section("Paper 与 LuckPerms"))
+                       .child(Button::new("refresh-permission-setup").ghost()
+                            .label(if self.checking{"正在核对…"}else{"重新核对"})
+                            .disabled(self.staging||self.checking).on_click(cx.listener(|s,_,_,cx|s.inspect_bridge(cx)))));
+                match &self.setup{
+                    Some(Ok(info))=>{
+                        let message=info["reason"].as_str().unwrap_or("未读到安装要求").to_owned();
+                        setup=setup.child(div().id("permission-setup-result").role(Role::Status).test_support().aria_label(message.clone()).child(ui::note(message,cx)));
+                        if info["canStage"]==true {
+                            let dependency=info["dependency"].as_str().unwrap_or("需要 LuckPerms").to_owned();
+                            setup=setup.child(div().id("permission-requirements").role(Role::Status).test_support()
+                              .aria_label(dependency.clone()).child(ui::message(dependency,matches!(info["dependencyState"].as_str(),Some("missing"|"disabling")),cx)))
+                             .child(ui::row().gap_3()
+                               .child(Button::new("permission-bridge-stage").outline()
+                                 .label(if self.staging{"正在加入…"}else{"加入插件草稿"})
+                                 .disabled(self.staging).on_click(cx.listener(|s,_,_,cx|s.stage(cx))))
+                               .child(ui::note("维护时另行确认安装与重启。",cx)));
+                        }
+                    }
+                    Some(Err(e))=>setup=setup.child(ui::message(e.clone(),true,cx)),
+                    _=>{}
+                }
+                d.child(setup)
+            });
         if self.waiting {
             policy = policy.child("等待这台服务器上的权限插件回答…")
         }
@@ -413,7 +514,10 @@ impl Render for Players {
                     if let Some(r) = &a.reason {
                         policy = policy.child(reason(r));
                         if r == "missing_bridge" && !self.bridge.open() {
-                            policy = policy.child(div().flex().child(stage()))
+                            policy = policy.child(ui::note(
+                                "先在上方「准备只读查询插件」里核对版本和依赖。",
+                                cx,
+                            ))
                         }
                     } else {
                         policy = policy
@@ -474,6 +578,13 @@ impl Render for Players {
             .pb_4()
             .child(list)
             .child(policy)
-            .children(self.note.clone())
+            .children(self.note.clone().map(|text| {
+                div()
+                    .id("permission-stage-receipt")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(text.clone())
+                    .child(ui::note(text, cx))
+            }))
     }
 }

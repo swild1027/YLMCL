@@ -78,10 +78,16 @@ async function run(mode){
       await wait("restore-config");
       await settle();
       assert.equal((await el("apply-rollback")).disabled,true);
-      await click("restore-config");
-      await pause(210);
       await click("restore-world");
+      await wait("rollback-scope-counts");
+      await capture("01-map-empty");
+      assert((await el("rollback-scope-counts")).label.includes("本次不会恢复地图"));
+      assert((await el("apply-rollback")).disabled);
+      await click("restore-config");
+      await wait("rollback-scope-counts");
       await capture("02-restore-scope");
+      assert((await el("rollback-scope-counts")).label.includes("本次不会恢复地图"));
+      assert.equal((await el("apply-rollback")).label,"仅恢复配置与模组 1 处");
       assert((await el("restore-world")).checked && (await el("restore-config")).checked);
       assert((await el("apply-rollback")).bounds.y+32<=620);
       await click("cancel-rollback");
@@ -163,6 +169,7 @@ async function run(mode){
     await click("preview-maintenance");
     await wait("cancel-plan-preview");
     await capture("11-review-live");
+    assert.equal((await el("confirm-plan")).label,"应用并启动正式服");
     assert((await el("confirm-plan")).bounds.y+32<=620);
     await click("cancel-plan-preview");
     await wait("confirm-plan",true);

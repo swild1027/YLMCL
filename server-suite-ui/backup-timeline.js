@@ -126,12 +126,12 @@ function confirmRollback(view, backup, lineage) {
   for (const [check, label, caption] of [
     [
       world,
-      "仅恢复地图",
+      "地图区块、实体和兴趣点",
       "恢复区块、实体和 POI，保留背包和进度。从箱子拿走的物品可能同时出现在旧箱子与当前背包。",
     ],
     [
       config,
-      "仅恢复配置与 Mod",
+      "服务器配置与模组",
       "覆写预览列出的设置与 Mod。保留备份中没有列出的文件。",
     ],
   ]) {
@@ -150,12 +150,14 @@ function confirmRollback(view, backup, lineage) {
   const apply = buttonElement("确认恢复", true);
   apply.disabled = true;
   let plan;
+  let requestId;
   let revision = 0;
   const id = server;
   const scope = () => ({ world: world.checked, config: config.checked });
   async function preview() {
     const turn = ++revision;
     plan = undefined;
+    apply.textContent = "确认恢复";
     apply.disabled = true;
     paths.replaceChildren();
     const selected = scope();
@@ -176,11 +178,29 @@ function confirmRollback(view, backup, lineage) {
           "当前服主套件不能确认会保留玩家余额账本。请更新后再恢复配置与 Mod，或只选地图。";
         return;
       }
+      const n = result.byScope;
+      if (!result.token || !Array.isArray(result.targets) ||
+          !Number.isSafeInteger(result.count) || result.count < result.targets.length ||
+          (result.count > 0 && !result.targets.length) ||
+          (n !== undefined && (!n || ![n.world, n.config].every(v => Number.isSafeInteger(v) && v >= 0)
+           || n.world + n.config !== result.count || (!selected.world && n.world) || (!selected.config && n.config)))) {
+        throw Error("恢复计划与范围不一致，未执行。请刷新备份。");
+      }
+      const info = [];
+      if (n) {
+        if (selected.world) info.push(n.world ? "地图 " + n.world + " 处" : "地图 0 处，本次不会恢复地图。");
+        if (selected.config) info.push(n.config ? "配置与模组 " + n.config + " 处" : "配置与模组 0 处，本次不改动配置与模组。");
+      } else {
+        info.push("共 " + result.count + " 处。旧套件无法分别核实数量，请查看清单或单独勾选。");
+      }
+      if (result.count) {
+        info.push("替换既有内容前会留下安全备份。");
+        apply.textContent = (n?.world === 0 ? "仅恢复配置与模组 " : n?.config === 0 ? "仅恢复地图 " : "按清单恢复 ") + result.count + " 处";
+      }
+      if (selected.config) info.push("不替换玩家余额账本。");
+      report.textContent = info.join("  ");
       plan = result;
-      const preservation = selected.config ? "不替换玩家余额账本。" : "";
-      report.textContent = result.count
-        ? `将恢复 ${result.count} 处。替换既有内容前会留下安全备份。${preservation}`
-        : "此快照在所选范围内没有可恢复项。";
+      requestId = intent();
       for (const path of result.targets) paths.append(el("li", path));
       if (result.count > result.targets.length)
         paths.append(
@@ -193,7 +213,7 @@ function confirmRollback(view, backup, lineage) {
   }
   let busy = false;
   apply.onclick = async () => {
-    if (active || !plan?.count) return;
+    if (active || !plan?.count || !view.isConnected || server !== id) return;
     active = busy = true;
     const selected = scope();
     apply.disabled = cancel.disabled = world.disabled = config.disabled = true;
@@ -204,8 +224,14 @@ function confirmRollback(view, backup, lineage) {
         backupId: backup.id,
         scope: selected,
         planToken: plan.token,
-        requestId: intent(),
+        requestId,
       });
+      if (result?.backupId !== backup.id || result.count !== plan.count ||
+          result.byScope?.world !== plan.byScope?.world || result.byScope?.config !== plan.byScope?.config ||
+          !(result.safetyBackupId === null || typeof result.safetyBackupId === "string")) {
+        plan = undefined;
+        throw Error("回执与预览不一致。请核对时间轴与服务器文件，暂勿重复操作。");
+      }
       dialog.close();
       if (!view.isConnected) return;
       await show("backups");
@@ -213,11 +239,12 @@ function confirmRollback(view, backup, lineage) {
         typeof result.safetyBackupId === "string"
           ? "恢复前的相关内容已在时间轴留底。"
           : "本次未替换既有内容，未创建安全备份。";
-      note(`已恢复 ${result.count} 处。${detail}`);
+      const scope = result.byScope?.world === 0 ? "地图未改动。" : result.byScope?.config === 0 ? "配置与模组未改动。" : "";
+      note(`已恢复 ${result.count} 处。${scope}${detail}`);
     } catch (error) {
       report.textContent = error.message;
-      apply.disabled =
-        cancel.disabled =
+      apply.disabled = !plan?.count;
+      cancel.disabled =
         world.disabled =
         config.disabled =
           false;

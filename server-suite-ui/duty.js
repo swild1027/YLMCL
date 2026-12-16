@@ -242,7 +242,7 @@ function maintenancePreview(parent, getInput) {
     result.append(items);
     result.append(
       taskButton(
-        "确认执行维护",
+        preview.observedRun?.stopped === true ? "应用并启动服务器" : preview.observedRun?.stopped === false ? "停服维护并重启" : "应用改动并启动",
         async () => {
           if (JSON.stringify(input) !== JSON.stringify(getInput()))
             throw Error("条件已改变，请重新预览。");
@@ -253,6 +253,7 @@ function maintenancePreview(parent, getInput) {
               id,
               ...input,
               settingsToken: preview.settingsToken,
+              observedRun: preview.observedRun,
               requestId,
             });
           } catch (e) {
@@ -279,16 +280,25 @@ async function renderPermissions(view) {
   world.placeholder = "例如 world_nether";
   permission.placeholder = "例如 essentials.home";
   const setup = inlineAction(panel, "准备只读查询插件");
-  setup.append(
-    el(
-      "p",
-      "适用于 Paper 和 LuckPerms。可先把查询插件放进维护草稿，由服主决定何时重启。",
-    ),
-    taskButton("加入插件草稿", async () => {
-      await rpc("stagePermissionBridge", { id });
-      if (setup.isConnected) await show("maintenance");
-    }),
-  );
+  const check = async () => {
+    setup.replaceChildren(el("p","核对核心、插件和维护草稿…"));
+    try {
+      const info = await rpc("permissionSetup", {id});
+      if (!view.isConnected || server !== id) return;
+      setup.replaceChildren(el("p", info.reason));
+      if (info.canStage) {
+        setup.append(el("p",info.dependency), taskButton("加入插件草稿",async () => {
+          if (!view.isConnected || server !== id) return;
+          await rpc("stagePermissionBridge",{id,review:info});
+          if (setup.isConnected && server === id) await show("maintenance");
+        }));
+      }
+    } catch(e) {
+      setup.replaceChildren(el("p",e.message));
+    }
+    if (setup.isConnected) setup.append(taskButton("重新核对",check));
+  };
+  setup.addEventListener("action-open", () => { if (!setup.hidden) void check() });
   const output = el("div", null, "duty-review");
   output.setAttribute("role", "status");
   const explain = {
@@ -344,12 +354,7 @@ async function renderPermissions(view) {
         if (r.reason) {
           output.append(el("p", explain[r.reason] || "证据不足"));
           if (r.reason === "missing_bridge")
-            output.append(
-              taskButton("将查询插件加入维护草稿", async () => {
-                await rpc("stagePermissionBridge", { id });
-                if (output.isConnected) await show("maintenance");
-              }),
-            );
+            output.append(el("p","请先在「准备只读查询插件」里核对插件和依赖。"));
           return;
         }
         output.append(

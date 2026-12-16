@@ -407,7 +407,7 @@ impl Render for Import {
                           .child(Button::new("pack-edit-path").ghost().label(if show_path {"收起路径"}else{"查看路径"})
                             .tooltip("查看、复制或修改完整文件路径。")
                             .disabled(disabled).on_click(cx.listener(|s,_,w,cx|{
-                                s.edit_path=!s.edit_path;
+                                s.edit_path = !s.edit_path;
                                 if s.edit_path{
                                     let f=s.path.read(cx).focus_handle(cx);
                                     w.defer(cx,move |w,cx|f.focus(w,cx));

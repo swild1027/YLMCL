@@ -135,7 +135,14 @@ fn config_file(parts: &[&str]) -> bool {
 struct Plan {
     source: PathBuf,
     units: BTreeMap<PathBuf, Manifest>,
+    by_scope: Counts,
     token: String,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize)]
+struct Counts {
+    world: usize,
+    config: usize,
 }
 
 fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
@@ -174,20 +181,33 @@ fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
     // Partition once: validating every selected file against a complete
     // server manifest made config-only restore quadratic in the file count.
     let mut units = BTreeMap::<PathBuf, Manifest>::new();
+    let mut by_scope = Counts::default();
     for (key, hash) in files {
         let parts = components(Path::new(&key))?;
-        let unit = if let Some(n) = scope.world.then(|| world_unit(&parts, &worlds)).flatten() {
-            parts[..n].iter().collect::<PathBuf>()
-        } else if scope.config && hash != "directory" && config_file(&parts) {
-            PathBuf::from(&key)
-        } else {
-            continue;
-        };
-        units.entry(unit).or_default().insert(key, hash);
+        let (unit, count) =
+            if let Some(n) = scope.world.then(|| world_unit(&parts, &worlds)).flatten() {
+                (parts[..n].iter().collect::<PathBuf>(), &mut by_scope.world)
+            } else if scope.config && hash != "directory" && config_file(&parts) {
+                (PathBuf::from(&key), &mut by_scope.config)
+            } else {
+                continue;
+            };
+        // A terrain subtree can contain thousands of files but the rollback
+        // swaps it as a single unit. Count that exact operation, before the
+        // UI's path sample is bounded.
+        units
+            .entry(unit)
+            .or_insert_with(|| {
+                *count += 1;
+                Manifest::new()
+            })
+            .insert(key, hash);
     }
     let mut digest = Sha256::new();
     digest.update(&bytes);
     digest.update([u8::from(scope.world), u8::from(scope.config)]);
+    digest.update((by_scope.world as u64).to_le_bytes());
+    digest.update((by_scope.config as u64).to_le_bytes());
     // The same manifest and requested scope can select a different set after a
     // classification change. Confirm the selected paths, not just the input.
     for path in units.keys() {
@@ -197,6 +217,7 @@ fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
     Ok(Plan {
         source,
         units,
+        by_scope,
         token: hex::encode(digest.finalize()),
     })
 }
@@ -227,7 +248,7 @@ pub(crate) fn preview(root: &Path, vault: &Path, id: &str, scope: Scope) -> Resu
     validate_mods(root, &plan.source, &plan.units)?;
     Ok(
         json!({"token":plan.token,"targets":plan.units.keys().take(80).collect::<Vec<_>>(),
-               "count":plan.units.len(),"preservesPlayerLedgers":true}),
+               "count":plan.units.len(),"byScope":plan.by_scope,"preservesPlayerLedgers":true}),
     )
 }
 
@@ -443,7 +464,7 @@ pub(crate) fn apply(
         backup::snapshot(root, vault, trigger)?
     };
     let count = publish(root, data, stage, steps, &BTreeSet::new())?;
-    Ok(json!({"backupId":id,"safetyBackupId":safety["id"],"count":count}))
+    Ok(json!({"backupId":id,"safetyBackupId":safety["id"],"count":count,"byScope":plan.by_scope}))
 }
 
 fn publish(
@@ -726,6 +747,77 @@ mod tests {
         let file = root.join(path);
         mkdir_parent(&file).unwrap();
         fs::write(file, value).unwrap();
+    }
+
+    #[test]
+    fn scope_counts_use_the_complete_plan_and_count_each_terrain_tree_once() {
+        let lab = tempfile::tempdir().unwrap();
+        let lab = lab.path().canonicalize().unwrap();
+        let root = lab.join("server");
+        let vault = lab.join("backups");
+        put(&root, "world/level.dat", "metadata");
+        put(&root, "server.properties", "motd=before");
+        let first = backup::backup(&root, &vault).unwrap();
+        let id = first["id"].as_str().unwrap();
+        let both = Scope {
+            world: true,
+            config: true,
+        };
+        let terrain = Scope {
+            world: true,
+            config: false,
+        };
+        let preview_config = preview(&root, &vault, id, both).unwrap();
+        assert_eq!(preview_config["byScope"], json!({"world":0,"config":1}));
+        assert_eq!(preview(&root, &vault, id, terrain).unwrap()["count"], 0);
+        put(&root, "server.properties", "motd=later");
+        put(&root, "world/level.dat", "live metadata");
+        let data = lab.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let result = apply(
+            &root,
+            &data,
+            &vault,
+            id,
+            both,
+            preview_config["token"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["byScope"], preview_config["byScope"]);
+        assert_eq!(result["count"], 1);
+        assert!(result["safetyBackupId"].is_string());
+        assert_eq!(
+            fs::read_to_string(root.join("world/level.dat")).unwrap(),
+            "live metadata"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("server.properties")).unwrap(),
+            "motd=before"
+        );
+
+        for i in 0..85 {
+            put(&root, &format!("config/demo-{i}.toml"), "change=true");
+        }
+        put(&root, "world/region/r.0.0.mca", "first");
+        put(&root, "world/region/r.0.1.mca", "second");
+        put(&root, "world/entities/r.0.1.mca", "third");
+        put(&root, "world/playerdata/person.dat", "ignore");
+        let many = backup::backup(&root, &vault).unwrap();
+        let id = many["id"].as_str().unwrap();
+        let report = preview(&root, &vault, id, both).unwrap();
+        assert_eq!(report["count"], 88);
+        assert_eq!(report["targets"].as_array().unwrap().len(), 80);
+        assert_eq!(report["byScope"], json!({"world":2,"config":86}));
+        assert_eq!(
+            preview(&root, &vault, id, terrain).unwrap()["byScope"],
+            json!({"world":2,"config":0})
+        );
+        let token = report["token"].as_str().unwrap();
+        assert!(apply(&root, &data, &vault, id, terrain, token).is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("world/playerdata/person.dat")).unwrap(),
+            "ignore"
+        );
     }
 
     #[test]
