@@ -10,7 +10,7 @@ pub(super) struct Confirmation {
     root: PathBuf,
     saved: Option<CreateAndInstallRequest>,
     problem: Option<String>,
-    reading: bool,
+    pub(super) reading: bool,
 }
 impl Confirmation {
     pub fn new(data: PathBuf) -> Self {
@@ -128,16 +128,19 @@ impl Catalog {
                 .create_and_install(request.clone())
                 .map_err(|e| e.message)?;
             let cleanup = change(&root, Some(&request), None).err();
-            Ok((result.instance_id, result.job_id, cleanup))
+            Ok((result.instance_id, result.job_id, request.instance, cleanup))
         });
         cx.spawn(async move |v, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = v.update(cx, |s, cx| {
                 s.submitting = false;
                 match r {
-                    Ok((id, job, err)) => {
-                        s.receipt = Some((id, Some(job.clone())));
-                        s.note = Some("已提交安装。完成后可从任务启动新实例。".into());
+                    Ok((id, job, plan, err)) => {
+                        s.receipt = Some(Created {
+                            id,
+                            plan,
+                            job: Some(job.clone()),
+                        });
                         s.pending.problem = err;
                         s.pending.saved = None;
                         cx.emit(CatalogEvent::Changed);
@@ -276,6 +279,11 @@ impl Catalog {
         .detach()
     }
     pub(super) fn plan(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let request = self.request(cx);
+        let same = self
+            .receipt
+            .as_ref()
+            .filter(|item| Some(&item.plan) == request.as_ref());
         let mut d = div()
             .p(px(18.))
             .min_w_0()
@@ -300,7 +308,11 @@ impl Catalog {
                                 div()
                                     .text_size(px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("这次安装"),
+                                    .child(if same.is_some() {
+                                        "已添加到游戏库"
+                                    } else {
+                                        "这次安装"
+                                    }),
                             )
                             .child(
                                 div()
@@ -385,54 +397,107 @@ impl Catalog {
                         .child("仅供安装器使用，不改变实例启动时的 Java。"),
                 );
         }
-        d = d
-            .child(
-                Button::new("create-install")
+        let blocked = busy || self.pending.reading || request.is_none();
+        if let Some(saved) = same {
+            let id = saved.id.clone();
+            let tracking = saved.job.is_some();
+            d = d
+                .child(
+                    Button::new(if tracking {
+                        "open-created-job"
+                    } else {
+                        "create-install"
+                    })
                     .primary()
                     .h(px(42.))
                     .icon(Icon::from(assets::IconName::Download))
                     .label(if busy {
                         "正在提交…"
+                    } else if tracking {
+                        "查看下载任务"
                     } else {
-                        "创建并安装"
+                        "安装这份游戏"
                     })
-                    .disabled(busy || self.pending.reading || self.request(cx).is_none())
+                    .disabled(blocked)
                     .on_click(cx.listener(|s, _, _, cx| s.submit(true, cx))),
-            )
-            .child(
-                Button::new("only-create")
-                    .ghost()
-                    .label("仅创建实例")
-                    .tooltip("只在游戏库保留名称和版本，不开始下载。稍后可从首页安装。")
-                    .disabled(busy || self.request(cx).is_none())
-                    .on_click(cx.listener(|s, _, _, cx| s.submit(false, cx))),
-            );
-        if let Some(msg) = &self.note {
-            d = d.child(msg.clone())
-        }
-        if let Some((id, job)) = &self.receipt {
-            let id = id.clone();
-            if let Some(job) = job {
-                let job = job.clone();
-                d = d.child(
-                    Button::new("open-created-job")
-                        .outline()
-                        .label("查看下载任务")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(CatalogEvent::OpenJob(job.clone()))
-                        })),
                 )
-            }
-            d = d.child(
-                Button::new("open-created")
-                    .ghost()
-                    .label("在首页查看实例")
-                    .on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(CatalogEvent::Open(id.clone()))),
+                .child(
+                    crate::ui::row()
+                        .gap_2()
+                        .justify_between()
+                        .child(
+                            Button::new("open-created")
+                                .ghost()
+                                .label("在首页查看")
+                                .disabled(busy)
+                                .tooltip("临时切换到这份游戏。实际启动后才会记住它。")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(CatalogEvent::Open(id.clone()))
+                                })),
+                        )
+                        .child(
+                            Button::new("create-another")
+                                .ghost()
+                                .label("另建一份")
+                                .disabled(busy)
+                                .tooltip("保留这份游戏，用相同的设置准备另一份。确认后才会创建。")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    if s.submitting {
+                                        return;
+                                    }
+                                    s.receipt = None;
+                                    s.note = None;
+                                    let f = s.name.read(cx).focus_handle(cx);
+                                    w.defer(cx, move |w, cx| f.focus(w, cx));
+                                    cx.notify()
+                                })),
+                        ),
+                );
+        } else {
+            let changed = self.receipt.is_some();
+            if changed && let Some(saved) = &self.receipt {
+                d = d.child(crate::ui::note(
+                    format!(
+                        "选项已变更。继续将另建一份，保留原来的「{}」。",
+                        saved.plan.name
                     ),
-            )
+                    cx,
+                ))
+            }
+            d = d
+                .child(
+                    Button::new("create-install")
+                        .primary()
+                        .h(px(42.))
+                        .icon(Icon::from(assets::IconName::Download))
+                        .label(if busy {
+                            "正在提交…"
+                        } else if changed {
+                            "另建并安装"
+                        } else {
+                            "创建并安装"
+                        })
+                        .disabled(blocked)
+                        .on_click(cx.listener(|s, _, _, cx| s.submit(true, cx))),
+                )
+                .child(
+                    Button::new("only-create")
+                        .ghost()
+                        .label(if changed {
+                            "另建一份，稍后安装"
+                        } else {
+                            "仅创建，稍后安装"
+                        })
+                        .tooltip("先将名称和版本保存到游戏库，不下载游戏。可在这里或首页继续安装。")
+                        .disabled(blocked)
+                        .on_click(cx.listener(|s, _, _, cx| s.submit(false, cx))),
+                );
         }
-        d
+        d.children(
+            self.note
+                .clone()
+                .map(|note| crate::ui::message(note, true, cx)),
+        )
     }
 }
 pub(crate) fn choose_path<T: 'static>(field: Entity<InputState>, w: &Window, cx: &mut Context<T>) {

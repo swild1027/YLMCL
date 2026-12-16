@@ -48,6 +48,14 @@ struct Lane {
     error: Option<String>,
     request: Option<tokio::task::AbortHandle>,
 }
+// Only an explicit creation in this form can be continued here. Identically
+// named games in the library are never candidates.
+struct Created {
+    id: String,
+    plan: CreateInstanceRequest,
+    job: Option<String>,
+}
+
 pub struct Catalog {
     service: Arc<AppService>,
     runtime: Handle,
@@ -81,7 +89,7 @@ pub struct Catalog {
     note: Option<String>,
     submitting: bool,
 
-    receipt: Option<(String, Option<String>)>,
+    receipt: Option<Created>,
     _subscriptions: Vec<Subscription>,
 }
 impl Catalog {
@@ -109,7 +117,7 @@ impl Catalog {
             error: None,
             request: None,
         });
-        let name = cx.new(|cx| InputState::new(w, cx).placeholder("使用游戏版本作为实例名称"));
+        let name = cx.new(|cx| InputState::new(w, cx).placeholder("留空使用版本名称"));
         let subs = vec![
             cx.subscribe(&query, |s: &mut Self, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
@@ -228,7 +236,6 @@ impl Catalog {
         }
         self.loader = self.remembered.get(&id).cloned().flatten();
         self.game = Some(id);
-        self.receipt = None;
         self.config_scroll.set_offset(point(px(0.), px(0.)));
         self.epoch += 1;
         self.note = None;
@@ -342,7 +349,18 @@ impl Catalog {
     }
     fn submit(&mut self, install: bool, cx: &mut Context<Self>) {
         let Some(req) = self.request(cx) else { return };
-        if self.submitting {
+        if self.submitting || self.pending.visible() || self.pending.reading {
+            return;
+        }
+        if let Some(saved) = self.receipt.as_ref().filter(|item| item.plan == req) {
+            if !install {
+                return;
+            }
+            if let Some(job) = &saved.job {
+                cx.emit(CatalogEvent::OpenJob(job.clone()));
+            } else {
+                self.continue_install(saved.id.clone(), req, cx)
+            }
             return;
         }
         if install {
@@ -352,9 +370,14 @@ impl Catalog {
         self.submitting = true;
         self.note = None;
         let svc = self.service.clone();
-        let task = self
-            .runtime
-            .spawn_blocking(move || svc.create_instance(req).map(|i| (i.id, None::<String>)));
+        let task = self.runtime.spawn_blocking(move || {
+            let created = svc.create_instance(req.clone())?;
+            Ok::<_, ylmcl_contract::CommandError>(Created {
+                id: created.id,
+                plan: req,
+                job: None,
+            })
+        });
         cx.spawn(async move |view, cx| {
             let r = task
                 .await
@@ -363,21 +386,9 @@ impl Catalog {
             let _ = view.update(cx, |s, cx| {
                 s.submitting = false;
                 match r {
-                    Ok((id, job)) => {
-                        s.receipt = Some((id, job.clone()));
-
-                        s.note = Some(
-                            if job.is_some() {
-                                "安装任务已建立"
-                            } else {
-                                "实例已创建，尚未安装"
-                            }
-                            .into(),
-                        );
+                    Ok(saved) => {
+                        s.receipt = Some(saved);
                         cx.emit(CatalogEvent::Changed);
-                        if let Some(job) = job {
-                            cx.emit(CatalogEvent::Job(job))
-                        }
                     }
                     Err(e) => s.note = Some(e),
                 }
@@ -386,5 +397,50 @@ impl Catalog {
         })
         .detach();
         cx.notify()
+    }
+
+    fn continue_install(
+        &mut self,
+        id: String,
+        plan: CreateInstanceRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.submitting = true;
+        self.note = None;
+        let svc = self.service.clone();
+        let java = self.java.read(cx).value();
+        let installer_java = (!java.trim().is_empty()).then(|| java.trim().into());
+        let task = self.runtime.spawn_blocking(move || {
+            // Opening a resumable task remains a separate confirmation. A
+            // cancelled or failed start never falls through to Create.
+            if let Some(job) = svc.interrupted_instance_install(&id) {
+                return Ok((job, true));
+            }
+            svc.install_created_game(&id, &plan, installer_java)
+                .map(|job| (job.job_id, false))
+                .map_err(|e| e.message)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                s.submitting = false;
+                match result {
+                    Ok((job, interrupted)) => {
+                        if let Some(saved) = &mut s.receipt {
+                            saved.job = Some(job.clone())
+                        }
+                        if interrupted {
+                            cx.emit(CatalogEvent::OpenJob(job))
+                        } else {
+                            cx.emit(CatalogEvent::Job(job))
+                        }
+                    }
+                    Err(err) => s.note = Some(err),
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }

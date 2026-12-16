@@ -12,7 +12,6 @@ impl Catalog {
             || self.name.read(cx).value().as_ref() == suggested;
         self.loader = next;
         self.note = None;
-        self.receipt = None;
         if auto {
             let n = self.suggested();
             self.name.update(cx, |s, cx| s.set_value(n, w, cx))

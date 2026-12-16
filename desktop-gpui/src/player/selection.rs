@@ -10,6 +10,10 @@ use ylmcl_contract::{GetVersionSettingsRequest, LaunchStage, VersionLogin};
 #[derive(Default)]
 pub(crate) struct Selection {
     temporary: Option<String>,
+    // Launch and process observation are serialized, card clicks are not.
+    // A choice made since dispatch belongs to this open launcher window.
+    picked_after_launch: bool,
+    pub(super) window_seen: bool,
     // A single outstanding read is enough. Keep the latest target and
     // distinguish a real list invalidation from an identity-only change.
     next_focus: Option<String>,
@@ -26,6 +30,11 @@ enum Next {
 }
 
 impl Selection {
+    pub(crate) fn launch_started(&mut self) {
+        self.window_seen = false;
+        self.picked_after_launch = false;
+    }
+
     pub(crate) fn removed(&mut self, id: &str) {
         if self.temporary.as_deref() == Some(id) {
             self.temporary = None;
@@ -87,11 +96,18 @@ impl Desktop {
     }
 
     pub(crate) fn preview_game(&mut self, id: String) {
+        self.home_selection.picked_after_launch = true;
         self.focus_game(id, false);
     }
 
-    pub(crate) fn show_opened_game(&mut self, id: String) {
-        self.focus_game(id, true);
+    pub(crate) fn note_window(&mut self, saved: Option<String>) {
+        self.home_selection.window_seen = true;
+        if let Some(id) = saved
+            && self.last_launch.as_ref() == Some(&id)
+            && (!self.home_selection.picked_after_launch || self.home_selection.temporary.is_none())
+        {
+            self.focus_game(id, true);
+        }
     }
 
     fn focus_game(&mut self, id: String, opened: bool) {
@@ -204,6 +220,154 @@ pub(crate) async fn remember_opened(
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     let _ = send.send(Event::GameOpened(result));
+}
+
+#[cfg(all(test, feature = "headless-ui"))]
+#[gpui_kit::test]
+async fn delayed_game_receipt_remembers_a_but_leaves_the_next_card_b_selected(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::{Page, file_work::FileWork};
+    use gpui_kit::{
+        AppContext as _, SharedString,
+        component::Root,
+        px, size,
+        test::{TestAppContextExt, TestWindowExt},
+    };
+    use std::time::Duration;
+    use ylmcl_app::AppConfig;
+    use ylmcl_contract::{CreateInstanceRequest, SelectInstanceRequest};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("profile");
+    let cfg = AppConfig {
+        data_dir: Some(data.clone()),
+        ..Default::default()
+    };
+    let app = Arc::new(AppService::new(cfg.clone()).unwrap());
+    let add = |name: &str| {
+        app.create_instance(CreateInstanceRequest::new(name, "1.21.1"))
+            .unwrap()
+            .id
+    };
+    let (a, b, previous) = (add("海岸"), add("雾林"), add("山谷"));
+    app.select_instance(SelectInstanceRequest {
+        instance_id: previous,
+    })
+    .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let handle = rt.handle().clone();
+    let shelf = rt
+        .block_on(crate::player::shelf(app.clone(), None, None))
+        .unwrap();
+    let (settings, prefs) = crate::preferences::Panel::load(data.clone(), handle.clone());
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::navigation::init(cx);
+        crate::session_window::init(cx);
+        cx.set_global(prefs);
+        cx.set_reduce_motion(true);
+        crate::view::install_theme(Page::Player, cx);
+    });
+    let mut handle = None;
+    let window = cx.open_window(size(px(1200.), px(920.)), |w, cx| {
+        let settings = cx.new(|_| settings);
+        let files = FileWork::Headless(cx.background_executor().clone());
+        let view = cx.new(|cx| {
+            let mut d = Desktop::new(
+                data,
+                app.clone(),
+                rt.handle().clone(),
+                settings,
+                files,
+                w,
+                cx,
+            );
+            d.shelf = Some(shelf);
+            d.last_launch = Some(a.clone());
+            d.launching = true;
+            d.home_selection.launch_started();
+            d.launch_message = "游戏窗口已出现".into();
+            d
+        });
+        handle = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = handle.unwrap();
+    let limit = Duration::from_secs(6);
+    let card = SharedString::from(format!("choose-{b}"));
+    cx.wait_for(window.into(), limit, |w, _| {
+        w.try_find(card.clone())
+            .is_some_and(|el| el.disabled() != Some(true))
+    })
+    .await;
+    // Complete the actual settings write, but hold its notification at the
+    // event boundary until the next pointer action is already in flight.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    rt.block_on(remember_opened(
+        &app,
+        &a,
+        Some(&a),
+        LaunchStage::WindowReady,
+        &tx,
+    ));
+    let event = rx.try_recv().unwrap();
+    assert!(matches!(&event, Event::GameOpened(Ok(id)) if id==&a));
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click(card, cx);
+        assert!(view.read(cx).home_selection.picked_after_launch);
+        view.read(cx).send.send(event).unwrap();
+    })
+    .unwrap();
+    cx.wait_for(window.into(), limit, |_, cx| {
+        let d = view.read(cx);
+        d.home_selection.window_seen
+            && !d.player_busy
+            && d.shelf
+                .as_ref()
+                .and_then(|s| s.current())
+                .is_some_and(|r| r.instance.id == b)
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("play").disabled(), Some(true));
+        assert_eq!(w.find("play").label(), Some("其他游戏已打开"));
+        assert!(
+            w.find("home-launch-status")
+                .label()
+                .unwrap()
+                .contains("海岸")
+        );
+        let d = view.read(cx);
+        assert_eq!(d.home_selection.temporary.as_ref(), Some(&b));
+        d.send
+            .send(Event::GameDone(Ok("游戏会话已结束".into())))
+            .unwrap();
+        d.send.send(Event::RefreshShelf).unwrap();
+    })
+    .unwrap();
+    cx.wait_for(window.into(), limit, |w, cx| {
+        let d = view.read(cx);
+        !d.launching
+            && !d.player_busy
+            && w.try_find("play")
+                .is_some_and(|e| e.disabled() != Some(true))
+    })
+    .await;
+    cx.update_window(window.into(), |_, _, cx| {
+        assert_eq!(
+            view.read(cx).shelf.as_ref().unwrap().selected.as_ref(),
+            Some(&b)
+        );
+    })
+    .unwrap();
+    let reopened = Arc::new(AppService::new(cfg).unwrap());
+    let new_shelf = rt
+        .block_on(crate::player::shelf(reopened, None, None))
+        .unwrap();
+    assert_eq!(new_shelf.current().unwrap().instance.id, a);
 }
 
 #[cfg(test)]

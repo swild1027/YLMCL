@@ -850,7 +850,28 @@ impl AppService {
         &self,
         request: StartInstallRequest,
     ) -> Result<StartInstallResponse, CommandError> {
-        match self.start_install_job(request, None)? {
+        self.start_matching_install(request, None)
+    }
+
+    /// Continue the exact game produced by "create only". The id is never
+    /// inferred from a name. Check the same document the installer consumes.
+    pub fn install_created_game(
+        &self,
+        id: &str,
+        expected: &ylmcl_contract::CreateInstanceRequest,
+        installer_java: Option<PathBuf>,
+    ) -> Result<StartInstallResponse, CommandError> {
+        let mut request = StartInstallRequest::for_instance(id);
+        request.installer_java = installer_java;
+        self.start_matching_install(request, Some(expected))
+    }
+
+    fn start_matching_install(
+        &self,
+        request: StartInstallRequest,
+        expected: Option<&ylmcl_contract::CreateInstanceRequest>,
+    ) -> Result<StartInstallResponse, CommandError> {
+        match self.start_install_job(request, None, expected)? {
             InstallAdmission::Started(response) => Ok(response),
             InstallAdmission::Waiting(job) => Err(CommandError::invalid_argument(format!(
                 "an install job is already running: {}",
@@ -863,11 +884,15 @@ impl AppService {
         &self,
         mut request: StartInstallRequest,
         provided: Option<Arc<Job>>,
+        expected: Option<&ylmcl_contract::CreateInstanceRequest>,
     ) -> Result<InstallAdmission, CommandError> {
         let instance = match request.instance_id() {
             Some(instance_id) => {
                 let data = self.require_data_dir()?;
                 let instance = instances::load(data, instance_id)?;
+                if let Some(plan) = expected {
+                    install_request::check_created(&instance, plan)?;
+                }
                 if let Some(job) = provided.as_ref() {
                     job.check_prepared_target(data, &instance)?;
                 }

@@ -274,6 +274,35 @@ impl AppService {
     }
 }
 
+/// A saved form is not permission to install over a changed configuration.
+pub(super) fn check_created(
+    item: &crate::instances::LoadedInstance,
+    plan: &ylmcl_contract::CreateInstanceRequest,
+) -> Result<(), CommandError> {
+    if item.is_installed() {
+        return Err(CommandError::invalid_argument(
+            "这份游戏已经安装。可以回到游玩页启动。",
+        ));
+    }
+    let mut extras = item.document.components.iter().filter(|c| c.id != "game");
+    if item.display_name() != plan.name.trim()
+        || item.game_version()? != plan.version.trim()
+        || plan.components.iter().any(|expected| {
+            extras.next().is_none_or(|actual| {
+                actual.id != expected.id
+                    || actual.version != expected.version
+                    || expected.source.is_some() && actual.source != expected.source
+            })
+        })
+        || extras.next().is_some()
+    {
+        return Err(CommandError::invalid_argument(
+            "这份游戏的名称或组件已更改，请到游戏库核对后再安装。",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +315,31 @@ mod tests {
             instance: CreateInstanceRequest::new(name, "1.20.1"),
             source_mode: None,
         }
+    }
+
+    #[test]
+    fn continuation_checks_the_exact_saved_game_without_recreating_it() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = request("同名").instance;
+        let first = crate::instances::create(root.path(), plan.clone()).unwrap();
+        let second = crate::instances::create(root.path(), plan.clone()).unwrap();
+        assert_ne!(first.id(), second.id());
+        check_created(&first, &plan).unwrap();
+        let mut changed = plan.clone();
+        changed.version = "1.20.2".to_owned();
+        assert!(check_created(&first, &changed).is_err());
+        changed = plan.clone();
+        changed.components.push(ylmcl_contract::InstanceComponent {
+            id: "fabric".into(),
+            version: "0.16.10".into(),
+            source: None,
+        });
+        assert!(check_created(&first, &changed).is_err());
+        let modded = crate::instances::create(root.path(), changed.clone()).unwrap();
+        check_created(&modded, &changed).unwrap();
+        assert!(check_created(&modded, &plan).is_err());
+        changed.name = "新名称".into();
+        assert!(check_created(&modded, &changed).is_err());
     }
 
     fn record(fp: &str) -> InstallRequestRecord {

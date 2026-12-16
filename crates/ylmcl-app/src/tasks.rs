@@ -2026,7 +2026,7 @@ impl AppService {
             if !job.cancel.ready().await {
                 return Err(crate::source::cancellation_error("before installation"));
             }
-            match self.start_install_job(request.clone(), Some(Arc::clone(job)))? {
+            match self.start_install_job(request.clone(), Some(Arc::clone(job)), None)? {
                 crate::InstallAdmission::Started(_) => return Ok(job.wait().await),
                 crate::InstallAdmission::Waiting(previous) => {
                     job.set_phase("waiting_for_install");

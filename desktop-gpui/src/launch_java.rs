@@ -140,6 +140,7 @@ impl Desktop {
         self.missing_java = None;
         self.last_attempt = Some(intent.attempt.clone());
         self.last_launch = Some(intent.instance.clone());
+        self.home_selection.launch_started();
         self.launching = true;
         self.launch_message = "正在准备启动…".into();
         let svc = self.service.clone();

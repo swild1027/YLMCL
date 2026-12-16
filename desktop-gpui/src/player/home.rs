@@ -153,7 +153,6 @@ impl Desktop {
                     .flex_1()
                     .h_full()
                     .p_0()
-                    .disabled(self.launching)
                     .child(
                         div()
                             .size_full()
@@ -282,7 +281,18 @@ impl Desktop {
         let id = item.id.clone();
         let installed = item.installed;
         let task = self.badge.installation(&id);
-        let label = if let Some((_, description)) = &task {
+        let locked = self.launching && task.is_none();
+        let label = if locked {
+            match (
+                self.last_launch.as_ref() == Some(&id),
+                self.home_selection.window_seen,
+            ) {
+                (true, true) => "游戏已打开",
+                (true, false) => "正在启动…",
+                (false, true) => "其他游戏已打开",
+                (false, false) => "其他游戏正在启动…",
+            }
+        } else if let Some((_, description)) = &task {
             *description
         } else if installed {
             "启动游戏"
@@ -309,13 +319,7 @@ impl Desktop {
                             .font_weight(FontWeight::BOLD)
                             .text_size(px(19.))
                             .line_height(px(26.))
-                            .child(
-                                if self.launching && self.last_launch.as_ref() == Some(&id) {
-                                    "正在启动…"
-                                } else {
-                                    label
-                                },
-                            ),
+                            .child(label),
                     ),
             )
             .min_w(px(226.))
@@ -324,10 +328,13 @@ impl Desktop {
             .when(task.is_some(), |b| {
                 b.tooltip("打开正在处理这份游戏的任务，查看进度或继续。")
             })
-            .when(!installed && task.is_none(), |b| {
+            .when(locked, |b| {
+                b.tooltip("可以先选择下一份游戏。当前游戏结束后再继续。")
+            })
+            .when(!locked && !installed && task.is_none(), |b| {
                 b.tooltip("先准备游戏文件。如有上次中断的安装，会先打开它供你确认。")
             })
-            .disabled(self.launching || self.player_busy || self.starting_install)
+            .disabled(locked || self.player_busy || self.starting_install)
             .on_click(cx.listener(move |s, _, w, cx| {
                 if let Some((task, _)) = &task {
                     s.browse_focus = w.focused(cx);
@@ -521,7 +528,9 @@ impl Desktop {
                             .child(
                                 on_art(Button::new("first-import"), artwork, cx)
                                     .label("导入本地整合包")
-                    .tooltip("也可以把整合包、世界、模组或其他本地资料直接拖进窗口。")
+                                    .tooltip(
+                                        "也可以把整合包、世界、模组或其他本地资料直接拖进窗口。",
+                                    )
                                     .h(px(44.))
                                     .on_click(cx.listener(|s, _, w, cx| s.import_pack(w, cx))),
                             )
@@ -531,7 +540,7 @@ impl Desktop {
                                     .h(px(44.))
                                     .child(glyph(IconName::ChevronRight))
                                     .on_click(cx.listener(|s, _, w, cx| {
-                                        s.discovery.update(cx,|d,cx|d.show_search(cx));
+                                        s.discovery.update(cx, |d, cx| d.show_search(cx));
                                         s.open_library(w, cx)
                                     })),
                             ),
@@ -690,8 +699,21 @@ impl Desktop {
             .shelves(active.is_some(), !self.player_busy || shelf.is_some())
             .collect::<Vec<_>>();
         let missing = self.home_scene.read(cx).missing_active_picture();
-        let status = active.is_some_and(|r| self.last_launch.as_ref() == Some(&r.instance.id))
-            && !self.launch_message.is_empty();
+        let same = active.is_some_and(|r| self.last_launch.as_ref() == Some(&r.instance.id));
+        let status = (self.launching || same) && !self.launch_message.is_empty();
+        let message = if self.launching && !same {
+            let launching = shelf
+                .and_then(|s| {
+                    s.rows
+                        .iter()
+                        .find(|r| Some(&r.instance.id) == self.last_launch.as_ref())
+                })
+                .map(Row::display_name)
+                .unwrap_or_else(|| "上一次启动".into());
+            format!("{launching} · {}", self.launch_message)
+        } else {
+            self.launch_message.clone()
+        };
         let solo = shelves.is_empty()
             && layout.note().is_none()
             && !missing
@@ -720,12 +742,13 @@ impl Desktop {
                         .child(
                             div()
                                 .id("home-launch-status")
+                                .test_support()
                                 .role(Role::Status)
-                                .aria_label(self.launch_message.clone())
+                                .aria_label(message.clone())
                                 .min_w_0()
                                 .flex_1()
                                 .text_sm()
-                                .child(self.launch_message.clone()),
+                                .child(message),
                         )
                         .when(self.missing_java.is_some(), |d| {
                             d.child(

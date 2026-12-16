@@ -299,9 +299,10 @@ impl Desktop {
                             }
                             Event::GameOpened(result) => match result {
                                 Ok(id) => {
-                                    this.show_opened_game(id);
+                                    this.note_window(Some(id));
                                 }
                                 Err(error) => {
+                                    this.note_window(None);
                                     let _ = this.window.update(cx, |_, w, cx| {
                                         w.push_notification(format!("游戏已打开，但下次可能无法自动选中它。{error}"), cx)
                                     });

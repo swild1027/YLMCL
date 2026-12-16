@@ -155,6 +155,7 @@ $out = Join-Path ([IO.Path]::GetTempPath()) ("ylmcl-picker-" + [guid]::NewGuid()
 ### 第六阶段用户路径
 
 - [游戏详情](../scripts/gpui/game-details-replay.mjs)覆盖筛选、密度、情境帮助、同名世界、取消复制、精细导出预览及返回。
+- [仅创建与继续安装](../scripts/gpui/created-game-replay.mjs)在 900 × 620 的六个独立空库里记录创建时 ID，对照同表单、首页、返回后继续、改名、另建、改版本。任务返回后还须打开原任务。只点标有「安装游戏」的首页按钮，绝不启动回环游戏文件。
 - [资源页与同名目标](../scripts/gpui/resource-routes-replay.mjs)使用带 `ui-replay` 的本地调试构建。传入可执行文件和一个新目录。三个独立进程分别覆盖没有合适加载器时准备游戏、未连接来源时访问设置、同名游戏安装真实回环 ZIP。断言返回前后的来源、结果、位置、游戏选择和最终文件归属，关闭后清除临时游戏目录。回放不需要真实凭据。
 - [获取游戏](../scripts/gpui/acquisition-replay.mjs)覆盖空库创建、可选加载器不可用、安装收据、取消移除和不可安装的资源。普通文件与整合包另用[连续下载](../scripts/gpui/download-completion-replay.mjs)。
 - [设置与位置](../scripts/gpui/settings-experience-replay.mjs)用 `YLMCL_REPLAY_LIBRARY=storage` 新建隔离资料及临时自选根，分别模拟已移走、同名替换。实际清理仅针对这次回环下载产生的缓存。在测试目录以外不要随意替换脚本的目标。均以 `node <脚本> <回放程序> <新目录>` 运行。
