@@ -62,3 +62,7 @@ gets at most 192 pixels of requested headroom before 64 pixel alignment.
 Surplus up to 800,000 pixels survives a brief pause between drags. Larger
 reductions keep the original trim delay. Client rendering stays pixel exact.
 See [6Z5 validation](../../../docs/research/STAGE6-6Z5.md).
+
+6Z8 validates the pending region before frame callbacks so another invalidation
+during rendering survives. A successful compositor wait under one millisecond
+gets one bounded retry before local fallback. See [motion measurements](../../../docs/research/STAGE6-6Z8.md).
