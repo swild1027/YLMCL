@@ -19,7 +19,8 @@ def summarize(path):
     presents = [(float(t), int(hash_), int(acc)) for kind,t,observed,hash_,acc in rows if kind == "present"]
     changed = [t for (t,h,_), (_,prev,_) in zip(presents[1:],presents) if h != prev]
     result = {"run": path.stem}
-    for inside,steps,start,stop in [("inside",2,850,4550),("outside",5,8200,10900)]:
+    second = ("crossing",2,4850,8550) if any(p==6 for _,p,_,_ in inputs) else ("outside",5,8200,10900)
+    for inside,steps,start,stop in [("inside",2,850,4550),second]:
         if not any(phase == steps for _,phase,_,_ in inputs): continue
         updates=[t for t in changed if start <= t <= stop]
         gaps=[b-a for a,b in zip(updates,updates[1:])]
@@ -30,7 +31,7 @@ def summarize(path):
         lag=[next((p-t for p in changed if t <= p < min(n,t+300)),None) for t,n in zip(times,times[1:]+[times[-1]+300])]
         samples=[v for v in lag if v is not None]
         result[inside]={"changes":len(updates),"gap_median_ms":percentile(gaps,.5),"gap_p95_ms":percentile(gaps,.95),
-                        "gap_max_ms":round(max(gaps),2),"gaps_over_25ms":sum(t>25 for t in gaps),
+                        "gap_max_ms":round(max(gaps),2),"gap_p99_ms":percentile(gaps,.99),"gaps_above_1_5_ticks_at_160hz":sum(t>9.375 for t in gaps),"gaps_over_25ms":sum(t>25 for t in gaps),
                         "step_responses":len(samples),"step_inputs":len(lag),"step_median_ms":percentile(samples,.5),"step_max_ms":round(max(samples),2) if samples else None,
                         "max_accumulated_compositor_frames":max((a for t,_,a in presents if start <= t <= stop),default=0)}
     return result

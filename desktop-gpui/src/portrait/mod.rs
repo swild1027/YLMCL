@@ -1,5 +1,6 @@
 //! Retained portrait. Pointer events change the desired pose; a single worker
 //! draws the newest request. No idle redraw timer, no game state in the view.
+mod collection;
 mod font;
 mod gpu;
 mod inventory;
@@ -12,7 +13,6 @@ mod pointer;
 mod preferences;
 mod skin;
 mod wardrobe;
-mod collection;
 
 /// Opt-in fixture input in an inactive window. Never relax the foreground
 /// requirement for the OS pointer or the outside-window sampler.
@@ -62,8 +62,8 @@ pub struct Portrait {
     _motion: Subscription,
     activation: Option<Subscription>,
     pub wardrobe: bool,
-    collection:Option<collection::Book>,
-    collection_epoch:u64,
+    collection: Option<collection::Book>,
+    collection_epoch: u64,
     focus: FocusHandle,
     yaw: f32,
     pitch: f32,
@@ -101,8 +101,8 @@ impl Portrait {
             history_seq: 0,
             picker_open: false,
             wardrobe: false,
-            collection:None,
-            collection_epoch:0,
+            collection: None,
+            collection_epoch: 0,
             focus: cx.focus_handle(),
             yaw: 0.,
             pitch: -8.,
@@ -143,8 +143,8 @@ impl Portrait {
             activation: None,
         }
     }
-    pub(crate) fn refresh_offline_name(&mut self, id:&str,cx:&mut Context<Self>){
-        if matches!(&self.target,Some(AppearanceTarget::Instance(active)) if active==id){
+    pub(crate) fn refresh_offline_name(&mut self, id: &str, cx: &mut Context<Self>) {
+        if matches!(&self.target,Some(AppearanceTarget::Instance(active)) if active==id) {
             self.read_skin(cx);
         }
     }
@@ -269,7 +269,7 @@ impl Portrait {
         if self.busy
             || !self.visible
             || !self.wardrobe
-            || (self.error.is_some()&&self.try_on().is_none())
+            || (self.error.is_some() && self.try_on().is_none())
             || self.desired == self.painted
         {
             return;
@@ -388,6 +388,10 @@ impl Portrait {
                             });
                         }
                     }
+                    #[cfg(windows)]
+                    let mut frame_pending = false;
+                    #[cfg(not(windows))]
+                    let frame_pending = false;
                     if let Some(skin) = &skin {
                         let spec = Self::spec(bounds, pointer, window, cx);
                         let mut surface = surface.borrow_mut();
@@ -416,10 +420,12 @@ impl Portrait {
                         })();
                         #[cfg(windows)]
                         if window.is_window_active()
-                            && !window.is_window_hovered()
                             && crate::preferences::follow_pointer(cx)
                             && surface.moving()
                         {
+                            // Coalesce high-rate pointer motion into the next display
+                            // frame. Paint still samples the newest cursor, never a tween.
+                            frame_pending = true;
                             window.request_animation_frame()
                         }
                         if let Err(e) = result {
@@ -445,7 +451,9 @@ impl Portrait {
                             }
                             // A new native pointer event needs a frame, not an
                             // update to the portrait/account's owned state.
-                            cx.notify(view.entity_id());
+                            if !frame_pending {
+                                cx.notify(view.entity_id());
+                            }
                         }
                     });
                 },
@@ -490,7 +498,9 @@ impl Render for Portrait {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         let mut panel = div().relative().size_full();
-        if let Some(e) = &self.error && self.try_on().is_none(){
+        if let Some(e) = &self.error
+            && self.try_on().is_none()
+        {
             let error = panel
                 .flex()
                 .flex_col()

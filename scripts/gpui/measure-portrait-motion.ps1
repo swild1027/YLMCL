@@ -4,8 +4,9 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$Data,
       [Parameter(Mandatory)][ValidateSet('Native','Web')]$Lane,
-      [Parameter(Mandatory)][string]$OutputDir,[Parameter(Mandatory)][string]$RunName,[switch]$PhysicalPointer)
+      [Parameter(Mandatory)][string]$OutputDir,[Parameter(Mandatory)][string]$RunName,[switch]$PhysicalPointer,[switch]$FastCircle)
 $ErrorActionPreference='Stop'
+if($FastCircle -and ($PhysicalPointer -or $Lane -ne 'Native')){throw 'FastCircle requires the native replay build and simulated input.'}
 if($RunName -notmatch '^[a-zA-Z0-9_-]+$'){throw 'Choose a simple run name'}
 $folder=(New-Item -Force -ItemType Directory -Path $OutputDir).FullName
 $csv=Join-Path $folder "$RunName.csv";if(Test-Path $csv){throw 'Choose a new output name'}
@@ -26,6 +27,7 @@ Add-Type 'using System;using System.Runtime.InteropServices;public class MotionL
 $dir=(Resolve-Path -LiteralPath $Data).ProviderPath
 $args0=if($Lane -eq 'Native'){@('--data-dir',$dir)}else{@("--data-dir=$dir","--webview-data-dir=$folder/web-profile")}
 $start=[Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $Exe).ProviderPath);$start.UseShellExecute=$false;$start.RedirectStandardError=$true;foreach($arg in $args0){$start.ArgumentList.Add($arg)}
+if($FastCircle){$start.EnvironmentVariables['YLMCL_PORTRAIT_MESSAGE_PROBE']='1'}
 if($PhysicalPointer){
     Add-Type 'using System;using System.Runtime.InteropServices;public class MotionQuiet{[StructLayout(LayoutKind.Sequential)]struct Info{public uint size,tick;}[DllImport("user32.dll")]static extern bool GetLastInputInfo(ref Info i);public static bool Idle(){var i=new Info();i.size=(uint)Marshal.SizeOf(i);return GetLastInputInfo(ref i)&&unchecked((uint)Environment.TickCount-i.tick)>30000;}}'
     if(![MotionQuiet]::Idle()){throw 'Physical pointer is in use; test did not start'}
@@ -56,11 +58,12 @@ try{
     if([MotionLayout]::GetForegroundWindow() -ne $hwnd){
         [void]$shell.AppActivate($app.Id)
         $action=$ui::FromHandle($hwnd).FindFirst($scope,([Windows.Automation.PropertyCondition]::new($ui::NameProperty,'启动游戏')))
+        if($FastCircle){$action=$button}
         if($action -and $action.Current.IsEnabled){$action.SetFocus()}
         Start-Sleep -Milliseconds 160
     }
     if([MotionLayout]::GetForegroundWindow() -ne $hwnd){throw 'No foreground test window; stopping without further focus requests'}
-    $mode=if($PhysicalPointer){"physical"}else{"messages"}
+     $mode=if($FastCircle){"circle"}elseif($PhysicalPointer){"physical"}else{"messages"}
     & $tool ($hwnd.ToInt64()) ([int]$b.Left) ([int]$b.Top) ([int]$b.Width) ([int]$b.Height) $csv $mode |Tee-Object "$folder/$RunName.log"
     if($LASTEXITCODE){throw 'Motion measurement interrupted or unavailable'}
 }finally{if(!$app.HasExited){[void]$app.CloseMainWindow();if(!$app.WaitForExit(8000)){throw "QA window did not close: $($app.Id)"}};if($app.HasExited){$stderr.GetAwaiter().GetResult()|Set-Content "$folder/$RunName-app.log"}}

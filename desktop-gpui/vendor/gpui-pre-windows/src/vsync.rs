@@ -49,6 +49,14 @@ impl VSyncProvider {
         // Sleep() if it returns before that. This could happen during normal
         // operation for the first call after the vsync thread becomes non-idle,
         // but it shouldn't happen often.
+        if wait_succeeded && elapsed < VSYNC_INTERVAL_THRESHOLD {
+            // A real tick can land just after we entered DwmFlush. Avoid
+            // inserting a second full interval in an otherwise active stream.
+            let retry = Instant::now();
+            if (self.f)() && retry.elapsed() >= VSYNC_INTERVAL_THRESHOLD {
+                return FrameRequestSource::NativeCallback;
+            }
+        }
         if !wait_succeeded || elapsed < VSYNC_INTERVAL_THRESHOLD {
             log::trace!("VSyncProvider::wait_for_vsync() took less time than expected");
             std::thread::sleep(self.interval);

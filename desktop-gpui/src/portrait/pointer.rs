@@ -34,6 +34,17 @@ impl Portrait {
     }
     #[cfg(windows)]
     pub(super) fn foreground_position(window: &Window) -> Result<Option<Point<Pixels>>, String> {
+        // The foreground DXGI probe posts client messages and never moves
+        // the user's cursor. Only the replay build can use that test input.
+        #[cfg(feature = "ui-replay")]
+        {
+            static MESSAGE_PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *MESSAGE_PROBE
+                .get_or_init(|| std::env::var("YLMCL_PORTRAIT_MESSAGE_PROBE").as_deref() == Ok("1"))
+            {
+                return Ok(None);
+            }
+        }
         let Some(hwnd) = Self::owned_hwnd(window)? else {
             return Ok(None);
         };
