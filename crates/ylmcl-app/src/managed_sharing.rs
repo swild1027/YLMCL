@@ -1,5 +1,6 @@
 //! Explicitly enrolled NTFS deployment. The ledger authorizes a projection,
 //! not a content hash, player edit, or use as a trusted material donor.
+use crate::player::world_management::managed_copy;
 use crate::{
     instances::{self, LoadedInstance},
     runtime::{BusyOwner, GameWriteGuard, SessionScope, SharedCoordination},
@@ -18,6 +19,7 @@ use ylmcl_storage::{
     FileLease, InstallTransaction, Integrity, StorageError,
 };
 
+mod in_place;
 const POOL: &str = "managed-sharing";
 const MARK: &str = ".ylmcl/managed-sharing.json";
 const MARK_BYTES: &[u8] = br#"{"version":1}"#;
@@ -89,6 +91,8 @@ pub struct InstanceSharing {
 
 /// Read on explicit entry to the storage screen, never on ordinary launch.
 pub struct SharingOverview {
+    pub original_directory: bool,
+    pub comparable: BTreeSet<String>,
     pub unavailable_reason: Option<&'static str>,
     pub supported: bool,
     /// A property of the managed instance volume, not a receipt for any file.
@@ -122,6 +126,8 @@ pub struct SharingFile {
 }
 
 pub struct SharingPreview {
+    // Only a local, explicitly requested source check can fill this map.
+    recovery: Option<BTreeMap<String, String>>,
     pub mods: usize,
     pub packs: usize,
     pub assets: usize,
@@ -226,7 +232,7 @@ fn failure(e: impl std::fmt::Display) -> CommandError {
 
 // Paths here name ordinary files only. Installation metadata, loader scripts,
 // native extraction trees, loose resource pack folders and user data stay out.
-fn runtime_path(s: &str) -> bool {
+pub(crate) fn runtime_path(s: &str) -> bool {
     if s.contains('\\') || ylmcl_core::SafeRelativePath::parse(s).is_err() {
         return false;
     }
@@ -250,8 +256,12 @@ pub(crate) fn member_path(s: &str) -> bool {
     runtime_path(s) || (!s.contains('\\') && ylmcl_core::pack_repair::eligible(s))
 }
 
+fn managed_layout(instance: &LoadedInstance) -> bool {
+    !instance.preserves_existing_layout() || managed_copy::is_copy(instance)
+}
 fn has_receipt(instance: &LoadedInstance) -> bool {
-    instance.last_publication().is_some()
+    managed_copy::is_copy(instance)
+        || instance.last_publication().is_some()
         || instance.dir.join("pack-materials/index.json").is_file()
 }
 
@@ -260,7 +270,7 @@ type Materials = BTreeMap<String, (String, u64)>;
 fn runtime_materials(instance: &LoadedInstance, game: &Path) -> Result<Materials, CommandError> {
     use ylmcl_storage::revision;
     let Some(publication) = instance.last_publication() else {
-        return Ok(BTreeMap::new());
+        return managed_copy::materials(instance);
     };
     checked(game, &revision::head_path(instance.id()))?;
     checked(
@@ -315,7 +325,13 @@ fn issued(
 // Independently addressed assets have an official recovery URL. Other
 // runtime artifacts require a separate validated copy in the download cache.
 // Never link to that copy. Check its opened handle, link count and both digests.
-fn recoverable(cache: Option<&Path>, path: &str, sha1: &str, size: u64, strong: &str) -> bool {
+pub(crate) fn recoverable(
+    cache: Option<&Path>,
+    path: &str,
+    sha1: &str,
+    size: u64,
+    strong: &str,
+) -> bool {
     if !runtime_path(path) || path.starts_with("assets/objects/") {
         return true;
     }
@@ -418,7 +434,7 @@ fn enrollment<'a>(
 // startup. A ledger cannot report on marked instances missing from itself.
 fn verify_registered_enrollments(data: &Path, store: Option<&Store>) -> Result<(), CommandError> {
     for instance in instances::load_registry(data)?.instances {
-        if !instance.preserves_existing_layout() {
+        if managed_layout(&instance) {
             let game = instance.game_dir();
             if sharing_marker(&game)? {
                 enrollment(store, instance.id(), &game, true)?;
@@ -446,7 +462,22 @@ impl Store {
         shared: bool,
     ) -> Result<Option<Self>, CommandError> {
         let data = local(data)?;
-        let dir = checked(&data, Path::new(POOL))?;
+        Self::open_scoped(data, create, shared, false)
+    }
+    fn open_scoped(
+        data: PathBuf,
+        create: bool,
+        shared: bool,
+        external: bool,
+    ) -> Result<Option<Self>, CommandError> {
+        let dir = checked(
+            &data,
+            Path::new(if external {
+                ".ylmcl/in-place-sharing"
+            } else {
+                POOL
+            }),
+        )?;
         let state = checked(&dir, Path::new("ledger.json"))?;
         if !create && !state.try_exists().map_err(failure)? {
             return Ok(None);
@@ -494,6 +525,14 @@ impl Store {
             },
             Err(e) => return Err(failure(e)),
         };
+        if external
+            && ledger
+                .instances
+                .iter()
+                .any(|(id, row)| !in_place::valid_row(id, row))
+        {
+            return Err(failure("原目录共享记录包含无效位置，已停止操作"));
+        }
         Ok(Some(Self {
             data,
             dir,
@@ -782,8 +821,8 @@ fn visible_game(
     data: &Path,
     instance: &LoadedInstance,
 ) -> Result<(PathBuf, PathBuf), CommandError> {
-    if instance.preserves_existing_layout() {
-        return Err(failure("试点只接受启动器管理的独立实例目录"));
+    if !managed_layout(instance) {
+        return Err(failure("请先从原目录创建受管副本"));
     }
     let game = local(&instance.game_dir())?;
     let relative = game.strip_prefix(data).map_err(failure)?.to_owned();
@@ -1260,7 +1299,7 @@ async fn detach(
         SessionScope::for_instance(&instance),
         BusyOwner::Install("解除共享".into()),
     )?;
-    let (game, _) = visible_game(&local(data)?, &instance)?;
+    let (game, _) = in_place::location(data, &instance)?;
     let marked = sharing_marker(&game)?;
     if !marked {
         // A repeated Leave is a no-op only after observing the actual names.
@@ -1272,7 +1311,7 @@ async fn detach(
             Err(failure("此实例没有需要拆分的受管文件"))
         };
     }
-    let mut store = Store::open(data, false)?;
+    let mut store = in_place::store(data, &instance, false)?;
     enrollment(store.as_ref(), id, &game, true)?;
     let store = store.as_mut().expect("marked enrollment requires a ledger");
     let row = store
@@ -1427,7 +1466,24 @@ pub(crate) fn remember_local_replacement(
     if !member_path(relative) || !sharing_marker(game)? {
         return Ok(());
     }
-    let Some(mut store) = Store::open(data, false)? else {
+    let owner = instances::load(data, instance)?;
+    let (expected, _) = in_place::location(data, &owner)?;
+    if local(game)? != expected {
+        return Err(stale_pair());
+    }
+    let local_name;
+    let relative = if owner.is_local() {
+        local_name = game
+            .strip_prefix(owner.game_dir())
+            .ok()
+            .and_then(|dir| Path::new(relative).strip_prefix(dir).ok())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| relative.to_owned());
+        local_name.as_str()
+    } else {
+        relative
+    };
+    let Some(mut store) = in_place::store(data, &owner, false)? else {
         return Err(failure("找不到共享关系记录"));
     };
     let row = store
@@ -1471,8 +1527,9 @@ async fn repair(
         SessionScope::for_instance(&instance),
         BusyOwner::Install("独立修复共享文件".into()),
     )?;
-    let mut store = Store::open(data, false)?.ok_or_else(|| failure("缺少共享记录"))?;
-    let (game, relative) = visible_game(&store.data, &instance)?;
+    let mut store =
+        in_place::store(data, &instance, false)?.ok_or_else(|| failure("缺少共享记录"))?;
+    let (game, relative) = in_place::location(data, &instance)?;
     let row = store
         .ledger
         .instances
@@ -1492,8 +1549,10 @@ async fn repair(
     }
     store.settle_stage(&game, &name, &key)?;
     let object = &store.ledger.objects[&key];
-    let runtime = runtime_path(&name);
-    let member = if runtime {
+    let runtime = runtime_path(&name) || instance.is_local();
+    let member = if instance.is_local() {
+        None
+    } else if runtime {
         if runtime_materials(&instance, &game)?
             .get(&name)
             .is_none_or(|(sha, _)| sha != &object.sha1)
@@ -1547,6 +1606,9 @@ async fn repair(
     let mut tx = InstallTransaction::begin(&game).await.map_err(failure)?;
     let part = tx.scratch_dir().join("original-member");
     let material = async {
+        if instance.is_local() && archive.is_none() {
+            return in_place::restore(service, &sha, &key, size, &part).await;
+        }
         let hash = ylmcl_storage::FileHash::sha1(&sha);
         let asset_url = name.starts_with("assets/objects/").then(|| {
             format!(
@@ -1646,7 +1708,7 @@ async fn repair(
         tx.abort().await.map_err(failure)?;
         return Err(e);
     }
-    let mut store = match Store::open(data, false) {
+    let mut store = match in_place::store(data, &instance, false) {
         Ok(Some(store))
             if store
                 .ledger
@@ -1725,13 +1787,20 @@ pub(crate) fn validate_launch(
 ) -> Result<(), CommandError> {
     // The durable marker is published before the first alias and removed only
     // after independent exit. Ordinary instances do not open the optional pool.
+    let working;
+    let game = if let Some(local_instance) = instance.filter(|row| row.is_local()) {
+        working = crate::resource_install::ResourceDirs::for_instance(local_instance)?.writable;
+        working.as_path()
+    } else {
+        game
+    };
     if !sharing_marker(game)? {
         return Ok(());
     }
     let (Some(data), Some(instance)) = (data, instance) else {
         return Err(failure("请使用已登记的实例入口启动，或先独立迁出"));
     };
-    let store = Store::open_with_lease(data, false, true)?;
+    let store = in_place::store(data, instance, true)?;
     let row = enrollment(store.as_ref(), instance.id(), game, true)?
         .expect("marked enrollment requires a row");
     let store = store.as_ref().expect("marked enrollment requires a ledger");
@@ -1799,13 +1868,15 @@ impl AppService {
             let registry = instances::load_registry(&data)?;
             let instance = registry.find(&id).ok_or_else(|| failure("找不到该实例"))?;
             let file = CheckedFile::open(&instance.instance_file()).ok();
-            let supported = cfg!(windows)
-                && visible_game(&data, instance).is_ok()
-                && file.as_ref().is_some_and(CheckedFile::eligible_volume);
-            let block_clone_capable = !instance.preserves_existing_layout()
+            let scoped=in_place::location(&data,instance);
+            let supported = cfg!(windows) && scoped.is_ok()
+                && (instance.is_local() || file.as_ref().is_some_and(CheckedFile::eligible_volume));
+            let block_clone_capable = managed_layout(instance)
                 && file.as_ref().is_some_and(CheckedFile::block_clone_capable);
-            let has_materials = has_receipt(instance);
-            let unavailable_reason = if instance.preserves_existing_layout() {
+            let has_materials = instance.is_local() || has_receipt(instance);
+            let unavailable_reason = if instance.is_local(){
+                (!supported).then_some("这个版本没有可单独管理的 NTFS 游戏目录。公共资源已由同一游戏根目录共用，不需要再次去重。")
+            }else if !managed_layout(instance) {
                 Some("这份游戏使用原目录，文件仍由原启动器或你自己管理。打开版本隔离也不会让它加入硬链接。")
             } else if !instance.dir.starts_with(&data) {
                 Some("这份游戏在启动器资料区之外，无法参与受保护的硬链接。更改新游戏位置不会移动它。")
@@ -1815,6 +1886,8 @@ impl AppService {
                 Some("这份游戏还没有可核对的安装或整合包记录。请先完成安装。")
             } else { None };
             let mut view = SharingOverview {
+                original_directory: instance.is_local(),
+                comparable: registry.instances.iter().filter(|r| r.is_local() && r.is_installed() && in_place::location(&data,r).is_ok()).map(|r|r.id().to_owned()).collect(),
                 unavailable_reason,
                 supported,
                 block_clone_capable,
@@ -1824,7 +1897,7 @@ impl AppService {
                 affected: Vec::new(),
                 files: Vec::new(),
             };
-            let game = instance.game_dir();
+            let game=scoped.as_ref().map(|s|s.0.clone()).unwrap_or_else(|_|instance.game_dir());
             let marked = match sharing_marker(&game) {
                 Ok(marked) => marked,
                 Err(e) => {
@@ -1840,8 +1913,8 @@ impl AppService {
                 }
                 return Ok(view);
             }
-            let (game, _) = visible_game(&data, instance)?;
-            let store = match Store::open_with_lease(&data, false, true) {
+            let (game, _) = scoped?;
+            let store = match in_place::store(&data,instance,true) {
                 Ok(store) => store,
                 Err(e) => {
                     view.state = SharingState::Unverified(e.message);
@@ -1878,9 +1951,10 @@ impl AppService {
                     .iter()
                     .filter(|row| {
                         row.id() != id
-                            && !row.preserves_existing_layout()
-                            && row.dir.starts_with(&data)
-                            && has_receipt(row) && visible_game(&data,row).is_ok()
+                            && (if instance.is_local(){
+                                row.is_local() && row.is_installed() && row.game_dir()==instance.game_dir() && in_place::location(&data,row).is_ok_and(|(path,_)|path!=game)
+                            }else{managed_layout(row) && row.dir.starts_with(&data)
+                            && has_receipt(row) && visible_game(&data,row).is_ok()})
                             && !store.as_ref().is_some_and(|s| {
                                 s.ledger.instances.get(row.id()).is_some_and(|r| !r.enabled)
                             })
@@ -1932,7 +2006,7 @@ impl AppService {
                         continue;
                     }
                     if game.is_none() {
-                        game = Some(checked(&data, &row.game)?);
+                        game = Some(checked(&store.data, &row.game)?);
                     }
                     let identity = store.ledger.objects[key].identity;
                     for (_, _, file) in names_for(game.as_deref().unwrap(), name)? {
@@ -1992,6 +2066,7 @@ impl AppService {
             let volume = owner.state().map_err(failure)?.id;
             let cache = service.configured_file_cache(None).ok().flatten();
             let mut preview = SharingPreview {
+                recovery: None,
                 mods: 0,
                 assets: 0,
                 packs: 0,
@@ -2080,6 +2155,9 @@ impl AppService {
         &self,
         preview: SharingPreview,
     ) -> Result<SharingReport, CommandError> {
+        if preview.recovery.is_some() {
+            return Err(failure("原地去重需要逐项勾选确认"));
+        }
         let action = SharingAction::Deploy {
             left: preview.games[0].id.clone(),
             right: preview.games[1].id.clone(),

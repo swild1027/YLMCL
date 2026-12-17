@@ -479,7 +479,8 @@ fn read_version_document(paths: &LaunchPaths, folder: &str) -> PlanResult<Value>
     read_json(&json_path)
 }
 
-fn installed_version(paths: &LaunchPaths, folder: &str) -> PlanResult<MergedVersion> {
+/// Resolve the launcher's exact inheritance and platform library choices for an offline copy.
+pub fn installed_version(paths: &LaunchPaths, folder: &str) -> PlanResult<MergedVersion> {
     let mut graph = VersionGraph::new();
     let mut name = folder.to_owned();
     // Preserve local folder identities, including imported folders whose JSON declares another id.

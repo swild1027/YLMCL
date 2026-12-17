@@ -3,9 +3,15 @@
 use super::*;
 use crate::picker::{self, Choice, Confirm, Field, Picker};
 use gpui_kit::component::Disableable;
+use gpui_kit::component::checkbox::Checkbox;
+use std::collections::BTreeSet;
 use ylmcl_app::{SharingAction, SharingOverview, SharingPreview, SharingReport, SharingState};
 
 pub(super) struct Panel {
+    entries: Vec<(InstanceSummary, String)>,
+    copy: Option<Arc<ylmcl_app::saves::ManagedCopy>>,
+    expanded: bool,
+    copy_page: usize,
     games: Option<(Picker, Subscription)>,
     target: Target,
     peers: Picker,
@@ -15,6 +21,8 @@ pub(super) struct Panel {
     file: Option<String>,
     overview: Option<SharingOverview>,
     preview: Option<SharingPreview>,
+    chosen: BTreeSet<String>,
+    page: usize,
     busy: bool,
     writing: bool,
     leaving: bool,
@@ -40,7 +48,15 @@ impl Panel {
                 s.peer = Some(event.0.clone());
                 s.preview = None;
                 s.confirm = None;
-                s.preview(cx);
+                s.chosen.clear();
+                s.page = 0;
+                s.notice = None;
+                s.error = None;
+                if s.local_pair() {
+                    cx.notify();
+                } else {
+                    s.preview(cx);
+                }
             }
         });
         let file_sub = cx.subscribe(&files, |s: &mut Self, _, event: &Confirm, cx| {
@@ -51,6 +67,10 @@ impl Panel {
             }
         });
         let mut panel = Self {
+            entries: Vec::new(),
+            copy: None,
+            expanded: false,
+            copy_page: 0,
             games: None,
             target,
             peers,
@@ -60,6 +80,8 @@ impl Panel {
             file: None,
             overview: None,
             preview: None,
+            chosen: BTreeSet::new(),
+            page: 0,
             busy: false,
             writing: false,
             leaving: false,
@@ -79,36 +101,260 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Self {
         let games = picker::new(w, cx);
-        let choices = rows
+        let entries = rows
             .iter()
-            .map(|row| {
-                Choice::new(
-                    &row.instance.id,
-                    row.display_name(),
-                    format!(
-                        "{} · {}",
-                        crate::player::subtitle(&row.instance),
-                        row.instance.game_dir.display()
-                    ),
-                )
-            })
-            .collect();
+            .map(|r| (r.instance.clone(), r.display_name()))
+            .collect::<Vec<_>>();
+        let choices = Self::game_choices(&entries, None);
         picker::sync(&games, choices, Some(&target.instance.id), w, cx);
         let sub = cx.subscribe(&games, move |s: &mut Self, _, event: &Confirm, cx| {
             if s.busy || s.target.instance.id == event.0 {
                 return;
             }
-            let Some(row) = rows.iter().find(|r| r.instance.id == event.0) else {
+            let Some((row, _)) = s.entries.iter().find(|(r, _)| r.id == event.0) else {
                 return;
             };
-            s.target.instance = row.instance.clone();
+            s.target.instance = row.clone();
             s.overview = None;
             s.file = None;
             s.refresh(cx);
         });
         let mut panel = Self::new(target, w, cx);
+        panel.entries = entries;
         panel.games = Some((games, sub));
         panel
+    }
+
+    fn prepare_copy(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.copy_page = 0;
+        self.error = None;
+        self.notice = Some("正在读取版本依赖、核对文件并计算空间…".into());
+        let t = self.target.clone();
+        let job = t.files.run(move || {
+            t.app
+                .review_managed_copy(&t.instance.id)
+                .map_err(|e| e.message)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = job.await.and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                s.busy = false;
+                s.notice = None;
+                match result {
+                    Ok(copy) => s.copy = Some(Arc::new(copy)),
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn create_copy(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(copy) = self.copy.clone() else {
+            return;
+        };
+        self.busy = true;
+        self.writing = true;
+        self.error = None;
+        self.notice = Some("正在单独复制和校验文件，请稍候…".into());
+        let t = self.target.clone();
+        let w = t.window;
+        let job = t
+            .files
+            .run(move || t.app.create_managed_copy(&copy).map_err(|e| e.message));
+        cx.spawn(async move |view, cx| {
+            let result = job.await.and_then(|r| r);
+            let _ = w.update(cx, |_, w, cx| {
+                let _ = view.update(cx, |s, cx| {
+                    s.busy = false;
+                    s.writing = false;
+                    s.copy = None;
+                    s.notice = None;
+                    s.expanded = false;
+                    match result {
+                        Ok(row) => {
+                            if let Some(d) = s.target.desktop.upgrade() {
+                                d.update(cx, |d, _| d.refresh_after_copy());
+                            }
+                            s.entries.push((row.clone(), row.name.clone()));
+                            s.target.instance = row;
+                            s.overview = None;
+                            s.file = None;
+                            if let Some((games, _)) = &s.games {
+                                picker::sync(
+                                    games,
+                                    Self::game_choices(&s.entries, None),
+                                    Some(&s.target.instance.id),
+                                    w,
+                                    cx,
+                                );
+                            }
+                            s.refresh(cx);
+                            s.notice =
+                                Some("已创建独立副本，原游戏未改动。还没有启用硬链接。".into());
+                        }
+                        Err(e) => s.error = Some(e),
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn game_choices(
+        entries: &[(InstanceSummary, String)],
+        checked: Option<&SharingOverview>,
+    ) -> Vec<Choice> {
+        entries
+            .iter()
+            .map(|(row, label)| {
+                let kind = if row.id.starts_with("local-") {
+                    match checked {
+                        None => "原目录",
+                        Some(v) if v.comparable.contains(&row.id) => "可原地对比",
+                        Some(_) => "不能原地对比",
+                    }
+                } else if row.id.starts_with("copy-i-") {
+                    "受管副本"
+                } else {
+                    "核对共享条件"
+                };
+                Choice::new(
+                    &row.id,
+                    label.clone(),
+                    format!(
+                        "{} · {} · {}",
+                        kind,
+                        crate::player::subtitle(row),
+                        row.game_dir.display()
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    fn review_copy(
+        &self,
+        copy: &ylmcl_app::saves::ManagedCopy,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let count = copy.candidates().count();
+        let assets = copy
+            .candidates()
+            .filter(|s| s.starts_with("assets/"))
+            .count();
+        let short = copy.free().is_some_and(|n| n < copy.bytes());
+        let free = copy.free().map(bytes).unwrap_or_else(|| "未知".into());
+        let mut body=crate::ui::column().gap_3()
+            .child(crate::ui::section("创建受管副本"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(copy.name()))
+            .child(quiet(format!("游戏目录　{}",copy.source_root().display()),cx))
+            .when(copy.content_root()!=copy.source_root(),|d|d.child(quiet(format!("模组和设置　{}",copy.content_root().display()),cx)))
+            .child(quiet(format!("副本位置　{}",copy.destination().display()),cx))
+            .child(crate::ui::panel(cx).gap_2()
+                .child(message("copy-space",format!("{} 个文件 · 预计新增约 {} · 可用 {}",copy.files(),bytes(copy.bytes()),free),short,cx))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(if count==0{"这份副本没有可共享文件，不会节省空间".into()}else{format!("可参与共享　{} 个文件 · {}",count,bytes(copy.eligible_bytes()))}))
+                .when(count>0,|d|d.child(crate::ui::row().flex_wrap().gap_2()
+                    .child(quiet(format!("游戏资源 {assets}　程序与依赖 {}",count-assets),cx))
+                    .child(Button::new("copy-details").outline().label(if self.expanded{"收起文件"}else{"查看文件"}).on_click(cx.listener(|s,_,_,cx|{s.expanded = !s.expanded;cx.notify();})))))
+                .when(count>0,|d|d.child(quiet("先独立复制，再与另一份受管游戏核对。只有双方相同且可恢复的文件才能节省空间。",cx))))
+            .child(quiet("带走版本文件、模组、配置、资源包和光影。世界、账号、服务器列表和启动前命令留在原处。未经发行记录验证的模组仅复制，不共享。",cx));
+        if copy.unverified_index() {
+            body = body.child(quiet(
+                "本地资源索引与版本记录不符或缺少指纹。这些资源只会独立复制，不会加入共享。",
+                cx,
+            ));
+        }
+        if copy.missing() > 0 {
+            body = body.child(message(
+                "copy-missing",
+                format!(
+                    "有 {} 项依赖或资源在原目录中缺失。只复制现有文件，可能需要补全才能启动。",
+                    copy.missing()
+                ),
+                true,
+                cx,
+            ));
+        }
+        if short {
+            body = body.child(message(
+                "copy-short",
+                "空间不足，请先腾出空间后重新预览。",
+                true,
+                cx,
+            ));
+        }
+        if self.expanded {
+            let page = self.copy_page;
+            body = body
+                .child(
+                    crate::ui::row()
+                        .gap_2()
+                        .child(
+                            Button::new("copy-prev")
+                                .outline()
+                                .label("上一页")
+                                .disabled(page == 0)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.copy_page = s.copy_page.saturating_sub(1);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(quiet(format!("{} / {}", page + 1, count.div_ceil(20)), cx))
+                        .child(
+                            Button::new("copy-next")
+                                .outline()
+                                .label("下一页")
+                                .disabled((page + 1) * 20 >= count)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.copy_page += 1;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .children(
+                    copy.candidates()
+                        .skip(page * 20)
+                        .take(20)
+                        .map(|name| quiet(name.to_owned(), cx)),
+                );
+        }
+        let footer = actions(cx)
+            .children(self.notice.iter().map(|n| quiet(n.clone(), cx)))
+            .child(
+                Button::new("copy-back")
+                    .outline()
+                    .label("返回")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.copy = None;
+                        s.expanded = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("copy-confirm")
+                    .primary()
+                    .disabled(self.busy || short)
+                    .label(if count > 0 {
+                        "确认创建副本"
+                    } else {
+                        "只创建独立副本"
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| s.create_copy(cx))),
+            );
+        surface(w, body, footer)
     }
 
     pub(super) fn committing(&self) -> bool {
@@ -116,6 +362,15 @@ impl Panel {
     }
 
     fn load_view(&mut self, mut view: SharingOverview, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some((picker, _)) = &self.games {
+            picker::sync(
+                picker,
+                Self::game_choices(&self.entries, Some(&view)),
+                Some(&self.target.instance.id),
+                w,
+                cx,
+            );
+        }
         // Keep the same qualifiers the player saw on the game cards. Never
         // renumber the subset of installed, eligible peers.
         if let Some(owner) = self.target.desktop.upgrade()
@@ -160,7 +415,17 @@ impl Panel {
             &self.peers,
             view.choices
                 .iter()
-                .map(|p| Choice::new(&p.id, &p.label, "受管游戏"))
+                .map(|p| {
+                    Choice::new(
+                        &p.id,
+                        &p.label,
+                        if view.original_directory {
+                            "同一游戏根目录 · 单独存放"
+                        } else {
+                            "受管游戏"
+                        },
+                    )
+                })
                 .collect(),
             self.peer.as_ref(),
             w,
@@ -232,32 +497,166 @@ impl Panel {
         cx.notify();
     }
 
+    fn local_pair(&self) -> bool {
+        self.overview.as_ref().is_some_and(|v| v.original_directory)
+    }
+    fn local_review(&self, plan: &SharingPreview, w: &Window, cx: &mut Context<Self>) -> Div {
+        let mut files = plan.in_place_files().collect::<Vec<_>>();
+        files.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+        let total = files
+            .iter()
+            .filter(|(path, _)| self.chosen.contains(*path))
+            .map(|(_, size)| *size)
+            .sum();
+        let peer = self
+            .overview
+            .as_ref()
+            .and_then(|v| v.choices.iter().find(|r| Some(&r.id) == self.peer.as_ref()))
+            .map_or("", |r| r.label.as_str());
+        let pages = plan.candidates.div_ceil(10);
+        let mut body = crate::ui::column()
+            .gap_2()
+            .child(crate::ui::section("原地去重"))
+            .child(quiet(
+                format!(
+                    "{}　与　{}",
+                    self.entries
+                        .iter()
+                        .find(|(r, _)| r.id == self.target.instance.id)
+                        .map_or(&self.target.instance.name, |(_, s)| s),
+                    peer
+                ),
+                cx,
+            ));
+        if plan.candidates == 0 {
+            body=body.child(message("in-place-none","没有可安全共享的重复文件。只核对两份游戏中同名、内容一致且能从 Modrinth 重新获取的模组、资源包和光影。",false,cx));
+        } else {
+            body=body.child(crate::ui::message("硬链接会让两个路径指向同一份文件。外部启动器可能无法更新，强行改写会同时影响两份游戏。请先退出游戏，手动修改前先解除共享。",true,cx))
+                .child(quiet(format!("找到 {} 项。每次最多勾选 16 项，确认后会下载所选原件校验。存档和配置保持独立。",plan.candidates),cx));
+            if pages > 1 {
+                body = body.child(
+                    crate::ui::row()
+                        .gap_2()
+                        .child(
+                            Button::new("place-prev")
+                                .outline()
+                                .label("上一页")
+                                .disabled(self.page == 0)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.page = s.page.saturating_sub(1);
+                                    cx.notify()
+                                })),
+                        )
+                        .child(quiet(format!("{} / {}", self.page + 1, pages), cx))
+                        .child(
+                            Button::new("place-next")
+                                .outline()
+                                .label("下一页")
+                                .disabled(self.page + 1 >= pages)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.page += 1;
+                                    cx.notify()
+                                })),
+                        ),
+                );
+            }
+            for (ix, (file, len)) in files.into_iter().enumerate().skip(self.page * 10).take(10) {
+                let path = file.to_owned();
+                let checked = self.chosen.contains(file);
+                body = body.child(
+                    Checkbox::new(("place-file", ix))
+                        .checked(checked)
+                        .label(format!("{}　{}", file, bytes(len)))
+                        .disabled(!checked && self.chosen.len() >= 16)
+                        .on_click(cx.listener(move |s, on, _, cx| {
+                            if *on {
+                                s.chosen.insert(path.clone());
+                            } else {
+                                s.chosen.remove(&path);
+                            }
+                            cx.notify()
+                        })),
+                );
+            }
+        }
+        let footer = actions(cx)
+            .child(quiet(
+                format!(
+                    "已选 {} 项 · 预计最多节省 {}",
+                    self.chosen.len(),
+                    bytes(total)
+                ),
+                cx,
+            ))
+            .child(
+                Button::new("place-back")
+                    .outline()
+                    .label("返回")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.chosen.clear();
+                        s.preview = None;
+                        cx.notify()
+                    })),
+            )
+            .when(plan.candidates > 0, |d| {
+                d.child(
+                    Button::new("place-apply")
+                        .primary()
+                        .label("确认原地去重")
+                        .disabled(self.chosen.is_empty())
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(right) = s.peer.clone() {
+                                s.run(
+                                    SharingAction::Deploy {
+                                        left: s.target.instance.id.clone(),
+                                        right,
+                                        archive: None,
+                                    },
+                                    "正在下载并校验发行原件，随后只链接已勾选的文件…",
+                                    cx,
+                                )
+                            }
+                        })),
+                )
+            });
+        surface(w, body, footer)
+    }
     fn preview(&mut self, cx: &mut Context<Self>) {
         let Some(peer) = self.peer.clone() else {
             return;
         };
         self.busy = true;
         self.error = None;
-        self.notice = None;
+        let external = self.local_pair();
+        self.page = 0;
+        self.chosen.clear();
+        self.notice = external.then(|| "正在比对重复文件和核验发行来源…".into());
         let target = self.target.clone();
         cx.spawn(async move |view, cx| {
             let result = target
                 .files
                 .run_async(async move {
-                    target
-                        .app
-                        .preview_sharing(&target.instance.id, &peer)
-                        .await
-                        .map_err(|e| e.message)
+                    if external {
+                        target
+                            .app
+                            .preview_in_place(&target.instance.id, &peer)
+                            .await
+                    } else {
+                        target.app.preview_sharing(&target.instance.id, &peer).await
+                    }
+                    .map_err(|e| e.message)
                 })
                 .await
                 .and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
+                s.notice = None;
                 match result {
                     Ok(p) => s.preview = Some(p),
                     Err(e) => {
-                        s.overview = None;
+                        if !external {
+                            s.overview = None;
+                        }
                         s.notice = None;
                         s.error = Some(e);
                     }
@@ -275,6 +674,8 @@ impl Panel {
         }
         let leaving = matches!(action, SharingAction::Leave { .. });
         let auditing = matches!(action, SharingAction::Status);
+        let external = self.local_pair();
+        let selected = std::mem::take(&mut self.chosen);
         let preview = self.preview.take();
         let was_enabled = self.overview.as_ref().is_some_and(|s| s.report.enabled);
         let deploying = matches!(action, SharingAction::Deploy { .. });
@@ -296,6 +697,17 @@ impl Panel {
             let files = target.files.clone();
             let work = async move {
                 match action {
+                    SharingAction::Deploy { .. } if external => {
+                        app.confirm_in_place(preview.ok_or("请先核验来源")?, selected)
+                            .await
+                    }
+                    a @ (SharingAction::Collect
+                    | SharingAction::Resume { .. }
+                    | SharingAction::Status)
+                        if external =>
+                    {
+                        app.in_place_control(target.instance.id.clone(), a).await
+                    }
                     SharingAction::Deploy { .. } => {
                         app.confirm_sharing(preview.ok_or("请选择要共享的游戏")?)
                             .await
@@ -464,11 +876,12 @@ impl Panel {
     }
 
     fn runtime_file(&self) -> bool {
-        self.file.as_ref().is_some_and(|p| {
-            p.starts_with("libraries/")
-                || p.starts_with("assets/")
-                || (p.starts_with("versions/") && !p.contains("/mods/"))
-        })
+        self.local_pair()
+            || self.file.as_ref().is_some_and(|p| {
+                p.starts_with("libraries/")
+                    || p.starts_with("assets/")
+                    || (p.starts_with("versions/") && !p.contains("/mods/"))
+            })
     }
     fn choose_repair_archive(&mut self, cx: &mut Context<Self>) {
         if self.busy {
@@ -503,12 +916,27 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(copy) = &self.copy {
+            return self.review_copy(copy, w, cx);
+        }
+        if self.local_pair()
+            && let Some(plan) = &self.preview
+        {
+            return self.local_review(plan, w, cx);
+        }
         let mut body = div().flex().flex_col().gap_3();
         if let Some((games, _)) = &self.games {
             body = body.child(
                 crate::ui::column()
                     .gap_1()
-                    .child(quiet("要管理的游戏", cx))
+                    .child(quiet(
+                        if self.overview.as_ref().is_some_and(|v| v.original_directory) {
+                            "选择原游戏"
+                        } else {
+                            "第一份游戏"
+                        },
+                        cx,
+                    ))
                     .child(
                         Field::new(games)
                             .accessibility_label("选择要管理的游戏")
@@ -516,6 +944,20 @@ impl Render for Panel {
                     ),
             );
         }
+        if self.games.is_none() {
+            body = body.child(crate::ui::section(self.target.instance.name.clone()));
+        }
+        body = body
+            .children(
+                self.notice
+                    .iter()
+                    .map(|notice| message("sharing-progress", notice.clone(), false, cx)),
+            )
+            .children(
+                self.error
+                    .iter()
+                    .map(|error| message("sharing-error", error.clone(), true, cx)),
+            );
         if self.busy && self.overview.is_none() {
             body = body.child(quiet("正在核对这份游戏的存放位置与共享记录…", cx));
         }
@@ -531,8 +973,30 @@ impl Render for Panel {
                         cx,
                     ));
             } else if !view.supported {
-                body = body.child(crate::ui::section("未启用受管硬链接"));
-                if view.block_clone_capable {
+                if view.original_directory {
+                    body = body
+                        .child(crate::ui::section("这份游戏不能原地去重"))
+                        .when(self.games.is_some() && !view.comparable.is_empty(), |d| {
+                            d.child(
+                                Button::new("place-choose")
+                                    .primary()
+                                    .label(format!(
+                                        "选择其他可对比的版本 · {}",
+                                        view.comparable.len()
+                                    ))
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        if let Some((games, _)) = &s.games {
+                                            games.update(cx, |p, cx| p.open(w, cx));
+                                        }
+                                    })),
+                            )
+                        })
+                        .child(quiet(
+                            view.unavailable_reason
+                                .unwrap_or("请选用有独立模组目录的版本。"),
+                            cx,
+                        ));
+                } else if view.block_clone_capable {
                     body=body.child(message("sharing-cow","此卷支持 ReFS 写时复制",false,cx))
                         .child(quiet("复制已校验的同卷大文件时，启动器会自动尝试块克隆。两份文件能独立修改，条件不符时使用普通复制。",cx))
                         .child(quiet("卷支持这项技术，不能据此判断每一个文件都使用了克隆。",cx));
@@ -556,13 +1020,25 @@ impl Render for Panel {
                 body = body
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(
                         match (members, stopped, &view.state) {
-                            (0, _, SharingState::Independent) => "未启用受管硬链接".into(),
+                            (0, _, SharingState::Independent) => {
+                                if view.original_directory {
+                                    if view.choices.is_empty() {
+                                        "同目录中没有其他可对比版本".into()
+                                    } else {
+                                        "原地去重 · 无需创建副本".into()
+                                    }
+                                } else if view.choices.is_empty() {
+                                    "准备第二份游戏".into()
+                                } else {
+                                    "选择两份游戏，启用硬链接".into()
+                                }
+                            }
                             (0, _, _) => "已登记，当前没有正在共享的文件".into(),
                             (_, true, _) => format!("已停止新增 · 仍有 {members} 个共享文件"),
                             (_, false, _) => format!("当前通过硬链接共享 {members} 个文件"),
                         },
                     ))
-                    .when(!enrolled && !stopped, |d| {
+                    .when(!view.choices.is_empty() && !enrolled && !stopped, |d| {
                         d.child(quiet(
                             "只在你选择的两份游戏之间查找重复文件。版本隔离保持不变。",
                             cx,
@@ -571,7 +1047,7 @@ impl Render for Panel {
                     .when(report.enrolled_instances > 0, |d| {
                         d.child(quiet(
                             format!(
-                                "所有游戏合计节省的文件分配量约为 {}。",
+                                "当前共享区合计节省的文件分配量约为 {}。",
                                 bytes(report.saved_file_allocation_bytes)
                             ),
                             cx,
@@ -635,13 +1111,16 @@ impl Render for Panel {
                             })),
                     );
                 } else if !view.choices.is_empty() {
-                    body = body.child(quiet("与哪份游戏共享？", cx)).child(
+                    body = body.child(quiet("第二份游戏", cx)).child(
                         Field::new(&self.peers)
                             .accessibility_label("选择另一个实例")
-                            .placeholder("选择另一份游戏，预览可节省的空间")
+                            .placeholder("选择要比较的另一份游戏")
                             .disabled(self.busy),
                     );
-                    if let Some(estimate) = &self.preview {
+                    if view.original_directory {
+                        body=body.child(quiet("对比两份游戏的模组、资源包和光影。点击核验会把重复文件的 SHA-1 指纹发给 Modrinth，不上传文件、路径或账号。仅核对同名文件。",cx))
+                            .child(Button::new("place-review").primary().label("核验来源并选择重复文件…").disabled(self.busy||self.peer.is_none()).on_click(cx.listener(|s,_,_,cx|s.preview(cx))));
+                    } else if let Some(estimate) = &self.preview {
                         body = if estimate.candidates == 0 {
                             body.child(quiet("没有新的可共享文件。内容不一致、记录不完整、缺少独立修复材料或已退出共享的文件会保留原状。", cx))
                         } else {
@@ -685,7 +1164,9 @@ impl Render for Panel {
                     }
                 } else if pending == 0 {
                     body = body.child(quiet(
-                        view.unavailable_reason.unwrap_or("还需要另一份由启动器安装或导入的游戏。两份游戏都要在资料区内的同一 NTFS 卷上。"),
+                        view.unavailable_reason.unwrap_or(
+                            "请选择或添加另一份游戏，两份游戏都需位于资料区内的同一 NTFS 卷上。",
+                        ),
                         cx,
                     ));
                 }
@@ -755,12 +1236,12 @@ impl Render for Panel {
                     || report.unused_anchor_allocation_bytes > 0
                 {
                     body=body.child(crate::ui::column().border_t_1().border_color(cx.theme().border).pt_3().gap_2()
-                        .child(quiet("所有游戏的共享设置",cx))
+                        .child(quiet(if view.original_directory{"当前游戏目录的共享设置"}else{"受管游戏的共享设置"},cx))
                         .child(crate::ui::row().flex_wrap()
                             .when(report.enrolled_instances>0,|d|d.child(Button::new("sharing-audit").ghost()
                                 .label("核对所有共享文件").disabled(self.busy)
                                 .on_click(cx.listener(|s,_,_,cx|s.run(SharingAction::Status,"正在核对共享文件内容…",cx)))))
-                            .when(report.enabled,|d|d.child(Button::new("sharing-stop-new").ghost()
+                            .when(report.enabled&&!view.original_directory,|d|d.child(Button::new("sharing-stop-new").ghost()
                                 .label("停止所有游戏新增共享…").disabled(self.busy)
                                 .on_click(cx.listener(|s,_,_,cx|{s.confirm=Some(Confirmation::StopAll);cx.notify()}))))
                             .when(report.unused_anchor_allocation_bytes>0,|d|d.child(Button::new("sharing-collect").ghost()
@@ -771,10 +1252,45 @@ impl Render for Panel {
                 }
             }
         }
+        if self.local_pair()
+            && self
+                .overview
+                .as_ref()
+                .is_some_and(|v| matches!(v.state, SharingState::Independent))
+        {
+            body = body.child(
+                crate::ui::column()
+                    .gap_1()
+                    .child(quiet(
+                        if self.target.instance.installed {
+                            "需要另存一份游戏时可创建副本。保留原件会增加占用，去重无需此步骤。"
+                        } else {
+                            "版本说明缺失，暂时不能复制。请先在原启动器补全游戏。"
+                        },
+                        cx,
+                    ))
+                    .child(
+                        Button::new("sharing-copy")
+                            .outline()
+                            .label("从现有游戏创建受管副本…")
+                            .disabled(self.busy || !self.target.instance.installed)
+                            .on_click(cx.listener(|s, _, _, cx| s.prepare_copy(cx))),
+                    ),
+            );
+        }
         if let Some(confirmation) = self.confirm {
             let repair = matches!(confirmation, Confirmation::Repair);
             let stop_all = matches!(confirmation, Confirmation::StopAll);
-            body = body
+            body = crate::ui::column()
+                .gap_3()
+                .child(crate::ui::section(if stop_all {
+                    "停止新增共享".to_owned()
+                } else {
+                    self.target.instance.name.clone()
+                }))
+                .when(repair, |d| {
+                    d.child(quiet(self.file.clone().unwrap_or_default(), cx))
+                })
                 .child(quiet(
                     if stop_all {
                         "将停止所有游戏新增共享。已有链接继续保留，想拆开时请在对应游戏中退出共享。"
@@ -841,6 +1357,55 @@ impl Render for Panel {
                         ),
                 );
         }
+        if self
+            .overview
+            .as_ref()
+            .is_some_and(|v| v.choices.is_empty() && matches!(v.state, SharingState::Independent))
+        {
+            if self.games.is_some()
+                && !self.target.instance.id.starts_with("local-")
+                && self.entries.iter().any(|(r, _)| r.id.starts_with("local-"))
+            {
+                body = body
+                    .child(quiet("还可以从原目录创建另一份受管副本。", cx))
+                    .child(
+                        Button::new("sharing-next-copy")
+                            .primary()
+                            .label("选择另一份原目录游戏…")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if let Some((games, _)) = &s.games {
+                                    games.update(cx, |p, cx| p.open(w, cx));
+                                }
+                            })),
+                    );
+            }
+            body = body.child(
+                crate::ui::row()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("sharing-install")
+                            .outline()
+                            .label("下载游戏")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.close_dialog(cx);
+                                let _ = s.target.desktop.update(cx, |d, cx| d.open_catalog(w, cx));
+                            })),
+                    )
+                    .child(
+                        Button::new("sharing-import")
+                            .outline()
+                            .label("导入整合包…")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.close_dialog(cx);
+                                let _ = s.target.desktop.update(cx, |d, cx| d.import_pack(w, cx));
+                            })),
+                    ),
+            );
+        }
         let issues = self
             .overview
             .as_ref()
@@ -861,17 +1426,7 @@ impl Render for Panel {
                     format!("另有 {} 项，请在下载或修复前核对。", issues.len() - 5),
                     cx,
                 ))
-            })
-            .children(
-                self.notice
-                    .iter()
-                    .map(|notice| message("sharing-progress", notice.clone(), false, cx)),
-            )
-            .children(
-                self.error
-                    .iter()
-                    .map(|error| message("sharing-error", error.clone(), true, cx)),
-            );
+            });
         let footer = actions(cx)
             .when(self.leaving, |d| {
                 d.child(

@@ -255,6 +255,9 @@ impl Model {
             cx.notify()
         }
     }
+    pub(crate) fn open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.change(true, w, cx);
+    }
     fn change(&mut self, open: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !open {
             self.close(cx);

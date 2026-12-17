@@ -382,7 +382,18 @@ impl LoadedInstance {
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .and_then(|value| value.get("jar").and_then(Value::as_str).map(str::to_string))
             .unwrap_or_else(|| version.clone());
-        self.client_jar_path(&jar_id).is_file()
+        if self.client_jar_path(&jar_id).is_file() {
+            return true;
+        }
+        if !self.id().starts_with("copy-i-") || !self.preserves_existing_layout() {
+            return false;
+        }
+        // A copied loader may use its parent's jar without a top-level "jar".
+        let root = self.game_dir();
+        let paths =
+            ylmcl_core::launch::LaunchPaths::new(&root, &root).with_local_writable_dir(&root);
+        ylmcl_core::launch::installed_version(&paths, &version)
+            .is_ok_and(|v| self.client_jar_path(&v.jar_id).is_file())
     }
 
     pub(crate) fn marker_path(&self, version: &str) -> PathBuf {
@@ -1140,7 +1151,10 @@ fn ensure_no_local_version_references(pool: &Path, folder: &str) -> Result<(), C
 }
 
 // ARCH-BOUNDARY: one current persisted shape. Reads have no repair/migration side effects.
-fn load_instance_dir(data_dir: &Path, dir: &Path) -> Result<LoadedInstance, InstanceIssue> {
+pub(crate) fn load_instance_dir(
+    data_dir: &Path,
+    dir: &Path,
+) -> Result<LoadedInstance, InstanceIssue> {
     let file = dir.join(INSTANCE_FILE);
     let bytes =
         fs::read(&file).map_err(|error| issue(&file, format!("cannot read instance: {error}")))?;

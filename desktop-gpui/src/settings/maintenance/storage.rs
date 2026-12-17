@@ -260,13 +260,23 @@ impl Tools {
         cx.notify()
     }
     pub(super) fn regroup(&mut self) {
-        if let Some(area)=self.attention.take(){
-            if let Some(index)=self.entries.iter().position(|item|item.area==Some(area)&&Group::Attention.includes(item)){
-                self.expanded=Some(index);
-            }else{
-                self.status=Some(format!("{}位置已不在异常列表。可以返回游玩页重新读取。",area.label()));
-                self.locations_view=Group::Current;
-                self.expanded=self.entries.iter().position(|item|item.area==Some(area)&&!item.previous);
+        if let Some(area) = self.attention.take() {
+            if let Some(index) = self
+                .entries
+                .iter()
+                .position(|item| item.area == Some(area) && Group::Attention.includes(item))
+            {
+                self.expanded = Some(index);
+            } else {
+                self.status = Some(format!(
+                    "{}位置已不在异常列表。可以返回游玩页重新读取。",
+                    area.label()
+                ));
+                self.locations_view = Group::Current;
+                self.expanded = self
+                    .entries
+                    .iter()
+                    .position(|item| item.area == Some(area) && !item.previous);
             }
         }
         if !self
@@ -620,12 +630,101 @@ impl Tools {
         card
     }
 
+    // A and B are games. Each little square represents a block of file data.
+    fn file_diagram(kind: u8, cx: &App) -> Div {
+        let t = cx.theme();
+        let line = t.muted_foreground;
+        let a = t.primary;
+        let b: Hsla = gpui_kit::rgb(0x659dda).into();
+        let wire = |x, y, width, height| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(width))
+                .h(px(height))
+                .bg(line)
+        };
+        let blocks = |x, y, n, color| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .px(px(4.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(color)
+                .children((0..n).map(|_| div().size(px(9.)).rounded(px(2.)).bg(color)))
+        };
+        let mut graph = div()
+            .relative()
+            .w(px(132.))
+            .h(px(56.))
+            .flex_shrink_0()
+            .children([("A", 3.), ("B", 33.)].into_iter().map(|(label, y)| {
+                div()
+                    .absolute()
+                    .top(px(y))
+                    .left_0()
+                    .w(px(22.))
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(t.background)
+                    .border_1()
+                    .border_color(t.border)
+                    .rounded(px(5.))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label)
+            }));
+        graph = match kind {
+            0 => graph
+                .child(wire(22., 12., 31., 2.))
+                .child(wire(22., 42., 31., 2.))
+                .child(blocks(53., 3., 5, a))
+                .child(blocks(53., 33., 5, b)),
+            1 => graph
+                .child(wire(22., 12., 16., 2.))
+                .child(wire(22., 42., 16., 2.))
+                .child(wire(37., 12., 2., 32.))
+                .child(wire(39., 27., 14., 2.))
+                .child(blocks(53., 18., 5, a)),
+            _ => graph
+                .child(wire(22., 12., 16., 2.))
+                .child(wire(22., 42., 16., 2.))
+                .child(wire(37., 12., 2., 32.))
+                .child(wire(39., 27., 10., 2.))
+                .child(blocks(49., 18., 3, a))
+                .child(wire(92., 27., 8., 2.))
+                .child(wire(99., 12., 2., 32.))
+                .child(wire(99., 12., 8., 2.))
+                .child(wire(99., 42., 8., 2.))
+                .child(blocks(107., 3., 1, a))
+                .child(blocks(107., 33., 1, b)),
+        };
+        graph
+    }
+
     fn file_modes(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        let count = self
-            .owner
-            .upgrade()
-            .and_then(|d| d.read(cx).shelf.as_ref().map(|s| s.rows.len()));
+        let counts = self.owner.upgrade().and_then(|d| {
+            d.read(cx).shelf.as_ref().map(|s| {
+                (
+                    s.rows.len(),
+                    s.rows
+                        .iter()
+                        .filter(|r| r.instance.id.starts_with("local-"))
+                        .count(),
+                )
+            })
+        });
+        let count = counts.map(|v| v.0);
         let volume = match self.volume {
             Some("ReFS") => {
                 "新游戏位置支持 ReFS 块克隆，符合条件的同卷文件自动使用，修改时各自保存。"
@@ -637,10 +736,10 @@ impl Tools {
                 "同一 ReFS 卷支持块克隆时自动使用，改动各自保存。没能确认当前新游戏位置支持此功能。"
             }
         };
-        let mode = |glyph, label: &'static str, kind: &'static str, detail: &'static str| {
+        let mode = |diagram, label: &'static str, kind: &'static str, detail: SharedString| {
             ui::row()
                 .gap_3()
-                .child(ui::icon(glyph).text_color(t.primary))
+                .child(Self::file_diagram(diagram, cx))
                 .child(
                     ui::column()
                         .flex_1()
@@ -660,14 +759,20 @@ impl Tools {
                 .child(ui::explain("storage-modes-guide","版本隔离与文件共享",
                     "版本隔离决定游戏到哪个目录读写。受管硬链接只共享能校验、能恢复的相同文件，不改变版本隔离。",
                     "在应用内替换共享文件时会单独写入。退出硬链接可恢复独立文件。停止新增只影响以后的共享。ReFS 写时复制会保留独立文件，是否命中取决于每次复制。",cx)))
-            .child(mode(Glyph::Folder,"独立复制","默认","每份游戏保留自己的文件，无需开启。"))
-            .child(mode(Glyph::Layers,"受管硬链接","按游戏启用",
-                if count==Some(0){"先在启动器资料区安装或导入两份游戏。"}else{"共享游戏资源、程序文件与 Mod，存档、配置和手改文件除外。"})
-                .child(Button::new("manage-hardlinks").primary().label("管理硬链接")
+            .child(mode(0,"独立复制","默认","A 和 B 各存一份，修改一份不影响另一份。".into()))
+            .child(mode(1,"受管硬链接","按游戏启用",
+                match counts{
+                    Some((0,_))=>"先下载游戏或导入整合包，再核对两份游戏的重复文件。".into(),
+                    Some((n,k)) if n==k=>format!("A 和 B 共用同一份文件。已接入 {k} 份游戏，可直接核对原目录，无需创建副本。").into(),
+                    _=>"A 和 B 共用同一份文件。只合并可恢复的重复内容，存档和配置保持独立。".into()})
+                .when(count!=Some(0),|d|d
+                .child(Button::new("manage-hardlinks").primary().label("启用硬链接…")
                     .icon(ui::icon(Glyph::ChevronRight))
                     .disabled(count.is_none_or(|n|n==0)||self.reading)
-                    .on_click(move|_,w,cx|crate::player::manage::maintenance::open_sharing(&owner,w,cx))))
-            .child(mode(Glyph::HardDrive,"ReFS 快速克隆","自动 · 写时复制",volume))
+                    .on_click(move|_,w,cx|crate::player::manage::maintenance::open_sharing(&owner,w,cx)))))
+                .when(count==Some(0),|d|d.child(Button::new("storage-install").primary().label("下载游戏").on_click({let owner=self.owner.clone();move|_,w,cx|{let _=owner.update(cx,|d,cx|d.open_catalog(w,cx));}}))
+                  .child(Button::new("storage-import").outline().label("导入整合包…").on_click({let owner=self.owner.clone();move|_,w,cx|{let _=owner.update(cx,|d,cx|d.import_pack(w,cx));}})))
+            .child(mode(2,"ReFS 快速克隆","自动 · 写时复制",format!("相同部分共用，只为改动的部分另占空间。{volume}").into()))
     }
 
     pub(super) fn storage(&self, d: Div, cx: &mut Context<Self>) -> Div {
@@ -735,7 +840,13 @@ impl Tools {
                 self.status
                     .as_ref()
                     .filter(|_| self.impact.is_none())
-                    .map(|msg| ui::message(msg.clone(), false, cx).id("storage-status").role(Role::Status).aria_label(msg.clone()).test_support()),
+                    .map(|msg| {
+                        ui::message(msg.clone(), false, cx)
+                            .id("storage-status")
+                            .role(Role::Status)
+                            .aria_label(msg.clone())
+                            .test_support()
+                    }),
             )
             .children(selected.map(|(i, item)| self.area_panel(i, item, cx)));
         if !busy && self.locations_view == Group::Prior && !self.entries.iter().any(|e| e.previous)

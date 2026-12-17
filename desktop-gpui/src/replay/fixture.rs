@@ -233,7 +233,10 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
     let first = request.split(|b| *b == b'\n').next().unwrap_or_default();
     let route = std::str::from_utf8(first)
         .ok()
-        .and_then(|line| line.strip_prefix("GET "))
+        .and_then(|line| {
+            line.strip_prefix("GET ")
+                .or_else(|| line.strip_prefix("POST "))
+        })
         .and_then(|line| line.split_ascii_whitespace().next())
         .unwrap_or_default();
     let endpoint = format!("http://{}", stream.local_addr()?);
@@ -242,6 +245,20 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
     // requests and the checksum-verified file go through the loopback fixture.
     const PACK: &str = "UEsDBBQAAAAAAAAAIVqxGh0GQwAAAEMAAAALAAAAcGFjay5tY21ldGF7InBhY2siOnsicGFja19mb3JtYXQiOjM0LCJkZXNjcmlwdGlvbiI6Ik1vc3MgcGF0aCB8IHNhbXBsZSBvbmx5In19UEsBAhQAFAAAAAAAAAAhWrEaHQZDAAAAQwAAAAsAAAAAAAAAAAAAAAAAAAAAAHBhY2subWNtZXRhUEsFBgAAAAABAAEAOQAAAGwAAAAAAA==";
     let (status, body) = match route.split('?').next().unwrap_or_default() {
+        "/version_files" => {
+            let mut versions = serde_json::Map::new();
+            for (name, symbol) in [("fern", "f"), ("hill", "h")] {
+                let content = symbol.repeat(65536);
+                let hash = ylmcl_storage::sha1_hex(content.as_bytes());
+                versions.insert(hash.clone(),json!({"files":[{"hashes":{"sha1":hash},"size":content.len(),"url":format!("{endpoint}/{name}.jar")}]}));
+            }
+            fixture_page = serde_json::Value::Object(versions).to_string();
+            ("200 OK", fixture_page.as_str())
+        }
+        "/fern.jar" | "/hill.jar" => {
+            fixture_page = if route == "/fern.jar" { "f" } else { "h" }.repeat(65536);
+            ("200 OK", fixture_page.as_str())
+        }
         "/search" => {
             let url = reqwest::Url::parse(&format!("http://127.0.0.1{route}"))
                 .map_err(io::Error::other)?;

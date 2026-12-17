@@ -80,6 +80,18 @@ impl Shelf {
 }
 
 impl Desktop {
+    // When no game has ever been launched the first visible row is the
+    // fallback. A copy sorting ahead of it must not change the play target.
+    pub(crate) fn refresh_after_copy(&mut self) {
+        if self.home_selection.temporary.is_none()
+            && self.home_selection.next_focus.is_none()
+            && let Some(shelf) = &self.shelf
+            && shelf.selected.is_none()
+        {
+            self.home_selection.temporary = shelf.current().map(|row| row.instance.id.clone());
+        }
+        self.refresh_player();
+    }
     pub(crate) fn refresh_player(&mut self) {
         if self.player_busy {
             self.home_selection.reload = true;

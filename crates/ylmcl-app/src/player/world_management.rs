@@ -11,6 +11,8 @@ use ylmcl_core::world::probe::{self, Level};
 use ylmcl_storage::atomic::rename_noclobber_blocking;
 mod history;
 mod incoming;
+pub(crate) mod managed_copy;
+pub use managed_copy::ManagedCopy;
 mod transfer;
 pub use incoming::Incoming;
 
