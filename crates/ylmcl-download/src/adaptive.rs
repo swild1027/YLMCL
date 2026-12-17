@@ -201,6 +201,21 @@ impl AdaptiveController {
         self.config.window
     }
 
+    /// A short sample may confirm clear gains. Marginal results keep the
+    /// normal observation window, including the time spent filling new slots.
+    pub(crate) fn can_sample_early(&self, bytes: u64, elapsed: Duration) -> bool {
+        if !self.cooldown.is_zero() || elapsed.is_zero() {
+            return false;
+        }
+        self.probe
+            .as_ref()
+            .map_or(self.level < self.config.max, |p| {
+                let rate = (p.bytes as u128 + bytes as u128) * 1_000_000_000
+                    / (p.elapsed_nanos as u128 + elapsed.as_nanos());
+                rate * 100 >= p.baseline_bps as u128 * CLEAR_PROBE_GAIN_PERCENT
+            })
+    }
+
     pub fn observe(&mut self, metrics: &WindowMetrics) -> Option<ConcurrencyDecision> {
         let from = self.level;
         let throughput = metrics.throughput_bps();
@@ -413,6 +428,21 @@ mod tests {
         let controller = AdaptiveController::new(AdaptiveConfig::default());
         assert_eq!(controller.level(), 16);
         assert_eq!(AdaptiveConfig::guarded().initial, 16);
+    }
+
+    #[test]
+    fn short_windows_need_clear_evidence_and_cannot_override_backoff() {
+        let mut c = AdaptiveController::new(AdaptiveConfig::guarded());
+        let short = Duration::from_millis(400);
+        assert!(c.can_sample_early(8_000_000, short));
+        c.observe(&metrics(16, 20_000_000, 16, 0)).unwrap();
+        assert_eq!(c.level(), 32);
+        assert!(!c.can_sample_early(8_000_000, short));
+        assert!(c.can_sample_early(10_000_000, short));
+        c.observe(&metrics(32, 20_000_000, 32, 0));
+        c.observe(&metrics(32, 20_000_000, 32, 0));
+        assert_eq!(c.level(), 16);
+        assert!(!c.can_sample_early(100_000_000, short));
     }
 
     #[test]

@@ -53,11 +53,19 @@ struct TaskActivity {
     by_origin: HashMap<String, usize>,
 }
 
+#[derive(Default)]
+struct Traffic {
+    bytes: AtomicU64,
+    // Permits with a nonempty response body, not just a request in flight.
+    streaming: AtomicU64,
+    first_payload: std::sync::OnceLock<Instant>,
+}
+
 struct Origin {
     controller: Option<AdaptiveController>,
     metrics: WindowMetrics,
     started: Instant,
-    received_bytes: Arc<AtomicU64>,
+    traffic: Arc<Traffic>,
     sampled_bytes: u64,
     rate_waits: u64,
 }
@@ -71,7 +79,7 @@ impl Active {
             }),
             metrics: WindowMetrics::default(),
             started: Instant::now(),
-            received_bytes: Arc::default(),
+            traffic: Arc::default(),
             sampled_bytes: 0,
             rate_waits: 0,
         })
@@ -251,8 +259,8 @@ impl Admission {
             // its observation window together with the adaptive controller.
             for (key, origin) in std::mem::take(&mut active.origins) {
                 if active.by_origin.contains_key(&key) {
-                    origin.received_bytes.store(0, Ordering::Relaxed);
-                    active.origin(&key).received_bytes = origin.received_bytes;
+                    origin.traffic.bytes.store(0, Ordering::Relaxed);
+                    active.origin(&key).traffic = origin.traffic;
                 }
             }
             active.decisions.clear();
@@ -313,7 +321,7 @@ impl Admission {
                 request_limit: active.origin_limit(key),
                 active_requests: active.by_origin.get(key).copied().unwrap_or(0),
                 queued_requests: queued.get(key.as_str()).copied().unwrap_or(0),
-                network_bytes: origin.received_bytes.load(Ordering::Relaxed),
+                network_bytes: origin.traffic.bytes.load(Ordering::Relaxed),
                 retry_after_ms: health
                     .remaining_origin(key, now)
                     .map(|delay| delay.as_millis().min(u64::MAX as u128) as u64),
@@ -376,19 +384,53 @@ impl Admission {
             }
         }
         let rate_waits = self.rate_waits.load(Ordering::Relaxed);
-        for (key, origin) in &mut active.origins {
+        let Active {
+            by_origin, origins, ..
+        } = &mut *active;
+        for (key, origin) in origins {
             let Some(controller) = origin.controller.as_mut() else {
                 continue;
             };
             let elapsed = now.duration_since(origin.started);
-            if elapsed < controller.window() {
+            let received = origin.traffic.bytes.load(Ordering::Relaxed);
+            let bytes = received.wrapping_sub(origin.sampled_bytes);
+            let queued = demanded.get(key).copied().unwrap_or(0);
+            let active = by_origin.get(key).copied().unwrap_or(0);
+            let streaming = origin.traffic.streaming.load(Ordering::Relaxed) as usize;
+            // If most outstanding requests are still waiting for their first
+            // bytes, opening more may just grow a queue at the server. Completed
+            // short responses still count as evidence of a working origin.
+            let waiting_for_site = active >= 8
+                && streaming * 4 < active * 3
+                && origin.metrics.downloads < active as u64;
+            // A cold connection spends part of the first sample on DNS/TLS
+            // and the initial response. Do not attribute that delay to the
+            // smaller budget when validating the first bulk trial.
+            let payload_span = origin.traffic.first_payload.get().map_or(elapsed, |first| {
+                now.saturating_duration_since(*first).min(elapsed)
+            });
+            let early = (elapsed >= Duration::from_millis(400)
+                || (origin.sampled_bytes == 0
+                    && streaming >= controller.level()
+                    && elapsed >= Duration::from_millis(200)))
+                && payload_span >= Duration::from_millis(100)
+                && controller.window() == Duration::from_secs(1)
+                && bytes >= 4 * 1024 * 1024
+                && queued >= controller.level() / 2
+                && active >= controller.level()
+                && !waiting_for_site
+                && rate_waits == origin.rate_waits
+                && origin.metrics.retries == 0
+                && origin.metrics.failures == 0
+                && controller.can_sample_early(bytes, payload_span);
+            if !early && elapsed < controller.window() {
                 continue;
             }
-            let received = origin.received_bytes.load(Ordering::Relaxed);
-            origin.metrics.bytes = received.wrapping_sub(origin.sampled_bytes);
+            origin.metrics.bytes = bytes;
             origin.sampled_bytes = received;
-            origin.metrics.elapsed_nanos = elapsed.as_nanos().min(u64::MAX as u128) as u64;
-            origin.metrics.queued_requests = demanded.get(key).copied().unwrap_or(0);
+            let span = if early { payload_span } else { elapsed };
+            origin.metrics.elapsed_nanos = span.as_nanos().min(u64::MAX as u128) as u64;
+            origin.metrics.queued_requests = if waiting_for_site { 0 } else { queued };
             origin.metrics.rate_limited = rate_waits != origin.rate_waits;
             origin.rate_waits = rate_waits;
             if let Some(mut decision) = controller.observe(&origin.metrics) {
@@ -481,7 +523,7 @@ impl Admission {
                         origin_state.started = now;
                     }
                     origin_state.metrics.attempts += 1;
-                    let received_bytes = Arc::clone(&origin_state.received_bytes);
+                    let traffic = Arc::clone(&origin_state.traffic);
                     active.last_origin.clone_from(&origin);
                     active.last_task = Some(task.id);
                     active.metadata_streak = match class {
@@ -497,7 +539,8 @@ impl Admission {
                         admission: Arc::clone(self),
                         origin,
                         task: task.id,
-                        received_bytes,
+                        traffic,
+                        has_payload: AtomicBool::new(false),
                     });
                 }
             }
@@ -524,15 +567,23 @@ impl Drop for Queued<'_> {
 }
 
 pub(crate) struct RequestPermit {
+    has_payload: AtomicBool,
     admission: Arc<Admission>,
     origin: String,
     task: u64,
-    received_bytes: Arc<AtomicU64>,
+    traffic: Arc<Traffic>,
 }
 
 impl RequestPermit {
     pub(crate) fn received(&self, bytes: u64) {
-        self.received_bytes.fetch_add(bytes, Ordering::Relaxed);
+        if bytes > 0
+            && !self.has_payload.load(Ordering::Relaxed)
+            && !self.has_payload.swap(true, Ordering::Relaxed)
+        {
+            self.traffic.first_payload.get_or_init(Instant::now);
+            self.traffic.streaming.fetch_add(1, Ordering::Relaxed);
+        }
+        self.traffic.bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 }
 
@@ -540,6 +591,9 @@ impl Drop for RequestPermit {
     fn drop(&mut self) {
         let wake = {
             let mut active = self.admission.active.lock().unwrap();
+            if *self.has_payload.get_mut() {
+                self.traffic.streaming.fetch_sub(1, Ordering::Relaxed);
+            }
             active.total -= 1;
             active
                 .origins
@@ -850,6 +904,64 @@ mod tests {
             Poll::Ready(Ok(_))
         ));
         assert_eq!(admission.available(), 1);
+    }
+
+    #[tokio::test]
+    async fn accelerate_only_real_parallel_bodies_and_keep_the_site_limit() {
+        for (responses, limited, expected) in [(8, false, 16), (16, true, 16), (16, false, 32)] {
+            let admission = Arc::new(Admission::new(128, 128));
+            admission.configure(128, 128, Some(AdaptiveConfig::guarded()));
+            admission.sampling.store(true, Ordering::Relaxed);
+            let health = SourceHealth::new(Default::default());
+            let url = Url::parse("https://fixture.test/a").unwrap();
+            let mut in_flight = Vec::new();
+            for _ in 0..16 {
+                in_flight.push(
+                    admission
+                        .acquire(&url, &health, task(1), RequestClass::Artifact)
+                        .await
+                        .unwrap(),
+                );
+            }
+            let mut pending = Vec::new();
+            for _ in 0..16 {
+                let mut wait =
+                    Box::pin(admission.acquire(&url, &health, task(1), RequestClass::Artifact));
+                assert!(futures_util::poll!(&mut wait).is_pending());
+                pending.push(wait);
+            }
+            for request in in_flight.iter().take(responses) {
+                request.received(0);
+                request.received(512 * 1024);
+                request.received(512 * 1024);
+            }
+            if limited {
+                admission.rate_limited();
+            }
+            let now = Instant::now();
+            admission.sample(now + Duration::from_millis(250));
+            assert_eq!(admission.snapshots(&health)[0].request_limit, expected);
+            if responses == 8 {
+                admission.sample(now + Duration::from_millis(1200));
+                assert_eq!(admission.snapshots(&health)[0].request_limit, 16);
+            }
+            admission.configure(32, 32, None);
+            drop(pending);
+            drop(in_flight);
+            assert_eq!(admission.available(), 32);
+            let state = admission.active.lock().unwrap();
+            assert_eq!(
+                state
+                    .origins
+                    .values()
+                    .next()
+                    .unwrap()
+                    .traffic
+                    .streaming
+                    .load(Ordering::Relaxed),
+                0
+            );
+        }
     }
 
     #[tokio::test]

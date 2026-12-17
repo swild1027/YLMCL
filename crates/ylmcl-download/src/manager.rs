@@ -39,6 +39,10 @@ pub(crate) const BLOB_PART_META_SUFFIX: &str = ".blob.part.meta";
 const SMALL_FILE_LIMIT: u64 = 64 * 1024;
 // All runtimes share an 8 MiB bound on accumulated small-file response bodies.
 static SMALL_FILE_SLOTS: Semaphore = Semaphore::const_new(128);
+// Coalesce HTTP/2 frames without multiplying the buffer by every queued file.
+// The first durable prefix and subsequent checkpoints always flush explicitly.
+static BULK_WRITE_SLOTS: Semaphore = Semaphore::const_new(32);
+const BULK_BUFFER: usize = 128 * 1024;
 
 /// A cooperative cancellation flag shared by the UI and one download task.
 #[derive(Clone, Debug, Default)]
@@ -473,8 +477,17 @@ impl DownloadRuntime {
         config: &DownloadConfig,
         health: SourceHealthConfig,
     ) -> Result<Self, DownloadError> {
-        let client = Client::builder()
-            .use_rustls_tls()
+        // Keep the connection budget bounded across concurrent HTTP/2 streams.
+        // A smaller window forces a single large jar to wait for credit on long
+        // paths even when the socket and disk could both take more bytes.
+        let mut builder = Client::builder().use_rustls_tls();
+        if config.speed_limit.is_none() {
+            const WINDOW: u32 = 16 * 1024 * 1024;
+            builder = builder
+                .http2_initial_stream_window_size(WINDOW)
+                .http2_initial_connection_window_size(WINDOW);
+        }
+        let client = builder
             .connect_timeout(config.connect_timeout)
             .user_agent(config.user_agent.clone())
             .redirect(reqwest::redirect::Policy::none())
@@ -1113,6 +1126,7 @@ impl DownloadManager {
             options,
             max_bytes,
             network_bytes: donor_traffic.bytes,
+            fresh_small: false,
         };
 
         if state.is_cancelled() {
@@ -1126,8 +1140,17 @@ impl DownloadManager {
             });
         }
 
-        state.clean_stale_meta().await?;
-        let mut part_len = state.part_len().await?;
+        state.fresh_small = state
+            .size
+            .is_some_and(|n| (1..=SMALL_FILE_LIMIT).contains(&n))
+            && state.expected.is_some()
+            && state.no_partial_files().await;
+        let mut part_len = if state.fresh_small {
+            0
+        } else {
+            state.clean_stale_meta().await?;
+            state.part_len().await?
+        };
         if let Some(maximum) = max_bytes {
             if part_len > maximum {
                 state.discard().await?;
@@ -1417,6 +1440,12 @@ impl DownloadManager {
                     last_error = Some(error);
                 }
             }
+            // A failed body may have extended the checkpoint, or verification
+            // may have discarded it. Only the cost estimate uses this length.
+            // try_source rechecks the actual file before sending a Range header.
+            if sources.len() > 1 && state.options.asset_objects.is_some() && state.size.is_some() {
+                part_len = state.part_len().await.unwrap_or(0);
+            }
         }
 
         if state.part_len().await.unwrap_or(0) == 0 {
@@ -1560,7 +1589,12 @@ impl DownloadManager {
                 return Err(DownloadError::Cancelled { url: diagnostic });
             }
         }
-        let initial_part_len = if state.expected.is_some() {
+        // Only the first attempt can use this observation. Pauses, retries and
+        // source changes may have produced a checkpoint since then.
+        let fresh_small = std::mem::take(&mut state.fresh_small);
+        let initial_part_len = if fresh_small {
+            0
+        } else if state.expected.is_some() {
             state.part_len().await?
         } else {
             state.discard().await?;
@@ -1687,8 +1721,16 @@ impl DownloadManager {
                 if let Some(meta) = &meta {
                     let _ = state.save_meta(meta).await;
                 }
+                let slot = state
+                    .size
+                    .filter(|n| *n >= 512 * 1024)
+                    .and_then(|_| BULK_WRITE_SLOTS.try_acquire().ok());
                 BodySink::Streaming {
-                    file: state.open_part(append).await?,
+                    file: tokio::io::BufWriter::with_capacity(
+                        if slot.is_some() { BULK_BUFFER } else { 0 },
+                        state.open_part(append).await?,
+                    ),
+                    _slot: slot,
                     last_sync: None,
                 }
             }
@@ -1703,16 +1745,23 @@ impl DownloadManager {
         let mut read_wait = Duration::ZERO;
         let mut tail = crate::asset_route::TailWatch::new(Instant::now(), resumed_from);
         let mut prefix = Vec::new();
+        let token = state.options.cancel.clone();
+        // Retain subscriptions across chunks. A nested cancellation token can
+        // otherwise rebuild a set of boxed waiters twice per network frame.
+        let pause = wait_optional_pause(token.as_ref());
+        let cancel = wait_optional_cancel(token.as_ref());
+        let abort = self.abort.wait();
+        tokio::pin!(pause, cancel, abort);
         let result = async {
             loop {
                 let wait_started = Instant::now();
                 let next = tokio::select! {
                     biased;
-                    _ = wait_optional_pause(state.options.cancel.as_ref()) => return Ok(BodyEnd::Paused),
-                    _ = wait_optional_cancel(state.options.cancel.as_ref()) => {
+                    _ = &mut pause => return Ok(BodyEnd::Paused),
+                    _ = &mut cancel => {
                         return Err(DownloadError::Cancelled { url: source.to_string() });
                     }
-                    _ = self.abort.wait() => {
+                    _ = &mut abort => {
                         return Err(DownloadError::CircuitOpen { url: source.to_string() });
                     }
                     next = timeout(self.config.idle_timeout, stream.next()) => next,
@@ -1745,11 +1794,14 @@ impl DownloadManager {
                 }
                 state.network_bytes += chunk.len() as u64;
                 permit.received(chunk.len() as u64);
-                self.network_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                self.network_bytes
+                    .fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 if state.link && resumed_from == 0 && prefix.len() < 512 {
                     prefix.extend_from_slice(&chunk[..chunk.len().min(512 - prefix.len())]);
                     if crate::link::looks_like_html(&prefix) {
-                        return Err(DownloadError::NotDownloadable { url: source.to_string() });
+                        return Err(DownloadError::NotDownloadable {
+                            url: source.to_string(),
+                        });
                     }
                 }
                 let end = downloaded.saturating_add(chunk.len() as u64);
@@ -1759,21 +1811,27 @@ impl DownloadManager {
                             target: state.destination.clone(),
                             expected: bound,
                             actual: end,
-                        }.into());
+                        }
+                        .into());
                     }
                 }
                 tokio::select! {
                     biased;
-                    _ = wait_optional_cancel(state.options.cancel.as_ref()) => {
+                    _ = &mut cancel => {
                         return Err(DownloadError::Cancelled { url: source.to_string() });
                     }
-                    _ = self.abort.wait() => {
+                    _ = &mut abort => {
                         return Err(DownloadError::CircuitOpen { url: source.to_string() });
                     }
-                    _ = wait_optional_pause(state.options.cancel.as_ref()) => return Ok(BodyEnd::Paused),
+                    _ = &mut pause => return Ok(BodyEnd::Paused),
                     _ = self.limit_network_bytes(chunk.len() as u64) => {}
                 }
-                if state.options.cancel.as_ref().is_some_and(CancelToken::is_paused) {
+                if state
+                    .options
+                    .cancel
+                    .as_ref()
+                    .is_some_and(CancelToken::is_paused)
+                {
                     return Ok(BodyEnd::Paused);
                 }
                 sink.write(state, chunk, end).await?;
@@ -1781,18 +1839,29 @@ impl DownloadManager {
                 state.emit_progress(downloaded, total);
                 if !alternatives.is_empty() {
                     let size = state.size.expect("known asset size before tail switch");
-                    if let Some(index) = tail.check(Instant::now(), downloaded, size, read_wait, || {
-                        if self.config.speed_limit.is_some() || self.runtime.limiter.borrow().is_some() {
-                            return None;
-                        }
-                        let free = self.runtime.admission.tail_candidates(alternatives);
-                        self.runtime.health.tail_route(&free, selected_route, &source, size, Instant::now())
-                    }) {
+                    if let Some(index) =
+                        tail.check(Instant::now(), downloaded, size, read_wait, || {
+                            if self.config.speed_limit.is_some()
+                                || self.runtime.limiter.borrow().is_some()
+                            {
+                                return None;
+                            }
+                            let free = self.runtime.admission.tail_candidates(alternatives);
+                            self.runtime.health.tail_route(
+                                &free,
+                                selected_route,
+                                &source,
+                                size,
+                                Instant::now(),
+                            )
+                        })
+                    {
                         return Ok(BodyEnd::SwitchTo(index));
                     }
                 }
             }
-        }.await;
+        }
+        .await;
 
         let elapsed = started.elapsed();
         drop(stream);
@@ -1819,12 +1888,23 @@ impl DownloadManager {
         }
         let mut report = match sink {
             BodySink::Buffered { bytes, _slot, .. } => {
-                let sha1 = state.publish_buffered(bytes.into_bytes(), _slot).await?;
+                let sha1 = state
+                    .publish_buffered(bytes.into_bytes(), _slot, fresh_small)
+                    .await?;
                 state.published(source_index, attempt, 0, &source, downloaded, sha1)
             }
-            BodySink::Streaming { file, .. } => {
+            BodySink::Streaming { mut file, .. } => {
+                file.flush()
+                    .await
+                    .map_err(|source| state.part_error("flush_part", source))?;
                 state
-                    .verify_and_publish(source_index, attempt, resumed_from, &source, Some(file))
+                    .verify_and_publish(
+                        source_index,
+                        attempt,
+                        resumed_from,
+                        &source,
+                        Some(file.into_inner()),
+                    )
                     .await?
             }
         };
@@ -1972,7 +2052,8 @@ enum BodySink {
         _slot: SemaphorePermit<'static>,
     },
     Streaming {
-        file: File,
+        file: tokio::io::BufWriter<File>,
+        _slot: Option<SemaphorePermit<'static>>,
         last_sync: Option<(Instant, u64)>,
     },
 }
@@ -1995,7 +2076,9 @@ impl BodySink {
     ) -> Result<(), StorageError> {
         match self {
             Self::Buffered { bytes, size, .. } => bytes.push(chunk, *size),
-            Self::Streaming { file, last_sync } => {
+            Self::Streaming {
+                file, last_sync, ..
+            } => {
                 file.write_all(&chunk)
                     .await
                     .map_err(|source| state.part_error("write_part", source))?;
@@ -2004,7 +2087,11 @@ impl BodySink {
                 if last_sync.is_none_or(|(at, bytes)| {
                     at.elapsed() >= Duration::from_secs(1) || end - bytes >= 4 * 1024 * 1024
                 }) {
-                    file.sync_data()
+                    file.flush()
+                        .await
+                        .map_err(|source| state.part_error("flush_part", source))?;
+                    file.get_ref()
+                        .sync_data()
                         .await
                         .map_err(|source| state.part_error("sync_part", source))?;
                     *last_sync = Some((Instant::now(), end));
@@ -2041,6 +2128,7 @@ impl BodySink {
 }
 
 struct PartState {
+    fresh_small: bool,
     destination: PathBuf,
     part: PathBuf,
     meta: PathBuf,
@@ -2086,6 +2174,21 @@ impl PartState {
             .as_ref()
             .map(CancelToken::is_cancelled)
             .unwrap_or(false)
+    }
+
+    // A cold asset has neither checkpoint. Check both in one blocking dispatch.
+    // Any other outcome (including dangling links or errors) uses normal recovery.
+    async fn no_partial_files(&self) -> bool {
+        let part = self.part.clone();
+        let meta = self.meta.clone();
+        tokio::task::spawn_blocking(move || {
+            [part, meta].iter().all(|p| {
+                matches!(std::fs::symlink_metadata(p),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            })
+        })
+        .await
+        .unwrap_or(false)
     }
 
     async fn part_len(&self) -> Result<u64, StorageError> {
@@ -2149,6 +2252,7 @@ impl PartState {
         &self,
         bytes: bytes::Bytes,
         slot: SemaphorePermit<'static>,
+        fresh_small: bool,
     ) -> Result<String, DownloadError> {
         let expected = self
             .expected
@@ -2185,9 +2289,7 @@ impl PartState {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(std::path::Path::new("."));
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| self.part_error("create_parent", e))?;
+        // transfer() has already created the destination parent.
         let (temp, md5_result) = crate::asset_writer::write(parent.to_owned(), bytes, slot, md5)
             .await
             .map_err(|e| self.part_error("stage_asset", e))?;
@@ -2203,7 +2305,9 @@ impl PartState {
             }
         }
         ylmcl_storage::atomic::publish_staged(temp, &self.destination).await?;
-        self.cleanup_published().await;
+        if !fresh_small {
+            self.cleanup_published().await;
+        }
         Ok(sha1)
     }
 
@@ -2415,6 +2519,75 @@ fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
 #[cfg(test)]
 mod retry_after_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rerank_the_saved_suffix_after_a_truncated_asset_body() {
+        use tokio::{
+            io::{AsyncBufReadExt, BufReader},
+            net::TcpListener,
+        };
+        const LEN: usize = 512 * 1024;
+        const KEPT: usize = LEN - 8192;
+        let manager = DownloadManager::new(DownloadConfig {
+            max_attempts: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut urls = Vec::new();
+        let mut tasks = tokio::task::JoinSet::new();
+        // First source wins for a whole file but disconnects. The second has
+        // more bandwidth, the third delivers a short remaining suffix sooner.
+        for (i, (first, body)) in [(1, 5), (140, 30), (5, 900)].into_iter().enumerate() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/asset", listener.local_addr().unwrap());
+            for _ in 0..3 {
+                manager.health().record_asset_sample(
+                    &url,
+                    Instant::now(),
+                    Duration::from_millis(first),
+                    Duration::from_millis(body),
+                    LEN as u64,
+                );
+            }
+            urls.push(url);
+            tasks.spawn(async move {
+                let (mut socket,_) = listener.accept().await.unwrap();
+                let mut input=BufReader::new(&mut socket);
+                let mut headers=String::new();
+                while !headers.ends_with("\r\n\r\n") {assert_ne!(input.read_line(&mut headers).await.unwrap(),0);}
+                let (status,length)=if i==0 {
+                    ("200 OK".to_owned(),KEPT)
+                }else{
+                    assert!(headers.to_lowercase().contains(&format!("range: bytes={KEPT}-")));
+                    (format!("206 Partial Content\r\nContent-Range: bytes {KEPT}-{}/{LEN}",LEN-1),LEN-KEPT)
+                };
+                let advertised=if i==0 {LEN} else {length};
+                socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {advertised}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                socket.write_all(&vec![42;length]).await.unwrap();
+                socket.shutdown().await.unwrap();
+            });
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("asset");
+        let expected = vec![42; LEN];
+        let spec = DownloadSpec::new(urls, ylmcl_storage::sha1_hex(&expected), Some(LEN as u64));
+        let result = manager
+            .download(
+                &spec,
+                &target,
+                DownloadOptions {
+                    asset_objects: Some(Default::default()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.resumed_from, KEPT as u64);
+        assert_eq!(result.source_index, 2);
+        assert_eq!(result.network_bytes, LEN as u64);
+        assert_eq!(std::fs::read(target).unwrap(), expected);
+        tasks.shutdown().await;
+    }
 
     #[test]
     fn server_deadlines_accept_seconds_and_http_dates() {

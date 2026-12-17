@@ -8,6 +8,39 @@ use ylmcl_download::{
     DownloadSpec, SourceHealthConfig,
 };
 
+#[tokio::test]
+async fn small_fresh_and_incomplete_transfers_keep_the_same_publication_contract() {
+    let server = MockServer::start().await;
+    let temp = temp_dir();
+    let manager = manager();
+    let spec = DownloadSpec::new([server.url("/ok")], sha1(b"hello world"), Some(11));
+    for name in ["fresh", "empty", "malformed", "stale"] {
+        let dest = temp.path().join(name);
+        tokio::fs::write(&dest, b"prior").await.unwrap();
+        if name != "fresh" {
+            tokio::fs::write(part_of(&dest), b"").await.unwrap();
+        }
+        if name == "malformed" {
+            tokio::fs::write(meta_of(&dest), b"{").await.unwrap();
+        }
+        if name == "stale" {
+            tokio::fs::write(part_of(&dest), b"stale").await.unwrap();
+            let prior = serde_json::json!({"checksum":ylmcl_storage::FileHash::sha1(sha1(b"other")),"etag":null,"last_modified":null});
+            tokio::fs::write(meta_of(&dest), prior.to_string())
+                .await
+                .unwrap();
+        }
+        let report = manager
+            .download(&spec, &dest, DownloadOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(report.attempts, 1);
+        assert_eq!(report.resumed_from, 0);
+        assert_eq!(tokio::fs::read(&dest).await.unwrap(), b"hello world");
+        assert!(!part_of(&dest).exists() && !meta_of(&dest).exists());
+    }
+}
+
 fn config() -> DownloadConfig {
     DownloadConfig {
         concurrency: 4,
