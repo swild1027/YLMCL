@@ -1,9 +1,9 @@
 # Compare actual native windows. Use equivalent isolated copies, never a live profile.
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)][string]$GpuiExe,[Parameter(Mandatory)][string]$WebExe,
-  [Parameter(Mandatory)][string]$GpuiData,[Parameter(Mandatory)][string]$WebData,
-  [Parameter(Mandatory)][string]$WebProfile,[Parameter(Mandatory)][string]$OutputFile,
+  [Parameter(Mandatory)][string]$GpuiExe,[Parameter(Mandatory)][string]$BaselineExe,
+  [Parameter(Mandatory)][string]$GpuiData,[Parameter(Mandatory)][string]$BaselineData,
+  [Parameter(Mandatory)][string]$OutputFile,
   [ValidateRange(1,30)][int]$Runs=5, [switch]$IncludePortrait, [ValidateSet('Player','Operator')][string]$Workspace='Player'
 )
 $ErrorActionPreference='Stop'
@@ -44,8 +44,8 @@ function Test-Painted($Element,[IntPtr]$Handle){
     }finally{$bitmap.Dispose()}
 }
 $GpuiData=(Resolve-Path -LiteralPath $GpuiData).Path
-$WebData=(Resolve-Path -LiteralPath $WebData).Path
-if($GpuiData -eq $WebData){throw 'Provide separate copies of equivalent QA data.'}
+$BaselineData=(Resolve-Path -LiteralPath $BaselineData).Path
+if($GpuiData -eq $BaselineData){throw 'Provide separate copies of equivalent QA data.'}
 if(Test-Path -LiteralPath $OutputFile){throw 'Choose a new output path.'}
 if($Workspace -eq 'Operator' -and $IncludePortrait){throw 'Server-only startup has no player portrait.'}
 $readyName=if($Workspace -eq 'Operator'){'启动服务器'}else{'启动游戏'}
@@ -64,14 +64,14 @@ function Descendants($Roots,$Processes){
 }
 $results=@()
 foreach($round in 1..$Runs) {
-  $lanes=if ($round%2) {@('gpui','web')} else {@('web','gpui')}
+  $lanes=if ($round%2) {@('gpui','baseline')} else {@('baseline','gpui')}
   foreach($lane in $lanes){
-    $exe=if ($lane -eq 'gpui') {$GpuiExe} else {$WebExe}
-    $args0=if($lane -eq 'gpui') {@('--data-dir',$GpuiData)}else{@("--data-dir=$WebData","--webview-data-dir=$WebProfile")}
+    $exe=if ($lane -eq 'gpui') {$GpuiExe} else {$BaselineExe}
+    $profile=if ($lane -eq 'gpui') {$GpuiData} else {$BaselineData}
+    $args0=@('--data-dir',$profile)
     $manager=$null;$preexisting=$null
     if($Workspace -eq 'Operator'){
       $args0+=@('--server-console')
-      $profile=if($lane -eq 'gpui'){$GpuiData}else{$WebData}
       $digest=(Get-Content -Raw -LiteralPath (Join-Path $profile 'server-suite/program/current')).Trim()
       if($digest -notmatch '^[a-f0-9]{64}$'){throw 'Invalid QA suite pointer'}
       $manager=(Resolve-Path -LiteralPath (Join-Path $profile "server-suite/program/$digest/ylmcl-server-suite.exe")).ProviderPath

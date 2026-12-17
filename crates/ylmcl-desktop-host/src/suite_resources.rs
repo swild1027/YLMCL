@@ -322,7 +322,7 @@ pub async fn handle(
             let mut rows = tokio::task::spawn_blocking(move || records(&root))
                 .await
                 .map_err(err)??;
-            // Older WebView builds only know the original shelf receipt shape.
+            // Callers explicitly opt in to the Hangar choice variant.
             if let Some(items) = rows["items"]
                 .as_array_mut()
                 .filter(|_| req["includeHangar"] != true)

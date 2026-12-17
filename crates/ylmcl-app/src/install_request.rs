@@ -2,7 +2,7 @@
 //!
 //! ARCH-BOUNDARY(app): the app owns the stable dedupe key, the persisted
 //! request record, instance creation and the install job reference. React
-//! keeps only a draft; CLI/Tauri call the same [`AppService`] method. Terminal
+//! keeps only a draft; CLI/GPUI call the same [`AppService`] method. Terminal
 //! truth stays in the existing job (`status`/`JobStatusSnapshot`/events), so
 //! this module deliberately introduces no second business state machine.
 //!

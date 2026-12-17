@@ -326,10 +326,7 @@ impl CatalogSnapshot {
 // M5-2B-1: real catalog requests, responses and command names (additive)
 // ---------------------------------------------------------------------------
 
-/// The two catalog commands both shells call. These strings are wire
-/// authority: the Tauri shell registers exactly these invoke names and the CLI
-/// routes to the same AppService methods, so no transport invents a second
-/// command vocabulary.
+/// Stable catalog command names. Native clients call AppService directly.
 pub const CATALOG_GAME_COMMAND: &str = "list_game_catalog";
 pub const CATALOG_COMPONENT_COMMAND: &str = "query_component_catalog";
 
@@ -1432,8 +1429,7 @@ mod tests {
     }
 
     /// A frozen sample must deserialize, re-serialize to the exact same wire
-    /// object, and survive a second read. This is the guard a TS/Tauri mirror
-    /// consumes; a field change here requires a new frozen sample.
+    /// object, and survive a second read. Changes to the wire shape require an updated sample.
     fn frozen<T>(name: &str) -> T
     where
         T: DeserializeOwned + Serialize + PartialEq + Debug,

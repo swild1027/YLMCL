@@ -1,6 +1,6 @@
 //! Controlled-source tests for the M5-2B-1 catalog.
 //!
-//! Every case drives `AppService` (the same entry the CLI/Tauri shells call)
+//! Every case drives `AppService` (the same entry the CLI/GPUI shells call)
 //! against a local HTTP fixture. These are controlled transport/response
 //! proofs, not real public-source evidence: the two are reported separately.
 

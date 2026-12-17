@@ -1,6 +1,6 @@
 //! M5-2B-1 CLI catalog command. Parsing and validation only: the service
 //! call stays in `main.rs`, which routes to the same `AppService` methods a
-//! Tauri shell uses. URL overrides are diagnostics/controlled-test inputs,
+//! GPUI shell uses. URL overrides are diagnostics/controlled-test inputs,
 //! not a second source policy.
 
 use std::path::PathBuf;

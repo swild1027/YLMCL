@@ -1,14 +1,14 @@
-//! ARCH-BOUNDARY(app): Single business entry for CLI/Tauri. Job owns terminal
+//! ARCH-BOUNDARY(app): Single business entry for CLI/GPUI. Job owns terminal
 //! truth; runtime owns Child/scope; instances owns persistence. Transports must
 //! not reconstruct these states. shutdown awaits install, not all in-flight launches.
 //! The shared application service: one place that turns command DTOs
 //! into real work.
 //!
-//! The CLI, and later the desktop shell, call this crate instead of composing
+//! The CLI and GPUI shell call this crate instead of composing
 //! the metadata fetch, the plan, the downloader and the orchestrator
 //! themselves. It deliberately owns no transport of its own: the shell passes
 //! DTOs in, receives DTOs and a job event stream out, and does not depend on
-//! Tauri (or on a CLI subprocess).
+//! a UI runtime or a CLI subprocess.
 //!
 //! Boundaries kept on purpose:
 //! - One install job at a time. A second `start_install` while a job is still

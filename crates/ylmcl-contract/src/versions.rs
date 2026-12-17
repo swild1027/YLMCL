@@ -816,7 +816,7 @@ pub struct VersionMemoryPreview {
     pub allocated_mb: i32,
 }
 
-// Tauri/CLI share these command names; the frontend mirrors them verbatim.
+// Version command vocabulary used by command transports.
 pub const VERSION_POOLS_COMMAND: &str = "list_version_pools";
 pub const VERSION_SCAN_BOOTSTRAP_COMMAND: &str = "version_scan_bootstrap";
 pub const VERSION_SCAN_START_COMMAND: &str = "start_version_scan";

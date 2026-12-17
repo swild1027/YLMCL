@@ -3,7 +3,7 @@
 # if the foreground window or pointer is taken over.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$Data,
-      [Parameter(Mandatory)][ValidateSet('Native','Web')]$Lane,
+      [ValidateSet('Native')][string]$Lane='Native',
       [Parameter(Mandatory)][string]$OutputDir,[Parameter(Mandatory)][string]$RunName,[switch]$PhysicalPointer,[switch]$FastCircle)
 $ErrorActionPreference='Stop'
 if($FastCircle -and ($PhysicalPointer -or $Lane -ne 'Native')){throw 'FastCircle requires the native replay build and simulated input.'}
@@ -25,7 +25,7 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 Add-Type 'using System;using System.Runtime.InteropServices;public class MotionLayout{[DllImport("user32.dll")]public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();[DllImport("user32.dll")]public static extern uint GetDpiForWindow(IntPtr h);[DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int w,int height,uint flags);}'
 [void][MotionLayout]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $dir=(Resolve-Path -LiteralPath $Data).ProviderPath
-$args0=if($Lane -eq 'Native'){@('--data-dir',$dir)}else{@("--data-dir=$dir","--webview-data-dir=$folder/web-profile")}
+$args0=@('--data-dir',$dir)
 $start=[Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $Exe).ProviderPath);$start.UseShellExecute=$false;$start.RedirectStandardError=$true;foreach($arg in $args0){$start.ArgumentList.Add($arg)}
 if($FastCircle){$start.EnvironmentVariables['YLMCL_PORTRAIT_MESSAGE_PROBE']='1'}
 if($PhysicalPointer){

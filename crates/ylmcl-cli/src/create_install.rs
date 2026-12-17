@@ -1,5 +1,5 @@
 //! DOWNLOAD-PACK M1 CLI contact point. Parsing only: the business use case
-//! lives in `AppService::create_and_install`, shared with Tauri.
+//! lives in `AppService::create_and_install`, shared with GPUI.
 
 use std::path::PathBuf;
 

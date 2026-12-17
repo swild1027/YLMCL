@@ -1471,7 +1471,7 @@ async fn run_resources(raw: &[String]) -> i32 {
     }
 }
 
-/// M1: the CLI sends the same one-confirmation DTO that a Tauri shell would.
+/// M1: the CLI sends the same one-confirmation DTO that the GPUI shell uses.
 /// It never builds instance creation, retry state or a second job tracker.
 async fn run_create_install(raw: &[String]) -> i32 {
     let terminal = JobTerminal::default();
