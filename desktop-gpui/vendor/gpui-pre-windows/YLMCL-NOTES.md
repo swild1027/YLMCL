@@ -66,3 +66,7 @@ See [6Z5 validation](../../../docs/research/STAGE6-6Z5.md).
 6Z8 validates the pending region before frame callbacks so another invalidation
 during rendering survives. A successful compositor wait under one millisecond
 gets one bounded retry before local fallback. See [motion measurements](../../../docs/research/STAGE6-6Z8.md).
+
+6Z9 checks for a pending paint after dispatching pointer movement when
+the window has not drawn or retried for 12 ms. UpdateWindow consumes
+an existing invalidation only. See [input backlog tests](../../../docs/research/STAGE6-6Z9.md).
