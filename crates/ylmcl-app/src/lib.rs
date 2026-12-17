@@ -65,7 +65,7 @@ mod material_sources;
 mod metadata;
 mod modpack;
 pub use managed_sharing::{
-    SharingAction, SharingOverview, SharingPreview, SharingReport, SharingState,
+    SharingAction, SharingOverview, SharingPreview, SharingReport, SharingScan, SharingState,
 };
 mod server_hangar;
 pub use cache_maintenance::{CacheCleanup, CacheCleanupResult, CacheReview, SharedCacheReview};

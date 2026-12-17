@@ -76,6 +76,16 @@ try {
   const row="library-row:"+original;
   await wait(row);
   await shot("library");
+  await click("library-dedup");
+  await wait("dedup-all");
+  assert((await find("dedup-scan")).disabled);
+  await click("dedup-all");
+  await delay(250);
+  assert(!(await find("dedup-scan")).disabled);
+  await shot("dedup-selection");
+  await click("dedup-close");
+  await wait("dedup-close",true);
+  await delay(290);
   await character("library","library-wardrobe");
   const large=(await find(row)).bounds.height;
   await click("library-compact");

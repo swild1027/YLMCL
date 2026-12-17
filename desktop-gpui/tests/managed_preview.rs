@@ -73,3 +73,42 @@ fn preview_registered_local_sources() {
     assert_eq!(svc.list_instances().unwrap().instances.len(), rows.len());
     assert!(!profile.join("managed-sharing").exists());
 }
+
+#[test]
+#[ignore = "Uses only disposable registration copies, local duplicate detection, no online queries"]
+fn scan_registered_selection_offline() {
+    let profile = PathBuf::from(std::env::var_os("YLMCL_LOCAL_PREVIEW_QA").unwrap());
+    assert!(profile.join(".ylmcl-test-root").is_file());
+    let svc = ylmcl_app::AppService::new(ylmcl_app::AppConfig {
+        data_dir: Some(profile),
+        ..Default::default()
+    })
+    .unwrap();
+    let rows = svc.list_instances().unwrap().instances;
+    let ids = rows.iter().map(|v| v.id.clone()).collect();
+    let start = std::time::Instant::now();
+    let plan = svc.scan_sharing_selection(ids).unwrap();
+    let mut counts = std::collections::BTreeMap::new();
+    for i in 0..plan.count() {
+        let n = plan.participants(i).count();
+        assert!(n >= 2);
+        if plan.external(i) {
+            assert!(!plan.verified(i))
+        }
+        let item = counts.entry(plan.category(i)).or_insert((0, 0u64, 0));
+        item.0 += 1;
+        item.1 += plan.savings(i);
+        item.2 += usize::from(n > 2);
+    }
+    println!(
+        "{} games, {} groups, {} skipped, {} shared roots, {} linked, {:?}, {:?}",
+        rows.len(),
+        plan.count(),
+        plan.skipped.len(),
+        plan.common_roots,
+        plan.linked,
+        counts,
+        start.elapsed()
+    );
+    assert!(!plan.checked_online());
+}

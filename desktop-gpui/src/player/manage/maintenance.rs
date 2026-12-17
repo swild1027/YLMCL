@@ -2,7 +2,9 @@ mod addons;
 mod game_files;
 mod origin;
 mod repair;
+mod selection;
 mod sharing;
+pub(crate) use selection::open_selection;
 mod update;
 
 use super::{Desktop, Manage};

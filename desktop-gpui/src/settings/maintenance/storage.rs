@@ -848,7 +848,7 @@ impl Tools {
                                         let owner = s.owner.clone();
                                         cx.defer(move |cx| {
                                             let _ = window.update(cx, |_, w, cx| {
-                                                crate::player::manage::maintenance::open_sharing(
+                                                crate::player::manage::maintenance::open_selection(
                                                     &owner,
                                                     Some(id),
                                                     w,
@@ -935,10 +935,13 @@ impl Tools {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("已有游戏手动去重"))
                         .child(ui::note(match count{
                             Some(0)=>"当前游戏库为空。选择包含 versions 的 .minecraft 目录，接入后直接选择游戏。无需重新下载。".to_owned(),
-                            Some(n)=>format!("游戏库中有 {n} 份游戏。选择两份核对重复文件，原目录游戏需逐项确认。"),
+                            Some(n)=>format!("游戏库中有 {n} 份游戏。可多选游戏，统一检查重复文件，原目录游戏需逐项确认。"),
                             None=>"正在读取游戏库…".to_owned()},cx)))
                     .child(ui::row().gap_2().flex_wrap()
-                        .when(count.is_some_and(|n|n>0),|d|d.child(Button::new("manage-hardlinks").primary().label("选择游戏去重…")
+                        .when(count.is_some_and(|n|n>0),|d|d.child(Button::new("dedup-games").primary().label("选择游戏去重…")
+                        .disabled(self.adding_root)
+                        .on_click({let owner=owner.clone();move|_,w,cx|crate::player::manage::maintenance::open_selection(&owner,None,w,cx)}))
+                        .child(Button::new("manage-hardlinks").outline().label("管理已有链接")
                         .disabled(self.adding_root)
                         .on_click(move|_,w,cx|crate::player::manage::maintenance::open_sharing(&owner,None,w,cx))))
                         .child(Button::new("storage-add-root").icon(ui::icon(Glyph::FolderOpen))

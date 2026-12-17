@@ -3224,3 +3224,78 @@ async fn donor_business_probe() {
     assert_eq!(server.payload.load(Ordering::Relaxed), client.len() as u64);
     assert_eq!(fs::read(c.game_dir.join(&jar)).unwrap(), client);
 }
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_multi_sharing_installed_assets_respects_registration_and_edits() {
+    use std::fs;
+    use ylmcl_storage::deployment::observe_usage;
+    let home = tempfile::tempdir().unwrap();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let mut cfg = config(&server);
+    cfg.data_dir = Some(home.path().join("data"));
+    cfg.cache = Some(home.path().join("cache"));
+    let svc = AppService::new(cfg).unwrap();
+    let mut games = Vec::new();
+    for name in ["A", "B", "C", "D"] {
+        let row = svc
+            .create_instance(CreateInstanceRequest::new(name, VERSION))
+            .unwrap();
+        let job = svc.start_instance_install(&row.id).unwrap();
+        assert!(matches!(
+            svc.wait(&job.job_id).await.unwrap(),
+            JobOutcome::Succeeded(_)
+        ));
+        for rel in ["saves/home/level.dat", "config/personal.txt"] {
+            let path = row.game_dir.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "private").unwrap();
+        }
+        games.push(row);
+    }
+    let sha = sha1_hex(OBJECT);
+    let asset = format!("assets/objects/{}/{sha}", &sha[..2]);
+    let selection = || games.iter().take(3).map(|i| i.id.clone()).collect();
+    let state = |i: usize, path: &str| observe_usage(&games[i].game_dir.join(path)).unwrap();
+    let review = svc.scan_sharing_selection(selection()).unwrap();
+    let choice = (0..review.count())
+        .find(|i| review.path(*i) == asset)
+        .unwrap();
+    assert_eq!(review.participants(choice).count(), 3);
+    assert_eq!(review.savings(choice), 2 * OBJECT.len() as u64);
+    assert!((0..review.count()).any(|i| review.category(i) == "游戏程序与依赖"));
+    fs::write(games[1].game_dir.join(&asset), b"changed").unwrap();
+    assert!(svc
+        .apply_sharing_selection(Arc::new(review), [choice].into_iter().collect())
+        .await
+        .is_err());
+    for i in 0..4 {
+        assert_eq!(state(i, &asset).links, 1)
+    }
+    fs::write(games[1].game_dir.join(&asset), OBJECT).unwrap();
+    let review = svc.scan_sharing_selection(selection()).unwrap();
+    let groups = review.count();
+    assert_eq!(
+        svc.apply_sharing_selection(Arc::new(review), (0..groups).collect())
+            .await
+            .unwrap(),
+        groups
+    );
+    for i in 0..3 {
+        assert_eq!(state(i, &asset).id, state(0, &asset).id);
+        assert_eq!(state(i, &asset).links, 4);
+        assert_eq!(state(i, "saves/home/level.dat").links, 1);
+        assert_eq!(state(i, "config/personal.txt").links, 1);
+    }
+    assert_eq!(state(3, &asset).links, 1);
+    let review = svc.scan_sharing_selection(selection()).unwrap();
+    assert_eq!(review.count(), 0);
+    svc.managed_sharing(ylmcl_app::SharingAction::Leave {
+        instance: games[1].id.clone(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(state(1, &asset).links, 1);
+    assert_eq!(state(0, &asset).links, 3);
+}

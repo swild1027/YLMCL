@@ -98,14 +98,17 @@ for (const branch of ["empty", "older"]) {
         const [recovery]=(await readdir(data)).filter(name=>name.startsWith("ylmcl-games-"));
         const versions=join(data,recovery,"白桦林",".minecraft","versions");
         const gameFiles=[];
-        for(const v of ["1.21.1","1.20.1"]){
+        for(const v of ["1.21.1","1.20.1","1.19.4","1.18.2"]){
           const dir=join(versions,v);
           await mkdir(join(dir,"mods"),{recursive:true});
-          if(v==="1.20.1"){
+          if(v!=="1.21.1"){
             await writeFile(join(dir,v+".json"),JSON.stringify({id:v,type:"release",mainClass:"net.minecraft.client.main.Main",libraries:[]}));
             await writeFile(join(dir,v+".jar"),"fixture");
           }
           const file=join(dir,"mods/fern.jar");await writeFile(file,"f".repeat(65536));gameFiles.push(file);
+          await writeFile(join(dir,"mods/untouched.jar"),"private");
+          await mkdir(join(dir,"config"));await writeFile(join(dir,"config/local.txt"),"independent");
+          if(v!=="1.18.2")await writeFile(join(dir,v==="1.21.1"?"mods/renamed.jar":"mods/hill.jar"),"h".repeat(65536));
         }
         await send("resize",{width:1050,height:710});
         await storage();
@@ -120,21 +123,42 @@ for (const branch of ["empty", "older"]) {
         await capture("03-on");
         assert((await get("automatic-sharing")).checked);
         await click("storage-add-root");
-        await wait("sharing-close");
+        await wait("dedup-all");
         await capture("04-registered");
-        assert(!(await get("sharing-deploy")));
-        await send("click",{target:{by:"label",name:"选择另一个实例",role:"ComboBox"}});
-        await pause(300);
-        const peer=(await all()).find(c=>c.id?.startsWith("option-local-"));
-        assert(peer);
-        await click(peer.id);
-        await capture("05-two-games");
-        await click("place-review");
-        await wait("place-apply");await capture("06-choice");
-        assert((await get("place-apply")).disabled);
+        await click("dedup-all");
+        await capture("05-selection");
+        await click("dedup-scan");
+        await wait("dedup-verify");
+        await capture("06-local");
+        assert((await get("dedup-apply")).disabled);
+        await click("dedup-verify");
+        await wait("dedup-verify",true);
+        await wait("dedup-apply");await capture("07-sources");
+        assert((await get("dedup-apply")).disabled);
+        const hit=(await all()).find(c=>c.id?.startsWith("dedup-file")&&(c.label?.includes("hill.jar")||c.label?.includes("renamed.jar")));
+        assert(hit);
+        await click(hit.id);await capture("08-checked");
         for(const file of gameFiles)assert.equal((await lstat(file)).nlink,1);
-        await click("place-back");
-        await click("sharing-close");
+        await click("dedup-apply");
+        await wait("dedup-finish");await capture("09-done");
+        const identities=[];
+        for(const file of gameFiles){
+          assert.equal((await lstat(file)).nlink,1);
+          assert.equal((await lstat(join(file,"../untouched.jar"))).nlink,1);
+          assert.equal((await lstat(join(file,"../../config/local.txt"))).nlink,1);
+          if(!file.includes("1.18.2")){
+            const link=await lstat(join(file,file.includes("1.21.1")?"../renamed.jar":"../hill.jar"),{bigint:true});
+            assert.equal(link.nlink,4n);identities.push(link.ino);
+          }
+        }
+        assert.equal(new Set(identities).size,1);
+        await click("dedup-finish");
+        await wait("dedup-games");
+        await click("dedup-games");
+        await click("dedup-all");await click("dedup-scan");
+        await wait("dedup-amount");await capture("10-repeat");
+        assert(!(await all()).some(c=>c.label?.includes("hill.jar")));
+        await click("dedup-back");await click("dedup-close");
         return;
       }
       const home=async()=>{await click("player");await wait("play");await pause(440)};

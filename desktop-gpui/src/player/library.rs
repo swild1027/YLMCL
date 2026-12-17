@@ -204,6 +204,9 @@ impl Desktop {
         let total = self.shelf.as_ref().map(|s| s.rows.len()).filter(|n| *n > 0);
         let quick = ui::row()
             .flex_wrap()
+            .when(cfg!(windows)&&total.is_some_and(|n|n>1),|d|d.child(
+                Button::new("library-dedup").outline().label("文件去重").icon(ui::icon(IconName::Layers))
+                    .on_click({let owner=cx.weak_entity();move|_,w,cx|super::manage::maintenance::open_selection(&owner,None,w,cx)})))
             .child(
                 Button::new("library-history")
                     .ghost()

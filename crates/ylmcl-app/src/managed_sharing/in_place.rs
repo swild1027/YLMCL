@@ -6,7 +6,7 @@ use std::time::Duration;
 type Result<T> = std::result::Result<T, CommandError>;
 const REFUSED: &str = "仅能对同一游戏目录下、有各自模组文件夹的本机 NTFS 版本原地去重。";
 
-fn member(p: &str) -> bool {
+pub(super) fn member(p: &str) -> bool {
     p.split('/').count() == 2 && !p.contains('\\') && ylmcl_core::pack_repair::eligible(p)
 }
 fn relative(dir: &Path) -> bool {
@@ -52,7 +52,7 @@ pub(super) fn store(data: &Path, i: &LoadedInstance, shared: bool) -> Result<Opt
     Store::open_scoped(local(&i.game_dir())?, false, shared, true)
 }
 
-fn source(app: &AppService) -> Result<&str> {
+pub(super) fn source(app: &AppService) -> Result<&str> {
     let base = app.config.modrinth_api_url.trim_end_matches('/');
     if base == crate::resource_source::DEFAULT_MODRINTH_API_URL
         || (cfg!(debug_assertions) && base.starts_with("http://127.0.0.1:"))
@@ -61,7 +61,7 @@ fn source(app: &AppService) -> Result<&str> {
     }
     Err(failure("需要使用 Modrinth 官方来源核验发行文件"))
 }
-fn client() -> Result<reqwest::Client> {
+pub(super) fn client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent(concat!(
             "YLMCL/",
@@ -73,7 +73,7 @@ fn client() -> Result<reqwest::Client> {
         .build()
         .map_err(failure)
 }
-fn cdn(base: &str, value: &str) -> bool {
+pub(super) fn cdn(base: &str, value: &str) -> bool {
     reqwest::Url::parse(value).is_ok_and(|u| {
         (u.scheme() == "https"
             && u.host_str() == Some("cdn.modrinth.com")
@@ -86,7 +86,7 @@ fn cdn(base: &str, value: &str) -> bool {
                 && value.starts_with(&format!("{base}/")))
     })
 }
-async fn lookup(
+pub(super) async fn lookup(
     app: &AppService,
     items: &BTreeMap<String, u64>,
 ) -> Result<BTreeMap<String, String>> {
@@ -132,7 +132,7 @@ async fn lookup(
 }
 // A source returning metadata alone is not sufficient. Stream the original,
 // compare SHA-256 and exact length before projecting even the first alias.
-async fn verify(
+pub(super) async fn verify(
     api: &reqwest::Client,
     url: &str,
     key: &str,
@@ -244,7 +244,7 @@ fn candidate(
     }
     let (sha1, key) = inputs[0].2.clone();
     Ok(Some(Projection {
-        name: name.to_owned(),
+        names: vec![name.to_owned(); 2],
         size: inputs[0].1.len,
         sha1,
         key,

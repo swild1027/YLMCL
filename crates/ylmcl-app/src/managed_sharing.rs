@@ -21,6 +21,8 @@ use ylmcl_storage::{
 
 pub(crate) mod automatic;
 mod in_place;
+mod selection;
+pub use selection::SharingScan;
 const POOL: &str = "managed-sharing";
 const MARK: &str = ".ylmcl/managed-sharing.json";
 const MARK_BYTES: &[u8] = br#"{"version":1}"#;
@@ -221,7 +223,7 @@ struct Object {
 struct Projection {
     sha1: String,
     size: u64,
-    name: String,
+    names: Vec<String>,
     key: String,
     paths: Vec<PathBuf>,
     inputs: Vec<(CheckedFile, deployment::FileState, String)>,
@@ -1045,7 +1047,7 @@ fn project_pair(
             return Err(failure("该文件已有其他部署记录，请先拆分"));
         }
         pending.push(Projection {
-            name,
+            names: vec![name; 2],
             key,
             sha1: sha,
             size,
@@ -1084,7 +1086,7 @@ type PairRoots<'a> = [(&'a str, PathBuf, PathBuf); 2];
 /// appear. Rejecting the preview before this point leaves both games alone.
 fn start_pair(
     store: &mut Store,
-    roots: &PairRoots<'_>,
+    roots: &[(&str, PathBuf, PathBuf)],
     archive: Option<&Path>,
     same_release: bool,
 ) -> Result<(), CommandError> {
@@ -1119,9 +1121,21 @@ fn start_pair(
 fn commit_batch(
     store: &mut Store,
     pending: &mut Vec<Projection>,
-    roots: &PairRoots<'_>,
+    roots: &[(&str, PathBuf, PathBuf)],
 ) -> Result<usize, CommandError> {
     for item in pending.iter() {
+        if roots.len() < 2
+            || item.inputs.len() != roots.len()
+            || item.names.len() != roots.len()
+            || item.paths.len() != roots.len()
+        {
+            return Err(stale_pair());
+        }
+        for ((_, dir, _), (name, path)) in roots.iter().zip(item.names.iter().zip(&item.paths)) {
+            if !member_path(name) || checked(dir, Path::new(name))? != *path {
+                return Err(stale_pair());
+            }
+        }
         let object = store
             .ledger
             .objects
@@ -1133,7 +1147,7 @@ fn commit_batch(
                 source: None,
                 release: None,
             });
-        for ((id, _, _), (_, state, _)) in roots.iter().zip(&item.inputs) {
+        for (((id, _, _), (_, state, _)), name) in roots.iter().zip(&item.inputs).zip(&item.names) {
             if Some(state.id) != object.identity {
                 store
                     .ledger
@@ -1141,7 +1155,7 @@ fn commit_batch(
                     .get_mut(*id)
                     .expect("pair registered")
                     .files
-                    .insert(item.name.clone(), item.key.clone());
+                    .insert(name.clone(), item.key.clone());
             }
         }
     }
@@ -1190,17 +1204,16 @@ fn commit_batch(
             id
         };
         let anchor = store.anchor(&item.key)?;
-        for ((path, (_, state, _)), (_, game, _)) in item.paths.iter().zip(&item.inputs).zip(roots)
+        for (((path, (_, state, _)), (_, game, _)), name) in item
+            .paths
+            .iter()
+            .zip(&item.inputs)
+            .zip(roots)
+            .zip(&item.names)
         {
             if state.id != physical {
-                deployment::project(
-                    &anchor,
-                    path,
-                    &stage_name(game, &item.name)?,
-                    physical,
-                    state.id,
-                )
-                .map_err(failure)?;
+                deployment::project(&anchor, path, &stage_name(game, name)?, physical, state.id)
+                    .map_err(failure)?;
                 count += 1;
             }
         }
