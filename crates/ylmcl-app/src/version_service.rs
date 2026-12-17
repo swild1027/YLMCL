@@ -116,6 +116,7 @@ impl VersionDeletion {
 
 /// Artwork and organization for one registered instance; independent of the
 /// presence of an installed version directory.
+#[derive(Debug, PartialEq, Eq)]
 pub struct InstanceCard {
     pub cover: VersionCover,
     pub automatic_category: VersionCategory,
@@ -457,14 +458,21 @@ impl AppService {
 
     pub fn version_cover(&self, instance_id: &str) -> Result<VersionCover, CommandError> {
         let instance = instances::load(self.require_data_dir()?, instance_id)?;
-        version_pools::instance_cover(&instance).map(|(cover, _)| cover)
+        version_pools::instance_cover(&instance, &mut Default::default()).map(|(cover, _)| cover)
     }
 
     /// Resolve a registered row's cover, automatic classification, explicit
     /// classification, and favorite from the same record, even before install.
     pub fn instance_card(&self, id: &str) -> Result<InstanceCard, CommandError> {
         let instance = instances::load(self.require_data_dir()?, id)?;
-        let (cover, automatic_category) = version_pools::instance_cover(&instance)?;
+        Self::loaded_card(&instance, &mut Default::default())
+    }
+
+    pub(crate) fn loaded_card(
+        instance: &instances::LoadedInstance,
+        dirs: &mut version_pools::CoverDirectories,
+    ) -> Result<InstanceCard, CommandError> {
+        let (cover, automatic_category) = version_pools::instance_cover(instance, dirs)?;
         let settings = &instance.document.settings;
         Ok(InstanceCard {
             cover,

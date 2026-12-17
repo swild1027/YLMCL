@@ -706,13 +706,31 @@ pub(crate) fn personalize(instance: &instances::LoadedInstance, entry: &mut Loca
     }
 }
 
+/// Per shelf refresh only. Keep successful directory listings for external
+/// roots shared by multiple instances. Do not cache files, errors or authorizations.
+#[derive(Default)]
+pub(crate) struct CoverDirectories(BTreeMap<PathBuf, VersionDirectories>);
+
 pub(crate) fn instance_cover(
     instance: &instances::LoadedInstance,
+    listings: &mut CoverDirectories,
 ) -> Result<(VersionCover, VersionCategory), CommandError> {
     let dir = instance.version_dir(&instance.runtime_version()?);
     let root = instance.game_dir();
     let disk_category = if dir.is_dir() {
-        version_directories(&root).ok().and_then(|dirs| {
+        let managed;
+        let dirs = if instance.is_local() {
+            match listings.0.entry(root) {
+                std::collections::btree_map::Entry::Occupied(slot) => Some(&*slot.into_mut()),
+                std::collections::btree_map::Entry::Vacant(slot) => version_directories(slot.key())
+                    .ok()
+                    .map(|dirs| &*slot.insert(dirs)),
+            }
+        } else {
+            managed = version_directories(&root).ok();
+            managed.as_ref()
+        };
+        dirs.and_then(|dirs| {
             let id = dir.file_name()?.to_str()?;
             let (id, _) = dirs.get_key_value(id).or_else(|| {
                 dirs.iter()
@@ -1677,6 +1695,102 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, value).unwrap();
+    }
+
+    #[tokio::test]
+    async fn shelf_uses_current_registry_and_rechecks_local_versions_on_refresh() {
+        let data = TempDir::new().unwrap();
+        let app = crate::AppService::new(crate::AppConfig {
+            data_dir: Some(data.path().join("data")),
+            ..Default::default()
+        })
+        .unwrap();
+        let root = vanilla_root();
+        let count = std::env::var("YLMCL_SHELF_SAMPLE")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(3)
+            .clamp(3, 128);
+        for n in 1..count {
+            let id = format!("game-{n}");
+            let dir = root.path().join("versions").join(&id);
+            write(
+                &dir.join(format!("{id}.json")),
+                &format!(
+                    r#"{{"id":"{id}","type":"release","mainClass":"net.minecraft.client.main.Main"}}"#
+                ),
+            );
+            write(&dir.join(format!("{id}.jar")), "jar");
+        }
+        let pool = app
+            .add_version_root(AddVersionRootRequest {
+                path: root.path().into(),
+            })
+            .unwrap();
+        let chosen = pool
+            .versions
+            .iter()
+            .find(|v| v.version_id == "1.20.1")
+            .unwrap()
+            .instance_id
+            .clone()
+            .unwrap();
+        app.select_instance(ylmcl_contract::SelectInstanceRequest {
+            instance_id: chosen.clone(),
+        })
+        .unwrap();
+        for round in 0..if count > 3 { 6 } else { 2 } {
+            let baseline = || async {
+                let list = app.open_instances().await.unwrap();
+                list.instances
+                    .into_iter()
+                    .map(|game| {
+                        let card = app.instance_card(&game.id).unwrap();
+                        (game, card)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let start = std::time::Instant::now();
+            let (before, after, first) = if round % 2 == 0 {
+                let before = baseline().await;
+                let elapsed = start.elapsed();
+                (before, app.open_instance_shelf().await.unwrap(), elapsed)
+            } else {
+                let after = app.open_instance_shelf().await.unwrap();
+                let elapsed = start.elapsed();
+                (baseline().await, after, elapsed)
+            };
+            let second = start.elapsed() - first;
+            if count > 3 {
+                let (old, new) = if round % 2 == 0 {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                eprintln!(
+                    "shelf {count} old_us {} new_us {}",
+                    old.as_micros(),
+                    new.as_micros()
+                );
+            }
+            assert_eq!(before.len(), count);
+            assert_eq!(after.rows.len(), count);
+            for ((game, card), (old, expected)) in after.rows.into_iter().zip(before) {
+                assert_eq!(game, old);
+                assert_eq!(game.selected, game.id == chosen);
+                let card = card.unwrap();
+                assert_eq!(card, expected);
+                if game.selected {
+                    assert_eq!(
+                        card.automatic_category == VersionCategory::Broken,
+                        round > 0
+                    );
+                }
+            }
+            if round == 0 {
+                write(&root.path().join("versions/1.20.1/1.20.1.json"), "{");
+            }
+        }
     }
 
     fn test_register() -> RegisterFn {

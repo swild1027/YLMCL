@@ -19,6 +19,13 @@ pub struct InstanceDirectories {
     pub shared_writable_dir: bool,
 }
 
+/// A display snapshot. Card failures are per row and never hide a game.
+pub struct InstanceShelf {
+    pub rows: Vec<(InstanceSummary, Result<crate::InstanceCard, CommandError>)>,
+    pub issues: Vec<ylmcl_contract::InstanceIssue>,
+    pub storage_attention: Option<crate::storage_center::Area>,
+}
+
 impl AppService {
     /// Create the first persisted instance document. The returned id is stable
     /// and unrelated to the display name and game version; its directory is
@@ -105,6 +112,40 @@ impl AppService {
     pub async fn open_instances_with_storage(
         &self,
     ) -> Result<(ListInstancesResponse, Option<crate::storage_center::Area>), CommandError> {
+        self.open_registry(|registry| {
+            let attention = registry.storage_attention;
+            (registry.into_response(), attention)
+        })
+        .await
+    }
+
+    pub async fn open_instance_shelf(&self) -> Result<InstanceShelf, CommandError> {
+        self.open_registry(|registry| {
+            let mut dirs = version_pools::CoverDirectories::default();
+            let rows = registry
+                .instances
+                .iter()
+                .map(|instance| {
+                    let selected = registry.selected_instance_id.as_deref() == Some(instance.id());
+                    (
+                        instance.summary(selected),
+                        Self::loaded_card(instance, &mut dirs),
+                    )
+                })
+                .collect();
+            InstanceShelf {
+                rows,
+                issues: registry.issues,
+                storage_attention: registry.storage_attention,
+            }
+        })
+        .await
+    }
+
+    async fn open_registry<T: Send + 'static>(
+        &self,
+        project: fn(instances::Registry) -> T,
+    ) -> Result<T, CommandError> {
         let base = self.require_data_dir()?.to_owned();
         let worker_error =
             |e: tokio::task::JoinError| CommandError::new(ErrorCode::InstallFailed, e.to_string());
@@ -140,12 +181,9 @@ impl AppService {
                 });
             }
         }
-        tokio::task::spawn_blocking(move || {
-            let attention = registry.storage_attention;
-            (registry.into_response(), attention)
-        })
-        .await
-        .map_err(worker_error)
+        tokio::task::spawn_blocking(move || project(registry))
+            .await
+            .map_err(worker_error)
     }
 
     /// Recheck one explicit selection using the library's visibility rules.

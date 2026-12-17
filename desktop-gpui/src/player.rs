@@ -41,8 +41,19 @@ impl Row {
         display_name(&self.instance.name, self.namesake)
     }
 
+    #[cfg(test)]
     fn read(service: &AppService, instance: InstanceSummary, issues: &mut Vec<String>) -> Self {
-        match service.instance_card(&instance.id) {
+        let card = service.instance_card(&instance.id);
+        Self::from_card(service, instance, card, issues)
+    }
+
+    fn from_card(
+        service: &AppService,
+        instance: InstanceSummary,
+        card: Result<ylmcl_app::InstanceCard, ylmcl_contract::CommandError>,
+        issues: &mut Vec<String>,
+    ) -> Self {
+        match card {
             Ok(card) => {
                 let art = cover_art(service, &instance, &card.cover).unwrap_or_else(|message| {
                     issues.push(format!("{} · {message}", instance.name));
@@ -91,10 +102,7 @@ pub async fn shelf(
     preview: Option<String>,
     previous: Option<Arc<Vec<Row>>>,
 ) -> Result<Shelf, String> {
-    let (list, storage_attention) = service
-        .open_instances_with_storage()
-        .await
-        .map_err(|e| e.message)?;
+    let list = service.open_instance_shelf().await.map_err(|e| e.message)?;
     tokio::task::spawn_blocking(move || {
         let mut issues: Vec<_> = list.issues.into_iter().map(|i| i.message).collect();
         // Keep per-path diagnostics in the manager but don't repeat identical
@@ -105,13 +113,13 @@ pub async fn shelf(
             .flat_map(|rows| rows.iter())
             .map(|row| (row.art.id(), row.art.clone()))
             .collect();
-        let variants = crate::art::landmarks(list.instances.iter().map(|v| v.id.as_str()));
+        let variants = crate::art::landmarks(list.rows.iter().map(|(v, _)| v.id.as_str()));
         let rows = list
-            .instances
+            .rows
             .into_iter()
             .zip(variants)
-            .map(|(instance, variant)| {
-                let mut row = Row::read(&service, instance, &mut issues);
+            .map(|((instance, card), variant)| {
+                let mut row = Row::from_card(&service, instance, card, &mut issues);
                 if Arc::ptr_eq(&row.art, &crate::art::landmark(&row.instance.id)) {
                     row.art = crate::art::island(variant);
                 }
@@ -127,7 +135,11 @@ pub async fn shelf(
         distinguish_names(&mut rows);
         let selected = preview
             .filter(|id| rows.iter().any(|r| r.instance.id == *id))
-            .or(list.selected_instance_id);
+            .or_else(|| {
+                rows.iter()
+                    .find(|row| row.instance.selected)
+                    .map(|row| row.instance.id.clone())
+            });
         let login = match selected
             .as_ref()
             .or_else(|| rows.first().map(|r| &r.instance.id))
@@ -141,7 +153,7 @@ pub async fn shelf(
             rows: Arc::new(rows),
             selected,
             issues: issues.into(),
-            storage_attention,
+            storage_attention: list.storage_attention,
         }
     })
     .await

@@ -44,6 +44,7 @@ mod install_request;
 mod installer;
 mod installer_fingerprint;
 mod instance_service;
+pub use instance_service::InstanceShelf;
 mod instances;
 mod java;
 mod java_catalog;
