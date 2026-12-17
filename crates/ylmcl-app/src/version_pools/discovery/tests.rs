@@ -357,3 +357,47 @@ fn child_and_version_links_do_not_escape_the_search() {
         .is_err()
     );
 }
+
+#[test]
+fn incremental_locations_match_complete_scan_even_after_coalescing() {
+    let task = ScanTask::new("incremental".into(), false);
+    task.set_request(Some(GameSearchRequest::Common));
+    let mut received = vec![];
+    for index in 0..161 {
+        let layout = if index % 3 == 0 {
+            GameLayout::Prism
+        } else {
+            GameLayout::Versions
+        };
+        let item = GameLocation {
+            root: PathBuf::from(format!("game-{index}")),
+            layout,
+            name: None,
+            minecraft: None,
+            versions: 1,
+            review: false,
+        };
+        // Exercise the snapshot without walking a real installation.
+        task.progress.lock().unwrap().report.locations.push(item);
+        if index % 19 == 0 {
+            let part = task.update_since(received.len()).unwrap();
+            assert!(part.scan.candidates.is_empty());
+            received.extend(part.report.locations);
+            assert!(task
+                .update_since(received.len())
+                .unwrap()
+                .report
+                .locations
+                .is_empty());
+        }
+    }
+    task.finish(VersionScanState::Completed, None, 1234);
+    let last = task.update_since(received.len()).unwrap();
+    assert!(last.scan.state.is_terminal());
+    received.extend(last.report.locations);
+    let full = task.game_status();
+    assert_eq!(received, full.report.locations);
+    assert_eq!(full.scan.candidates.len(), 107);
+    assert_eq!(full.scan, task.status());
+    assert!(task.update_since(162).is_err());
+}

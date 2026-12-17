@@ -87,18 +87,41 @@ impl Item {
             }
     }
     pub fn matches(&self, query: &str) -> bool {
-        let path = self.path.to_lowercase();
-        query.split_whitespace().all(|word| {
+        path_filter(query)(self)
+    }
+}
+
+/// Compile the search words once per list, reusing scratch space for the
+/// common ASCII paths. Preserve Unicode lowercase and the original glob rules.
+pub fn path_filter(query: &str) -> impl FnMut(&Item) -> bool {
+    let terms: Vec<_> = query
+        .split_whitespace()
+        .map(|word| {
             let (neg, word) = word.strip_prefix('!').map_or((false, word), |s| (true, s));
-            let word = word.to_lowercase();
-            let hit = if let Some(suffix) = word.strip_prefix("*.") {
-                path.ends_with(&format!(".{suffix}"))
+            (neg, word.to_lowercase())
+        })
+        .collect();
+    let mut scratch = String::new();
+    move |item| {
+        if terms.is_empty() {
+            return true;
+        }
+        if item.path.is_ascii() {
+            scratch.clear();
+            scratch.push_str(&item.path);
+            scratch.make_ascii_lowercase();
+        } else {
+            scratch = item.path.to_lowercase();
+        }
+        terms.iter().all(|(neg, word)| {
+            let hit = if word.starts_with("*.") {
+                scratch.ends_with(&word[1..])
             } else if let Some(prefix) = word.strip_suffix('*') {
-                path.starts_with(prefix)
+                scratch.starts_with(prefix)
             } else {
-                path.contains(&word)
+                scratch.contains(word)
             };
-            hit != neg
+            hit != *neg
         })
     }
 }
@@ -124,6 +147,19 @@ pub struct Plan {
     #[serde(default)]
     pub origin: Option<Origin>,
 }
+impl Catalog {
+    /// The scanner orders entries by the same relative paths as the plan.
+    /// Merge for display only. Publication rechecks the files independently.
+    pub fn selections<'a>(&'a self, plan: &'a Plan) -> impl Iterator<Item = (&'a Item, bool)> {
+        let mut selected = plan.files.iter().peekable();
+        self.items.iter().map(move |item| {
+            while selected.next_if(|p| *p < &item.path).is_some() {}
+            let on = selected.peek().is_some_and(|p| *p == &item.path);
+            (item, on)
+        })
+    }
+}
+
 const PLAN_LIMIT: u64 = 32 * 1024 * 1024;
 impl Plan {
     pub fn new(c: &Catalog, preset: Preset) -> Self {

@@ -85,7 +85,7 @@ impl Contents {
     pub(super) fn new(c: &Catalog, p: &Plan) -> Self {
         let mut out = Self::default();
         out.opened.insert("Mod");
-        for (idx, item) in c.items.iter().enumerate() {
+        for (idx, (item, on)) in c.selections(p).enumerate() {
             if item.reason(p.preset).is_some() {
                 out.excluded += 1;
                 continue;
@@ -101,7 +101,7 @@ impl Contents {
                 .get_mut(name)
                 .unwrap()
                 .push(idx, item.size);
-            if p.files.contains(&item.path) {
+            if on {
                 out.change(item, true);
             }
         }

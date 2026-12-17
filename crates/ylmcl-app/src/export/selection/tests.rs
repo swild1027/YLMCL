@@ -222,3 +222,39 @@ fn permissions_do_not_follow_saved_presets_and_world_locks_veto_publication() {
     drop(lock);
     svc.write_reviewed_export(&review, &target, false).unwrap();
 }
+
+#[test]
+fn catalog_selection_and_multiword_filter_agree_with_individual_checks() {
+    let mut c = Catalog::default();
+    let mut plan = Plan::new(&c, Preset::Custom);
+    for n in 0..257 {
+        let path = format!("mods/Pack-{n:04}.JAR");
+        if n % 3 == 0 {
+            plan.files.insert(path.clone());
+        }
+        c.items.push(Item {
+            path,
+            group: "Mod",
+            section: String::new(),
+            size: n,
+            origin: Origin::Unknown,
+            private: false,
+            blocked: None,
+            directory: false,
+            modified: None,
+        });
+    }
+    plan.files.insert("config/no-longer-here".into());
+    plan.files.insert("mods/Pack-0011-old".into());
+    plan.files.insert("zzz".into());
+    let mut filter = path_filter("MODS/* *.jar !-001");
+    for (item, on) in c.selections(&plan) {
+        assert_eq!(on, plan.files.contains(&item.path));
+        assert_eq!(filter(item), !item.path.contains("-001"));
+    }
+    c.items[0].path = "模组/Été.Jar".into();
+    assert!(c.items[0].matches("  été  *.JAR !-old  "));
+    assert!(c.items[0].matches("模组/*"));
+    assert!(!c.items[0].matches("!ÉTÉ"));
+    assert!(c.items[0].matches(" "));
+}

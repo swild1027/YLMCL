@@ -326,6 +326,17 @@ impl AppService {
         Ok(self.version_scan_task(scan_id)?.game_status())
     }
 
+    /// Native progress feed. Pass the number of locations already received for
+    /// this scan ID. Only report.locations is incremental. scan.candidates is
+    /// omitted because it would repeat the paths of the Versions locations.
+    pub fn game_search_update(
+        &self,
+        scan_id: &str,
+        received: usize,
+    ) -> Result<GameSearchStatus, CommandError> {
+        self.version_scan_task(scan_id)?.update_since(received)
+    }
+
     /// Coalesced wakeups for native observers. Subscribe before reading the
     /// initial status; the signal carries no cloned pools or file paths.
     pub fn subscribe_version_scan(

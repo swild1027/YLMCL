@@ -61,7 +61,8 @@ pub(crate) struct Discovery {
     show_preview_pools: bool,
     watching: Option<Task<()>>,
     report: GameSearchReport,
-    candidates: Vec<GameLocation>,
+    // Stable indices into report.locations. Never duplicate paths or metadata for filtering.
+    candidates: Vec<usize>,
     find: Entity<component::input::InputState>,
     _find_change: Subscription,
     matching: Vec<usize>,
@@ -296,6 +297,7 @@ impl Discovery {
             && let Some(item) = self
                 .candidates
                 .iter()
+                .map(|&i| &self.report.locations[i])
                 .find(|x| x.root == path && x.layout == GameLayout::Prism)
         {
             self.review_prism(item, w, cx);
@@ -582,36 +584,37 @@ impl Discovery {
             .pools()
             .map(|p| comparison_path(&p.pool.root))
             .collect::<HashSet<_>>();
-        let mut visible = std::mem::take(&mut self.candidates);
-        // Do not move a result out from under the pointer as more disks report.
-        visible.retain(|v| seen.insert(comparison_path(&v.root)));
+        // A registry-only refresh can arrive before there is a native feed.
         if let Some(scan) = &self.scan
             && self.ignored_candidates.as_ref() != Some(&scan.scan_id)
         {
-            for found in &self.report.locations {
-                if seen.insert(comparison_path(&found.root)) {
-                    self.candidates.push(found.clone());
-                }
+            if self.report.locations.is_empty() && self.report.request.is_none() {
+                self.report
+                    .locations
+                    .extend(scan.candidates.iter().map(|root| GameLocation {
+                        root: root.clone(),
+                        layout: GameLayout::Versions,
+                        name: None,
+                        minecraft: None,
+                        versions: 0,
+                        review: false,
+                    }));
             }
-            // Compatibility with an older task that only reports standard roots.
-            if self.report.request.is_none() {
-                for path in &scan.candidates {
-                    if seen.insert(comparison_path(path)) {
-                        self.candidates.push(GameLocation {
-                            root: path.clone(),
-                            layout: GameLayout::Versions,
-                            name: None,
-                            minecraft: None,
-                            versions: 0,
-                            review: false,
-                        });
-                    }
-                }
-            }
+            let locations = &self.report.locations;
+            // Keep visible rows under the pointer. Order only the new batch.
+            self.candidates
+                .retain(|&i| seen.insert(comparison_path(&locations[i].root)));
+            let start = self.candidates.len();
+            self.candidates.extend(
+                locations
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, item)| seen.insert(comparison_path(&item.root)).then_some(i)),
+            );
+            self.candidates[start..].sort_by_cached_key(|&i| results::priority(&locations[i]));
+        } else {
+            self.candidates.clear();
         }
-        self.candidates.sort_by_key(results::priority);
-        visible.append(&mut self.candidates);
-        self.candidates = visible;
         self.narrow_results(cx, false);
     }
 }
@@ -648,24 +651,30 @@ async fn follow_scan(
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
     let mut changes = service.subscribe_version_scan(id).map_err(|e| e.message)?;
+    let mut received = 0;
     loop {
         drop(changes.borrow_and_update());
         let service = service.clone();
         let key = id.to_owned();
         let snapshot = files
-            .run(move || service.game_search_status(&key))
+            .run(move || service.game_search_update(&key, received))
             .await?
             .map_err(|e| e.message)?;
         let status = snapshot.scan;
-        let has_results = !snapshot.report.locations.is_empty();
+        let new_candidates = !snapshot.report.locations.is_empty();
+        let next = received + snapshot.report.locations.len();
         let terminal = status.state.is_terminal();
         let new_pools = panel
             .update(cx, |s, cx| {
                 let new_pools = status.pools.len() != s.scan.as_ref().map_or(0, |p| p.pools.len());
-                let new_candidates = status.candidates.len()
-                    != s.scan.as_ref().map_or(0, |p| p.candidates.len())
-                    || snapshot.report.locations.len() != s.report.locations.len();
-                s.report = snapshot.report;
+                if s.scan_id.as_deref() != Some(id) || s.report.locations.len() != received {
+                    return Err("扫描任务已更换，请刷新版本库。".to_owned());
+                }
+                let mut report = snapshot.report;
+                let mut locations = std::mem::take(&mut s.report.locations);
+                locations.append(&mut report.locations);
+                report.locations = locations;
+                s.report = report;
                 if new_pools {
                     s.show_preview_pools = true;
                 }
@@ -674,9 +683,10 @@ async fn follow_scan(
                     s.rebuild_candidates(cx);
                 }
                 cx.notify();
-                new_pools
+                Ok(new_pools)
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())??;
+        received = next;
         if new_pools {
             let _ = window.update(cx, |_, w, cx| {
                 panel.update(cx, |s, cx| {
@@ -694,10 +704,10 @@ async fn follow_scan(
             .changed()
             .await
             .map_err(|_| "扫描任务已更换，请刷新版本库。".to_owned())?;
-        // Progress and candidates can arrive in bursts. Read one full
-        // snapshot for the burst; idle does not schedule reads or frames.
+        // Progress and candidates can arrive in bursts. Read one
+        // update for the burst; idle does not schedule reads or frames.
         cx.background_executor()
-            .timer(Duration::from_millis(if has_results { 180 } else { 45 }))
+            .timer(Duration::from_millis(if received > 0 { 180 } else { 45 }))
             .await;
     }
 }

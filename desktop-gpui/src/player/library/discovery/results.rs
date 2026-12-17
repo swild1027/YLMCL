@@ -136,7 +136,8 @@ impl Discovery {
     pub(super) fn narrow_results(&mut self, cx: &App, reset: bool) {
         let query = self.find.read(cx).value().trim().to_lowercase();
         self.matching.clear();
-        for (index, location) in self.candidates.iter().enumerate() {
+        for &index in &self.candidates {
+            let location = &self.report.locations[index];
             if !self.location_filter.accepts(location) {
                 continue;
             }
@@ -155,7 +156,7 @@ impl Discovery {
         }
         if reset {
             self.matching
-                .sort_by_key(|i| priority(&self.candidates[*i]));
+                .sort_by_cached_key(|i| priority(&self.report.locations[*i]));
             self.candidate_scroll = Default::default();
         }
     }
@@ -167,12 +168,12 @@ impl Discovery {
         let native = self
             .candidates
             .iter()
-            .filter(|v| v.layout == GameLayout::Versions)
+            .filter(|&&i| self.report.locations[i].layout == GameLayout::Versions)
             .count();
         let copies = self
             .candidates
             .iter()
-            .filter(|v| v.layout == GameLayout::Prism)
+            .filter(|&&i| self.report.locations[i].layout == GameLayout::Prism)
             .count();
         let other = count - native - copies;
         let mut panel = ui::column().gap_3();
@@ -252,7 +253,11 @@ impl Discovery {
             shown,
             cx.processor(|s, range: Range<usize>, _, cx| {
                 range
-                    .filter_map(|index| s.matching.get(index).and_then(|n| s.candidates.get(*n)))
+                    .filter_map(|index| {
+                        s.matching
+                            .get(index)
+                            .and_then(|n| s.report.locations.get(*n))
+                    })
                     .map(|entry| s.result_row(entry, cx))
                     .collect::<Vec<_>>()
             }),

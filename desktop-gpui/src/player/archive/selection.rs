@@ -303,13 +303,11 @@ impl Editor {
             p.extra = extra;
             let old = p.files.len();
             if preset.is_none() {
-                let allowed: BTreeSet<_> = c
-                    .items
-                    .iter()
-                    .filter(|i| i.reason(p.preset).is_none())
-                    .map(|i| i.path.as_str())
-                    .collect();
-                p.files.retain(|name| allowed.contains(name.as_str()));
+                p.files.retain(|name| {
+                    c.items
+                        .binary_search_by(|i| i.path.cmp(name))
+                        .is_ok_and(|idx| c.items[idx].reason(p.preset).is_none())
+                });
             }
             let removed = old - p.files.len();
             let contents = contents::Contents::new(&c, &p);
@@ -392,7 +390,7 @@ impl Editor {
         if self.busy.is_some() {
             return;
         }
-        let plan = self.plan.clone();
+        let plan = matches!(action, Action::Save).then(|| self.plan.clone());
         let t = self.target.clone();
         let review = self.review.clone();
         let restore = self.restore.clone();
@@ -430,7 +428,7 @@ impl Editor {
                 } else {
                     suggested_name(
                         t.name.as_deref().unwrap_or("Minecraft"),
-                        if plan.preset == Preset::Share {
+                        if self.plan.preset == Preset::Share {
                             Kind::Zip
                         } else {
                             Kind::GameData
@@ -456,7 +454,9 @@ impl Editor {
                         .run(move || -> Result<Outcome, String> {
                             match action {
                                 Action::Save => {
-                                    plan.save(&path).map_err(|e| e.message)?;
+                                    plan.ok_or("缺少导出方案")?
+                                        .save(&path)
+                                        .map_err(|e| e.message)?;
                                     Ok(Outcome::Saved(format!("已保存方案 {}", path.display())))
                                 }
                                 Action::Load => {
@@ -614,19 +614,20 @@ impl Editor {
         let p = &self.plan;
         let mut groups = BTreeMap::new();
         let mut sections = BTreeMap::new();
-        let mut rows = vec![];
+        let mut rows = Vec::with_capacity(PAGE);
+        let mut available = Vec::new();
+        let mut total = 0;
+        let mut matches = ylmcl_app::export_selection::path_filter(&p.filter);
         let mut selected = 0u64;
         let mut filtered = 0;
-        for (idx, i) in c.items.iter().enumerate() {
-            let on = p.files.contains(&i.path);
+        for (idx, (i, on)) in c.selections(p).enumerate() {
             if on {
                 selected += i.size
             }
             if (self.view == View::Selected && !on)
                 || (self.view == View::Omitted && on)
                 || (self.review.is_none()
-                    && (p.origin.is_some_and(|o| o != i.origin)
-                        || (!p.filter.is_empty() && !i.matches(&p.filter))))
+                    && (p.origin.is_some_and(|o| o != i.origin) || !matches(i)))
             {
                 continue;
             }
@@ -641,7 +642,13 @@ impl Editor {
             if self.section.as_ref().is_some_and(|s| s != &i.section) {
                 continue;
             }
-            rows.push((idx, i, on));
+            if self.review.is_none() && i.reason(p.preset).is_none() {
+                available.push(idx);
+            }
+            if total >= self.page * PAGE && rows.len() < PAGE {
+                rows.push((idx, i, on));
+            }
+            total += 1;
         }
         let mut d = div().flex().flex_col().gap_2();
         let mut tabs = line();
@@ -799,12 +806,7 @@ impl Editor {
                 d=d.child(origins).child(Input::new(&self.filter).id("export-filter").aria_label("筛选相对路径").disabled(frozen))
  .child(muted("空格组合条件，! 排除，支持前缀* 和 *.扩展名。筛选不改变勾选。修改仅表示与发行摘要不同，可能由游戏自动写入。",cx));
             }
-            let available: Arc<Vec<_>> = Arc::new(
-                rows.iter()
-                    .filter(|(_, i, _)| i.reason(p.preset).is_none())
-                    .map(|(idx, _, _)| *idx)
-                    .collect(),
-            );
+            let available = Arc::new(available);
             let add = available.clone();
             d = d.child(
                 line()
@@ -827,10 +829,10 @@ impl Editor {
                     .child(muted("操作包括其他页", cx)),
             );
         }
-        if rows.is_empty() {
+        if total == 0 {
             d = d.child(muted("当前范围没有内容。可切换到全部或清除筛选。", cx))
         }
-        for (idx, i, on) in rows.iter().skip(self.page * PAGE).take(PAGE) {
+        for (idx, i, on) in &rows {
             let blocked = i.reason(p.preset);
             let path = i.path.clone();
             let index = *idx;
@@ -849,7 +851,7 @@ impl Editor {
                     Checkbox::new(("export-file", *idx))
                         .checked(*on)
                         .disabled(frozen || blocked.is_some())
-                        .label(path.clone())
+                        .label(path)
                         .on_click(cx.listener(move |s, on, _, cx| {
                             s.bulk(std::slice::from_ref(&index), *on, cx)
                         })),
@@ -870,7 +872,7 @@ impl Editor {
                 cx,
             )));
         }
-        d.child(self.pages(rows.len(), cx))
+        d.child(self.pages(total, cx))
     }
 }
 impl Render for Editor {

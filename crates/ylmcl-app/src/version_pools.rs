@@ -993,7 +993,6 @@ struct ScanProgress {
     current: Option<String>,
     directories_visited: u64,
     pools: Vec<VersionPoolSnapshot>,
-    candidates: Vec<PathBuf>,
     report: GameSearchReport,
     identities: std::collections::HashMap<PathBuf, discovery::OriginId>,
     issues: Vec<VersionPoolIssue>,
@@ -1019,7 +1018,6 @@ impl ScanTask {
                 current: None,
                 directories_visited: 0,
                 pools: Vec::new(),
-                candidates: Vec::new(),
                 report: GameSearchReport::default(),
                 identities: Default::default(),
                 issues: Vec::new(),
@@ -1029,7 +1027,7 @@ impl ScanTask {
     }
 
     pub(crate) fn status(&self) -> VersionScanStatus {
-        self.snapshot(&self.progress.lock().unwrap())
+        self.snapshot(&self.progress.lock().unwrap(), true)
     }
 
     pub(crate) fn set_request(&self, request: Option<GameSearchRequest>) {
@@ -1039,12 +1037,31 @@ impl ScanTask {
     pub(crate) fn game_status(&self) -> GameSearchStatus {
         let p = self.progress.lock().unwrap();
         GameSearchStatus {
-            scan: self.snapshot(&p),
+            scan: self.snapshot(&p, true),
             report: p.report.clone(),
         }
     }
 
-    fn snapshot(&self, progress: &ScanProgress) -> VersionScanStatus {
+    pub(crate) fn update_since(&self, received: usize) -> Result<GameSearchStatus, CommandError> {
+        let p = self.progress.lock().unwrap();
+        let r = &p.report;
+        let locations = r
+            .locations
+            .get(received..)
+            .ok_or_else(|| invalid_argument("扫描进度已变化，请重新查找。"))?;
+        Ok(GameSearchStatus {
+            scan: self.snapshot(&p, false),
+            report: GameSearchReport {
+                request: r.request.clone(),
+                locations: locations.to_vec(),
+                unreadable: r.unreadable,
+                links_skipped: r.links_skipped,
+                pruned: r.pruned,
+            },
+        })
+    }
+
+    fn snapshot(&self, progress: &ScanProgress, include_roots: bool) -> VersionScanStatus {
         VersionScanStatus {
             scan_id: self.id.clone(),
             state: progress.state,
@@ -1054,7 +1071,17 @@ impl ScanTask {
             current: progress.current.clone(),
             directories_visited: progress.directories_visited,
             pools: progress.pools.clone(),
-            candidates: progress.candidates.clone(),
+            candidates: if include_roots {
+                progress
+                    .report
+                    .locations
+                    .iter()
+                    .filter(|v| v.layout == GameLayout::Versions)
+                    .map(|v| v.root.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            },
             issues: progress.issues.clone(),
             error: progress.error.clone(),
         }
@@ -1094,9 +1121,6 @@ impl ScanTask {
         }
         if let Some(identity) = identity {
             progress.identities.insert(found.root.clone(), identity);
-        }
-        if found.layout == GameLayout::Versions {
-            progress.candidates.push(found.root.clone());
         }
         progress.report.locations.push(found);
         drop(progress);
