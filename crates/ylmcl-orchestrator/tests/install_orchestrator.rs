@@ -5564,3 +5564,6 @@ mod window_fairness {
 
 #[path = "support/critical_path.rs"]
 mod critical_path;
+
+#[path = "support/direct_site.rs"]
+mod direct_site;
