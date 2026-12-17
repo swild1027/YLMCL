@@ -339,8 +339,12 @@ impl SourceHealth {
 
     /// How long this host still has to cool. None means it is usable now.
     pub fn remaining(&self, source: &Url, now: Instant) -> Option<Duration> {
+        self.remaining_origin(&source.origin().ascii_serialization(), now)
+    }
+
+    pub(crate) fn remaining_origin(&self, origin: &str, now: Instant) -> Option<Duration> {
         let mut hosts = self.hosts.lock().unwrap();
-        let state = hosts.get_mut(&source.origin().ascii_serialization())?;
+        let state = hosts.get_mut(origin)?;
         match state.cooldown_until {
             Some(until) if until > now => Some(until.saturating_duration_since(now)),
             Some(_) => {

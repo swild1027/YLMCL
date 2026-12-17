@@ -90,7 +90,6 @@ impl Active {
 struct Waiting {
     ticket: u64,
     origin: String,
-    url: Url,
     task: TaskAdmission,
     class: RequestClass,
 }
@@ -108,6 +107,12 @@ impl Active {
         let origin = &waiting.origin;
         self.by_origin.get(origin).copied().unwrap_or(0) < self.origin_limit(origin)
             && self.task_has_room(waiting)
+    }
+
+    fn remove_waiter(&mut self, ticket: u64) {
+        if let Some(index) = self.waiting.iter().position(|w| w.ticket == ticket) {
+            self.waiting.remove(index);
+        }
     }
 
     fn room_for_waiter(&self) -> bool {
@@ -128,23 +133,32 @@ impl Active {
         if self.total >= self.global_limit {
             return None;
         }
-        self.waiting
-            .iter()
-            .filter(|waiting| self.fits(waiting) && health.remaining(&waiting.url, now).is_none())
-            .min_by_key(|waiting| {
-                let preferred = if self.metadata_streak < METADATA_BURST {
-                    RequestClass::Metadata
-                } else {
-                    RequestClass::Artifact
-                };
-                (
-                    waiting.class != preferred,
-                    waiting.origin == self.last_origin,
-                    Some(waiting.task.id) == self.last_task,
-                    waiting.ticket,
-                )
-            })
-            .map(|waiting| waiting.ticket)
+        let preferred = if self.metadata_streak < METADATA_BURST {
+            RequestClass::Metadata
+        } else {
+            RequestClass::Artifact
+        };
+        // Tickets enter in order and removals preserve it. Once a candidate
+        // fits, only a strictly better class/origin/task can displace it.
+        let mut best = None;
+        for waiting in &self.waiting {
+            let rank = (
+                waiting.class != preferred,
+                waiting.origin == self.last_origin,
+                Some(waiting.task.id) == self.last_task,
+            );
+            if best.is_some_and(|(prior, _)| prior <= rank)
+                || !self.fits(waiting)
+                || health.remaining_origin(&waiting.origin, now).is_some()
+            {
+                continue;
+            }
+            if rank == (false, false, false) {
+                return Some(waiting.ticket);
+            }
+            best = Some((rank, waiting.ticket));
+        }
+        best.map(|(_, ticket)| ticket)
     }
 }
 
@@ -301,7 +315,7 @@ impl Admission {
                 queued_requests: queued.get(key.as_str()).copied().unwrap_or(0),
                 network_bytes: origin.received_bytes.load(Ordering::Relaxed),
                 retry_after_ms: health
-                    .remaining(&Url::parse(key).expect("normalized origin"), now)
+                    .remaining_origin(key, now)
                     .map(|delay| delay.as_millis().min(u64::MAX as u128) as u64),
             })
             .collect()
@@ -435,7 +449,6 @@ impl Admission {
             active.waiting.push_back(Waiting {
                 ticket,
                 origin: origin.clone(),
-                url: url.clone(),
                 task,
                 class,
             });
@@ -450,12 +463,12 @@ impl Admission {
             {
                 let mut active = self.active.lock().unwrap();
                 let now = Instant::now();
-                if let Some(delay) = health.remaining(url, now) {
+                if let Some(delay) = health.remaining_origin(&origin, now) {
                     return Err(delay);
                 }
                 if active.next_ready(health, now) == queued.ticket {
                     let ticket = queued.ticket.take().unwrap();
-                    active.waiting.retain(|waiting| waiting.ticket != ticket);
+                    active.remove_waiter(ticket);
                     active.total += 1;
                     let count = active.by_origin.entry(origin.clone()).or_default();
                     *count += 1;
@@ -502,7 +515,7 @@ impl Drop for Queued<'_> {
     fn drop(&mut self) {
         if let Some(ticket) = self.ticket {
             let mut active = self.admission.active.lock().unwrap();
-            active.waiting.retain(|waiting| waiting.ticket != ticket);
+            active.remove_waiter(ticket);
             if active.room_for_waiter() {
                 self.admission.released.notify_waiters();
             }
@@ -528,7 +541,12 @@ impl Drop for RequestPermit {
         let wake = {
             let mut active = self.admission.active.lock().unwrap();
             active.total -= 1;
-            active.origin(&self.origin).metrics.downloads += 1;
+            active
+                .origins
+                .get_mut(&self.origin)
+                .expect("permitted origin")
+                .metrics
+                .downloads += 1;
             let count = active.by_origin.get_mut(&self.origin).unwrap();
             *count -= 1;
             if *count == 0 {
@@ -558,6 +576,111 @@ mod tests {
     use super::*;
     use std::task::Poll;
 
+    #[test]
+    fn queue_order_matches_full_ranking_with_cooling_and_cancellation() {
+        let health = SourceHealth::new(Default::default());
+        let now = Instant::now();
+        health.defer(
+            &Url::parse("https://cold.test/path").unwrap(),
+            now,
+            Duration::from_secs(1),
+        );
+        let admission = Admission::new(4, 1);
+        let mut active = admission.active.lock().unwrap();
+        let origins = [
+            "https://cold.test",
+            "https://a.test",
+            "https://b.test",
+            "https://busy.test",
+        ];
+        active.by_origin.insert(origins[3].into(), 1);
+        for ticket in 0..48 {
+            active.waiting.push_back(Waiting {
+                ticket,
+                origin: origins[ticket as usize % 4].into(),
+                task: task((ticket / 4) % 3),
+                class: if ticket % 5 < 2 {
+                    RequestClass::Metadata
+                } else {
+                    RequestClass::Artifact
+                },
+            });
+        }
+        for ticket in (0..48).map(|i| i * 13 % 48) {
+            for streak in [0, METADATA_BURST] {
+                active.metadata_streak = streak;
+                let class = if streak == 0 {
+                    RequestClass::Metadata
+                } else {
+                    RequestClass::Artifact
+                };
+                for last in origins {
+                    active.last_origin = last.into();
+                    for task in 0..3 {
+                        active.last_task = Some(task);
+                        let reference = active
+                            .waiting
+                            .iter()
+                            .filter(|w| {
+                                active.fits(w)
+                                    && health
+                                        .remaining(&Url::parse(&w.origin).unwrap(), now)
+                                        .is_none()
+                            })
+                            .min_by_key(|w| {
+                                (
+                                    w.class != class,
+                                    w.origin == last,
+                                    w.task.id == task,
+                                    w.ticket,
+                                )
+                            })
+                            .map(|w| w.ticket);
+                        assert_eq!(active.next_ready(&health, now), reference);
+                    }
+                }
+            }
+            active.remove_waiter(ticket);
+        }
+        assert!(active.waiting.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "release microbenchmark without network traffic"]
+    async fn admission_burst_cost() {
+        let health = SourceHealth::new(Default::default());
+        let url = Url::parse(&format!("https://assets.test/{}", "a".repeat(256))).unwrap();
+        for n in [1, 16, 64] {
+            let admission = Arc::new(Admission::new(1, 1));
+            let mut times = Vec::new();
+            for _ in 0..5 {
+                let start = Instant::now();
+                for _ in 0..(8192 / n) {
+                    let first = admission
+                        .acquire(&url, &health, task(0), RequestClass::Artifact)
+                        .await
+                        .unwrap();
+                    let mut queue = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let mut next = Box::pin(admission.acquire(
+                            &url,
+                            &health,
+                            task(1),
+                            RequestClass::Artifact,
+                        ));
+                        assert!(futures_util::poll!(&mut next).is_pending());
+                        queue.push(next);
+                    }
+                    drop(first);
+                    for next in queue {
+                        drop(next.await.unwrap());
+                    }
+                }
+                times.push(start.elapsed().as_micros());
+            }
+            eprintln!("depth {n} elapsed_us {times:?}");
+        }
+    }
     fn task(id: u64) -> TaskAdmission {
         TaskAdmission {
             id,
