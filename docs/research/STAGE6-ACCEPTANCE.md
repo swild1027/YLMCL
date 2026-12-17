@@ -30,7 +30,7 @@
 
 ## 如何追查旧入口
 
-[协议索引](../../scripts/gpui/protocol-inventory.mjs)提取旧壳的 141 个注册命令及 113 个套件操作名。另按同一版本的应用服务名称，排除回放与测试路径，比较 5F 和当前 GPUI 的调用点。按名称命中 168 与 188 个候选方法。名称可能误匹配或遗漏间接调用，不能据此计算覆盖率。
+[协议索引](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/scripts/gpui/protocol-inventory.mjs)提取旧壳的 141 个注册命令及 113 个套件操作名。另按同一版本的应用服务名称，排除回放与测试路径，比较 5F 和当前 GPUI 的调用点。按名称命中 168 与 188 个候选方法。名称可能误匹配或遗漏间接调用，不能据此计算覆盖率。
 
 - 旧的 `save_instance_login_policy` 由 [game_login 与 save_game_login](../../desktop-gpui/src/accounts/policy.rs) 接手。旧的 `set_future_storage` 由 [set_reviewed_storage](../../desktop-gpui/src/settings/maintenance/storage.rs) 接手。旧的 `start_version_scan` 与 `version_scan_status` 转为[按范围搜索和查询进度](../../desktop-gpui/src/player/library/discovery.rs)。
 - 共享界面不再预先执行 `SharingAction::Enable`。显示[预览并确认两份登记](../../desktop-gpui/src/player/manage/maintenance/sharing.rs)后才进入共享处理。

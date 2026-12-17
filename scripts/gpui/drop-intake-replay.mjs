@@ -159,9 +159,6 @@ async function createSamples() {
     zip({
       "release.json": "{}",
       "release.sig": "invalid",
-      "index.html": "",
-      "console.css": "",
-      "console.js": "",
       "ylmcl-server-suite.exe": "",
     }),
   );

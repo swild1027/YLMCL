@@ -59,7 +59,7 @@ pub fn relay(data: &Path, request: Value) -> Result<Value, String> {
         Some("permissionSetup" | "stagePermissionBridge")
     ) {
         let id = request["id"].as_str().ok_or("请选择本机服务器")?;
-        let bytes = suite_install::asset(&dir, "YlmclPermissions.jar")?;
+        let bytes = suite_install::permission_bridge(&dir)?;
         let report = permission_setup::read(data, &dir, id, &bytes)?;
         if request["op"] == "permissionSetup" {
             return Ok(report);
@@ -92,7 +92,7 @@ fn manager(data: &Path, dir: &Path, mut request: Value) -> Result<Value, String>
         &data.join("server-suite/data"),
         &dir.join("ylmcl-server-suite.exe"),
         &request,
-        || suite_install::asset(dir, "ylmcl-server-suite.exe").map(drop),
+        || suite_install::verify_manager(dir),
     )?;
     #[cfg(not(windows))]
     let result: Value = return Err("当前套件支持 Windows x64".into());

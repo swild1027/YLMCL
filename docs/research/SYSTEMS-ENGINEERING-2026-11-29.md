@@ -29,7 +29,7 @@
 
 ## 实验二　选区必须拥有自己的阅读寿命
 
-服主终端已有分代游标、原始 stdout/stderr 文件、Rust 分类、33 ms 有界合批与 TanStack Virtual Core。当前原生拖选会临时固定列表并暂停自动跟随，但前端仍继续接收日志，超过 1,000 行时淘汰队头。浏览器的原生 Selection 依附活的 DOM Range，移除端点节点会改变 Range。[终端刷新与淘汰](../../server-suite-ui/terminal.js) · [虚拟列表](../../server-suite-ui/virtual-list.js) · [Selection API](https://www.w3.org/TR/selection-api/)
+服主终端已有分代游标、原始 stdout/stderr 文件、Rust 分类、33 ms 有界合批与 TanStack Virtual Core。当前原生拖选会临时固定列表并暂停自动跟随，但前端仍继续接收日志，超过 1,000 行时淘汰队头。浏览器的原生 Selection 依附活的 DOM Range，移除端点节点会改变 Range。[终端刷新与淘汰](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/server-suite-ui/terminal.js) · [虚拟列表](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/server-suite-ui/virtual-list.js) · [Selection API](https://www.w3.org/TR/selection-api/)
 
 本轮直接加载仓库的 `terminal.js`、`virtual-list.js`、DOM 辅助函数、样式和锁定版 virtual-core 3.19.13。两次使用新的隔离 Edge 158 配置，控制 logTail 回执和定时器，派发指针事件并建立浏览器原生 Range。起始为 0000–0999，空闲时挂载 17 行，进入选择后挂载 1,000 行。下表两次相同。[复现脚本](probe-live-selection.mjs) · [逐步观察](systems-probes-2026-11-29.json)
 
@@ -38,7 +38,7 @@
 | 0010–0012 | 三行原文仍完整 | 三行已被淘汰，选区折叠，取得空串 |
 | 0990–0992，对照 | 三行原文仍完整 | 三行原文仍完整 |
 
-原有真窗脚本验证了输出 10,000 行后能选取保留尾部。本次多验证了**持有选区期间继续输出并跨过淘汰点**。本实验覆盖真实浏览器 Range 与生产页面逻辑，IPC 使用桩，未操作系统剪贴板，也未把 headless Edge 等同于签名 WebView2 的端到端验收。[已有真窗用例](../../scripts/server-terminal-window.mjs) · [F61](../../agents/FAILURES.md#f61--持续输出淘汰已选日志行时原生选区折叠)
+原有真窗脚本验证了输出 10,000 行后能选取保留尾部。本次多验证了**持有选区期间继续输出并跨过淘汰点**。本实验覆盖真实浏览器 Range 与生产页面逻辑，IPC 使用桩，未操作系统剪贴板，也未把 headless Edge 等同于签名 WebView2 的端到端验收。[已有真窗用例](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/scripts/server-terminal-window.mjs) · [F61](../../agents/FAILURES.md#f61--持续输出淘汰已选日志行时原生选区折叠)
 
 **建议把执行、观察和阅读分开。** 按住并选择时保留这份有上限的阅读快照及原生 DOM 节点，采集继续。旁边只提示有新输出。回到实时后再按最新游标追赶。若 generation 已变或游标落在尾部之前，就明确提示重新定位并提供原日志入口。只为当前正在阅读的窗口支付一次有上限的保留成本。优先保留原生选择与复制语义，不需要接管剪贴板。用跨淘汰点、跨重启、未淘汰对照和正常跟随四类场景验收。
 
@@ -46,9 +46,9 @@
 
 ## Windows、下载与文件系统的三个物理边界
 
-**窗口能退场，进程仍有职责。** 当前原生首页检查一次套件安装指针，打开套件后才加载其页面并访问管理器。历史真窗记录中的玩家模式服主页面资源请求数与管理器进程数均为零。保留固定宿主桥接，继续以无服主采样任务、无服主管理进程及不加载套件正文作为普通模式的验收。最小化时宿主给 WebView2 低内存目标，恢复时改回正常。微软明确说明此提示允许脚本继续运行。等游戏窗口可见、用户选择关闭并销毁 WebView 后，才在宿主上调用分配器回收和工作集修剪。[扩展探测](../../frontend/src/lib/useExtensions.ts) · [窗口内存策略](../../frontend/src-tauri/src/window_memory.rs) · [WebView2 内存级别语义](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_19)
+**窗口能退场，进程仍有职责。** 当前原生首页检查一次套件安装指针，打开套件后才加载其页面并访问管理器。历史真窗记录中的玩家模式服主页面资源请求数与管理器进程数均为零。保留固定宿主桥接，继续以无服主采样任务、无服主管理进程及不加载套件正文作为普通模式的验收。最小化时宿主给 WebView2 低内存目标，恢复时改回正常。微软明确说明此提示允许脚本继续运行。等游戏窗口可见、用户选择关闭并销毁 WebView 后，才在宿主上调用分配器回收和工作集修剪。[扩展探测](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src/lib/useExtensions.ts) · [窗口内存策略](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src-tauri/src/window_memory.rs) · [WebView2 内存级别语义](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_19)
 
-这次沿独立桌面 Cargo feature 图核到更深一层。锁定的 libmimalloc-sys 0.1.49 走其内置 mimalloc 3.3.2，当前没有启用 v2 feature。该版本 `mi_collect(true)` 从调用线程的默认 theap 发起收集。其他活跃 worker 的堆仍有各自的寿命。`EmptyWorkingSet` 请求移出处于进程工作集的页面，私有提交与仍存活的对象要另计。此前 JVM 探针中宿主工作集 42.12 → 8.22 MiB、私有提交约 104 MiB、WebView 子进程 6 → 0，是三个独立观测。下一次同机对照要连同重建可操作时间、软/硬缺页、私有提交、空闲线程唤醒与未启用套件的子进程一起报告。调低数字却让玩家回来时明显卡顿，应撤回该回收策略。[锁定依赖](../../frontend/src-tauri/Cargo.lock) · [对应上游的 mi_collect](https://raw.githubusercontent.com/microsoft/mimalloc/v3.3.2/src/theap.c) · [Windows 工作集](https://learn.microsoft.com/en-us/windows/win32/memory/working-set) · [既有 Windows 实测](../../agents/CURRENT.md)
+这次沿独立桌面 Cargo feature 图核到更深一层。锁定的 libmimalloc-sys 0.1.49 走其内置 mimalloc 3.3.2，当前没有启用 v2 feature。该版本 `mi_collect(true)` 从调用线程的默认 theap 发起收集。其他活跃 worker 的堆仍有各自的寿命。`EmptyWorkingSet` 请求移出处于进程工作集的页面，私有提交与仍存活的对象要另计。此前 JVM 探针中宿主工作集 42.12 → 8.22 MiB、私有提交约 104 MiB、WebView 子进程 6 → 0，是三个独立观测。下一次同机对照要连同重建可操作时间、软/硬缺页、私有提交、空闲线程唤醒与未启用套件的子进程一起报告。调低数字却让玩家回来时明显卡顿，应撤回该回收策略。[锁定依赖](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src-tauri/Cargo.lock) · [对应上游的 mi_collect](https://raw.githubusercontent.com/microsoft/mimalloc/v3.3.2/src/theap.c) · [Windows 工作集](https://learn.microsoft.com/en-us/windows/win32/memory/working-set) · [既有 Windows 实测](../../agents/CURRENT.md)
 
 **按字节经过的边界选择 I/O 技术。** 下载分成连接与来源预算、TLS/HTTP 解码、取得响应块、计算摘要、同卷同步暂存和事务发布。已有小文件单块路径可移交 Bytes，多块走拼接，大文件/续传走流式路径。来源控制从 16 起步，guarded 可至 128，auto 可探索到 256，全局请求预算及 128 个小文件暂存槽另有所有者。重新核对锁定 feature 后，Linux 目标同时启用 Compio 的 io-uring/polling。驱动按能力选择，初始化失败还有应用层普通写入路径。该结果来自依赖解析，运行时是否命中仍须 Linux 实机记录。[来源控制](../../crates/ylmcl-download/src/adaptive.rs) · [响应块移交或拼接](../../crates/ylmcl-download/src/manager.rs) · [底层暂存与回退](../../crates/ylmcl-download/src/asset_writer.rs) · [Compio](https://docs.rs/compio/0.18.0/compio/)
 
@@ -60,10 +60,10 @@
 
 | 截图里的要求 | 建议采用的合同与验收 |
 | --- | --- |
-| 原文无损编辑 | 以用户原文为权威。表单只替换有可靠范围的标量，Rust 保存前检验基线、语法与受管范围。JS 字符串偏移、textarea 归一化后的偏移和 UTF-8 字节偏移不能混用。对 `提示=🧭\r\nport=25565\r\n` 中的值，本次独立计算得到显示字符串下标 **11**、原始 JS 下标 **12**、原始 UTF-8 字节偏移 **18**。这三个数分别正确，跨语言补丁接口必须约定坐标所对应的那一份文本。现有编辑器已将换行映射回原文。验收以目标区间外字节一致、外部改动产生冲突为准，覆盖手写注释、未知字段、复杂 YAML、续行、重复键及混合换行。[编辑器](../../server-suite-ui/config-editor.js) · [维护草稿](../../crates/ylmcl-server-suite/src/maintenance.rs) · [YAML 节点与范围](https://eemeli.org/yaml/) |
-| 事件合批与 TPS | 下载进度用有界 Channel 合批，33/66/132 ms 是按积压选择的发送间隔。终态立即尝试发送，断线后由作业快照确认。服主日志用另一条分代游标，忙时约 33 ms 拉取、空闲时退避到 2.5 s。于是“管理器每 33 ms 聚合”不能保证安静一段时间后的第一条消息在 33 ms 内可见。只有测出这段等待影响使用时，才试仅可见窗口订阅、空队列转为有数据时通知一次、最多一个在途读取。窗口关闭、套件停用均须退订并归还租约。Paper TPS 保留采样有效期和缺测语义。[下载批次](../../frontend/src-tauri/src/service.rs) · [服主终端](../../server-suite-ui/terminal.js) · [TPS 来源](../../crates/ylmcl-server-suite/src/performance.rs) |
-| 图片与大二进制 | 保留已校验的摘要协议、原生二进制请求体与普通命令 JSON。共享内存候选只用于持续的大载荷且复制确实主导的场景，先与二进制协议对照。提案需说明生产者、只读映射、在途总字节上限、WebView 销毁或客户端泄漏时的回收。对封面还要单测解码、纹理上传与缓存生命周期。[外观传输](../../frontend/src-tauri/src/appearance.rs) · [Tauri Channel](https://v2.tauri.app/develop/calling-frontend/) · [WebView2 SharedBuffer](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2sharedbuffer) |
-| Selector、虚拟化与合成 | 玩家页使用 React Virtual，独立服主 UI 使用 virtual-core，保留选区必须另验。Zustand 的 selector 让无关组件避开更新，布局、字形与合成仍有成本。优先 transform/opacity，独立核算模糊区域、叠层与显存。举例说，1280×820 CSS 像素、DPR 2 的单张完整未压缩 RGBA8 表面约 **16.0 MiB**。浏览器实际分块及驻留须用工具观察。HEAD 的四处 backdrop-filter 在现有候选中已移除，本轮没有低端核显收益数字。验收比较输入到绘制的帧时间分布、空闲绘制与选择时的峰值节点数，另验缩放、减少动态、GPU 上下文恢复。[玩家 Mod 列表](../../frontend/src/components/NativeVersionMods.tsx) · [Chromium 渲染管线](https://developer.chrome.com/docs/chromium/renderingng-architecture) · [动画性能指南](https://web.dev/articles/animations-guide) |
+| 原文无损编辑 | 以用户原文为权威。表单只替换有可靠范围的标量，Rust 保存前检验基线、语法与受管范围。JS 字符串偏移、textarea 归一化后的偏移和 UTF-8 字节偏移不能混用。对 `提示=🧭\r\nport=25565\r\n` 中的值，本次独立计算得到显示字符串下标 **11**、原始 JS 下标 **12**、原始 UTF-8 字节偏移 **18**。这三个数分别正确，跨语言补丁接口必须约定坐标所对应的那一份文本。现有编辑器已将换行映射回原文。验收以目标区间外字节一致、外部改动产生冲突为准，覆盖手写注释、未知字段、复杂 YAML、续行、重复键及混合换行。[编辑器](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/server-suite-ui/config-editor.js) · [维护草稿](../../crates/ylmcl-server-suite/src/maintenance.rs) · [YAML 节点与范围](https://eemeli.org/yaml/) |
+| 事件合批与 TPS | 下载进度用有界 Channel 合批，33/66/132 ms 是按积压选择的发送间隔。终态立即尝试发送，断线后由作业快照确认。服主日志用另一条分代游标，忙时约 33 ms 拉取、空闲时退避到 2.5 s。于是“管理器每 33 ms 聚合”不能保证安静一段时间后的第一条消息在 33 ms 内可见。只有测出这段等待影响使用时，才试仅可见窗口订阅、空队列转为有数据时通知一次、最多一个在途读取。窗口关闭、套件停用均须退订并归还租约。Paper TPS 保留采样有效期和缺测语义。[下载批次](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src-tauri/src/service.rs) · [服主终端](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/server-suite-ui/terminal.js) · [TPS 来源](../../crates/ylmcl-server-suite/src/performance.rs) |
+| 图片与大二进制 | 保留已校验的摘要协议、原生二进制请求体与普通命令 JSON。共享内存候选只用于持续的大载荷且复制确实主导的场景，先与二进制协议对照。提案需说明生产者、只读映射、在途总字节上限、WebView 销毁或客户端泄漏时的回收。对封面还要单测解码、纹理上传与缓存生命周期。[外观传输](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src-tauri/src/appearance.rs) · [Tauri Channel](https://v2.tauri.app/develop/calling-frontend/) · [WebView2 SharedBuffer](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2sharedbuffer) |
+| Selector、虚拟化与合成 | 玩家页使用 React Virtual，独立服主 UI 使用 virtual-core，保留选区必须另验。Zustand 的 selector 让无关组件避开更新，布局、字形与合成仍有成本。优先 transform/opacity，独立核算模糊区域、叠层与显存。举例说，1280×820 CSS 像素、DPR 2 的单张完整未压缩 RGBA8 表面约 **16.0 MiB**。浏览器实际分块及驻留须用工具观察。HEAD 的四处 backdrop-filter 在现有候选中已移除，本轮没有低端核显收益数字。验收比较输入到绘制的帧时间分布、空闲绘制与选择时的峰值节点数，另验缩放、减少动态、GPU 上下文恢复。[玩家 Mod 列表](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src/components/NativeVersionMods.tsx) · [Chromium 渲染管线](https://developer.chrome.com/docs/chromium/renderingng-architecture) · [动画性能指南](https://web.dev/articles/animations-guide) |
 
 ## 接入主路线的先后顺序
 

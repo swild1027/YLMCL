@@ -1,4 +1,4 @@
-//! Shared native desktop facilities. Neither the WebView host nor GPUI owns the
+//! Shared native desktop facilities. The GPUI view does not own the
 //! signed suite's trust decision or server process.
 pub mod distribution;
 pub mod launch_script;

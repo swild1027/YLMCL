@@ -183,9 +183,6 @@ def create():
     image("frontend/src/assets/taiga-valley.webp", valley(), "WEBP", quality=88, method=6)
     badge = block("#79adba", "#427e99", "#385d88", "spark", with_background=True)
     image("frontend/src/assets/java-runtime.png", badge)
-    badge = block("#96b171", "#577d55", "#3d644e", "check", with_background=True)
-    image("frontend/src-tauri/icons/icon.png", badge.resize((64, 64), Image.Resampling.LANCZOS))
-    image("frontend/src-tauri/icons/icon.ico", badge, "ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64)])
     profiles = [
         ("#b9836e", "#342c38", "#627f8a", "#d1af69", "#485163"),
         ("#bf967c", "#5a4239", "#887b9f", "#d3b67e", "#505473"),

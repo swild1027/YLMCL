@@ -21,7 +21,7 @@
 
 测试工具在它创建的临时根目录写入普通文件 `.ylmcl-test-root`。常用位置和磁盘查找在同一次目录枚举里遇到标记就停止进入该树，不额外探测每个目录。标记不读内容，不能指定范围外的路径。卷根、同名目录、重解析点和云端占位文件不能充当标记。玩家手动选文件夹时仍能检查这类资料，既有显式排除、已接入位置和链接边界仍然有效。普通的 backup、archive、test 等名称不会触发这一规则。
 
-[回放资料](../../desktop-gpui/src/replay.rs)和[模拟版本库](../../desktop-gpui/src/replay/game_search.rs)使用临时目录。[启动窗口验证](../../scripts/game-window-reclaim.mjs)结束时还要回收展开的假客户端、测试配置和临时浏览器资料。只清理本次运行创建的对象，保留截图、测量记录和失败原因。测试被强行终止时标记继续隔开残留物。
+[回放资料](../../desktop-gpui/src/replay.rs)和[模拟版本库](../../desktop-gpui/src/replay/game_search.rs)使用临时目录。[启动窗口验证](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/scripts/game-window-reclaim.mjs)结束时还要回收展开的假客户端、测试配置和临时浏览器资料。只清理本次运行创建的对象，保留截图、测量记录和失败原因。测试被强行终止时标记继续隔开残留物。
 
 ## 选型
 

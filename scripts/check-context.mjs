@@ -56,7 +56,7 @@ export function checkContext(root, { documents, manifest = [], archiveRef } = {}
     'AGENTS.md', 'README.md', 'CONTRIBUTING.md',
     ...entries(root, 'agents'), ...entries(root, 'docs'),
     'docs/archive/README.md',
-    'frontend/README.md', 'frontend/NATIVE-PERFORMANCE.md',
+    'frontend/README.md',
   ];
   let links = 0;
   for (const doc of new Set(documents)) {

@@ -8,7 +8,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 pair = {"ylmcl-gpui.exe", "ylmcl-session-supervisor.exe"}
-core = {"ylmcl-server-suite.exe", "index.html", "console.js", "console.css"}
+core = {"ylmcl-server-suite.exe"}
+web = {"index.html", "console.js", "console.css"}
 extras = {"command_block.png", "YlmclPermissions.jar"}
 
 
@@ -48,7 +49,7 @@ def asset(path, launcher):
             for name in ["release.json", "release.sig"]:
                 names.remove(name)
                 validate(archive.getinfo(name).file_size <= 16384, "signature record size")
-            validate(core <= names <= core | extras, "unexpected suite contents")
+            validate(core <= names <= core | extras | web and (not names & web or web <= names), "unexpected suite contents")
         inventory = {}
         for name in sorted(names):
             length = archive.getinfo(name).file_size

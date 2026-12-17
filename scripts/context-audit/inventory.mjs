@@ -19,7 +19,7 @@ const review = (category, basis, action) => ({ category, basis, action });
 const historic = new Set(['ARCHITECTURE-REPORT.md', 'ENGINEERING-REFINEMENT.md', 'FAILURES.md', 'CURRENT.md']);
 const contracts = new Map([
   ['ARCHITECTURE.md', 'Cargo.toml; crates/*/src/lib.rs; scripts/check-architecture.mjs'],
-  ['INTERFACES.md', 'crates/ylmcl-contract/src; crates/ylmcl-suite-ipc/src; frontend/src-tauri/src'],
+  ['INTERFACES.md', 'crates/ylmcl-contract/src; crates/ylmcl-suite-ipc/src; desktop-gpui/src'],
   ['COMPATIBILITY.md', 'crates/ylmcl-core/src/install_plan.rs; crates/ylmcl-app/tests/support/pack_launch_matrix.rs'],
   ['GPUI-DOWNLOAD-PARITY.md', 'desktop-gpui/src/downloads; crates/ylmcl-contract/src/tasks.rs'],
   ['GPUI-INSTANCE-DETAIL.md', 'crates/ylmcl-app/src/version_service.rs; desktop-gpui/src'],
@@ -57,7 +57,7 @@ function classification(file, section, statement, line) {
     rule(/只用.*签名|验签|信任公钥|拒绝安装/u, /^(INTERFACES|SERVER-SUITE|DEVELOPMENT)/, 'scripts/pack-server-suite.mjs; suites 签名校验') ||
     rule(/任务恢复边界|进程硬退出|提交.*故障注入/u, /^(ARCHITECTURE|DEVELOPMENT)/, 'whole_install_recovers_without_touching_the_world; task_commit_boundary') ||
     rule(/启动回执不能证明进程仍在运行|实时进程观测|旧回应覆盖当前/u, /^(AGENTS|FAILURES|GPUI-PARITY)/,
-      'crates/ylmcl-app/src/runtime.rs 测试; frontend/tests/native-versions.browser.mjs');
+      'crates/ylmcl-app/src/runtime.rs 测试; scripts/gpui/game-discovery-replay.mjs');
   if (name === 'AGENTS.md') {
     if (line >= 15 && line <= 20) {
       return review('D', 'rg / fd / jq / PowerShell / Serena 等工具帮助；check.mjs 查看真实验证命令', '删除重复工具指引');
@@ -74,7 +74,7 @@ function classification(file, section, statement, line) {
   }
   if (name === 'DEVELOPMENT.md' && (/^选择检查|^Rust 测试|^Rust 依赖|^可选开发工具/u.test(section)
     || /node scripts\/|cargo [a-z-]+|pnpm |Installation/i.test(statement)) && !explicitEvidence.test(statement)) {
-    return review('D', 'scripts/check.mjs; 对应脚本 CLI; frontend/package.json; 实际 CI 工作流', '去掉命令的第二份手抄清单');
+    return review('D', 'scripts/check.mjs; 对应脚本 CLI; 实际 CI 工作流', '去掉命令的第二份手抄清单');
   }
   if (contracts.has(name) && !explicitEvidence.test(statement) &&
       (validSuffix.test(statement) || /(?:\x60[A-Z_a-z][\w:.-]+\x60|Owner|DTO|workspace|协议 1|对应字段)/u.test(statement))

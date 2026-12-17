@@ -16,7 +16,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=ylmcl-gpui=/STACK:16777216");
     }
 
-    // Inventory illustrations retain the WebView's multicolour artwork.
+    // Inventory illustrations use the multicolour artwork.
     const PATH: &str = "../frontend/src/assets/resource-items.svg";
     println!("cargo:rerun-if-changed={PATH}");
     let sprite = std::fs::read_to_string(PATH).expect("shared inventory artwork");
@@ -51,8 +51,7 @@ fn main() {
     }
 }
 
-/// Generate native colour tables from the CSS file that actually themes the
-/// existing launcher and signed console. This is a bounded token reader, not
+/// Generate native colour tables from the product palette source. This is a bounded token reader, not
 /// a CSS renderer; missing required product tokens are a build error.
 fn theme_tokens(out: &std::path::Path) {
     use std::{collections::BTreeMap, fmt::Write};

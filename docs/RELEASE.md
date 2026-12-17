@@ -1,6 +1,6 @@
 # Windows 发行与验收
 
-YLMCL 是一个产品。玩家工作台始终随主程序交付，服主工作台按需取得独立签名的管理程序。只发布两种 ZIP，不注册其他模块。一个产品版本对应一个 GitHub Release。主程序包固定包含 ylmcl-gpui.exe 和 ylmcl-session-supervisor.exe。二者一起构建、签名、验收、切换。服主 ZIP 沿用既有套件布局、协议 1 和 Ed25519 验签。
+YLMCL 是一个产品。玩家工作台始终随主程序交付，服主工作台按需取得独立签名的管理程序。只发布两种 ZIP，不注册其他模块。一个产品版本对应一个 GitHub Release。主程序包固定包含 ylmcl-gpui.exe 和 ylmcl-session-supervisor.exe。二者一起构建、签名、验收、切换。服主 ZIP 使用原生文件布局、协议 1 和 Ed25519 验签。
 
 ## 首次使用
 
@@ -33,6 +33,8 @@ YLMCL 是一个产品。玩家工作台始终随主程序交付，服主工作�
 
 1. 在干净检出核对提交和两个锁文件，执行 [开发检查](DEVELOPMENT.md)。RustSec 漏洞和不明来源阻断 CI；停止维护与撤回版本保留明确警告。正式验收必须逐条记录影响版本、依赖路径、目标、调用、替代成本和复核人。可达风险、构建输入不明、未完成分级或签名异常均暂停发行。用 cargo tree --locked -i 分别检查两个工作区，按需只更新相关依赖。
 2. 用锁定工具链运行 [启动器构建](../scripts/gpui/build-windows-release.ps1) 的非 Preview 模式，服主程序用 cargo build --locked --release -p ylmcl-server-suite。关闭 ui-replay，清除 QA 环境变量。交付目录不放测试材料。主程序包不捆绑任何游戏或用户数据。版本不变的组件直接取上次验收的 ZIP 并复核哈希。
+新套件包含管理器、权限桥、发行清单及签名。打包不依赖网页工具链。安装器对带有网页资源的验收包仍检查完整文件集和摘要，不执行其中的网页代码。
+
 3. 新 EXE 使用受控 Windows 代码签名设施签名并取得 RFC 3161 时间戳，文件摘要和时间戳摘要均用 SHA-256。先签二进制再打包。使用 [套件打包脚本](../scripts/pack-server-suite.mjs) 和 [桥接插件](../scripts/build-permission-bridge.mjs)；主程序 ZIP 根只放上述两个 EXE。按 [SignTool 文档](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)将 Windows SDK 的 signtool.exe 加入本次会话 PATH，在 PowerShell 7.4+ 运行以下检查，证书指纹来自独立的批准清单。留存两个 ZIP 的最终哈希。
 
 ~~~powershell

@@ -31,7 +31,7 @@ test('scopes are explicit and cannot accept arbitrary commands', () => {
   assert.equal(checksFor('rust').filter(restore).length, 1);
   assert.ok(checksFor('rust').every(t => t.command === 'cargo' || restore(t)));
   assert.ok(!checksFor('rust', 'ylmcl-storage').some(restore));
-  assert.ok(checksFor('browser').some(t => t.args.includes('tests/browser.mjs')));
+  for (const retired of ['browser','frontend','native']) assert.throws(() => checksFor(retired), /Unknown scope/);
 });
 
 test('plan mode does not run builds; malformed arguments fail', () => {

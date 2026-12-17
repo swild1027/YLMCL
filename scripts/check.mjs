@@ -23,20 +23,12 @@ export function checksFor(scope, packageName) {
     task('cargo', ['nextest', 'run', '--config-file', '.config/nextest.toml', ...selectors, '--locked']),
     task('cargo', ['test', ...selectors, '--locked', '--doc', '--', '--test-threads=1']),
   ];
-  const nativeManifest = ['--manifest-path', 'frontend/src-tauri/Cargo.toml'];
   const rust = [
     task('cargo', ['fmt', ...(packageName ? packages : ['--all']), '--check']),
     ...(!packageName || packageName === 'ylmcl-core' ? [task('node', ['scripts/prepare-test-fixtures.mjs'])] : []),
     ...rustTests(packages),
     task('cargo', ['clippy', ...packages, '--all-targets', '--locked', '--', '-D', 'warnings']),
   ];
-  const frontend = [task('pnpm', ['test'], 'frontend'), task('pnpm', ['build'], 'frontend')];
-  const native = [
-    task('cargo', ['fmt', ...nativeManifest, '--check']),
-    task('pnpm', ['build:native'], 'frontend'),
-    ...rustTests(nativeManifest),
-  ];
-  const browser = [task('node', ['tests/browser.mjs'], 'frontend')];
   const jvm = task('node', ['scripts/check-launch-jvm.mjs']);
   const launch = [task('cargo', ['test', '--locked', '-p', 'ylmcl-core', '--test', 'classpath', '--test', 'launch_plan', '--test', 'install_plan_parity']), jvm];
   const sharedEngine = ['ylmcl-storage', 'ylmcl-download', 'ylmcl-orchestrator', 'ylmcl-app'];
@@ -47,8 +39,7 @@ export function checksFor(scope, packageName) {
       '--', '-D', 'clippy::print_stdout', '-D', 'clippy::print_stderr']),
   ];
   const gpui = [task('cargo', ['test', '--locked', '--manifest-path', 'desktop-gpui/Cargo.toml', '--features', 'ui-replay'])];
-  // Individual Tauri scopes remain as legacy diagnostics, not the supported baseline.
-  const groups = { repository, architecture, rust, launch, gpui, frontend, native, browser, all: [...repository, ...architecture, ...rust, ...gpui, jvm] };
+  const groups = { repository, architecture, rust, launch, gpui, all: [...repository, ...architecture, ...rust, ...gpui, jvm] };
   if (!Object.hasOwn(groups, scope)) throw new Error(`Unknown scope: ${scope}`);
   return groups[scope];
 }
@@ -71,15 +62,8 @@ export function main(args) {
   for (const task of tasks) {
     console.log(`[${task.cwd}] ${task.command} ${task.args.join(' ')}`);
     if (plan) continue;
-    // The Windows pnpm shim may be a .cmd file. Only fixed pnpm script names
-    // from checksFor enter cmd.exe; all other commands receive an argv directly.
-    let command = task.command === 'node' ? process.execPath : task.command;
-    let commandArgs = task.args;
-    if (process.platform === 'win32' && command === 'pnpm') {
-      command = 'cmd.exe';
-      commandArgs = ['/d', '/c', 'pnpm', ...task.args];
-    }
-    const result = spawnSync(command, commandArgs, {
+    const command = task.command === 'node' ? process.execPath : task.command;
+    const result = spawnSync(command, task.args, {
       cwd: path.resolve(root, task.cwd), stdio: 'inherit', windowsHide: true,
     });
     if (result.error) console.error(result.error.message);

@@ -1,4 +1,4 @@
-//! Presentation vocabulary shared with the WebView; never use tags or art
+//! Presentation vocabulary; never use tags or art
 //! to infer installation compatibility or substitute for a provider's manifest.
 use std::{collections::HashMap, sync::LazyLock};
 #[derive(serde::Deserialize)]

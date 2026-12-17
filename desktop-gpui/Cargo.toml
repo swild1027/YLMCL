@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 
-# Keep the native graphics toolchain out of the headless and WebView builds.
+# Keep the native graphics toolchain out of the headless builds.
 [workspace]
 
 [features]

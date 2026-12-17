@@ -15,7 +15,7 @@ if ((Test-Path -LiteralPath $out) -or $relative -eq '.' -or
 }
 $commit = & git -C $repo rev-parse --verify --end-of-options "${Revision}^{commit}"
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve a source commit.' }
-$uiImages = @(& git -C $repo -c core.quotePath=false ls-tree -r --name-only $commit -- frontend/src/assets frontend/public frontend/src-tauri/icons |
+$uiImages = @(& git -C $repo -c core.quotePath=false ls-tree -r --name-only $commit -- frontend/src/assets frontend/public |
     Where-Object { $_ -match '\.(png|webp|jpe?g|gif|ico|svg|avif)$' })
 if ($LASTEXITCODE -ne 0 -or !$uiImages.Count) { throw 'Could not enumerate committed UI images.' }
 
@@ -38,7 +38,7 @@ try {
                 throw "Unexpected or duplicate archive entry: $name"
             }
         }
-        foreach ($required in @('Cargo.toml','Cargo.lock','frontend/pnpm-lock.yaml',
+        foreach ($required in @('Cargo.toml','Cargo.lock','desktop-gpui/Cargo.lock',
                 'desktop-gpui/examples/ui-replay.rs','desktop-gpui/src/replay/agent.rs',
                 'scripts/gpui/agent-client.mjs','docs/GPUI-UI-REPLAY.md','docs/WORKSPACE.md',
                 'frontend/src/assets/covers/Grass.png','frontend/src/assets/covers/command_block.png',

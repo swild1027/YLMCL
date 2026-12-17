@@ -23,6 +23,6 @@
 | 备份 → 回退点、整服备份、书签与外部材料 → 独立副本 | 两种备份分开；[在线取点和资产范围](GPUI-OPERATOR-INTAKE.md#回退点的资产范围提示)已以最新原生界面实测本机 Fabric 1.20.1 在线取点与恢复副本，且补回详情的提前差异提示。原生有[书签](../desktop-gpui/src/server/workshop/backups/bookmarks.rs)、[外部材料](../desktop-gpui/src/server/workshop/backups/materials.rs)入口；试恢复及回正式服草稿另有实际记录。 | 合成资产配置对照不代表真实 Cobblemon／BEconomy 进程或外部数据库事务；其他 Loader 与玩家实际游玩状态不从单一服务器样本外推。 |
 | 远程面板 → 配置、终端、备份 | [远程面板](GPUI-REMOTE-PANEL.md)分列翼龙与 MCSManager 以及回环证据，不能把面板按钮视为本机 JVM 入口。 | 真实面板的账号和权限组合仍待验。不能以本机 JVM 代替远程面板实测，也不去绑定用户未授权的面板。 |
 
-**盘点边界。** 旧 Tauri 注册与签名套件字面分派用 [源码索引脚本](../scripts/gpui/protocol-inventory.mjs)提取，再向两侧实际消费者和管理器追。索引中的不匹配混有共享服务别名、内联协议、旧壳导航／启动，不能直接算缺口。旧版签名窗口的 `operator-traced/observations.json` 确实记录了交接与诊断控件；记录不证明那些按钮都被操作过。本轮索引和新增验证工件在 `lab/diagnostics/runs/gpui-native-pilot/subject-audit-26ca99d/`。已有实测与动态人审边界仍以[切换门槛](GPUI-PARITY.md)和[桌面验证](UI-VERIFICATION.md)为准，旧壳保持默认及回退。
+**盘点边界。** 旧 Tauri 注册与签名套件字面分派用 [源码索引脚本](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/scripts/gpui/protocol-inventory.mjs)提取，再向两侧实际消费者和管理器追。索引中的不匹配混有共享服务别名、内联协议、旧壳导航／启动，不能直接算缺口。旧版签名窗口的 `operator-traced/observations.json` 确实记录了交接与诊断控件；记录不证明那些按钮都被操作过。本轮索引和新增验证工件在 `lab/diagnostics/runs/gpui-native-pilot/subject-audit-26ca99d/`。已有实测与动态人审边界仍以[切换门槛](GPUI-PARITY.md)和[桌面验证](UI-VERIFICATION.md)为准，旧壳保持默认及回退。
 
 **本阶段收尾。** 已识别的主体断链已补齐，按用户的停止点结束持续实施；这不是对所有控件、真实账户、发行组合或视觉手感签字。局部取景差异、各窗口和状态的视觉精修，以及切换前的完整验收另留，不把它们扩成新的主体迁移轮次。旧壳不切换、不发行。

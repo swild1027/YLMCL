@@ -9,12 +9,18 @@ use std::{
     path::{Path, PathBuf},
 };
 use ylmcl_storage::FileLease;
-const FILES: [&str; 4] = [
-    "ylmcl-server-suite.exe",
-    "index.html",
-    "console.css",
-    "console.js",
-];
+const MANAGER: &str = "ylmcl-server-suite.exe";
+const BRIDGE: &str = "YlmclPermissions.jar";
+const WEB_FILES: [&str; 3] = ["index.html", "console.css", "console.js"];
+
+fn member_limit(name: &str) -> Option<u64> {
+    match name {
+        BRIDGE | "command_block.png" => Some(64 * 1024),
+        MANAGER => Some(100 * 1024 * 1024),
+        _ if WEB_FILES.contains(&name) => Some(100 * 1024 * 1024),
+        _ => None,
+    }
+}
 fn base(data: &Path) -> PathBuf {
     data.join("server-suite/program")
 }
@@ -24,7 +30,7 @@ pub fn lease_path(data: &Path) -> PathBuf {
 
 fn switch_lease(data: &Path) -> Result<FileLease, String> {
     let path = lease_path(data);
-    // Allow an in-flight view refresh to finish after its iframe was unmounted.
+    // Allow an in-flight view refresh to finish.
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
     loop {
         if let Some(lease) = FileLease::try_acquire(&path, false).map_err(|e| e.to_string())? {
@@ -57,15 +63,30 @@ fn manifest(bytes: &[u8], sig: &[u8]) -> Result<Value, String> {
     {
         return Err("套件身份、平台或协议不兼容".into());
     }
-    for f in FILES {
-        let info = &v["files"][f];
-        if info["size"].as_u64().is_none_or(|s| s > 100 * 1024 * 1024)
-            || info["sha256"].as_str().is_none_or(|s| s.len() != 64)
+    validate_members(&v)?;
+    Ok(v)
+}
+fn validate_members(v: &Value) -> Result<(), String> {
+    let files = v["files"].as_object().ok_or("缺少套件文件清单")?;
+    // A signed package with the retired console must still carry the complete set.
+    let web = WEB_FILES
+        .iter()
+        .filter(|name| files.contains_key(**name))
+        .count();
+    if !files.contains_key(MANAGER) || (web != 0 && web != WEB_FILES.len()) {
+        return Err("不完整的套件清单".into());
+    }
+    for (name, info) in files {
+        let limit = member_limit(name).ok_or("清单含未知文件")?;
+        if info["size"].as_u64().is_none_or(|s| s > limit)
+            || info["sha256"]
+                .as_str()
+                .is_none_or(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Err("不完整的套件清单".into());
         }
     }
-    Ok(v)
+    Ok(())
 }
 // The native process serves exactly one profile and launcher generation.
 // Gate both new and already-running manager requests, without touching the
@@ -182,30 +203,57 @@ pub fn current(data: &Path) -> Result<PathBuf, String> {
     }
     Ok(dir)
 }
-pub fn asset(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
-    if !FILES.contains(&name) && !matches!(name, "command_block.png" | "YlmclPermissions.jar") {
-        return Err("未知套件文件".into());
-    }
-    let bytes = fs::read(dir.join("release.json")).map_err(|e| e.to_string())?;
-    let sig = fs::read(dir.join("release.sig")).map_err(|e| e.to_string())?;
-    let v = manifest(&bytes, &sig)?;
-    let size = v["files"][name]["size"]
-        .as_u64()
-        .filter(|s| *s <= 100 * 1024 * 1024)
-        .ok_or("缺少套件文件清单")?;
-    let mut content = Vec::new();
-    fs::File::open(dir.join(name))
+// Only the small permissions bridge needs to be returned to a caller.
+fn verify_member(
+    dir: &Path,
+    signed: &Value,
+    name: &str,
+    mut output: impl Write,
+) -> Result<(), String> {
+    let info = &signed["files"][name];
+    let size = info["size"].as_u64().ok_or("缺少套件文件清单")?;
+    let mut input = fs::File::open(dir.join(name))
         .map_err(|e| e.to_string())?
-        .take(size + 1)
-        .read_to_end(&mut content)
-        .map_err(|e| e.to_string())?;
-    if content.len() as u64 != size
-        || v["files"][name]["sha256"] != hex::encode(Sha256::digest(&content))
-    {
+        .take(size + 1);
+    let mut hash = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = match input.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        hash.update(&buf[..n]);
+        output.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    }
+    if input.limit() != 1 || info["sha256"] != hex::encode(hash.finalize()) {
         return Err("套件文件校验失败".into());
     }
+    Ok(())
+}
+
+pub fn verify_manager(dir: &Path) -> Result<(), String> {
+    verify_member(dir, &signed_identity(dir)?, MANAGER, std::io::sink())
+}
+
+pub(crate) fn permission_bridge(dir: &Path) -> Result<Vec<u8>, String> {
+    let mut content = Vec::new();
+    verify_member(dir, &signed_identity(dir)?, BRIDGE, &mut content)?;
     Ok(content)
 }
+
+fn verify_contents(dir: &Path, signed: &Value, count: usize) -> Result<(), String> {
+    let files = signed["files"].as_object().ok_or("缺少套件文件清单")?;
+    if files.len() + 2 != count {
+        return Err("套件文件与签名清单不一致".into());
+    }
+    for name in files.keys() {
+        verify_member(dir, signed, name, std::io::sink())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn identity(data: &Path) -> Result<Option<(String, String)>, String> {
     if !base(data)
         .join("current")
@@ -234,7 +282,7 @@ pub struct LocalReview {
 pub fn review_local(data: &Path, package: &Path) -> Result<LocalReview, String> {
     let mut archive = zip::ZipArchive::new(fs::File::open(package).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    if !matches!(archive.len(), 6..=8) {
+    if !matches!(archive.len(), 3..=8) {
         return Err("套件文件数量错误。请使用单独的服主套件 ZIP。".into());
     }
     let mut read = |name: &str| -> Result<Vec<u8>, String> {
@@ -302,20 +350,15 @@ fn install_checked(
     let mut archive = zip::ZipArchive::new(fs::File::open(package).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let tmp = tempfile::tempdir_in(&dir).map_err(|e| e.to_string())?;
-    if !matches!(archive.len(), 6..=8) {
+    if !matches!(archive.len(), 3..=8) {
         return Err("套件文件数量错误".into());
     }
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(|e| e.to_string())?;
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-        let limit = if matches!(name.as_str(), "command_block.png" | "YlmclPermissions.jar") {
-            64 * 1024
-        } else if FILES.contains(&name.as_str()) {
-            100 * 1024 * 1024
-        } else if matches!(name.as_str(), "release.json" | "release.sig") {
-            16384
-        } else {
-            return Err("包内含未知文件".into());
+        let limit = match name.as_str() {
+            "release.json" | "release.sig" => 16384,
+            _ => member_limit(&name).ok_or("包内含未知文件")?,
         };
         if entry.size() > limit {
             return Err("套件文件过大".into());
@@ -328,21 +371,7 @@ fn install_checked(
     let bytes = fs::read(tmp.path().join("release.json")).map_err(|e| e.to_string())?;
     let sig = fs::read(tmp.path().join("release.sig")).map_err(|e| e.to_string())?;
     let signed = manifest(&bytes, &sig)?;
-    let has_png = signed["files"].get("command_block.png").is_some();
-    if has_png != tmp.path().join("command_block.png").exists() {
-        return Err("套件图片与签名清单不一致".into());
-    }
-    let has_bridge = signed["files"].get("YlmclPermissions.jar").is_some();
-    if has_bridge != tmp.path().join("YlmclPermissions.jar").exists() {
-        return Err("权限查询插件与签名清单不一致".into());
-    }
-    let files = FILES
-        .into_iter()
-        .chain(has_png.then_some("command_block.png"))
-        .chain(has_bridge.then_some("YlmclPermissions.jar"));
-    for name in files.clone() {
-        asset(tmp.path(), name)?;
-    }
+    verify_contents(tmp.path(), &signed, archive.len())?;
     let id = hex::encode(Sha256::digest(&bytes));
     let _lease = switch_lease(data)?;
     let declared = minimum(&signed)?;
@@ -371,10 +400,7 @@ fn install_checked(
     }
     if target.exists() {
         // Reused files must belong to the selected signed manifest as well.
-        signed_identity(&target)?;
-        for name in files {
-            asset(&target, name)?;
-        }
+        verify_contents(&target, &signed_identity(&target)?, archive.len())?;
     } else {
         fs::rename(tmp.path(), &target).map_err(|e| e.to_string())?;
     }
@@ -474,6 +500,35 @@ mod compatibility_tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn native_suite_streams_exact_bytes_and_rejects_missing_or_unlisted_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = dir.path().join(MANAGER);
+        let data = vec![71u8; 65537];
+        let info = json!({"sha256":hex::encode(Sha256::digest(&data)), "size":data.len()});
+        let mut signed = json!({"files":{(MANAGER):info}});
+        validate_members(&signed).unwrap();
+        fs::write(&manager, &data).unwrap();
+        verify_contents(dir.path(), &signed, 3).unwrap();
+        assert!(verify_contents(dir.path(), &signed, 4).is_err());
+        for bytes in [vec![71; 65536], vec![71; 65538], vec![72; 65537]] {
+            fs::write(&manager, bytes).unwrap();
+            assert!(verify_contents(dir.path(), &signed, 3).is_err());
+        }
+        fs::write(manager, data).unwrap();
+        signed["files"][BRIDGE] = info.clone();
+        assert!(validate_members(&signed).is_err());
+        signed["files"].as_object_mut().unwrap().remove(BRIDGE);
+        signed["files"]["console.js"] = info.clone();
+        assert!(validate_members(&signed).is_err());
+        for name in WEB_FILES {
+            signed["files"][name] = info.clone();
+        }
+        validate_members(&signed).unwrap();
+        assert!(verify_contents(dir.path(), &signed, 6).is_err());
+        signed["files"]["other"] = info;
+        assert!(validate_members(&signed).is_err());
+    }
     #[test]
     fn fallback_uses_the_selected_suite_floor_even_at_the_same_version() {
         let host = Host {

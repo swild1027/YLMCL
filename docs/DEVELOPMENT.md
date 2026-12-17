@@ -38,7 +38,7 @@ Tauri 桌面线路已退役，不属于首发构建与测试基线。根测试�
 
 ## 命令失败排查
 
-先区分工具未能执行、命令未命中和业务断言失败。浏览器不能启动时，先在 `frontend/` 用 `pnpm install --frozen-lockfile` 安装依赖，再按 CI 安装 Chromium。
+先区分工具未能执行、命令未命中和业务断言失败。
 
 ## 安装与运行
 
@@ -54,7 +54,7 @@ Tauri 桌面线路已退役，不属于首发构建与测试基线。根测试�
 
 ## 双端真窗回归
 
-[签名套件真窗入口](../scripts/server-suite-window-smoke.mjs)接受宿主、签名 ZIP 和仓外临时测试父目录。其 `--dual-upgrade` 走两个工作台，但不证明真实服 JVM 或进世界。
+[本地发行演练](../scripts/release/qa.mjs)覆盖签名套件分发与更新。[拖入回放](../scripts/gpui/drop-intake-replay.mjs)接受独立测试目录和本地签名套件。两者均不代表实际入服。
 
 ## 工作树维护
 

@@ -20,7 +20,7 @@
 | 设置、账号与扩展 | 设置保留独立入口，账号、皮肤、快捷前往、下载任务、扩展与工作区切换沿用现有位置。区分默认身份与本次实际身份。自有主题、键盘操作、中文输入、读屏和减少动态都属于成品质量。 |
 | 私人整合包与朋友对单 | 私人包缺少可靠下载源时，在导入当天说明多占的空间，让玩家选是否保留修复材料。在实例详情主动导出或读入一份小清单，核对两人的游戏、加载器和有依据的 Mod 差异。 |
 
-首页启动、收藏试玩和启动记录的三个演示只覆盖局部交互。六个主页面及它们的真实层级以实际客户端为准。单次试设置、试玩副本、出门前备齐离线材料属于后续候选。“今晚玩哪份”、光影截图对比、分组试 Mod 待试用决定。首轮优先处理 F62、F63、F64，再交付主打功能。[正式导航](../frontend/src/App.tsx) · [玩家已选取舍与可点样稿](CLIENT-EXPERIENCE.md#我想让你真的去点的八样东西) · [历史界面对照](archive/README.md#历史界面样稿和截图)
+首页启动、收藏试玩和启动记录的三个演示只覆盖局部交互。六个主页面及它们的真实层级以实际客户端为准。单次试设置、试玩副本、出门前备齐离线材料属于后续候选。“今晚玩哪份”、光影截图对比、分组试 Mod 待试用决定。首轮优先处理 F62、F63、F64，再交付主打功能。[正式导航](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src/App.tsx) · [玩家已选取舍与可点样稿](CLIENT-EXPERIENCE.md#我想让你真的去点的八样东西) · [历史界面对照](archive/README.md#历史界面样稿和截图)
 
 ## 工程边界与数据流
 
@@ -33,10 +33,10 @@
 | React、固定 Gateway、Tauri、CLI | React 持有选择、输入和滚动位置。Tauri 管原生窗口、权限范围内的桌面桥接和数据传输。CLI 与 Tauri 共用 AppService。请求、响应和错误从 Rust contract 对照到真实消费者，页面提交意图和稳定编号。新增字段同步核对缺省、空值、枚举未知分支及 JS 的整数精度。[接口索引](INTERFACES.md) · [Rust 契约](../crates/ylmcl-contract/src/commands.rs) |
 | app 与 core | app 获取并固定上游文档、实例、可观察到的磁盘事实。core 沿 `VersionGraph`、`LoaderAdapter`、`LoaderRegistry` 解释继承、平台规则、组件顺序。三份输出分别是待取得的材料、游戏可读的版本文档、按序的启动模板。新增来源格式在 app 接入，加载器语义归 core。[图与适配器](../crates/ylmcl-core/src/install_plan.rs) · [现有启动解析](../crates/ylmcl-core/src/launch.rs) |
 | download、orchestrator、storage | download 管网络、来源压力、校验缓存和租约。orchestrator 调度材料、外部安装器和原生库暂存。storage 拥有游戏根写租约、事务、提交决定与恢复。请求去重、任务记录和用户可见结果由 app 组织。跨进程访问同一目录时落到同一物理写入范围。[请求去重](../crates/ylmcl-app/src/install_request.rs) · [准备流水线](../crates/ylmcl-orchestrator/src/prefetch.rs) · [文件事务](../crates/ylmcl-storage/src/install.rs) |
-| app/runtime、账号与凭据 | runtime 持有受管游戏进程、日志、运行租约和会话。窗口可以销毁重建。历史 PID 只作保守观察，停止或接管另需可靠的进程身份与所有权。短期令牌按会话使用，刷新凭据由凭据存储管理，Windows 上沿用用户级 DPAPI 保护刷新凭据。[运行会话](../crates/ylmcl-app/src/runtime.rs) · [窗口交接](../frontend/src-tauri/src/window_memory.rs) · [账号刷新](../crates/ylmcl-app/src/auth_service.rs) |
-| 与服主套件的接缝 | 宿主发现、验签、打开套件，共享合适的版本元数据、Java、下载与文件原语。服务器 JVM、世界、插件维护和备份由独立管理器拥有。朋友对单读取两份玩家授权的清单，普通玩家使用它无需启用服主工作区。[套件桥](../frontend/src/components/ServerConsoleHost.tsx) · [对端责任](SERVER-ROADMAP.md#与客户端和磁盘的边界) |
+| app/runtime、账号与凭据 | runtime 持有受管游戏进程、日志、运行租约和会话。窗口可以销毁重建。历史 PID 只作保守观察，停止或接管另需可靠的进程身份与所有权。短期令牌按会话使用，刷新凭据由凭据存储管理，Windows 上沿用用户级 DPAPI 保护刷新凭据。[运行会话](../crates/ylmcl-app/src/runtime.rs) · [窗口交接](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src-tauri/src/window_memory.rs) · [账号刷新](../crates/ylmcl-app/src/auth_service.rs) |
+| 与服主套件的接缝 | 宿主发现、验签、打开套件，共享合适的版本元数据、Java、下载与文件原语。服务器 JVM、世界、插件维护和备份由独立管理器拥有。朋友对单读取两份玩家授权的清单，普通玩家使用它无需启用服主工作区。[套件桥](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src/components/ServerConsoleHost.tsx) · [对端责任](SERVER-ROADMAP.md#与客户端和磁盘的边界) |
 
-现有产品已有 Tokio、reqwest、有限并发下载、mimalloc、React、Zustand 选择器、按需虚拟列表和窗口回收。Tauri 自己的工作区、锁文件和 release 配置独立。共享解析的三份输出、跨操作持久受管修订、启动前就可找回的一次尝试以及朋友对单，都是本轮拟补齐的合同。[现有架构](ARCHITECTURE.md) · [前端依赖](../frontend/package.json) · [桌面构建配置](../frontend/src-tauri/Cargo.toml)
+现有产品已有 Tokio、reqwest、有限并发下载、mimalloc、React、Zustand 选择器、按需虚拟列表和窗口回收。Tauri 自己的工作区、锁文件和 release 配置独立。共享解析的三份输出、跨操作持久受管修订、启动前就可找回的一次尝试以及朋友对单，都是本轮拟补齐的合同。[现有架构](ARCHITECTURE.md) · [前端依赖](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/package.json) · [桌面构建配置](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src-tauri/Cargo.toml)
 /
 ## 实施顺序与阶段出口
 
@@ -61,16 +61,16 @@ flowchart LR
 | 阶段及依赖 | 主要负责人和交付件 | 怎样判断这一段完成 |
 | --- | --- | --- |
 | **C0　固定起点**。优先，小 | 主控、构建与测试。固定代码、两个 Cargo 锁、前端锁、工件指纹、未提交候选归属。选普通原版、真实处理器包、已有外部游戏目录各一份测试副本，记录预期输出和独立来源。 | 同一份输入可重跑。基线能看见“启动前报错后去哪了”和“双来源哪一页先回来”，也能记录小实例首屏、冷装和暖维修的开销。[夹具来源](../fixtures/README.md) · [原有走查](research/client-journeys-2026-11-29.json) |
-| **C1　启动与下载先顺手**。接 C0，中 | app、contract、桌面壳、前端可分两路。启动在任何可能失败的准备前记本次尝试，绑定实例、Java 子任务、后来才有的进程会话。下载页分来源保留游标、在途状态、失败和查询代次，快的一方先追加。 | 磁盘满且未创建 JVM 时，从首页到记录仍看到同一原因，失效目标要求重新选，不启动第一份游戏。慢来源被暂缓时快来源的新行已经可见。连续翻 100 条、改词、切源、折返详情，检查条目锚点、焦点、重试和重复请求。[启动入口](../frontend/src/components/NativeRuntime.tsx) · [日志取值](../crates/ylmcl-app/src/instance_service.rs) · [现有续页](../frontend/src/pages/ResourceResults.tsx) |
+| **C1　启动与下载先顺手**。接 C0，中 | app、contract、桌面壳、前端可分两路。启动在任何可能失败的准备前记本次尝试，绑定实例、Java 子任务、后来才有的进程会话。下载页分来源保留游标、在途状态、失败和查询代次，快的一方先追加。 | 磁盘满且未创建 JVM 时，从首页到记录仍看到同一原因，失效目标要求重新选，不启动第一份游戏。慢来源被暂缓时快来源的新行已经可见。连续翻 100 条、改词、切源、折返详情，检查条目锚点、焦点、重试和重复请求。[启动入口](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src/components/NativeRuntime.tsx) · [日志取值](../crates/ylmcl-app/src/instance_service.rs) · [现有续页](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src/pages/ResourceResults.tsx) |
 | **C2　统一环境解释和 Java 选择**。接 C0，大 | core 与 app 先统一一条有真实消费者的路径。按来源和摘要固定输入，输出材料计划、版本文档、有序启动模板。安装器 Java、游戏 Java、本机具体可执行文件各自有依据。验证一致后切入安装、维修、启动。 | 用独立 golden 比 classpath、参数、natives、隔离布局和 Java 理由。仅有名称的库能留在 classpath，不能被误造为下载工件。对照普通 1.7.10、GTNH 和一个真实 Forge/NeoForge 处理器组合。出现语义差异，先保住该适配器原有行为。[独立对照](../crates/ylmcl-core/tests/install_plan_parity.rs) · [Java 组合](JAVA-MANAGEMENT.md) |
 | **C3　受管发布、修复与升级**。接 C2 的第一条贯通路径，大 | app、orchestrator、storage。先让一个受管目标走完预览、准备、持租约发布、重开恢复和解释，再扩到多实例、包内默认配置、私人包和离线保留。实际布局和发布身份写入同根持久记录。 | 同一请求号重发原意图取回原回执，同号换意图拒绝，过期预览重新比较。另一个实例共用库、用户手改或删除配置、来源下线、缓存缺件、跨卷记账迟到都能正确处理。真实子进程在提交前后及恢复中再次退出，重开后核对字节与回执。[安装实现](../crates/ylmcl-app/src/install.rs) · [现有事务测试](../crates/ylmcl-storage/tests/install_transaction.rs) |
-| **C4　把日常操作放回原页**。可接 C1，中 | 前端、app 及对应领域所有者。便签和收藏按玩家/实例意图持久化，页面只留草稿。实例行进详情，启动与设默认分开。装资源前先显示游戏或世界，完成后按依据说明“已写入”“还需在游戏里启用”。 | 两份同名实例、无指定游戏的收藏、空便签、数据包选世界、光影引擎未知均可操作。首页、库、Java、账号、设置、下载任务仍能直接到达，返回保留筛选和选择。求助摘要先预览再由人复制。[资源安装所有者](../crates/ylmcl-app/src/resource_install.rs) · [原导航与管理](../frontend/src/components/NativeWorkspace.tsx) |
+| **C4　把日常操作放回原页**。可接 C1，中 | 前端、app 及对应领域所有者。便签和收藏按玩家/实例意图持久化，页面只留草稿。实例行进详情，启动与设默认分开。装资源前先显示游戏或世界，完成后按依据说明“已写入”“还需在游戏里启用”。 | 两份同名实例、无指定游戏的收藏、空便签、数据包选世界、光影引擎未知均可操作。首页、库、Java、账号、设置、下载任务仍能直接到达，返回保留筛选和选择。求助摘要先预览再由人复制。[资源安装所有者](../crates/ylmcl-app/src/resource_install.rs) · [原导航与管理](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src/components/NativeWorkspace.tsx) |
 | **C5　首项主打「开黑前对个单」**。接 C1，按证据扩展，中 | app 和 contract 生成小清单、解释差异，实例详情负责选择另一份清单。先用已有可验证的实例、组件和资源记录交付两份文件的只读比较。C2、C3 提供统一语义与已发布来源后再扩大覆盖，资料不足的条目可随首版明确列出。 | 相同昵称的不同包不会自动关联。需处理的已知差异、正常的单端差异与资料不足三种结果有独立样本。比较前后两个实例字节不变，玩家能看懂判断依据与未知项。[实例资源事实](../crates/ylmcl-app/src/mods.rs) · [已选玩法](CLIENT-EXPERIENCE.md#我想让你真的去点的八样东西) |
-| **C6　整机性能与交付**。逐段测，合并时复核，中至大 | 各所有者对对应负载负责，主控做普通用户 Windows 真窗、独立构建和来源对照。按证据推进有界执行、分页、按需资源和日志，对热点单独决定进一步优化。 | 同机同输入对照小实例与大包，报告中位数、尾部、资源代价及失败恢复。下载、安装、可见窗口、进世界、保存退出分别举证。保留可回查的 CLI、桌面和套件配对工件。[性能计量](../frontend/NATIVE-PERFORMANCE.md) · [验证入口](DEVELOPMENT.md) |
+| **C6　整机性能与交付**。逐段测，合并时复核，中至大 | 各所有者对对应负载负责，主控做普通用户 Windows 真窗、独立构建和来源对照。按证据推进有界执行、分页、按需资源和日志，对热点单独决定进一步优化。 | 同机同输入对照小实例与大包，报告中位数、尾部、资源代价及失败恢复。下载、安装、可见窗口、进世界、保存退出分别举证。保留可回查的 CLI、桌面和套件配对工件。[性能计量](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/NATIVE-PERFORMANCE.md) · [验证入口](DEVELOPMENT.md) |
 
 **C1 的两处细节决定手感。** 一次启动尝试属于一个实例，请求号先于 JVM 存在。补 Java 完成后能接回原尝试，玩家明确重试建立新尝试。按尝试和会话读自己的日志，旧回执只更新原记录。翻资源时用翻动速度、最近取页耗时与可见行数决定提前量，每来源每一页最多一个在途请求。迟到项追加到底部，换搜索条件丢弃旧代次结果。预取限于目录元数据，离开时收住，点安装才取资源本体。[阶段契约](../crates/ylmcl-contract/src/commands.rs) · [F62 至 F64 的实测条件](../agents/FAILURES.md#f62--从启动前失败进入诊断后丢失本次原因)
 
-**新玩家也要走完整条路。** C4 从下载新游戏、导入已有整合包、找回本机目录三种起点验证首次使用。原版目录先让人分清正式版与测试版，再按该游戏版本挑基础组件。Mod 安装说明依赖与目标实例，光影说明是否已确认引擎，数据包先选世界。安装回执带玩家回到这份游戏或这项任务。界面一时读不到 Java、版本池或账号时允许就地重试，保留之前的选择。[玩家流程](PLAYER-FLOWS.md) · [原版目录](GAME-CATALOG-UX.md) · [下载分类](../frontend/src/lib/downloadCenter.ts)
+**新玩家也要走完整条路。** C4 从下载新游戏、导入已有整合包、找回本机目录三种起点验证首次使用。原版目录先让人分清正式版与测试版，再按该游戏版本挑基础组件。Mod 安装说明依赖与目标实例，光影说明是否已确认引擎，数据包先选世界。安装回执带玩家回到这份游戏或这项任务。界面一时读不到 Java、版本池或账号时允许就地重试，保留之前的选择。[玩家流程](PLAYER-FLOWS.md) · [原版目录](GAME-CATALOG-UX.md) · [下载分类](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src/lib/downloadCenter.ts)
 
 **开工后第一批回归。** F62 预置一条旧的正常会话，再让新请求在创建进程前因磁盘满而结束。通过条件是记录页仍指这次尝试，显示本次错误和“本次没有游戏日志”。F63 对照有效与失效的显式实例编号，失效场景发往其他游戏的启动请求数应为零。F64 挂起慢来源，观察快来源续页已可点、眼前行没有挪走，然后放行迟到数据。C1 可以复用现有 Java 选择和补齐入口走通“同一次尝试”，C2 再更换底层解释。C4 用键盘重试一次，删改求助摘要再复制一次。正常退出时无确认任务，主动展开技术细节才能自选同一游戏的两条记录。原走查数据保留旧行为，新回归断言目标行为。
 
@@ -106,13 +106,13 @@ C3 的第一份现场证据应能重演四件事。两个受管实例引用同�
 
 用同一工件重复测出自身波动，再交错比较基线/候选，记录机器、系统、WebView/JVM、缓存与网络条件，兼看 P50 和 P95。工作集和私有提交分别报告。小文件单块传递、平台驱动编入、弱哈希批处理均只按实际命中的那一段计收益。优先使用有序数据、有限队列和短锁。数据库索引可从权威事实重建，原生渲染器、共享内存、全链专用 I/O、PGO 和常驻代理留给能在完整业务中胜过现状的独立实验。计入包体、维护和故障成本，保留可撤回的比较点。[底层实验及反例](research/SYSTEMS-ENGINEERING-2026-11-29.md) · [候选与采用条件](ARCHITECTURE-REPORT.md#值得保留但有采用门槛的技术)
 
-具体取舍有三个检查点。Rust、WebView、JVM 分开计量，mimalloc 只能回收自身管理的内存。IPC 的 33/66/132 毫秒是现有任务进度合批间隔，终态与可查询结果独立可靠。现有 Compio 小文件路径有长度和校验前提，TLS、哈希、多块拼接和落盘都计入总成本。对大列表先量 Rust 枚举、传输和绘制各耗多少，再决定索引、缓存、SIMD 或 UI 优化。C0 先记录正常波动，C6 只采纳在完整目标负载上可重复、普通小实例在约定波动带内、取消与恢复仍通过的调整。样本少时只报中位数和范围。[下载写入](../crates/ylmcl-download/src/asset_writer.rs) · [桌面任务通道](../frontend/src-tauri/src/service.rs)
+具体取舍有三个检查点。Rust、WebView、JVM 分开计量，mimalloc 只能回收自身管理的内存。IPC 的 33/66/132 毫秒是现有任务进度合批间隔，终态与可查询结果独立可靠。现有 Compio 小文件路径有长度和校验前提，TLS、哈希、多块拼接和落盘都计入总成本。对大列表先量 Rust 枚举、传输和绘制各耗多少，再决定索引、缓存、SIMD 或 UI 优化。C0 先记录正常波动，C6 只采纳在完整目标负载上可重复、普通小实例在约定波动带内、取消与恢复仍通过的调整。样本少时只报中位数和范围。[下载写入](../crates/ylmcl-download/src/asset_writer.rs) · [桌面任务通道](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src-tauri/src/service.rs)
 
 ## 下一位接手时容易漏掉的事
 
 三条技术分支有明确触发点。跨实例查询在真实大库中反复被磁盘枚举拖慢，才比较 SQLite 等可丢弃并重建的本地读索引。若正式窗口仍由前端绘制主导，先量 Zustand 订阅、虚拟列表和动画合成，再以同一 AppService 对照原生工作区，覆盖低端核显、中文输入和读屏。若明确新增“整个玩家宿主退出后仍可接管同一作业”的产品需求，再评估独立后台服务。以上实验可单独停止，既有文件所有者和发布决定仍各自唯一。
 
-编译优化也属于交付边界。当前独立桌面 release 使用体积优化、LTO、单 codegen unit 和 unwind。若比较新参数，同时检查冷启动、包体、编译时间，以及后台任务 panic 后能否返回可等待的失败终态。更换 panic 策略会改变这一行为。桌面源码指纹、最终 EXE 的 SHA-256、配套套件的签名与载荷摘要分别记录。[桌面指纹工具](../frontend/scripts/candidate-fingerprint.mjs) · [构建与故障合同](ARCHITECTURE-REPORT.md#九-构建参数交付信任与验证共同设计)
+编译优化也属于交付边界。当前独立桌面 release 使用体积优化、LTO、单 codegen unit 和 unwind。若比较新参数，同时检查冷启动、包体、编译时间，以及后台任务 panic 后能否返回可等待的失败终态。更换 panic 策略会改变这一行为。桌面源码指纹、最终 EXE 的 SHA-256、配套套件的签名与载荷摘要分别记录。[桌面指纹工具](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/scripts/candidate-fingerprint.mjs) · [构建与故障合同](ARCHITECTURE-REPORT.md#九-构建参数交付信任与验证共同设计)
 
 **整端交付用一个玩家故事验收。** 在隔离测试目录导入一份私人包，自选保留修复材料，启动时按真实需求补 Java。等窗口出现后返回原实例，从详情导出对单清单，与朋友的“同名、不同内容”样本比较，再断开虚构来源，检验已保留的文件能否补回、未保留的是否列为缺件。用真实可用组合进入世界并保存退出，前后核对玩家手改配置和存档。另开一个已有外部目录，验证仍可沿旧布局启动。本地 CLI 的历史测量使用热文件缓存与合成负载，桌面验收单独测。[历史读盘测量及条件](research/cli-read-baseline-2026-11-29.json)
 

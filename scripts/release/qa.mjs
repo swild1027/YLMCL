@@ -66,7 +66,7 @@ try{
   const index='ylmcl-release.json';
   function publish(n,broken=false,minimum=n>=3?version:'0.1.0',legacy=false) {
     const versionSuite='0.1.'+n;
-    const parts={[manager]:bytes(manager),'console.js':'','index.html':'QA','console.css':''};
+    const parts={[manager]:bytes(manager),...(legacy ? {'console.js':'','index.html':'QA','console.css':''} : {})};
     const inner=Buffer.from(JSON.stringify({id:'ylmcl.server-suite',protocol:1,platform:'windows-x64',version:versionSuite,
       ...(legacy ? {} : {min_launcher:minimum}),
       files:Object.fromEntries(Object.entries(parts).map(([name,b])=>[name,{size:b.length,sha256:sha(b)}]))}));

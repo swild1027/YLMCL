@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | [GPUI 玩家资源目录](../../desktop-gpui/src/player/resources.rs#L443) | `ListState` 虚拟化，180 逻辑像素 overdraw，头/项目/尾共用滚动面；追加只做 `splice`。滚动回调在可见末端离列表总项数约两项时触发页请求，一源 20、混合时每源 10；结果已支持代次隔离，换查询会撤销旧 lane。 | 不重写列表或直接增加 overdraw。固定两项是首先验证的供给瓶颈，不是已实测根因。当前回调还兼做图片预热；锁定的 GPUI Pre 0.3.15 的 wheel 实现用传入的旧锚点计算回调 range（虽然字段注释说是应用输入之后），不能将事件序号直接当实际落位。用已经应用的滚动/布局位置校准；首屏完成、追加完成、尺寸变化和键盘等非滚轮路径也要复查供给。 |
 | [分页状态](../../desktop-gpui/src/player/resources.rs#L896) · [缩略图所有者](../../desktop-gpui/src/catalog_art.rs#L82) | 分页开始、完成会重测头部，状态还可改变尾项；封面已有后台限尺寸解码、4 路执行和 160 条缓存，但每张完成会通知共享 Gallery，目录收到通知可重绘。 | 验证头尾几何和图集/通知尖峰，不把它们合并成“接口慢”。并发限制不是可见优先队列，快速越过的封面工作可能排在当前可见项前面。 |
-| [现有 WebView 续页](../../frontend/src/lib/useCatalogFeed.ts#L184) · [同任务行为断言](../../frontend/tests/native-resource.browser.mjs#L429) | 已按距离、滚速和请求延迟提前补页，有来源独立状态、连续无新项目暂停保护；行为用例覆盖预取、单路重试、旧结果隔离、返回位置和双源慢路。资源结果仍按 batch 创建所有已取行。 | 这是迁移行为基准，不是原生/网页帧率基准。复用策略和夹具，不搬 DOM 机制，也不先照搬混源等待窗口。 |
+| [现有 WebView 续页](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/src/lib/useCatalogFeed.ts#L184) · [同任务行为断言](https://github.com/swild1027/YLMCL/blob/0266786db7c78f15017b9932c882bb59e9a469e3/frontend/tests/native-resource.browser.mjs#L429) | 已按距离、滚速和请求延迟提前补页，有来源独立状态、连续无新项目暂停保护；行为用例覆盖预取、单路重试、旧结果隔离、返回位置和双源慢路。资源结果仍按 batch 创建所有已取行。 | 这是迁移行为基准，不是原生/网页帧率基准。复用策略和夹具，不搬 DOM 机制，也不先照搬混源等待窗口。 |
 | [GPUI 服主整合包](../../desktop-gpui/src/server/intake/packs.rs#L434) · [扩展](../../desktop-gpui/src/server/intake/extensions/view.rs#L261) · [来源状态](../../desktop-gpui/src/server/intake/feed.rs) | 有独立来源与过期保护；建服整合包全量构造已取行，扩展目录已有虚拟列表但按来源分组插入。两处都靠“更多”翻页。 | 玩家路径先证明；再取一个服主入口，保留各源失败、兼容筛选和显式下载的语义，避免给整仓一次性换控件。 |
 
 [既有真窗探针](../GPUI-NATIVE-PERF.md#首个真窗读数目录的工作量不随已过页数积累)观察了 UIA 暴露项目数和工作集，两个构建实际走过的行数不同，不能推导帧率或跨页停顿改善。

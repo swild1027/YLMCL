@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { buildSuiteAssets } from "./server-suite-assets.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash, createPublicKey, sign } from "node:crypto";
 
@@ -27,16 +26,10 @@ try {
   const inputs = new Map([
     ["ylmcl-server-suite.exe", binary],
     ["YlmclPermissions.jar", permissionBridge],
-    ["command_block.png", path.join(root, "frontend/src/assets/covers/command_block.png")],
-    ...["index.html", "console.css", "console.js"].map((name) => [
-      name,
-      path.join(root, "server-suite-ui", name),
-    ]),
   ]);
   const files = {};
-  const ui = await buildSuiteAssets();
   for (const [name, source] of inputs) {
-    const bytes = ui[name] ?? fs.readFileSync(source);
+    const bytes = fs.readFileSync(source);
     fs.writeFileSync(path.join(dir, name), bytes);
     files[name] = {
       size: bytes.length,
@@ -81,11 +74,7 @@ try {
   if (result.status !== 0) throw Error("Could not create package");
 } finally {
   for (const file of [
-    "command_block.png",
     "ylmcl-server-suite.exe",
-    "index.html",
-    "console.css",
-    "console.js",
     "release.json",
     "release.sig",
     "YlmclPermissions.jar",
