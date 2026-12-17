@@ -470,6 +470,20 @@ impl WindowsWindowInner {
         });
         let handled = !func(input).propagate;
         self.state.callbacks.input.set(Some(func));
+        // Input normally runs ahead of WM_PAINT. A sustained stream can
+        // otherwise strand a refresh already requested by the compositor.
+        // UpdateWindow only serves an existing invalid region. Never force
+        // an extra frame, recurse into a draw, or pump unrelated messages.
+        let last = &self.state.last_paint_or_input_retry;
+        if !self.state.draw_coordinator.drawing.get()
+            && last.get().elapsed() >= std::time::Duration::from_millis(12)
+        {
+            last.set(std::time::Instant::now());
+            // SAFETY: this handler owns the live window on its UI thread.
+            unsafe {
+                let _ = UpdateWindow(handle);
+            }
+        }
         if handled { Some(0) } else { Some(1) }
     }
 
@@ -1473,6 +1487,7 @@ impl WindowsWindowInner {
         // Retire this invalidation before rendering. A tick arriving during
         // draw/present must remain pending for the next WM_PAINT.
         unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+        self.state.last_paint_or_input_retry.set(std::time::Instant::now());
         let mut request_frame = self.state.callbacks.request_frame.take()?;
 
         self.state.direct_manipulation.update();

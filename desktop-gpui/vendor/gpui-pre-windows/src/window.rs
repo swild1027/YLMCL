@@ -96,6 +96,7 @@ pub struct WindowsWindowState {
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub mouse_position: Cell<Point<Pixels>>,
+    pub(crate) last_paint_or_input_retry: Cell<Instant>,
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -198,6 +199,7 @@ impl WindowsWindowState {
             direct_manipulation,
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
+            last_paint_or_input_retry: Cell::new(Instant::now()),
         })
     }
 

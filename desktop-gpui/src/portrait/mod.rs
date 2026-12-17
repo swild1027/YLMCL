@@ -389,9 +389,9 @@ impl Portrait {
                         }
                     }
                     #[cfg(windows)]
-                    let mut frame_pending = false;
+                    let mut frame_pending = None;
                     #[cfg(not(windows))]
-                    let frame_pending = false;
+                    let frame_pending: Option<std::time::Instant> = None;
                     if let Some(skin) = &skin {
                         let spec = Self::spec(bounds, pointer, window, cx);
                         let mut surface = surface.borrow_mut();
@@ -425,7 +425,7 @@ impl Portrait {
                         {
                             // Coalesce high-rate pointer motion into the next display
                             // frame. Paint still samples the newest cursor, never a tween.
-                            frame_pending = true;
+                            frame_pending = Some(std::time::Instant::now());
                             window.request_animation_frame()
                         }
                         if let Err(e) = result {
@@ -438,6 +438,7 @@ impl Portrait {
                             });
                         }
                     }
+                    let last_request = std::cell::Cell::new(frame_pending);
                     window.on_mouse_event::<MouseMoveEvent>(move |_, phase, w, cx| {
                         if phase == DispatchPhase::Capture
                             && w.is_window_active()
@@ -451,7 +452,13 @@ impl Portrait {
                             }
                             // A new native pointer event needs a frame, not an
                             // update to the portrait/account's owned state.
-                            if !frame_pending {
+                            // A queued callback isn't proof the portrait painted.
+                            // Bound coalescing even if another view skipped this draw.
+                            let now = std::time::Instant::now();
+                            if last_request.get().is_none_or(|at| {
+                                now.duration_since(at) >= std::time::Duration::from_millis(20)
+                            }) {
+                                last_request.set(Some(now));
                                 cx.notify(view.entity_id());
                             }
                         }
