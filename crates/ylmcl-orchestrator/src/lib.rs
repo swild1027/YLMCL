@@ -1596,6 +1596,9 @@ impl InstallOrchestrator {
         let mut tail = TransferTail::default();
         let copies =
             ReadyCopies::plan(&view, &mut physical_entries, retry_skip, &mut retry_blocked);
+        if self.config.between_files_delay.is_none() && self.config.max_concurrency > 1 {
+            staging::spread_asset_work(&view, &mut physical_entries);
+        }
         let mut circuit = FailureCircuit::with_abort(self.download.abort_handle());
         let (physical_installed, physical_bytes, concurrency, physical_failures) = self
             .stage_entries_concurrently(
@@ -1902,9 +1905,29 @@ impl InstallOrchestrator {
                 if let Some(entry) = index_entry {
                     candidates.push(InventoryEntry::File(Box::new(entry)));
                 }
+                // The canonical object path is derived from a fixed-size digest, never
+                // the index's logical name. On a cold install none of its 256 shards
+                // exists. Validate the common parent once; use the full path resolver
+                // for any existing, redirected or unreadable tree.
+                let objects = plan.layout.assets_dir.join("objects");
+                let cold_objects = !plan.assets.objects.is_empty()
+                    && matches!(std::fs::symlink_metadata(&objects), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                    && paths.assets.as_ref().is_some_and(|base| {
+                        checked_target(root, original_root, objects.clone())
+                            .is_ok_and(|(relative, _)| relative == base.join("objects"))
+                    });
                 for (index, object) in plan.assets.objects.iter().enumerate() {
                     if cancel.is_cancelled() {
                         return Err(OrchestratorError::Cancelled);
+                    }
+                    if cold_objects {
+                        candidates.push(InventoryEntry::Asset {
+                            index,
+                            id: 0,
+                            relative: None,
+                            role: FileRole::AssetObject,
+                        });
+                        continue;
                     }
                     let object_path = object.relative_path();
                     let (relative, _) = checked_target(
@@ -2362,10 +2385,10 @@ impl InstallOrchestrator {
         let mut installed = 0usize;
         let mut bytes_downloaded = 0u64;
         let mut failures = Vec::new();
-        // One staging consumer, one queued handoff, at most 'level' actual
+        // One staging consumer, bounded verified handoffs, at most 'level' actual
         // fetches. A file parked on an initial cooldown retains only its index,
         // deadline and budget; no cache lock, expanded paths or worker.
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (tx, rx) = tokio::sync::mpsc::channel(level.min(32));
         let produce = async move {
             let mut queue = ylmcl_download::FileWorkQueue::new(entries);
             let mut active = FuturesUnordered::new();
@@ -2515,7 +2538,51 @@ impl InstallOrchestrator {
             Ok::<(), OrchestratorError>(())
         };
         let stage = async {
-            while let Some(((entry, picked, fetched), ack)) = rx.recv().await {
+            let mut rx = rx;
+            let mut ready = Vec::with_capacity(8);
+            let mut batch_staged = false;
+            loop {
+                if ready.is_empty() {
+                    if rx.recv_many(&mut ready, 8).await == 0 {
+                        break;
+                    }
+                    check_cancelled(options)?;
+                    batch_staged = false;
+                    if ready.len() > 1
+                        && ready.iter().all(|((entry, _, fetched), _)| {
+                            entry.role == FileRole::AssetObject
+                                && fetched
+                                    .as_ref()
+                                    .is_ok_and(|f| matches!(f.input, StagingInput::Cache(_)))
+                        })
+                    {
+                        let assets = ready
+                            .iter()
+                            .map(|((entry, _, fetched), _)| {
+                                let blob = fetched.as_ref().expect("checked cache result");
+                                Ok((
+                                    entry.relative.as_path(),
+                                    blob.input.path(),
+                                    ylmcl_storage::ExpectedSha1::new(
+                                        entry.sha.as_str(),
+                                        entry.size,
+                                    )?,
+                                ))
+                            })
+                            .collect::<Result<Vec<_>, StorageError>>()?;
+                        let started = timing.as_ref().map(|_| Instant::now());
+                        batch_staged = transaction_slot
+                            .as_mut()
+                            .expect("transaction open")
+                            .try_stage_assets(&assets)
+                            .await?;
+                        if let (Some(start), Some(timing)) = (started, timing) {
+                            InstallTiming::add(&timing.stage_nanos, start);
+                        }
+                    }
+                    ready.reverse();
+                }
+                let ((entry, picked, fetched), ack) = ready.pop().expect("ready batch");
                 check_cancelled(options)?;
                 let dependents = control
                     .copies
@@ -2524,7 +2591,16 @@ impl InstallOrchestrator {
                     .unwrap_or_default();
                 // A bad or vanished hint has no transaction entry. Rejoin the
                 // regular acquisition path including its flight and cache locks.
-                let mut staged = false;
+                let mut staged = batch_staged;
+                if staged {
+                    self.emit(
+                        options,
+                        InstallEvent::FileStaged {
+                            id: entry.id,
+                            target: entry.target.clone(),
+                        },
+                    );
+                }
                 let fetched = if let Ok(candidate) = &fetched {
                     if matches!(candidate.input, StagingInput::Donor(_)) {
                         match self
@@ -2669,7 +2745,16 @@ impl InstallOrchestrator {
             }
             Ok::<(), OrchestratorError>(())
         };
-        tokio::try_join!(produce, stage)?;
+        // A cancelled producer must not drop an in-progress group of private
+        // copies while the transaction is being cleaned up. The stage owns the
+        // receiver, so a failed stage closes the handoff and stops production.
+        {
+            tokio::pin!(produce, stage);
+            tokio::select! {
+                result = &mut stage => { result?; produce.await?; }
+                result = &mut produce => { let staged = stage.await; result?; staged?; }
+            }
+        }
         let report = if serial_hook {
             ConcurrencyReport::fixed(1, "between_files_delay keeps the ordered test hook serial")
         } else {

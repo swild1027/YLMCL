@@ -419,6 +419,54 @@ impl InstallTransaction {
         integrity: Integrity,
         sha256: Option<&str>,
     ) -> Result<Materialization, StorageError> {
+        let (entry, mode) = self
+            .prepare_path(relative, source, integrity, sha256)
+            .await?;
+        self.record_entry(entry);
+        Ok(mode)
+    }
+
+    /// Prepare already available, distinct content-addressed objects together.
+    /// Nothing is added to the transaction until every copy has settled. Other
+    /// layouts must take the ordinary single-path route.
+    pub async fn try_stage_assets(
+        &mut self,
+        assets: &[(&Path, &Path, ExpectedSha1)],
+    ) -> Result<bool, StorageError> {
+        if !(2..=8).contains(&assets.len()) {
+            return Ok(false);
+        }
+        for (i, (relative, _, expected)) in assets.iter().enumerate() {
+            let hash = expected.hex();
+            let canonical = Path::new("assets/objects").join(&hash[..2]).join(hash);
+            if *relative != canonical
+                || assets[..i]
+                    .iter()
+                    .any(|(_, _, earlier)| earlier.digest() == expected.digest())
+            {
+                return Ok(false);
+            }
+        }
+        let copies = assets.iter().map(|(relative, source, expected)| {
+            self.prepare_path(relative, source, Integrity::Sha1(expected.clone()), None)
+        });
+        let complete = futures_util::future::join_all(copies)
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        for (entry, _) in complete {
+            self.record_entry(entry);
+        }
+        Ok(true)
+    }
+
+    async fn prepare_path(
+        &self,
+        relative: &Path,
+        source: &Path,
+        integrity: Integrity,
+        sha256: Option<&str>,
+    ) -> Result<(Entry, Materialization), StorageError> {
         self.ensure_staging()?;
         validate_relative(relative, &self.target_root)?;
         self.ensure_unique(relative)?;
@@ -452,20 +500,21 @@ impl InstallTransaction {
         })??;
         match prepared {
             crate::materialize::Prepared::Stream(file) => {
-                self.stage_stream(relative, &mut fs::File::from_std(file), integrity, sha256)
+                let entry = self
+                    .prepare_stream(relative, &mut fs::File::from_std(file), integrity, sha256)
                     .await?;
-                Ok(Materialization::IndependentCopy)
+                Ok((entry, Materialization::IndependentCopy))
             }
             crate::materialize::Prepared::Cloned { file, bytes } => {
                 crate::atomic::publish_staged(file, &target).await?;
-                self.record_entry(Entry {
+                let entry = Entry {
                     relative: relative.to_owned(),
                     sha1: expected.hex().into(),
                     size: bytes,
                     is_marker: false,
                     remove: false,
-                });
-                Ok(Materialization::RefsBlockClone)
+                };
+                Ok((entry, Materialization::RefsBlockClone))
             }
         }
     }
@@ -522,6 +571,20 @@ impl InstallTransaction {
         integrity: Integrity,
         sha256: Option<&str>,
     ) -> Result<(), StorageError> {
+        let entry = self
+            .prepare_stream(relative, reader, integrity, sha256)
+            .await?;
+        self.record_entry(entry);
+        Ok(())
+    }
+
+    async fn prepare_stream<R: AsyncRead + Unpin>(
+        &self,
+        relative: &Path,
+        reader: &mut R,
+        integrity: Integrity,
+        sha256: Option<&str>,
+    ) -> Result<Entry, StorageError> {
         self.ensure_staging()?;
         validate_relative(relative, &self.target_root)?;
         self.ensure_unique(relative)?;
@@ -540,14 +603,13 @@ impl InstallTransaction {
         };
         file.commit().await?;
 
-        self.record_entry(Entry {
+        Ok(Entry {
             relative: relative.to_path_buf(),
             sha1: expected.hex().to_string(),
             size: copied,
             is_marker: false,
             remove: false,
-        });
-        Ok(())
+        })
     }
 
     /// Verify and move a completed, exclusively owned part into the transaction.
@@ -1996,6 +2058,51 @@ mod tests {
                 .skipped,
             0
         );
+    }
+
+    #[tokio::test]
+    async fn parallel_asset_stage_checks_every_copy_before_admission() {
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        let mut tx = InstallTransaction::begin(&root).await.unwrap();
+        let a = ExpectedSha1::of_bytes(b"one");
+        let b = ExpectedSha1::of_bytes(b"two");
+        let path = |h: &ExpectedSha1| {
+            PathBuf::from(format!("assets/objects/{}/{}", &h.hex()[..2], h.hex()))
+        };
+        let (x, y) = (path(&a), path(&b));
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        fs::write(&first, b"one").unwrap();
+        fs::write(&second, b"bad").unwrap();
+        let group = [
+            (x.as_path(), first.as_path(), a.clone()),
+            (y.as_path(), second.as_path(), b.clone()),
+        ];
+        assert!(!tx
+            .try_stage_assets(&[group[0].clone(), group[0].clone()])
+            .await
+            .unwrap());
+        assert!(!tx
+            .try_stage_assets(&[group[0].clone(), (Path::new("mods/second.jar"), &second, b)])
+            .await
+            .unwrap());
+        assert!(matches!(
+            tx.try_stage_assets(&group).await,
+            Err(StorageError::ChecksumMismatch { .. })
+        ));
+        assert!(tx.staged_material(&x).is_none() && tx.staged_material(&y).is_none());
+        assert!(!root.join(&x).exists() && !root.join(&y).exists());
+        fs::write(&second, b"two").unwrap();
+        assert!(tx.try_stage_assets(&group).await.unwrap());
+        assert_eq!(fs::read(tx.staged_material(&x).unwrap()).unwrap(), b"one");
+        assert_eq!(fs::read(tx.staged_material(&y).unwrap()).unwrap(), b"two");
+        assert!(matches!(
+            tx.try_stage_assets(&group).await,
+            Err(StorageError::PathConflict { .. })
+        ));
+        tx.abort().await.unwrap();
+        assert!(!root.join(&x).exists() && !root.join(&y).exists());
+        assert_eq!(fs::read(first).unwrap(), b"one");
     }
 
     #[tokio::test]

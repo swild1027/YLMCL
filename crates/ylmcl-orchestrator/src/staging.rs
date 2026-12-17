@@ -103,6 +103,47 @@ impl ReadyCopies {
     }
 }
 
+/// The asset index is sorted by logical path. Music can sit behind thousands
+/// of small effects. Mix bulk and latency-bound work only in physical object
+/// slots, after alias ownership is fixed. Keep all other positions intact.
+pub(super) fn spread_asset_work(view: &InventoryView<'_>, work: &mut [usize]) {
+    if work.len() < 64 {
+        return;
+    }
+    let mut slots = Vec::new();
+    let mut bulk = Vec::new();
+    let mut small = Vec::new();
+    for (position, &i) in work.iter().enumerate() {
+        if let InventoryEntry::Asset {
+            index,
+            role: FileRole::AssetObject,
+            ..
+        } = &view.items[i].entry
+        {
+            slots.push(position);
+            match view.assets[*index].size {
+                Some(n) if n >= 256 * 1024 => bulk.push((std::cmp::Reverse(n), i)),
+                _ => small.push(i),
+            }
+        }
+    }
+    if bulk.is_empty() || small.is_empty() {
+        return;
+    }
+    bulk.sort_unstable();
+    let n = slots.len();
+    let mut b = 0;
+    for (offset, position) in slots.into_iter().enumerate() {
+        work[position] =
+            if b < bulk.len() && offset >= (b as u64 * n as u64 / bulk.len() as u64) as usize {
+                b += 1;
+                bulk[b - 1].1
+            } else {
+                small[offset - b]
+            };
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TailTransfer {
     pub name: String,
@@ -162,6 +203,62 @@ impl TransferTail {
 mod tests {
     use super::*;
     use crate::{Entry, InventoryItem, InventoryPaths, Sha1Hex};
+    #[test]
+    fn bulk_assets_are_spread_without_displacing_mappings_or_losing_any_id() {
+        let paths = InventoryPaths {
+            root: PathBuf::new(),
+            assets: None,
+        };
+        for large in [0usize, 1, 7, 41, 99, 100] {
+            let assets: Vec<_> = (0..100usize)
+                .map(|i| ylmcl_core::AssetObject {
+                    sha1: [i as u8; 20],
+                    size: Some(if i + large >= 100 {
+                        1_000_000 + i as u64
+                    } else {
+                        12
+                    }),
+                    virtual_path: i.to_string(),
+                })
+                .collect();
+            let items: Vec<_> = (0..100)
+                .map(|i| InventoryItem {
+                    disposition: Disposition::Stage,
+                    observed_sha1: None,
+                    entry: InventoryEntry::Asset {
+                        index: i,
+                        id: i + 1,
+                        relative: None,
+                        role: if i == 12 {
+                            FileRole::AssetMapping
+                        } else {
+                            FileRole::AssetObject
+                        },
+                    },
+                })
+                .collect();
+            let view = InventoryView {
+                items: &items,
+                assets: &assets,
+                paths: &paths,
+            };
+            let original: Vec<_> = (0..100).collect();
+            let mut work = original.clone();
+            spread_asset_work(&view, &mut work);
+            assert_eq!(work[12], 12);
+            if large == 7 {
+                assert_eq!(work[0], 99);
+                assert_eq!(work[1], 0);
+                assert_eq!(work.iter().position(|i| *i == 93), Some(85));
+            }
+            if large == 0 || large == 100 {
+                assert_eq!(work, original);
+            }
+            work.sort_unstable();
+            assert_eq!(work, original);
+        }
+    }
+
     #[test]
     fn sharing_a_digest_is_not_enough_to_discard_a_distinct_acquisition_route() {
         let items = [("a", true), ("a", true), ("b", true), ("a", false)]
