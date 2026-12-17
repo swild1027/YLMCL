@@ -2149,6 +2149,13 @@ impl AppService {
     fn dispatch_download(&self, job: Arc<Job>, recipe: DownloadRecipe) {
         let tasks = Arc::clone(&self.tasks);
         let service = self.clone();
+        let prepared_only = matches!(
+            &recipe,
+            DownloadRecipe::PreparePack(_)
+                | DownloadRecipe::PrepareOnlinePack(_)
+                | DownloadRecipe::PreparePrismCopy(_)
+        );
+        let sharing = self.clone();
         let maintenance = self.download_runtime.clone();
         let cleanup_config = self.config.clone();
         let cleanup_coordination = Arc::clone(&self.coordination);
@@ -2274,6 +2281,11 @@ impl AppService {
                 }
             }
             let completed = matches!(&outcome, JobOutcome::Completed(_));
+            if completed && prepared_only {
+                if let Some(id) = job.owned_instance() {
+                    sharing.auto_after_publication(&job, id).await;
+                }
+            }
             // Installs already schedule a sweep after publication. Standalone
             // cache-writing downloads must not have to wait for a base install
             // to enforce the advisory budget. Warm-only and purely local jobs

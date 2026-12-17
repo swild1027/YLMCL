@@ -711,20 +711,177 @@ impl Tools {
         graph
     }
 
+    fn toggle_sharing(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.setting_sharing {
+            return;
+        }
+        self.setting_sharing = true;
+        self.sharing_note = None;
+        self.confirm_auto = false;
+        let service = self.svc.clone();
+        let work = self.rt.spawn_blocking(move || {
+            let write = service.set_automatic_sharing(on).map_err(|e| e.message);
+            let actual = service.automatic_sharing().map_err(|e| e.message);
+            (write, actual)
+        });
+        cx.spawn(async move |v, cx| {
+            let result = work.await;
+            let _ = v.update(cx, |s, cx| {
+                s.setting_sharing = false;
+                s.automatic = None;
+                s.sharing_note = match result {
+                    Ok((written, actual)) => {
+                        s.automatic = actual.as_ref().ok().copied();
+                        if let Err(e) = written {
+                            Some(e)
+                        } else if let Err(e) = actual {
+                            Some(e)
+                        } else if s.automatic != Some(on) {
+                            Some("设置已改变，请刷新后核对。".into())
+                        } else if !on {
+                            Some(
+                                "已停止自动去重。已有链接保持不变，可在选择游戏后退出共享。".into(),
+                            )
+                        } else {
+                            None
+                        }
+                    }
+                    Err(e) => Some(e.to_string()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn choose_directory(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.adding_root {
+            return;
+        }
+        self.sharing_note = None;
+        let handle = w.window_handle();
+        #[cfg(all(windows, feature = "ui-replay"))]
+        if let Some(folder) = cx.try_global::<crate::player::library::discovery::SearchFixture>() {
+            self.attach_for_sharing(folder.0.join("白桦林/.minecraft"), handle, cx);
+            return;
+        }
+        self.adding_root = true;
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("接入这个 Minecraft 游戏目录".into()),
+        });
+        cx.spawn(async move |v, cx| {
+            let path = prompt
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = v.update(cx, |s, cx| {
+                s.adding_root = false;
+                match path {
+                    Ok(Some(paths)) => {
+                        if let Some(dir) = paths.into_iter().next() {
+                            s.attach_for_sharing(dir, handle, cx)
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => s.sharing_note = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+
+    fn attach_for_sharing(
+        &mut self,
+        path: PathBuf,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        self.adding_root = true;
+        let svc = self.svc.clone();
+        let request = self.rt.spawn_blocking(move || {
+            svc.add_version_root(ylmcl_contract::AddVersionRootRequest { path })
+                .map_err(|e| e.message)
+        });
+        let seq = self.seq;
+        cx.spawn(async move |v, cx| {
+            let result = request.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = v.update(cx, |s, cx| {
+                s.adding_root = false;
+                match result {
+                    Err(e) => {
+                        s.sharing_note = Some(format!(
+                            "无法接入游戏目录。请选择包含 versions 的文件夹。{e}"
+                        ))
+                    }
+                    Ok(snapshot) => {
+                        let ids = snapshot
+                            .versions
+                            .iter()
+                            .filter_map(|row| row.instance_id.clone())
+                            .collect::<Vec<_>>();
+                        s.sharing_note = Some(format!(
+                            "目录中有 {} 个版本，已接入 {} 个。原文件保持不变。",
+                            snapshot.versions.len(),
+                            ids.len()
+                        ));
+                        if let Some(d) = s.owner.upgrade() {
+                            if !ids.is_empty() && s.seq == seq && s.screen == Some(false) {
+                                s.waiting_for_games = Some(cx.observe(&d, move |s, d, cx| {
+                                    let desktop = d.read(cx);
+                                    if desktop.player_busy {
+                                        return;
+                                    }
+                                    s.waiting_for_games = None;
+                                    if s.seq == seq
+                                        && desktop.page == crate::Page::Settings
+                                        && let Some(row) = desktop.shelf.as_ref().and_then(|s| {
+                                            s.rows.iter().find(|r| ids.contains(&r.instance.id))
+                                        })
+                                    {
+                                        let id = row.instance.id.clone();
+                                        let owner = s.owner.clone();
+                                        cx.defer(move |cx| {
+                                            let _ = window.update(cx, |_, w, cx| {
+                                                crate::player::manage::maintenance::open_sharing(
+                                                    &owner,
+                                                    Some(id),
+                                                    w,
+                                                    cx,
+                                                )
+                                            });
+                                        });
+                                    }
+                                    cx.notify()
+                                }));
+                            }
+                            d.update(cx, |desktop, cx| {
+                                desktop
+                                    .discovery
+                                    .update(cx, |search, cx| search.refresh(cx));
+                                desktop.refresh_player();
+                            });
+                        }
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+
     fn file_modes(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        let counts = self.owner.upgrade().and_then(|d| {
-            d.read(cx).shelf.as_ref().map(|s| {
-                (
-                    s.rows.len(),
-                    s.rows
-                        .iter()
-                        .filter(|r| r.instance.id.starts_with("local-"))
-                        .count(),
-                )
-            })
-        });
-        let count = counts.map(|v| v.0);
+        let count = self
+            .owner
+            .upgrade()
+            .and_then(|d| d.read(cx).shelf.as_ref().map(|s| s.rows.len()));
         let volume = match self.volume {
             Some("ReFS") => {
                 "新游戏位置支持 ReFS 块克隆，符合条件的同卷文件自动使用，修改时各自保存。"
@@ -760,18 +917,39 @@ impl Tools {
                     "版本隔离决定游戏到哪个目录读写。受管硬链接只共享能校验、能恢复的相同文件，不改变版本隔离。",
                     "在应用内替换共享文件时会单独写入。退出硬链接可恢复独立文件。停止新增只影响以后的共享。ReFS 写时复制会保留独立文件，是否命中取决于每次复制。",cx)))
             .child(mode(0,"独立复制","默认","A 和 B 各存一份，修改一份不影响另一份。".into()))
-            .child(mode(1,"受管硬链接","按游戏启用",
-                match counts{
-                    Some((0,_))=>"先下载游戏或导入整合包，再核对两份游戏的重复文件。".into(),
-                    Some((n,k)) if n==k=>format!("A 和 B 共用同一份文件。已接入 {k} 份游戏，可直接核对原目录，无需创建副本。").into(),
-                    _=>"A 和 B 共用同一份文件。只合并可恢复的重复内容，存档和配置保持独立。".into()})
-                .when(count!=Some(0),|d|d
-                .child(Button::new("manage-hardlinks").primary().label("启用硬链接…")
-                    .icon(ui::icon(Glyph::ChevronRight))
-                    .disabled(count.is_none_or(|n|n==0)||self.reading)
-                    .on_click(move|_,w,cx|crate::player::manage::maintenance::open_sharing(&owner,w,cx)))))
-                .when(count==Some(0),|d|d.child(Button::new("storage-install").primary().label("下载游戏").on_click({let owner=self.owner.clone();move|_,w,cx|{let _=owner.update(cx,|d,cx|d.open_catalog(w,cx));}}))
-                  .child(Button::new("storage-import").outline().label("导入整合包…").on_click({let owner=self.owner.clone();move|_,w,cx|{let _=owner.update(cx,|d,cx|d.import_pack(w,cx));}})))
+            .child(mode(1,"受管硬链接","可选", "A 和 B 共用一份可恢复的文件，存档和配置各自独立。".into()))
+            .child(ui::column().gap_3().rounded_lg().bg(t.background).p_3()
+                .child(ui::toolbar().child(ui::column().flex_1().gap_1()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("新游戏自动去重"))
+                    .child(ui::note(if self.automatic==Some(true){"已开启。只在本次开启后新安装或导入的受管游戏之间共享。"}else{"可以先开启，等你安装或导入新游戏时自动处理。已有游戏和原目录不受影响。"},cx)))
+                    .child(gpui_kit::component::switch::Switch::new("automatic-sharing")
+                        .label(if self.setting_sharing{"保存中…"}else if self.automatic==Some(true){"已开启"}else if self.automatic==Some(false){"已关闭"}else{"待核对"})
+                        .accessibility_label("新游戏自动去重")
+                        .checked(self.automatic==Some(true)).disabled(self.setting_sharing||self.reading||self.automatic.is_none())
+                        .on_change(cx.listener(|s,on,_,cx|{if *on{s.confirm_auto=true;cx.notify()}else{s.toggle_sharing(false,cx)}}))))
+                .when(self.confirm_auto,|d|d.child(crate::ui::message("只处理本机 NTFS 资料区内能核验并独立恢复的相同文件。请用启动器管理共享文件，手动改写前先退出共享。关闭自动去重不会拆开已有链接。",true,cx))
+                    .child(ui::row().gap_2().child(Button::new("automatic-confirm").primary().label("开启自动去重").on_click(cx.listener(|s,_,_,cx|s.toggle_sharing(true,cx))))
+                    .child(Button::new("automatic-cancel").outline().label("取消").on_click(cx.listener(|s,_,_,cx|{s.confirm_auto=false;cx.notify()})))))
+                .child(ui::toolbar().pt_2().border_t_1().border_color(t.border)
+                    .child(ui::column().gap_1().flex_1()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("已有游戏手动去重"))
+                        .child(ui::note(match count{
+                            Some(0)=>"当前游戏库为空。选择包含 versions 的 .minecraft 目录，接入后直接选择游戏。无需重新下载。".to_owned(),
+                            Some(n)=>format!("游戏库中有 {n} 份游戏。选择两份核对重复文件，原目录游戏需逐项确认。"),
+                            None=>"正在读取游戏库…".to_owned()},cx)))
+                    .child(ui::row().gap_2().flex_wrap()
+                        .when(count.is_some_and(|n|n>0),|d|d.child(Button::new("manage-hardlinks").primary().label("选择游戏去重…")
+                        .disabled(self.adding_root)
+                        .on_click(move|_,w,cx|crate::player::manage::maintenance::open_sharing(&owner,None,w,cx))))
+                        .child(Button::new("storage-add-root").icon(ui::icon(Glyph::FolderOpen))
+                        .label(if self.adding_root{"接入中…"}else if count==Some(0){"选择已有游戏目录…"}else{"接入目录…"})
+                        .when(count==Some(0),|b|b.primary()).when(count!=Some(0),|b|b.outline())
+                        .disabled(self.adding_root).on_click(cx.listener(|s,_,w,cx|s.choose_directory(w,cx))))))
+                .children(self.sharing_note.clone().map(|n|ui::note(n,cx)))
+                .when(count==Some(0),|d|d.child(ui::row().gap_2().flex_wrap()
+                    .child(Button::new("storage-find").outline().label("找回游戏…").on_click({let owner=self.owner.clone();move|_,w,cx|{let _=owner.update(cx,|d,cx|{d.open_library(w,cx);d.discovery.update(cx,|search,cx|search.show_search(cx));});}}))
+                    .child(Button::new("storage-install").outline().label("下载游戏").on_click({let owner=self.owner.clone();move|_,w,cx|{let _=owner.update(cx,|d,cx|d.open_catalog(w,cx));}}))
+                    .child(Button::new("storage-import").outline().label("导入整合包…").on_click({let owner=self.owner.clone();move|_,w,cx|{let _=owner.update(cx,|d,cx|d.import_pack(w,cx));}})))))
             .child(mode(2,"ReFS 快速克隆","自动 · 写时复制",format!("相同部分共用，只为改动的部分另占空间。{volume}").into()))
     }
 

@@ -216,6 +216,77 @@ fn index_document() -> Vec<u8> {
 
 /// Serve a complete install tree; `client_path` names the client jar route so a
 /// test can point it at a missing or slow path.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_sharing_is_future_only_and_scoped_to_one_opt_in() {
+    use ylmcl_storage::deployment::observe_usage;
+    let temp = tempfile::tempdir().unwrap();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let mut cfg = config(&server);
+    cfg.data_dir = Some(temp.path().join("data"));
+    cfg.cache = Some(temp.path().join("cache"));
+    std::fs::create_dir_all(cfg.data_dir.as_ref().unwrap()).unwrap();
+    let svc = AppService::new(cfg.clone()).unwrap();
+    let create = |name| {
+        svc.create_instance(CreateInstanceRequest::new(name, VERSION))
+            .unwrap()
+    };
+    let install = async |game: &InstanceSummary| {
+        let job = svc.start_instance_install(&game.id).unwrap();
+        assert!(matches!(
+            svc.wait(&job.job_id).await.unwrap(),
+            JobOutcome::Succeeded(_)
+        ));
+    };
+    let hash = sha1_hex(OBJECT);
+    let asset = |game: &InstanceSummary| {
+        observe_usage(
+            &game
+                .game_dir
+                .join(format!("assets/objects/{}/{hash}", &hash[..2])),
+        )
+        .unwrap()
+    };
+    assert!(!svc.automatic_sharing().unwrap());
+    let existing = create("Existing");
+    svc.set_automatic_sharing(true).unwrap();
+    assert!(AppService::new(cfg.clone())
+        .unwrap()
+        .automatic_sharing()
+        .unwrap());
+    install(&existing).await;
+    let a = create("A");
+    install(&a).await;
+    assert_eq!(asset(&existing).links, 1);
+    assert_eq!(asset(&a).links, 1);
+    let b = create("B");
+    install(&b).await;
+    assert_eq!(asset(&a).id, asset(&b).id);
+    assert_eq!(asset(&a).links, 3);
+    assert_eq!(asset(&existing).links, 1);
+    svc.managed_sharing(ylmcl_app::SharingAction::Leave {
+        instance: a.id.clone(),
+    })
+    .await
+    .unwrap();
+    let c = create("C");
+    install(&c).await;
+    assert_eq!(asset(&a).links, 1);
+    assert_eq!(asset(&b).id, asset(&c).id);
+    svc.set_automatic_sharing(false).unwrap();
+    assert!(!AppService::new(cfg).unwrap().automatic_sharing().unwrap());
+    let d = create("D");
+    install(&d).await;
+    assert_eq!(asset(&d).links, 1);
+    assert_eq!(asset(&b).id, asset(&c).id);
+    svc.set_automatic_sharing(true).unwrap();
+    let e = create("E");
+    install(&e).await;
+    assert_eq!(asset(&e).links, 1);
+    assert_eq!(asset(&existing).links, 1);
+}
+
 fn serve_install(server: &MockServer, client_path: &str) {
     let index = index_document();
     server.set("/index", index.clone());

@@ -467,6 +467,11 @@ impl Workspace {
         self.editors.push((kind, e.clone()));
         e
     }
+    pub(crate) fn refresh_storage(&mut self,cx:&mut Context<Self>){
+        if let Some(tools)=&self.extra{
+            tools.update(cx,|t,cx|t.refresh_locations(cx));
+        }
+    }
     fn extra(&mut self, cx: &mut Context<Self>) -> Entity<maintenance::Tools> {
         self.extra
             .get_or_insert_with(|| {

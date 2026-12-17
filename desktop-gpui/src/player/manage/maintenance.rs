@@ -29,7 +29,12 @@ struct Target {
     window: AnyWindowHandle,
 }
 
-pub(crate) fn open_sharing(owner: &WeakEntity<Desktop>, w: &mut Window, cx: &mut App) {
+pub(crate) fn open_sharing(
+    owner: &WeakEntity<Desktop>,
+    preferred: Option<String>,
+    w: &mut Window,
+    cx: &mut App,
+) {
     let Some(desktop) = owner.upgrade() else {
         return;
     };
@@ -40,7 +45,7 @@ pub(crate) fn open_sharing(owner: &WeakEntity<Desktop>, w: &mut Window, cx: &mut
     let Some(first) = shelf
         .rows
         .iter()
-        .find(|r| Some(&r.instance.id) == shelf.selected.as_ref())
+        .find(|r| Some(&r.instance.id) == preferred.as_ref().or(shelf.selected.as_ref()))
         .or_else(|| shelf.rows.first())
     else {
         return;

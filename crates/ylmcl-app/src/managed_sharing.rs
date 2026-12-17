@@ -19,6 +19,7 @@ use ylmcl_storage::{
     FileLease, InstallTransaction, Integrity, StorageError,
 };
 
+pub(crate) mod automatic;
 mod in_place;
 const POOL: &str = "managed-sharing";
 const MARK: &str = ".ylmcl/managed-sharing.json";
@@ -898,6 +899,7 @@ fn project_pair(
     archive: Option<&Path>,
     review: Option<&SharingPreview>,
     cache: Option<&Path>,
+    automatic: bool,
 ) -> Result<SharingReport, CommandError> {
     if !cfg!(windows) || (!store.ledger.enabled && review.is_none()) {
         return Err(failure("请先显式开启全局试点（仅本机 NTFS）"));
@@ -952,6 +954,15 @@ fn project_pair(
     let mut pending = Vec::new();
     let mut accepted = 0usize;
     for (name, (sha, size)) in materials.files {
+        if automatic
+            && store
+                .ledger
+                .instances
+                .get(left.id())
+                .is_some_and(|r| r.files.contains_key(&name))
+        {
+            continue;
+        }
         let expected = review.and_then(|v| v.candidates_by_path.get(&name));
         if review.is_some() && expected.is_none() {
             continue;
@@ -2282,6 +2293,9 @@ impl AppService {
                             if matches!(other, SharingAction::Enable) && !cfg!(windows) {
                                 return Err(failure("共享试点仅支持 Windows NTFS"));
                             }
+                            if matches!(other, SharingAction::Disable) {
+                                automatic::stop(&store.dir)?;
+                            }
                             store.ledger.enabled = matches!(other, SharingAction::Enable);
                             store.save()?;
                             store.report(false)
@@ -2334,6 +2348,7 @@ impl AppService {
                                 archive.as_deref(),
                                 review,
                                 cache.as_deref(),
+                                false,
                             )
                         }
                         _ => unreachable!("async actions handled before spawning"),

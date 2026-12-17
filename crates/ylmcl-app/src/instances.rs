@@ -109,6 +109,7 @@ pub(crate) fn independent_document(
 ) -> Result<(), CommandError> {
     let mut document = source.document.clone();
     document.pack_candidate = None;
+    document.sharing_ticket = None;
     let settings = &mut document.settings;
     if playable.is_some() {
         settings.pre_launch_command = None;
@@ -193,6 +194,8 @@ struct LastInstall {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StoredInstance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sharing_ticket: Option<String>,
     pub(crate) schema_version: u32,
     pub(crate) id: String,
     pub(crate) name: String,
@@ -941,6 +944,7 @@ pub(crate) fn register_local_version(
             layout,
             install_revision: 0,
             last_install: None,
+            sharing_ticket: None,
             pack_candidate: None,
             created_unix_ms: now,
             updated_unix_ms: now,
@@ -1519,6 +1523,7 @@ fn create_inner(
         });
     let now = now_unix_ms();
     let document = StoredInstance {
+        sharing_ticket: crate::managed_sharing::automatic::creation_ticket(data_dir, &id),
         schema_version: INSTANCE_SCHEMA_VERSION,
         id,
         name: name.to_string(),

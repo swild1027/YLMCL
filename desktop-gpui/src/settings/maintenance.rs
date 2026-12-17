@@ -18,6 +18,12 @@ mod storage;
 
 pub(super) struct Tools {
     owner: WeakEntity<crate::Desktop>,
+    automatic:Option<bool>,
+    confirm_auto:bool,
+    setting_sharing:bool,
+    adding_root:bool,
+    sharing_note:Option<String>,
+    waiting_for_games:Option<Subscription>,
     volume: Option<&'static str>,
     svc: Arc<AppService>,
     rt: Handle,
@@ -48,6 +54,7 @@ impl Tools {
     ) -> Self {
         Self {
             owner,
+            automatic:None,confirm_auto:false,setting_sharing:false,adding_root:false,sharing_note:None,waiting_for_games:None,
             volume: None,
             svc,
             rt,
@@ -73,6 +80,9 @@ impl Tools {
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.seq += 1;
         self.screen = None;
+        self.confirm_auto=false;
+        self.waiting_for_games=None;
+        self.sharing_note=None;
         self.impact = None;
         self.locations_view = Default::default();
         self.attention=None;
@@ -131,7 +141,8 @@ impl Tools {
                 .iter()
                 .find(|e| e.area == Some(Area::Instances) && !e.previous && e.online)
                 .and_then(|e| ylmcl_storage::deployment::directory_volume(&e.path));
-            Ok::<_, String>((entries, volume))
+            let policy=svc.automatic_sharing().map_err(|e|e.message);
+            Ok::<_, String>((entries, volume,policy))
         });
         cx.spawn(async move |v, cx| {
             let r = t.await.map_err(|e| e.to_string()).and_then(|r| r);
@@ -141,7 +152,8 @@ impl Tools {
                 }
                 s.reading = false;
                 match r {
-                    Ok((v, volume)) => {
+                    Ok((v, volume,policy)) => {
+                        if !s.setting_sharing{s.automatic=policy.as_ref().ok().copied();if let Err(e)=policy{s.sharing_note=Some(e);}}
                         s.volume = volume;
                         s.entries = v;
                         if let Some((area, previous, path)) = expanded {

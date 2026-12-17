@@ -1051,6 +1051,12 @@ pub(crate) async fn run(
                         "instance {} installed, but its record could not be updated: {error}",
                         instance.id()
                     );
+                } else if instance.document.sharing_ticket.is_some()
+                    && instance.last_publication().is_none()
+                {
+                    service
+                        .auto_after_publication(&job, instance.id().to_owned())
+                        .await;
                 }
             }
             JobOutcome::Succeeded(Box::new(outcome))

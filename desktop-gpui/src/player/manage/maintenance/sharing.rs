@@ -679,6 +679,7 @@ impl Panel {
         let preview = self.preview.take();
         let was_enabled = self.overview.as_ref().is_some_and(|s| s.report.enabled);
         let deploying = matches!(action, SharingAction::Deploy { .. });
+        let stopped_globally = matches!(action, SharingAction::Disable);
         if deploying && preview.is_none() {
             return;
         }
@@ -774,6 +775,12 @@ impl Panel {
                     s.writing = false;
                     s.leaving = false;
                     s.notice = None;
+                    if stopped_globally
+                        && let Some(d) = s.target.desktop.upgrade()
+                        && let Some(settings) = d.read(cx).settings_page.clone()
+                    {
+                        settings.update(cx, |page, cx| page.refresh_storage(cx));
+                    }
                     match (result, snapshot) {
                         (result, Ok(mut data)) => {
                             let unverified = matches!(data.state, SharingState::Unverified(_));
