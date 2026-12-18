@@ -128,19 +128,15 @@ impl Catalog {
                 .create_and_install(request.clone())
                 .map_err(|e| e.message)?;
             let cleanup = change(&root, Some(&request), None).err();
-            Ok((result.instance_id, result.job_id, request.instance, cleanup))
+            Ok((result.job_id, cleanup))
         });
         cx.spawn(async move |v, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = v.update(cx, |s, cx| {
                 s.submitting = false;
                 match r {
-                    Ok((id, job, plan, err)) => {
-                        s.receipt = Some(Created {
-                            id,
-                            plan,
-                            job: Some(job.clone()),
-                        });
+                    Ok((job, err)) => {
+                        s.created_only = None;
                         s.pending.problem = err;
                         s.pending.saved = None;
                         cx.emit(CatalogEvent::Changed);
@@ -281,7 +277,7 @@ impl Catalog {
     pub(super) fn plan(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let request = self.request(cx);
         let same = self
-            .receipt
+            .created_only
             .as_ref()
             .filter(|item| Some(&item.plan) == request.as_ref());
         let mut d = div()
@@ -400,26 +396,19 @@ impl Catalog {
         let blocked = busy || self.pending.reading || request.is_none();
         if let Some(saved) = same {
             let id = saved.id.clone();
-            let tracking = saved.job.is_some();
             d = d
                 .child(
-                    Button::new(if tracking {
-                        "open-created-job"
-                    } else {
-                        "create-install"
-                    })
-                    .primary()
-                    .h(px(42.))
-                    .icon(Icon::from(assets::IconName::Download))
-                    .label(if busy {
-                        "正在提交…"
-                    } else if tracking {
-                        "查看下载任务"
-                    } else {
-                        "安装这份游戏"
-                    })
-                    .disabled(blocked)
-                    .on_click(cx.listener(|s, _, _, cx| s.submit(true, cx))),
+                    Button::new("create-install")
+                        .primary()
+                        .h(px(42.))
+                        .icon(Icon::from(assets::IconName::Download))
+                        .label(if busy {
+                            "正在提交…"
+                        } else {
+                            "安装这份游戏"
+                        })
+                        .disabled(blocked)
+                        .on_click(cx.listener(|s, _, _, cx| s.submit(true, cx))),
                 )
                 .child(
                     crate::ui::row()
@@ -445,7 +434,7 @@ impl Catalog {
                                     if s.submitting {
                                         return;
                                     }
-                                    s.receipt = None;
+                                    s.created_only = None;
                                     s.note = None;
                                     let f = s.name.read(cx).focus_handle(cx);
                                     w.defer(cx, move |w, cx| f.focus(w, cx));
@@ -454,8 +443,8 @@ impl Catalog {
                         ),
                 );
         } else {
-            let changed = self.receipt.is_some();
-            if changed && let Some(saved) = &self.receipt {
+            let changed = self.created_only.is_some();
+            if changed && let Some(saved) = &self.created_only {
                 d = d.child(crate::ui::note(
                     format!(
                         "选项已变更。继续将另建一份，保留原来的「{}」。",
@@ -475,7 +464,7 @@ impl Catalog {
                         } else if changed {
                             "另建并安装"
                         } else {
-                            "创建并安装"
+                            "下载并安装"
                         })
                         .disabled(blocked)
                         .on_click(cx.listener(|s, _, _, cx| s.submit(true, cx))),

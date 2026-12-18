@@ -411,6 +411,17 @@ impl Transfers {
                             // Membership may change between the two snapshots.
                             // Show each task once until the next engine notification.
                             history.retain(|h| !live.tasks.iter().any(|t| t.task_id == h.task_id));
+                            if s.selected == id
+                                && detail.as_ref().is_some_and(|r| {
+                                    r.as_ref().is_ok_and(|d| {
+                                        d.state == State::Cancelled && d.persistence_error.is_none()
+                                    })
+                                })
+                            {
+                                s.select(None, cx);
+                                s.note = Some("任务已取消。".into());
+                                return;
+                            }
                             if let Some(Ok(snap)) = detail.as_ref().filter(|_| s.selected == id) {
                                 s.log.bind(snap, s.service.clone(), &s.runtime);
                             }

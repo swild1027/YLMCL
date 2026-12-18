@@ -1,5 +1,5 @@
 //! Native game acquisition uses the same manifest, independent loader lanes,
-//! install predicate, deduplicated creation, and job receipts as the old shell.
+//! install predicate and deduplicated submissions. Task status lives in Transfers.
 mod browse;
 pub(crate) mod facts;
 mod manual;
@@ -35,7 +35,6 @@ pub enum CatalogEvent {
     Changed,
     Open(String),
     Job(String),
-    OpenJob(String),
 }
 impl EventEmitter<CatalogEvent> for Catalog {}
 struct Lane {
@@ -53,7 +52,6 @@ struct Lane {
 struct Created {
     id: String,
     plan: CreateInstanceRequest,
-    job: Option<String>,
 }
 
 pub struct Catalog {
@@ -89,7 +87,7 @@ pub struct Catalog {
     note: Option<String>,
     submitting: bool,
 
-    receipt: Option<Created>,
+    created_only: Option<Created>,
     _subscriptions: Vec<Subscription>,
 }
 impl Catalog {
@@ -178,14 +176,15 @@ impl Catalog {
             note: None,
             submitting: false,
 
-            receipt: None,
+            created_only: None,
             _subscriptions: subs,
         };
         s.read_pending(cx);
         s.fetch_games(cx);
         s
     }
-    pub fn leave(&self, cx: &mut Context<Self>) {
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.created_only = None;
         self.known.update(cx, |p, cx| p.close(cx));
     }
     pub fn enter(&mut self, w: &Window, _: &mut Context<Self>) {
@@ -352,15 +351,11 @@ impl Catalog {
         if self.submitting || self.pending.visible() || self.pending.reading {
             return;
         }
-        if let Some(saved) = self.receipt.as_ref().filter(|item| item.plan == req) {
+        if let Some(saved) = self.created_only.as_ref().filter(|item| item.plan == req) {
             if !install {
                 return;
             }
-            if let Some(job) = &saved.job {
-                cx.emit(CatalogEvent::OpenJob(job.clone()));
-            } else {
-                self.continue_install(saved.id.clone(), req, cx)
-            }
+            self.continue_install(saved.id.clone(), req, cx);
             return;
         }
         if install {
@@ -375,7 +370,6 @@ impl Catalog {
             Ok::<_, ylmcl_contract::CommandError>(Created {
                 id: created.id,
                 plan: req,
-                job: None,
             })
         });
         cx.spawn(async move |view, cx| {
@@ -387,7 +381,7 @@ impl Catalog {
                 s.submitting = false;
                 match r {
                     Ok(saved) => {
-                        s.receipt = Some(saved);
+                        s.created_only = Some(saved);
                         cx.emit(CatalogEvent::Changed);
                     }
                     Err(e) => s.note = Some(e),
@@ -411,13 +405,8 @@ impl Catalog {
         let java = self.java.read(cx).value();
         let installer_java = (!java.trim().is_empty()).then(|| java.trim().into());
         let task = self.runtime.spawn_blocking(move || {
-            // Opening a resumable task remains a separate confirmation. A
-            // cancelled or failed start never falls through to Create.
-            if let Some(job) = svc.interrupted_instance_install(&id) {
-                return Ok((job, true));
-            }
             svc.install_created_game(&id, &plan, installer_java)
-                .map(|job| (job.job_id, false))
+                .map(|job| job.job_id)
                 .map_err(|e| e.message)
         });
         cx.spawn(async move |view, cx| {
@@ -425,15 +414,9 @@ impl Catalog {
             let _ = view.update(cx, |s, cx| {
                 s.submitting = false;
                 match result {
-                    Ok((job, interrupted)) => {
-                        if let Some(saved) = &mut s.receipt {
-                            saved.job = Some(job.clone())
-                        }
-                        if interrupted {
-                            cx.emit(CatalogEvent::OpenJob(job))
-                        } else {
-                            cx.emit(CatalogEvent::Job(job))
-                        }
+                    Ok(job) => {
+                        s.created_only = None;
+                        cx.emit(CatalogEvent::Job(job))
                     }
                     Err(err) => s.note = Some(err),
                 }

@@ -8,7 +8,7 @@ const [binary, out] = process.argv.slice(2);
 assert(binary && out, "Pass a debug ui-replay executable and a fresh output directory");
 const output = resolve(out);
 await mkdir(output);
-for (const branch of ["form", "home", "back", "renamed", "another", "changed"]) {
+for (const branch of ["download", "form", "home", "back", "renamed", "another", "changed"]) {
   const root = join(output, branch);
   await mkdir(root);
   await withTestWindow(root, async (work) => {
@@ -46,6 +46,27 @@ for (const branch of ["form", "home", "back", "renamed", "another", "changed"]) 
       await call("resize", { width: 900, height: 620 });
       await click("first-download");
       await click("latest:1.21.1");
+      if (branch === "download") {
+        for (const pass of [1, 2]) {
+          if (pass === 2) await pause(5000); // let the transient completion toast leave the form
+          const plan = await capture("install-" + pass);
+          const action = plan.find(e => e.id === "create-install");
+          assert.equal(action.label, "下载并安装");
+          assert(!action.disabled);
+          assert(!plan.some(e => e.id === "open-created-job" || e.id === "open-created"));
+          await click("create-install");
+          await wait("launch-completed-game");
+          await capture("receipt-" + pass);
+          await click("nav-back");
+          await wait("create-install");
+        }
+        await click("instance-library");
+        await wait("library-search");
+        const rows = (await capture("two-games")).filter(e => e.id?.startsWith("library-play:"));
+        assert.equal(new Set(rows.map(e => e.id)).size, 2);
+        assert(rows.every(e => e.label.startsWith("启动游戏")));
+        return;
+      }
       await click("only-create");
       await wait("open-created");
       const saved = await capture("01-created");
@@ -96,7 +117,7 @@ for (const branch of ["form", "home", "back", "renamed", "another", "changed"]) 
         const action = plan.find((e) => e.id === "create-install");
         assert.equal(
           action.label,
-          branch === "another" ? "创建并安装" : more ? "另建并安装" : "安装这份游戏",
+          branch === "another" ? "下载并安装" : more ? "另建并安装" : "安装这份游戏",
         );
         assert(!action.disabled);
         assert.deepEqual(await games(), before);
@@ -106,11 +127,13 @@ for (const branch of ["form", "home", "back", "renamed", "another", "changed"]) 
       await capture("04-receipt");
       if (branch === "form") {
         await click("nav-back");
-        await wait("open-created-job");
-        const submitted = await capture("05-tracked");
-        assert(!submitted.some((e) => e.id === "create-install"));
-        await click("open-created-job");
-        await wait("launch-completed-game");
+        await wait("create-install");
+        const submitted = await capture("05-fresh");
+        const action = submitted.find(e => e.id === "create-install");
+        assert.equal(action.label, "下载并安装");
+        assert(!action.disabled);
+        assert(!submitted.some(e => e.id === "open-created-job" || e.id === "open-created"));
+        assert.deepEqual(await games(), before);
       }
       await click("instance-library");
       await wait("library-search");
@@ -140,5 +163,5 @@ for (const branch of ["form", "home", "back", "renamed", "another", "changed"]) 
   });
 }
 console.log(
-  "PASS continue from form, home and back, job revisit, changed details and explicit independent copy",
+  "PASS repeated installation, continue from form, home and back, fresh install after handoff, changed details and explicit independent copy",
 );

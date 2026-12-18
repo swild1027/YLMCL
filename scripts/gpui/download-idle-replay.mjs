@@ -2,7 +2,7 @@
 // assertions use the workbench's read counters, not wall time or CPU.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, copyFile, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { startReplay } from "./agent-client.mjs";
 
@@ -103,8 +103,16 @@ try {
   await wait(taskRows[0].id);
   await click(taskRows[0].id);
   await wait("取消任务");
+  await copyFile((await call({op:"screenshot"})).path,join(output,"before-cancel.png"));
   await click("取消任务");
   await wait("取消任务",true);
+  await wait("back-to-tasks",true);
+  await wait(taskRows[1].id);
+  await wait(taskRows[0].id,true);
+  assert.deepEqual(await readdir(directory), ["fast.bin"]);
+  assert.deepEqual(await readFile(join(directory, "fast.bin")), chunk);
+  await pause(450); // the title bar coalesces notifications independently
+  await copyFile((await call({op:"screenshot"})).path,join(output,"after-cancel.png"));
   console.log("PASS paused idle, resume, unrelated progress, receipt reuse, origin activity, cancel");
 } finally {
   if (app) await app.close();

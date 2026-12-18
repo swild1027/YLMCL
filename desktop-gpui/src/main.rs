@@ -897,9 +897,6 @@ impl Desktop {
                         catalog::CatalogEvent::Job(job) => {
                             s.observe_new_job(job.clone(), s.page == Page::Catalog, cx)
                         }
-                        catalog::CatalogEvent::OpenJob(job) => {
-                            s.open_transfers(Some(job.clone()), cx)
-                        }
                     }
                     cx.notify()
                 },
