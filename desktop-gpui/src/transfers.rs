@@ -4,6 +4,7 @@ mod launch;
 mod link;
 mod log;
 mod progress;
+mod stages;
 use crate::ui;
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
 use gpui_kit::{
@@ -802,7 +803,7 @@ impl Render for Transfers {
                 state(detail.state)
             };
             let title = self.label(file.unwrap_or(&detail.title),detail.instance_id.as_deref());
-            let mut headline = ui::panel(cx).gap_3().child(
+            let headline = ui::panel(cx).gap_3().child(
                 ui::row()
                     .gap_4()
                     .child(
@@ -847,60 +848,7 @@ impl Render for Transfers {
                             ),
                     ),
             );
-            if matches!(detail.state, State::Running | State::Paused) {
-                let label = stage_label(&detail.kind, &detail.phase);
-                let meter = detail
-                    .stages
-                    .iter()
-                    .find(|s| s.id == detail.phase)
-                    .and_then(stage_amount);
-                let line = meter.map_or_else(|| label.to_owned(), |n| format!("{label}　{n}"));
-                headline = headline.child(
-                    div()
-                        .id("task-current-stage")
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(line.clone())
-                        .text_color(cx.theme().muted_foreground)
-                        .child(line),
-                );
-            }
-            if let Some(progress) = detail.execution.progress {
-                let summary = match progress.total {
-                    Some(total) => format!("已处理 {} / {total} 个文件", progress.completed),
-                    None => format!("已处理 {} 个文件", progress.completed),
-                };
-                let mut facts = div().flex().flex_col().gap_1().child(summary);
-                if let Some(total) = progress.total.filter(|n| *n > 0) {
-                    facts = facts.child(
-                        div()
-                            .h(px(5.))
-                            .rounded(px(3.))
-                            .bg(cx.theme().secondary)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded(px(3.))
-                                    .w(relative(
-                                        (progress.completed as f32 / total as f32).clamp(0., 1.),
-                                    ))
-                                    .bg(cx.theme().primary),
-                            ),
-                    )
-                }
-                headline = headline.child(facts)
-            }
-            let mut volume = format!("网络接收　{}", bytes(detail.network_bytes));
-            if let Some(n) = detail.verified_bytes {
-                volume.push_str(&format!("　　已校验　{}", bytes(n)));
-            }
-            if detail.network_bytes > 0
-                || detail.verified_bytes.is_some()
-                || detail.state == State::Running
-            {
-                headline = headline.child(ui::note(volume, cx));
-            }
-            body = body.child(headline);
+            body = body.child(headline.child(stages::headline(detail,cx)));
             if let Some(e) = &detail.error {
                 body = body.child(ui::message(e.message.clone(), true, cx))
             }
@@ -992,6 +940,7 @@ impl Render for Transfers {
                 !terminal || detail.can_retry || (detail.state==State::Succeeded && detail.instance_id.is_some()),
                 |d| d.child(controls),
             );
+            body=body.children(stages::steps(detail,cx));
             if let Some(imported) = detail
                 .result
                 .as_ref()
@@ -1250,7 +1199,7 @@ impl Render for Transfers {
             if !detail.stages.is_empty() || diagnostic.is_some() {
                 body = body.child(
                     self.stage_fold
-                        .button("task-stages", "查看任务明细", w, cx)
+                        .button("task-stages", "全部步骤与诊断", w, cx)
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.stage_fold.toggle(cx.reduce_motion());
                             cx.notify()

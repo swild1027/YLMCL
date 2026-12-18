@@ -74,8 +74,14 @@ try {
   assert.deepEqual(await readFile(join(directory, "fast.bin")), chunk);
   await submit("slow.bin");
   await wait("暂停");
+  await wait("task-current-stage");
+  await wait("cache-hit-count");
+  await pause(700);
+  await call({op:"screenshot"});
   await click("暂停");
   await wait("继续");
+  await pause(250);
+  await call({op:"screenshot"});
   await quiet();
   await click("继续");
   await wait("暂停");
