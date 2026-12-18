@@ -57,6 +57,8 @@ struct TaskFacts<R = Arc<Value>> {
     state: State,
     phase: String,
     stages: Vec<DownloadStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache_hits: Option<u64>,
     network_bytes: u64,
     verified_bytes: Option<u64>,
     total_bytes: Option<u64>,
@@ -110,6 +112,7 @@ impl TaskFacts {
             state: self.state,
             phase: self.phase,
             stages: self.stages,
+            cache_hits: self.cache_hits,
             network_bytes: self.network_bytes,
             verified_bytes,
             total_bytes: self.total_bytes,
@@ -889,6 +892,7 @@ impl Tasks {
                 state: State::Running,
                 phase: "preparing".into(),
                 stages: Vec::new(),
+                cache_hits: Some(0),
                 network_bytes: 0,
                 verified_bytes: None,
                 total_bytes: None,
@@ -1377,6 +1381,7 @@ impl Job {
         let activity = self.activity();
         facts.phase.clone_from(&activity.phase);
         facts.network_bytes = activity.network_bytes;
+        facts.cache_hits = Some(self.cache_hits());
         let (failed_files, failed_files_dropped) = self.failed_files();
         facts.execution = DownloadExecutionDetails {
             activity: Some(activity),
@@ -1668,7 +1673,7 @@ impl Job {
         }
     }
 
-    fn stage_count(&self, id: &str, completed: u64, total: u64, unit: &str) {
+    pub(crate) fn stage_count(&self, id: &str, completed: u64, total: u64, unit: &str) {
         let mut stages = self.stages.lock().unwrap();
         let stage = if let Some(index) = stages.iter().position(|stage| stage.id == id) {
             &mut stages[index]
@@ -1730,6 +1735,13 @@ impl Job {
                         self.finish_stage("preparing");
                         self.finish_stage("installing_loader");
                     }
+                    // Sequential planning phases end when their successor starts.
+                    // File groups and prefetch remain independently observable.
+                    InstallState::Planning => self.finish_stage("recovering"),
+                    InstallState::ResolvingSidecars => self.finish_stage("planning"),
+                    InstallState::TransactionOpen => self.finish_stage("resolving_sidecars"),
+                    InstallState::Downloading => self.finish_stage("transaction_open"),
+                    InstallState::HydratingAssets => self.finish_stage("downloading"),
                     InstallState::Staging => {
                         for id in [
                             "planning",
@@ -1779,27 +1791,6 @@ impl Job {
             }
             InstallEvent::FileStarted { role, .. } => {
                 self.enter_stage(crate::install_events::role_name(*role))
-            }
-            InstallEvent::FileStaged { .. } => {
-                for group in self.activity().file_groups {
-                    self.stage_count(
-                        &group.role,
-                        group.completed as u64,
-                        group.total as u64,
-                        "files",
-                    );
-                    if group.completed < group.total && group.in_progress == 0 {
-                        if let Some(stage) = self
-                            .stages
-                            .lock()
-                            .unwrap()
-                            .iter_mut()
-                            .find(|stage| stage.id == group.role)
-                        {
-                            stage.state = StageState::Waiting;
-                        }
-                    }
-                }
             }
             InstallEvent::InstallerStep { index, total, .. } => self.stage_count(
                 "installing_loader",

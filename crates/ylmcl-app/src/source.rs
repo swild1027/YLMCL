@@ -232,8 +232,22 @@ pub(crate) async fn trusted_version(
     version_source: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<(Value, Value), CommandError> {
+    trusted_version_observed(download, config, game_version, version_source, cancel, None).await
+}
+async fn trusted_version_observed(
+    download: &DownloadManager,
+    config: &AppConfig,
+    game_version: &str,
+    version_source: SourcePreference,
+    cancel: &CancelToken,
+    job: Option<&crate::job::Job>,
+) -> Result<(Value, Value), CommandError> {
     let manifest =
         fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
+    if let Some(job) = job {
+        job.finish_stage("version_index");
+        job.enter_stage("version_profile");
+    }
     let root = crate::metadata::manifest_version(&manifest, game_version)?;
     check_cancel(cancel, "before fetching the version document")?;
     let root_json =
@@ -293,6 +307,7 @@ pub(crate) fn loader_component(
 /// community choice must never reorder these or official authentication.
 #[derive(Clone, Copy)]
 pub(crate) struct SourceChoices<'a> {
+    pub(crate) job: &'a crate::job::Job,
     pub(crate) download: &'a ylmcl_download::DownloadManager,
     pub(crate) installer_dir: &'a std::path::Path,
     pub(crate) cache: &'a std::path::Path,
@@ -314,6 +329,7 @@ pub(crate) async fn resolve(
     match loader_component(components)? {
         Some(component) if component.id == FABRIC_COMPONENT => {
             resolve_fabric(
+                choices.job,
                 choices.download,
                 config,
                 game_version,
@@ -327,6 +343,7 @@ pub(crate) async fn resolve(
             resolve_installer(
                 config,
                 InstallerSourceRequest {
+                    job: choices.job,
                     game_version,
                     loader_id: component.id.as_str(),
                     loader_version: component.version.trim(),
@@ -342,6 +359,7 @@ pub(crate) async fn resolve(
         }
         None => {
             resolve_vanilla(
+                choices.job,
                 choices.download,
                 config,
                 game_version,
@@ -354,14 +372,23 @@ pub(crate) async fn resolve(
 }
 
 async fn resolve_vanilla(
+    job: &crate::job::Job,
     download: &DownloadManager,
     config: &AppConfig,
     game_version: &str,
     version_source: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
-    let (manifest, root_json) =
-        trusted_version(download, config, game_version, version_source, cancel).await?;
+    job.enter_stage("version_index");
+    let (manifest, root_json) = trusted_version_observed(
+        download,
+        config,
+        game_version,
+        version_source,
+        cancel,
+        Some(job),
+    )
+    .await?;
     let documents = fetch_document_chain(
         download,
         &manifest,
@@ -371,6 +398,7 @@ async fn resolve_vanilla(
         cancel,
     )
     .await?;
+    job.finish_stage("version_profile");
     Ok(ResolvedSource {
         root_id: game_version.to_string(),
         documents,
@@ -381,6 +409,7 @@ async fn resolve_vanilla(
 }
 
 async fn resolve_fabric(
+    job: &crate::job::Job,
     download: &DownloadManager,
     config: &AppConfig,
     game_version: &str,
@@ -388,13 +417,18 @@ async fn resolve_fabric(
     version_source: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
+    job.enter_stage("fabric_profile");
     let profile_url = fabric_profile_url(&config.fabric_meta_url, game_version, loader_version)?;
     let profile = fetch_json_preferred(download, &profile_url, version_source, cancel).await?;
     let root_id = fabric_root_id(&profile)?;
     fabric_requires_parent(&profile, game_version)?;
     fabric_declares_loader(&profile, loader_version)?;
+    job.finish_stage("fabric_profile");
+    job.enter_stage("version_index");
     let manifest =
         fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
+    job.finish_stage("version_index");
+    job.enter_stage("version_profile");
     let documents = fetch_document_chain(
         download,
         &manifest,
@@ -404,6 +438,7 @@ async fn resolve_fabric(
         cancel,
     )
     .await?;
+    job.finish_stage("version_profile");
     Ok(ResolvedSource {
         root_id,
         documents,
@@ -422,6 +457,7 @@ async fn resolve_fabric(
 /// That avoids fetching a profile and a version document that could disagree
 /// with the installer that actually runs.
 struct InstallerSourceRequest<'a> {
+    job: &'a crate::job::Job,
     game_version: &'a str,
     loader_id: &'a str,
     loader_version: &'a str,
@@ -548,6 +584,7 @@ async fn resolve_installer(
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
     let InstallerSourceRequest {
+        job,
         game_version,
         loader_id,
         loader_version,
@@ -567,6 +604,16 @@ async fn resolve_installer(
         }
     };
     let url = installer_jar_url(config, loader, game_version, loader_version)?;
+    let (check, archive, profile_stage) = if loader == LoaderKind::Forge {
+        ("forge_checksum", "forge_installer", "forge_profile")
+    } else {
+        (
+            "neoforge_checksum",
+            "neoforge_installer",
+            "neoforge_profile",
+        )
+    };
+    job.enter_stage(check);
     let sha1 = match installer_sha1 {
         Some(value) => validate_sha1(value)?,
         None => {
@@ -578,13 +625,25 @@ async fn resolve_installer(
             validate_sha1(&sidecar)?
         }
     };
+    job.finish_stage(check);
+    job.enter_stage(archive);
     check_cancel(cancel, "before downloading the installer")?;
     // Metadata sidecars remain small requests; the jar uses this task's file
     // transport, source ordering, retries, cancellation and shared byte bucket.
     let destination = installer_dir.join(format!("{sha1}.jar"));
-    let bytes =
-        fetch_installer_artifact(download, &destination, &url, &sha1, cancel, cache, config)
-            .await?;
+    let bytes = fetch_installer_artifact(
+        download,
+        &destination,
+        &url,
+        &sha1,
+        cancel,
+        cache,
+        config,
+        Some((job, archive)),
+    )
+    .await?;
+    job.finish_stage(archive);
+    job.enter_stage(profile_stage);
     if loader == LoaderKind::Forge {
         if let Some((root_id, version, universal, sha1)) =
             legacy_forge_document(&bytes, &url, game_version)?
@@ -606,9 +665,13 @@ async fn resolve_installer(
                 )
                 .await
                 .map_err(|e| fail(e.to_string()))?;
+            job.finish_stage(profile_stage);
+            job.enter_stage("version_index");
             let manifest =
                 fetch_json_preferred(download, &config.manifest_url, version_source, cancel)
                     .await?;
+            job.finish_stage("version_index");
+            job.enter_stage("version_profile");
             let documents = fetch_document_chain(
                 download,
                 &manifest,
@@ -618,6 +681,7 @@ async fn resolve_installer(
                 cancel,
             )
             .await?;
+            job.finish_stage("version_profile");
             return Ok(ResolvedSource {
                 root_id,
                 documents,
@@ -690,8 +754,12 @@ async fn resolve_installer(
             ));
         }
     }
+    job.finish_stage(profile_stage);
+    job.enter_stage("version_index");
     let manifest =
         fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
+    job.finish_stage("version_index");
+    job.enter_stage("version_profile");
     let documents = fetch_document_chain(
         download,
         &manifest,
@@ -701,6 +769,7 @@ async fn resolve_installer(
         cancel,
     )
     .await?;
+    job.finish_stage("version_profile");
     let base_document = documents
         .iter()
         .find(|(id, _)| id == game_version)
@@ -730,6 +799,7 @@ async fn resolve_installer(
 
 // Installer artifacts are files, even though their embedded JSON is needed
 // during source resolution. The caller supplies the job's shared manager.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_installer_artifact(
     download: &ylmcl_download::DownloadManager,
     destination: &std::path::Path,
@@ -738,6 +808,7 @@ async fn fetch_installer_artifact(
     cancel: &CancelToken,
     cache: &std::path::Path,
     config: &AppConfig,
+    meter: Option<(&crate::job::Job, &str)>,
 ) -> Result<Vec<u8>, CommandError> {
     const MAX_INSTALLER_BYTES: u64 = 32 * 1024 * 1024;
     let parent = destination
@@ -773,21 +844,31 @@ async fn fetch_installer_artifact(
     };
     if !cached {
         let spec = ylmcl_download::DownloadSpec::new([url], sha1, None);
+        let (sender, mut progress) = ylmcl_download::download_progress_channel();
         let options = ylmcl_download::DownloadOptions {
+            progress_observer: Some(sender),
             cancel: Some(cancel.clone()),
             max_bytes: Some(MAX_INSTALLER_BYTES),
             ..Default::default()
         };
-        let transferred = download
-            .copy_cached(
-                cache,
-                &spec,
-                destination,
-                options,
-                config.cache_lock_timeout,
-                config.keep_resumable_parts,
-            )
-            .await;
+        let transferred = download.copy_cached(
+            cache,
+            &spec,
+            destination,
+            options,
+            config.cache_lock_timeout,
+            config.keep_resumable_parts,
+        );
+        tokio::pin!(transferred);
+        let transferred = loop {
+            tokio::select! {
+                biased;
+                result=&mut transferred=> break result,
+                Some(update)=progress.recv()=>if let Some((job,id))=meter{
+                    job.byte_progress(id,update.downloaded,update.total);
+                }
+            }
+        };
         transferred.map_err(|error| match error {
             ylmcl_download::DownloadError::Cancelled { .. } => {
                 cancellation_error("while downloading installer jar")
@@ -805,6 +886,9 @@ async fn fetch_installer_artifact(
         return Err(failure(
             "installer content changed before consumption".into(),
         ));
+    }
+    if let Some((job, id)) = meter {
+        job.byte_progress(id, bytes.len() as u64, Some(bytes.len() as u64));
     }
     Ok(bytes)
 }
@@ -1331,6 +1415,7 @@ mod tests {
             &CancelToken::default(),
             &dir.path().join("cache"),
             &AppConfig::default(),
+            None,
         )
         .await
         .unwrap();
@@ -1365,6 +1450,7 @@ mod tests {
             &CancelToken::default(),
             &dir.path().join("cache"),
             &AppConfig::default(),
+            None,
         )
         .await
         .unwrap_err();
@@ -1399,6 +1485,7 @@ mod tests {
                 &task_cancel,
                 &task_target.parent().unwrap().join("cache"),
                 &AppConfig::default(),
+                None,
             )
             .await
         });

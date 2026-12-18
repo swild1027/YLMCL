@@ -2477,7 +2477,7 @@ impl InstallOrchestrator {
                         {
                             None
                         } else {
-                            cache.verified_blob(entry.sha.as_str(), entry.size).await
+                            self.download.verified_cache_hit(cache,entry.sha.as_str(), entry.size).await
                         };
                         let input = cached
                             .map(StagingInput::Cache)

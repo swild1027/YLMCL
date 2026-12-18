@@ -68,7 +68,7 @@ pub(crate) struct Job {
     title: String,
     pub(crate) cancel: CancelToken,
     pub(crate) task_record: Mutex<Option<crate::tasks::TaskRecord>>,
-    pub(crate) stages: Mutex<Vec<ylmcl_contract::DownloadStage>>,
+    pub(crate) stages: Arc<Mutex<Vec<ylmcl_contract::DownloadStage>>>,
     pub(crate) persistence_error: Mutex<Option<String>>,
     pub(crate) saving: Mutex<()>,
     pub(crate) task_observers: Mutex<std::sync::Weak<crate::tasks::ActiveTasks>>,
@@ -124,6 +124,8 @@ fn allows_pause(phase: &str) -> bool {
             | "reading_manifest"
             | "resolving_dependencies"
             | "downloading_archive"
+            | "gtnh_archive"
+            | "indexing_archive"
             | "extracting_overrides"
             | "processing_files"
             | "downloading_components"
@@ -152,7 +154,7 @@ struct Activity {
     loader_progress: Option<JobProgress>,
     file_groups: Vec<InstallFileGroup>,
     active_files: BTreeMap<usize, ActiveFile>,
-    network: Vec<Arc<AtomicU64>>,
+    network: Vec<(Arc<AtomicU64>, Arc<AtomicU64>)>,
 }
 
 impl Activity {
@@ -166,7 +168,7 @@ impl Activity {
     fn network_bytes(&self) -> u64 {
         self.network
             .iter()
-            .map(|counter| counter.load(Ordering::Relaxed))
+            .map(|(counter, _)| counter.load(Ordering::Relaxed))
             .sum()
     }
 }
@@ -179,7 +181,7 @@ impl Job {
             title,
             cancel: CancelToken::default(),
             task_record: Mutex::new(None),
-            stages: Mutex::new(Vec::new()),
+            stages: Arc::new(Mutex::new(Vec::new())),
             persistence_error: Mutex::new(None),
             saving: Mutex::new(()),
             task_observers: Mutex::new(std::sync::Weak::new()),
@@ -204,21 +206,28 @@ impl Job {
         }
     }
 
-    pub(crate) fn track_network(&self, counter: Arc<AtomicU64>) {
+    pub(crate) fn track_download(&self, manager: &ylmcl_download::DownloadManager) {
+        let counter = manager.network_counter();
         let mut activity = self.activity.lock().unwrap();
         if !activity
             .network
             .iter()
-            .any(|tracked| Arc::ptr_eq(tracked, &counter))
+            .any(|(tracked, _)| Arc::ptr_eq(tracked, &counter))
         {
-            activity.network.push(counter);
+            activity
+                .network
+                .push((counter, manager.cache_hit_counter()));
         }
     }
-
-    pub(crate) fn track_download(&self, manager: &ylmcl_download::DownloadManager) {
-        self.track_network(manager.network_counter());
+    pub(crate) fn cache_hits(&self) -> u64 {
+        self.activity
+            .lock()
+            .unwrap()
+            .network
+            .iter()
+            .map(|(_, hits)| hits.load(Ordering::Relaxed))
+            .sum()
     }
-
     pub(crate) fn transferred_network_bytes(&self) -> u64 {
         self.activity.lock().unwrap().network_bytes()
     }
@@ -297,6 +306,7 @@ impl Job {
         if self.finished.load(Ordering::Acquire) {
             return;
         }
+        let mut completed_group = None;
         {
             let mut activity = self.activity.lock().unwrap();
             match event {
@@ -350,6 +360,7 @@ impl Job {
                             .find(|group| group.role == file.role)
                         {
                             group.completed += 1;
+                            completed_group = Some(group.clone());
                         }
                     }
                 }
@@ -391,6 +402,28 @@ impl Job {
                 }
             }
             _ => {}
+        }
+        // Only one group changed. Do not rebuild every active filename
+        // or scan every group for each of thousands of completed objects.
+        if let Some(group) = completed_group {
+            let active = self
+                .activity
+                .lock()
+                .unwrap()
+                .active_files
+                .values()
+                .any(|f| f.role == group.role);
+            let mut stages = self.stages.lock().unwrap();
+            if let Some(stage) = stages.iter_mut().find(|s| s.id == group.role) {
+                stage.completed = Some(group.completed as u64);
+                stage.state = if group.completed == group.total {
+                    ylmcl_contract::DownloadStageState::Done
+                } else if active {
+                    ylmcl_contract::DownloadStageState::Active
+                } else {
+                    ylmcl_contract::DownloadStageState::Waiting
+                };
+            }
         }
         self.record_stage_event(event);
         if matches!(

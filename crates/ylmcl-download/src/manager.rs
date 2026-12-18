@@ -550,6 +550,7 @@ impl DownloadRuntime {
                 origin_limit: config.origin_concurrency,
             },
             network_bytes: Arc::new(AtomicU64::new(0)),
+            cache_hits: Arc::new(AtomicU64::new(0)),
             config: Arc::new(config),
             abort: AbortHandle::default(),
         })
@@ -592,6 +593,7 @@ pub struct DownloadManager {
     task: TaskAdmission,
     config: Arc<DownloadConfig>,
     network_bytes: Arc<AtomicU64>,
+    pub(crate) cache_hits: Arc<AtomicU64>,
     abort: AbortHandle,
 }
 
@@ -634,6 +636,12 @@ impl DownloadManager {
     /// Bytes read from response bodies, including incomplete attempts.
     pub fn network_counter(&self) -> Arc<AtomicU64> {
         Arc::clone(&self.network_bytes)
+    }
+
+    /// Completed reads of verified existing cache objects. This is not a count
+    /// of unique objects or avoided requests (prefetch can populate the cache).
+    pub fn cache_hit_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.cache_hits)
     }
 
     /// Build a manager with an explicit host-health policy. Tests use short

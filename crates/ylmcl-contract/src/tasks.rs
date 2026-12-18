@@ -223,6 +223,9 @@ pub struct DownloadTaskSnapshot {
     pub state: DownloadTaskState,
     pub phase: String,
     pub stages: Vec<DownloadStage>,
+    /// Missing in receipts written before cache-hit accounting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hits: Option<u64>,
     pub network_bytes: u64,
     pub verified_bytes: Option<u64>,
     pub total_bytes: Option<u64>,

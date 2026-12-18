@@ -141,6 +141,20 @@ pub async fn hold_cache_use(cache: &Path, cancel: &CancelToken) -> Result<CacheU
 }
 
 impl DownloadManager {
+    /// Attribute a verified read to the consuming task, even when it also
+    /// considered an installed donor for this object.
+    pub async fn verified_cache_hit(
+        &self,
+        cache: &CacheUse,
+        key: &str,
+        size: Option<u64>,
+    ) -> Option<CachedArtifact> {
+        let hit = cache.verified_blob(key, size).await?;
+        self.cache_hits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(hit)
+    }
+
     /// Reuse a verified artifact and publish an independently writable copy.
     pub async fn copy_cached(
         &self,
@@ -307,6 +321,8 @@ impl DownloadManager {
             .await
         {
             Ok(()) => {
+                self.cache_hits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 // Reuse the mtime observation we already made. Most objects in
                 // a newly filled cache need no additional filesystem work.
                 if !meta
@@ -394,6 +410,10 @@ impl DownloadManager {
                 keep_resumable_parts,
             )
             .await?;
+        if report.is_none() {
+            self.cache_hits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         // A newly filled SHA-1 blob already carries a fresh production time.
         // External recipes may have downloaded to an alias, then reused an
         // older canonical file instead of replacing it.

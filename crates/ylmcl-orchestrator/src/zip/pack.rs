@@ -415,9 +415,29 @@ impl PackArchive {
         wanted: &BTreeSet<String>,
         checkpoint: &impl Fn() -> Result<(), String>,
     ) -> Result<BTreeMap<String, ExtractedMember>, String> {
+        self.extract_selected_measured(
+            destinations,
+            root,
+            remaining,
+            wanted,
+            checkpoint,
+            &|_, _| {},
+        )
+    }
+
+    pub fn extract_selected_measured(
+        &mut self,
+        destinations: &BTreeMap<String, String>,
+        root: &Path,
+        remaining: &mut u64,
+        wanted: &BTreeSet<String>,
+        checkpoint: &impl Fn() -> Result<(), String>,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<BTreeMap<String, ExtractedMember>, String> {
         let names = sorted_names(&self.names, &self.zip);
         let mut receipts = BTreeMap::new();
-        for (relative, source) in destinations {
+        progress(0, destinations.len());
+        for (i, (relative, source)) in destinations.iter().enumerate() {
             checkpoint()?;
             let index = names
                 .get(source)
@@ -435,6 +455,9 @@ impl PackArchive {
                 checkpoint,
             )? {
                 receipts.insert(source.clone(), proof);
+            }
+            if i == 0 || (i + 1) % 32 == 0 || i + 1 == destinations.len() {
+                progress(i + 1, destinations.len());
             }
         }
         Ok(receipts)
@@ -492,8 +515,28 @@ impl PackArchive {
         mapped: &[(String, String)],
         remaining: &mut u64,
         wanted: &BTreeSet<String>,
+        inspector: Option<&mut dyn MemberInspector>,
+        checkpoint: &impl Fn() -> Result<(), String>,
+    ) -> Result<BTreeMap<String, ExtractedMember>, String> {
+        self.extract_measured(
+            prefix, staging, excludes, mapped, remaining, wanted, inspector, checkpoint, None,
+        )
+    }
+
+    /// Report only files whose writers have finished. Directory entries and
+    /// filtered members are excluded. This does not assert publication.
+    #[allow(clippy::too_many_arguments)]
+    pub fn extract_measured(
+        &mut self,
+        prefix: &Path,
+        staging: &Path,
+        excludes: &[String],
+        mapped: &[(String, String)],
+        remaining: &mut u64,
+        wanted: &BTreeSet<String>,
         mut inspector: Option<&mut dyn MemberInspector>,
         checkpoint: &impl Fn() -> Result<(), String>,
+        progress: Option<&dyn Fn(usize, usize)>,
     ) -> Result<BTreeMap<String, ExtractedMember>, String> {
         let mut receipts = BTreeMap::new();
         let mut placed = BTreeMap::<String, String>::new();
@@ -508,6 +551,23 @@ impl PackArchive {
             }
         };
         let names = sorted_names(&self.names, &self.zip);
+        let mut processed = 0usize;
+        let mut reported = 0usize;
+        let total = if let Some(notify) = progress {
+            let total = names
+                .keys()
+                .filter(|name| {
+                    !name.ends_with('/')
+                        && Path::new(name).starts_with(prefix)
+                        && !excludes.contains(*name)
+                })
+                .count()
+                + mapped.len();
+            notify(0, total);
+            total
+        } else {
+            0
+        };
         let mut writers = SmallWrites::new(names.len());
         for (name, &index) in names {
             checkpoint()?;
@@ -538,6 +598,14 @@ impl PackArchive {
             )? {
                 receipts.insert(name.clone(), result);
             }
+            if let Some(notify) = progress {
+                processed += 1;
+                let count = processed - writers.as_ref().map_or(0, |w| w.entries.len());
+                if count >= reported + 32 || (count > 0 && reported == 0) {
+                    notify(count, total);
+                    reported = count;
+                }
+            }
         }
         if let Some(w) = &mut writers {
             w.flush()?;
@@ -561,6 +629,16 @@ impl PackArchive {
             )? {
                 receipts.insert(source.clone(), result);
             }
+            if let Some(notify) = progress {
+                processed += 1;
+                if processed >= reported + 32 {
+                    notify(processed, total);
+                    reported = processed;
+                }
+            }
+        }
+        if let Some(notify) = progress {
+            notify(processed, total);
         }
         receipts.retain(|entry, _| !overwritten.contains(entry));
         Ok(receipts)

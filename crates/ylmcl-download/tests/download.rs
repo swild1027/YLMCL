@@ -113,6 +113,13 @@ async fn all_external_hashes_share_verified_blobs_and_gc_prunes_aliases() {
         a.unwrap();
         b.unwrap();
         assert_eq!(
+            download
+                .cache_hit_counter()
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "{algorithm:?}"
+        );
+        assert_eq!(
             server.hits("/ok"),
             index + 1,
             "concurrent users download once for {algorithm:?}"
@@ -333,7 +340,8 @@ async fn a_same_size_corrupt_sha1_hit_refetches_without_publishing_bad_bytes() {
         .is_err());
     assert_eq!(std::fs::read(&target).unwrap(), b"prior visible content");
     std::fs::write(&blob, b"bad payload").unwrap();
-    manager()
+    let refill = manager();
+    refill
         .copy_cached(
             &cache,
             &available,
@@ -344,6 +352,12 @@ async fn a_same_size_corrupt_sha1_hit_refetches_without_publishing_bad_bytes() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        refill
+            .cache_hit_counter()
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
     assert_eq!(std::fs::read(&target).unwrap(), wanted);
     assert_eq!(server.hits("/ok"), 1);
 }

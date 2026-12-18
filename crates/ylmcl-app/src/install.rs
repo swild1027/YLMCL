@@ -484,6 +484,7 @@ async fn prepare(
         components,
         settings.installer_sha1.as_deref(),
         crate::source::SourceChoices {
+            job,
             download: &download,
             cache: &blob_cache,
             installer_dir: &work.join(".ylmcl").join("installers"),
@@ -772,6 +773,7 @@ async fn run_installer_phase(
         service,
         &phase.download,
         crate::installer::InstallerJob {
+            progress: Some(job),
             game_dir: scratch.path(),
             live_root: &settings.root,
             download_cache: &settings

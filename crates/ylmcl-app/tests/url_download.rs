@@ -446,7 +446,9 @@ async fn temporary_query_is_not_saved_and_unsigned_pause_never_ranges() {
 async fn platform_page_resolves_exact_version_checks_bytes_and_reuses_the_verified_cache() {
     let fx = Fixture::new().await;
     let page = "https://modrinth.com/mod/demo/version/ver00001";
-    let first = result(fx.run(page, None).await);
+    let initial = fx.run(page, None).await;
+    assert_eq!(initial.cache_hits, Some(0));
+    let first = result(initial);
     assert_eq!(first.path.file_name().unwrap(), "platform.jar");
     assert!(matches!(
         first.verification,
@@ -458,6 +460,11 @@ async fn platform_page_resolves_exact_version_checks_bytes_and_reuses_the_verifi
     let second = fx.start(page.into(), &other, None);
     let second = fx.wait(&second.task_id).await;
     assert_eq!(second.network_bytes, 0, "artifact body was retransmitted");
+    assert_eq!(second.cache_hits, Some(1));
+    assert_eq!(
+        fx.app.download_status(&second.task_id).unwrap().cache_hits,
+        Some(1)
+    );
     assert_eq!(std::fs::read(result(second).path).unwrap(), BODY);
     let duplicate = fx
         .run("https://modrinth.com/mod/demo/version/1.0", None)

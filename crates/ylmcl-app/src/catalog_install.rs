@@ -254,6 +254,7 @@ async fn archive(
     url: &Url,
     path: &Path,
 ) -> Result<(), CommandError> {
+    job.set_phase("gtnh_archive");
     let manager = service.file_downloader(Some(job))?;
     let (sender, mut progress) = ylmcl_download::download_progress_channel();
     let options = DownloadOptions {
@@ -270,13 +271,16 @@ async fn archive(
             tokio::select! {
                 biased;
                 result = &mut transfer => break result.map_err(failed)?,
-                Some(update) = progress.recv() => job.link_progress(update.downloaded, update.total),
+                Some(update) = progress.recv() => job.byte_progress("gtnh_archive",update.downloaded, update.total),
             }
         }
     };
     let bytes = tokio::fs::metadata(path).await.map_err(failed)?.len();
     job.checkpoint().await?;
+    job.byte_progress("gtnh_archive", bytes, Some(bytes));
+    job.finish_stage("gtnh_archive");
     if let Some(cache) = service.configured_file_cache(Some(job))? {
+        job.set_phase("indexing_archive");
         manager
             .admit_local_fingerprint(
                 &cache,
@@ -288,10 +292,8 @@ async fn archive(
             )
             .await
             .map_err(failed)?;
+        job.finish_stage("indexing_archive");
     }
-    // The transfer result owns completion. A sampled progress receiver need
-    // not have seen the last byte update before the transfer returned.
-    job.link_progress(bytes, Some(bytes));
     Ok(())
 }
 
@@ -343,9 +345,7 @@ pub(crate) async fn prepare(
                 .path()
                 .join(format!("GT_New_Horizons_{version}_Java_{java}.zip"));
             job.finish_stage("resolving_source");
-            job.set_phase("downloading");
             archive(service, job, &gtnh_url(version, java), &path).await?;
-            job.finish_stage("downloading");
             path
         }
         release => {
@@ -413,7 +413,6 @@ mod tests {
             temp.path().to_owned(),
             "archive".into(),
         );
-        job.enter_stage("downloading");
         let file = temp.path().join("archive.zip");
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -427,9 +426,12 @@ mod tests {
         let stages = job.stages.lock().unwrap();
         let download = stages
             .iter()
-            .find(|stage| stage.id == "downloading")
+            .find(|stage| stage.id == "gtnh_archive")
             .unwrap();
         assert_eq!((download.completed, download.total), (Some(4), Some(4)));
+        assert_eq!(download.state, ylmcl_contract::DownloadStageState::Done);
+        assert_eq!(job.cache_hits(), 0);
+        assert_eq!(job.transferred_network_bytes(), 4);
     }
 
     #[test]

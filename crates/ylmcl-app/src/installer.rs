@@ -43,6 +43,7 @@ struct ToolLibrary {
 
 /// One installer execution's fixed inputs.
 pub(crate) struct InstallerJob<'a> {
+    pub(crate) progress: Option<&'a crate::job::Job>,
     pub(crate) game_dir: &'a Path,
     /// Live root for durable logs and reuse of independently verified products.
     pub(crate) live_root: &'a Path,
@@ -62,6 +63,7 @@ pub(crate) async fn run(
 ) -> Result<InstallerOutcome, CommandError> {
     let config = &service.config;
     let InstallerJob {
+        progress,
         game_dir,
         live_root,
         download_cache,
@@ -108,6 +110,14 @@ pub(crate) async fn run(
         config,
         installed,
     };
+    let inputs = tools
+        .iter()
+        .filter(|t| has_processors || t.url.as_deref().is_none_or(str::is_empty))
+        .count();
+    let mut ready = 0;
+    if let Some(j) = progress.filter(|_| inputs > 0) {
+        j.stage_count("installer_inputs", 0, inputs as u64, "files");
+    }
     for tool in &tools {
         let target = libraries.join(safe_relative(&tool.path)?);
         let url = tool.url.as_deref().filter(|url| !url.is_empty());
@@ -165,6 +175,10 @@ pub(crate) async fn run(
             ylmcl_storage::write_atomic(&target, &bytes)
                 .await
                 .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+        }
+        ready += 1;
+        if let Some(j) = progress {
+            j.stage_count("installer_inputs", ready, inputs as u64, "files");
         }
     }
     if !has_processors {
@@ -656,6 +670,7 @@ mod tests {
             &service,
             &downloader,
             InstallerJob {
+                progress: None,
                 game_dir: &root,
                 live_root: &root,
                 download_cache: &root.join("cache"),

@@ -1041,20 +1041,37 @@ async fn populate(
         let result = if let Some(mut archive) = archive {
             let mut evidence = hints.prism_evidence;
             job.import_update(&PackImportUpdate::ExtractingOverrides);
+            let extraction_stages = Arc::clone(&job.stages);
             let token = token.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let staging = destination.join(format!(".import-{}", std::process::id()));
                 let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
                 let checkpoint = || blocking_checkpoint(&token).map_err(|error| error.message);
+                let progress = |written: usize, total: usize| {
+                    if total == 0 {
+                        return;
+                    }
+                    if let Some(stage) = extraction_stages
+                        .lock()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|s| s.id == "extracting_overrides")
+                    {
+                        stage.completed = Some(written as u64);
+                        stage.total = Some(total as u64);
+                        stage.unit = Some("files".into());
+                    }
+                };
                 let mut receipts = match overrides.selected.as_ref() {
-                    Some(files) => archive.extract_selected(
+                    Some(files) => archive.extract_selected_measured(
                         files,
                         &staging.join(&overrides.dir),
                         &mut remaining,
                         &wanted,
                         &checkpoint,
+                        &progress,
                     ),
-                    None => archive.extract_inspected(
+                    None => archive.extract_measured(
                         Path::new(&overrides.dir),
                         &staging,
                         &overrides.exclude,
@@ -1065,6 +1082,7 @@ async fn populate(
                             .as_mut()
                             .map(|e| e as &mut dyn ylmcl_orchestrator::zip::MemberInspector),
                         &checkpoint,
+                        Some(&progress),
                     ),
                 }
                 .map_err(|error| {
@@ -1215,6 +1233,7 @@ async fn populate(
                     if pending.is_none() || started.load(std::sync::atomic::Ordering::Relaxed) {
                         job.import_update(&PackImportUpdate::ProcessingFiles { completed, total });
                     } else {
+                        job.stage_count("processing_files", completed as u64, total as u64, "files");
                         interim.store(completed, std::sync::atomic::Ordering::Relaxed);
                     }
                     last_report = std::time::Instant::now();
