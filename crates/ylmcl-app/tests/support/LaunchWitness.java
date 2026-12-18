@@ -10,6 +10,10 @@ public class LaunchWitness {
             !Files.isRegularFile(assets.resolve("indexes").resolve(value(argv, "--index") + ".json"))) {
             throw new IllegalStateException("Wrong working directory or asset index");
         }
+        var vmArgs = java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments();
+        var policy = vmArgs.stream().filter(s -> s.startsWith("-Xmx") ||
+            s.equals("-XX:+UseG1GC") || s.equals("-XX:+UseZGC")).toList();
+        Files.writeString(game.resolve("heap-witness.txt"), String.join(" ", policy));
         if (Boolean.getBoolean("ylmcl.test.tuning")) {
             var bean = java.lang.management.ManagementFactory.getPlatformMXBean(com.sun.management.HotSpotDiagnosticMXBean.class);
             for (String pair : List.of("UseG1GC=true", "InitialHeapSize=536870912",

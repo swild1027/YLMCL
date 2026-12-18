@@ -529,18 +529,22 @@ pub struct LaunchDefaults {
 impl LaunchDefaults {
     pub fn effective(&self, local: &VersionSettingsOverrides) -> VersionSettingsOverrides {
         let mut result = local.clone();
-        result.smart_tuning = Some(local.smart_tuning.unwrap_or(self.jvm_policy.smart));
+        // The original boolean is accepted in saved documents only.
+        result.smart_tuning = None;
         result.process_priority = Some(local.process_priority.unwrap_or(self.jvm_policy.priority));
-        result.memory = match local.memory {
-            None | Some(MemorySetting::FollowGlobal) => self.memory.or((result.smart_tuning
-                == Some(true)
-                && !local
-                    .jvm_arguments
-                    .as_ref()
-                    .or(self.jvm_arguments.as_ref())
-                    .is_some_and(|args| args.iter().any(|a| ylmcl_core::jvm::is_heap(a))))
-            .then_some(MemorySetting::Auto)),
-            memory => memory,
+        let memory = match local.memory {
+            None | Some(MemorySetting::FollowGlobal) => self.memory,
+            other => other,
+        };
+        let manual = local
+            .jvm_arguments
+            .as_ref()
+            .or(self.jvm_arguments.as_ref())
+            .is_some_and(|args| args.iter().any(|arg| ylmcl_core::jvm::is_heap(arg)));
+        result.memory = match memory {
+            Some(MemorySetting::Fixed { .. }) => memory,
+            _ if manual => None,
+            _ => Some(MemorySetting::Auto),
         };
         if local.java.is_auto() {
             result.java = self.java.clone();
@@ -814,6 +818,8 @@ pub struct VersionMemoryPreview {
     #[serde(flatten)]
     pub capacity: HostMemoryCapacity,
     pub allocated_mb: i32,
+    #[serde(default)]
+    pub reason: String,
 }
 
 // Version command vocabulary used by command transports.
@@ -834,10 +840,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn smart_defaults_respect_explicit_settings_and_independent_priority() {
+    fn recommended_defaults_respect_explicit_settings_and_independent_priority() {
         let mut defaults = LaunchDefaults::default();
         let mut local = VersionSettingsOverrides::default();
-        assert_eq!(defaults.effective(&local).memory, None);
+        assert_eq!(defaults.effective(&local).memory, Some(MemorySetting::Auto));
         defaults.jvm_policy.smart = true;
         defaults.jvm_policy.priority = ProcessPriority::AboveNormal;
         assert_eq!(defaults.effective(&local).memory, Some(MemorySetting::Auto));
@@ -846,9 +852,10 @@ mod tests {
         let effective = defaults.effective(&local);
         assert_eq!(effective.memory, local.memory);
         assert_eq!(effective.process_priority, Some(ProcessPriority::Normal));
-        assert_eq!(effective.smart_tuning, Some(true));
-        local.smart_tuning = Some(false);
-        assert_eq!(defaults.effective(&local).smart_tuning, Some(false));
+        local.memory = None;
+        local.jvm_arguments = Some(vec!["-Xmx5G".into()]);
+        assert_eq!(defaults.effective(&local).memory, None);
+        assert_eq!(defaults.effective(&local).smart_tuning, None);
     }
 
     #[test]

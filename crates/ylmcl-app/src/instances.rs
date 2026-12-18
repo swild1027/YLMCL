@@ -37,7 +37,7 @@ pub(crate) const INSTANCES_DIR: &str = "instances";
 pub(crate) const INSTANCE_FILE: &str = "instance.json";
 const LAUNCHER_FILE: &str = "launcher.json";
 const LAUNCHER_SCHEMA_VERSION: u32 = 1;
-const GAME_COMPONENT: &str = "game";
+pub(crate) const GAME_COMPONENT: &str = "game";
 
 /// Recognize instance metadata in another YLMCL data directory during discovery.
 pub(crate) fn is_instance_directory(dir: &Path) -> bool {
@@ -194,6 +194,9 @@ struct LastInstall {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StoredInstance {
+    /// An author hint is never a user-selected fixed heap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pack_memory_mb: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sharing_ticket: Option<String>,
     pub(crate) schema_version: u32,
@@ -924,6 +927,7 @@ pub(crate) fn register_local_version(
         document
     } else {
         StoredInstance {
+            pack_memory_mb: None,
             schema_version: INSTANCE_SCHEMA_VERSION,
             id,
             name: layout
@@ -1523,6 +1527,7 @@ fn create_inner(
         });
     let now = now_unix_ms();
     let document = StoredInstance {
+        pack_memory_mb: None,
         sharing_ticket: crate::managed_sharing::automatic::creation_ticket(data_dir, &id),
         schema_version: INSTANCE_SCHEMA_VERSION,
         id,

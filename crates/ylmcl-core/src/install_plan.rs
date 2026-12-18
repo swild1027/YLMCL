@@ -1347,7 +1347,6 @@ fn build_plan(
     let version = VersionView {
         id: &merged.id,
         version_type: &merged.version_type,
-        java_major: merged.java_major,
         jvm_arguments: &merged.jvm_arguments,
         default_user_jvm_arguments: &merged.default_user_jvm_arguments,
         game_arguments: &merged.game_arguments,

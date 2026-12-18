@@ -30,9 +30,7 @@ pub(super) const WINDOW: &str = "游戏窗口模式";
 pub(super) const W: &str = "窗口宽度";
 pub(super) const H: &str = "窗口高度";
 pub(super) const TITLE: &str = "窗口标题";
-pub(super) const SMART: &str = "YLMCL 智能调优参数";
 pub(super) const PRIORITY: &str = "游戏进程优先级";
-pub(super) const LOCAL_SMART: &str = "本实例智能调优参数";
 pub(super) const LOCAL_PRIORITY: &str = "本实例进程优先级";
 fn priority_key(p: ProcessPriority) -> &'static str {
     match p {
@@ -65,11 +63,7 @@ pub(super) const TARGET: &str = "独立安装目录";
 pub(super) const CACHE: &str = "缓存目录";
 pub(super) fn options_for(key: &str) -> &'static [(&'static str, &'static str)] {
     match key {
-        MEMORY => &[
-            ("default", "默认策略"),
-            ("auto", "自动估算"),
-            ("fixed", "固定额度"),
-        ],
+        MEMORY => &[("auto", "推荐"), ("fixed", "固定额度")],
         JAVA => &[
             ("auto", "自动匹配"),
             ("game_default", "仅用游戏推荐版本"),
@@ -83,12 +77,6 @@ pub(super) fn options_for(key: &str) -> &'static [(&'static str, &'static str)] 
             ("max", "最大化"),
             ("sized", "指定大小"),
         ],
-        SMART => &[("off", "关闭"), ("on", "开启 · 平衡")],
-        LOCAL_SMART => &[
-            ("inherit", "跟随全局"),
-            ("off", "关闭"),
-            ("on", "开启 · 平衡"),
-        ],
         PRIORITY => &[
             ("below", "低于正常"),
             ("normal", "正常"),
@@ -101,9 +89,9 @@ pub(super) fn options_for(key: &str) -> &'static [(&'static str, &'static str)] 
             ("above", "高于正常"),
         ],
         GC => &[
-            ("default", "跟随游戏推荐 · 通用首选"),
-            ("g1", "G1 · 通用，Java 8 起"),
-            ("zgc", "分代 ZGC · 低停顿，Java 21 起"),
+            ("default", "跟随游戏或整合包"),
+            ("g1", "G1 · Java 8 起"),
+            ("zgc", "分代 ZGC · Java 21 起"),
             ("unspecified", "交由 JVM 或自定义参数"),
         ],
         WAIT => &[("yes", "等待命令完成"), ("no", "无需等待")],
@@ -202,8 +190,7 @@ impl Record {
             Self::Game(g) => {
                 let (m, mb) = match g.memory {
                     Some(MemorySetting::Fixed { megabytes }) => ("fixed", megabytes),
-                    Some(MemorySetting::Auto) => ("auto", 4096),
-                    _ => ("default", 4096),
+                    _ => ("auto", 4096),
                 };
                 let (java, min, max, path) = match &g.java {
                     JavaSelection::Range { min, max } => ("range", *min, *max, String::new()),
@@ -235,7 +222,6 @@ impl Record {
                     ),
                 };
                 for (k, v) in [
-                    (SMART, if g.jvm_policy.smart { "on" } else { "off" }),
                     (PRIORITY, priority_key(g.jvm_policy.priority)),
                     (MEMORY, m),
                     (JAVA, java),
@@ -356,7 +342,6 @@ impl Record {
                             megabytes: number(MB)?,
                         }),
                         "auto" => Some(MemorySetting::Auto),
-                        "default" => None,
                         _ => return Err("未知默认内存策略。".into()),
                     };
                 }
@@ -381,9 +366,6 @@ impl Record {
                 }
                 if changed(&[TITLE]) {
                     n.window_title = nonempty(TITLE);
-                }
-                if changed(&[SMART]) {
-                    n.jvm_policy.smart = v[SMART] == "on";
                 }
                 if changed(&[PRIORITY]) {
                     n.jvm_policy.priority =
@@ -477,13 +459,16 @@ fn draft_window(v: &Values) -> Result<GameWindow, String> {
 }
 
 #[test]
-fn global_memory_distinguishes_default_from_explicit_auto() {
+fn recommended_is_the_default_and_fixed_remains_explicit() {
     let base = Record::Game(LaunchDefaults::default());
     let mut v = base.fields();
-    assert_eq!(v[MEMORY], "default");
+    assert_eq!(v[MEMORY], "auto");
+    assert!(base.draft(&v).unwrap() == base);
+    v.insert(MEMORY, "fixed".into());
+    let fixed = base.draft(&v).unwrap();
+    assert!(matches!(&fixed,Record::Game(g) if matches!(g.memory,Some(MemorySetting::Fixed{..}))));
     v.insert(MEMORY, "auto".into());
-    let auto = base.draft(&v).unwrap();
-    assert!(matches!(&auto,Record::Game(g) if g.memory==Some(MemorySetting::Auto)));
-    v.insert(MEMORY, "default".into());
-    assert!(auto.draft(&v).unwrap() == base);
+    assert!(
+        matches!(fixed.draft(&v).unwrap(),Record::Game(g) if g.memory==Some(MemorySetting::Auto))
+    );
 }

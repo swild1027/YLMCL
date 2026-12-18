@@ -404,10 +404,11 @@ async fn import_curseforge_manifest<'a>(
     api: impl Fn() -> Result<curseforge::Api<'a>, CommandError>,
 ) -> Result<ImportModpackResponse, CommandError> {
     job.import_update(&PackImportUpdate::ResolvingDependencies);
-    let (plan, prefix) = job
+    let (plan, prefix, recommended) = job
         .metadata(|| curseforge::pack::prepare(manifest, &api))
         .await?;
-    let overrides = checked_overrides_prefix(&prefix)?;
+    let mut overrides = checked_overrides_prefix(&prefix)?;
+    overrides.memory_mb=recommended;
     import_plan(
         service,
         job,
@@ -636,10 +637,11 @@ async fn import_plan(
             }),
             java: request.java,
             player_name: None,
-            memory_mb: overrides.memory_mb,
+            memory_mb: None,
             components: loader_component.clone().into_iter().collect(),
         },
     )?;
+    instance.document.pack_memory_mb=overrides.memory_mb.filter(|mb|(512..=65536).contains(mb));
     let scope = crate::runtime::SessionScope::for_instance(&instance);
     job.reserve_scope(&service.coordination, scope)?;
     let game_dir = instance.game_dir();
@@ -3786,7 +3788,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ftb_manifest_import_preserves_paths_filters_server_files_and_sets_memory() {
+    async fn ftb_manifest_preserves_paths_filters_server_files_and_recommends_memory() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/file", listener.local_addr().unwrap());
@@ -3831,7 +3833,8 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(imported.instance.memory_mb, Some(6144));
+        assert_eq!(imported.instance.memory_mb,None);
+        assert!(service.version_memory_preview(&imported.instance.id,None).unwrap().reason.contains("6144"));
         assert_eq!(imported.loader.unwrap().version, "21.1.72");
         assert_eq!(
             std::fs::read(imported.instance.game_dir.join("kubejs/data/client.toml")).unwrap(),
@@ -4368,7 +4371,7 @@ mod tests {
         let path = data.path().join("client.zip");
         let manifest = br#"{
             "manifestType":"minecraftModpack", "manifestVersion":1,
-            "minecraft":{"version":"1.20.1","modLoaders":[{"id":"forge-1.20.1-47.4.0","primary":true}]},
+            "minecraft":{"version":"1.20.1","recommendedRam":8196,"modLoaders":[{"id":"forge-1.20.1-47.4.0","primary":true}]},
             "files":[{"projectID":42,"fileID":100,"required":false}],
             "overrides":"overrides"
         }"#;
@@ -4397,6 +4400,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.instance.name, "My CurseForge pack");
+        assert_eq!(response.instance.memory_mb,None);
+        assert!(service.version_memory_preview(&response.instance.id,None).unwrap().reason.contains("8196"));
         assert!(crate::source::source_supports_install(
             &response.instance.source
         ));

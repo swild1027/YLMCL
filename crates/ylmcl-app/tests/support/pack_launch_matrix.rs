@@ -60,7 +60,7 @@ fn cases(
     };
     vec![
       ("mrpack","mrpack",bundle(&[("modrinth.index.json",json!({"formatVersion":1,"game":"minecraft","versionId":"1","name":"Fixture","files":[],"dependencies":{"minecraft":mc}}).to_string().as_bytes())],"modpack-icon.png")),
-      ("curseforge","zip",bundle(&[("manifest.json",json!({"manifestType":"minecraftModpack","manifestVersion":1,"minecraft":{"version":mc,"modLoaders":[]},"files":[],"overrides":"overrides"}).to_string().as_bytes())],"overrides/kubejs/config/packicon.png")),
+      ("curseforge","zip",bundle(&[("manifest.json",json!({"manifestType":"minecraftModpack","manifestVersion":1,"minecraft":{"version":mc,"recommendedRam":3072,"modLoaders":[]},"files":[],"overrides":"overrides"}).to_string().as_bytes())],"overrides/kubejs/config/packicon.png")),
       ("prism","zip",bundle(&[("example/mmc-pack.json",json!({"formatVersion":1,"components":[{"uid":"net.minecraft","version":mc}]}).to_string().as_bytes()),("example/instance.cfg",if with_icon { b"name=Fixture\niconKey=author" } else { b"name=Fixture" })],"example/author.png")),
       ("hmcl","zip",bundle(&[("modpack.json",b"{}"),("minecraft/pack.json",json!({"jar":mc}).to_string().as_bytes())],"minecraft/kubejs/config/packicon.png")),
       ("mcbbs","zip",bundle(&[("mcbbs.packmeta",json!({"manifestType":"minecraftModpack","manifestVersion":2,"addons":[{"id":"game","version":mc}],"files":[]}).to_string().as_bytes())],"modpack-icon.png")),
@@ -218,12 +218,21 @@ async fn all_distribution_adapters_start_a_real_jvm() {
             if tuned {
                 let mut profile = prior.clone();
                 profile.memory = Some(ylmcl_contract::MemorySetting::Fixed { megabytes: 2048 });
-                profile.jvm_policy.smart = true;
+                profile.gc = Some(ylmcl_contract::GcSetting::StandardG1);
                 profile.jvm_arguments = Some(vec![
                     "-Dylmcl.test.tuning=true".into(),
                     "-XX:MaxHeapSize=4G".into(),
                 ]);
                 app.save_launch_defaults(profile, prior.clone()).unwrap();
+            }
+            let verify_hint = format == "curseforge"
+                && ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"]
+                    .iter()
+                    .all(|n| std::env::var_os(n).is_none());
+            if verify_hint {
+                let preview = app.version_memory_preview(&id, None).unwrap();
+                assert!(preview.reason.contains("3072"));
+                assert!(preview.allocated_mb <= 3072);
             }
             let mut launch = LaunchRequest::new("", "");
             launch.instance_id = Some(id.clone());
@@ -234,6 +243,25 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 .await
                 .unwrap_or_else(|e| panic!("{format} launch: {e}"));
             assert_eq!(report.exit_code, Some(0), "{format} JVM exit");
+            if verify_hint {
+                let args = fs::read_to_string(report.game_dir.join("heap-witness.txt")).unwrap();
+                let mb = app
+                    .launch_attempts(&id)
+                    .unwrap()
+                    .into_iter()
+                    .find(|a| a.session_id == report.session_id)
+                    .unwrap()
+                    .environment["内存额度"]
+                    .parse::<i32>()
+                    .unwrap();
+                assert!(mb <= 3072);
+                assert_eq!(
+                    args,
+                    format!("-Xmx{mb}M"),
+                    "unexpected heap or forced collector"
+                );
+                println!("CurseForge: child verified author-based heap and no forced collector");
+            }
             if tuned {
                 assert_eq!(
                     fs::read_to_string(report.game_dir.join("tuning-witness.txt")).unwrap(),

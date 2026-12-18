@@ -21,7 +21,7 @@ pub(super) fn instance_options(key: &str) -> &'static [(&'static str, &'static s
         ],
         INSTANCE_MEMORY => &[
             ("inherit", "跟随启动器"),
-            ("auto", "自动配置"),
+            ("auto", "推荐"),
             ("fixed", "固定额度"),
         ],
         INSTANCE_WINDOW => &[
@@ -83,7 +83,7 @@ impl InstanceLaunch {
             ..LaunchDefaults::default()
         })
         .fields();
-        for key in [JAVA, MIN, MAX, EXE, PRE, SMART, PRIORITY] {
+        for key in [JAVA, MIN, MAX, EXE, PRE, PRIORITY] {
             values.remove(key);
         }
         values
@@ -105,15 +105,6 @@ impl InstanceLaunch {
                 .into(),
             );
         }
-        v.insert(
-            LOCAL_SMART,
-            match s.smart_tuning {
-                Some(true) => "on",
-                Some(false) => "off",
-                None => "inherit",
-            }
-            .into(),
-        );
         v.insert(
             LOCAL_PRIORITY,
             s.process_priority
@@ -217,13 +208,6 @@ impl InstanceLaunch {
         if changed(AUTO_JOIN) {
             s.auto_join_server = text(AUTO_JOIN);
         }
-        if changed(LOCAL_SMART) {
-            s.smart_tuning = match v[LOCAL_SMART].as_str() {
-                "on" => Some(true),
-                "off" => Some(false),
-                _ => None,
-            };
-        }
         if changed(LOCAL_PRIORITY) {
             s.process_priority = priority_value(&v[LOCAL_PRIORITY]);
         }
@@ -291,8 +275,8 @@ impl InstanceLaunch {
         let origin = |local| if local { "实例" } else { "全局" };
         let memory = |m| match m {
             Some(MemorySetting::Fixed { megabytes }) => format!("{megabytes} MiB"),
-            Some(MemorySetting::Auto) => "自动估算".into(),
-            _ => "按 JVM 参数或默认预算".into(),
+            Some(MemorySetting::Auto) => "推荐".into(),
+            _ => "推荐或手写上限".into(),
         };
         let window = |w| match w {
             GameWindow::Sized { width, height } => format!("{width} × {height}"),
@@ -321,15 +305,6 @@ impl InstanceLaunch {
             )
         };
         Some(match label {
-            "内存分配" => format!(
-                "全局 {} · 生效策略 {}（{}）",
-                memory(g.memory),
-                memory(e.memory),
-                origin(!matches!(
-                    l.memory,
-                    None | Some(MemorySetting::FollowGlobal)
-                ))
-            ),
             "游戏窗口" => format!(
                 "全局 {} · 生效 {}（{}） · 标题 {}（{}）",
                 window(g.window),
@@ -339,9 +314,7 @@ impl InstanceLaunch {
                 origin(l.window_title.is_some())
             ),
             "高级启动选项" => format!(
-                "调优 {}（{}） · 优先级 {}（{}） · GC {}（{}）\nJVM 参数（{}）{}\n游戏参数（{}）{}",
-                if e.smart_tuning? { "开" } else { "关" },
-                origin(l.smart_tuning.is_some()),
+                "优先级 {}（{}） · GC {}（{}）\nJVM 参数（{}）{}\n游戏参数（{}）{}",
                 match e.process_priority? {
                     ProcessPriority::Normal => "正常",
                     ProcessPriority::AboveNormal => "高于正常",
@@ -352,7 +325,7 @@ impl InstanceLaunch {
                     Some(GcSetting::GenerationalZgc) => "分代 ZGC",
                     Some(GcSetting::StandardG1) => "G1",
                     Some(GcSetting::Unspecified) => "JVM 或手动参数",
-                    _ => "游戏推荐",
+                    _ => "跟随游戏或整合包",
                 },
                 origin(!matches!(l.gc, None | Some(GcSetting::FollowGlobal))),
                 origin(l.jvm_arguments.is_some()),

@@ -288,9 +288,6 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
             Some(GcSetting::GenerationalZgc) => GarbageCollector::GenerationalZgc,
             Some(GcSetting::StandardG1) => GarbageCollector::StandardG1,
             Some(GcSetting::Unspecified) => GarbageCollector::Unspecified,
-            Some(GcSetting::FollowGlobal) | None if spec.settings.smart_tuning == Some(true) => {
-                GarbageCollector::Smart
-            }
             Some(GcSetting::FollowGlobal) | None => GarbageCollector::Default,
         },
         ..options
@@ -403,7 +400,7 @@ pub(crate) fn prepare_from_plan(
     let (program, mut args, java, java_major, java_source, candidates) =
         resolve_program(config, spec.java.as_deref(), &plan, selected)?;
     let tuning = if config.launch_test_hook.is_none() {
-        use ylmcl_orchestrator::java_tuning::{self, Tuning};
+        use ylmcl_orchestrator::java_tuning;
         let tuning = if spec.settings.gc == Some(GcSetting::StandardG1) {
             Some(
                 java_tuning::confirm_g1(&java, java_major)
@@ -415,15 +412,7 @@ pub(crate) fn prepare_from_plan(
                     .map_err(CommandError::invalid_argument)?,
             )
         } else {
-            (spec.settings.smart_tuning == Some(true)).then(|| {
-                if spec.settings.gc == Some(GcSetting::Unspecified) {
-                    Tuning::Explicit
-                } else if java_major < 8 {
-                    Tuning::Unsupported
-                } else {
-                    java_tuning::apply(&java, &mut args)
-                }
-            })
+            None
         };
         args.push(plan.main_class.clone());
         args.extend(plan.game_args.iter().cloned());

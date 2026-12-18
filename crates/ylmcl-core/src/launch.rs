@@ -381,7 +381,6 @@ pub fn resolve_legacy_launch_plan(
     let version = VersionView {
         id: &resolved.id,
         version_type: &resolved.version_type,
-        java_major: resolved.java_major,
         jvm_arguments: &resolved.jvm_arguments,
         default_user_jvm_arguments: &resolved.default_user_jvm_arguments,
         game_arguments: &resolved.game_arguments,

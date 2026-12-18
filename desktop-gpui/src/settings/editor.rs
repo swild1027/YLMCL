@@ -481,7 +481,7 @@ impl Editor {
             MEMORY | INSTANCE_MEMORY => Some((
                 "memory-help",
                 "内存额度控制游戏可用的 Java 堆。游戏和电脑的总占用还包括其他开销。",
-                "自动估算会考虑可用内存和模组数量。固定额度过高可能挤占系统空间。手写参数请核对下方实际采用的策略。",
+                "推荐值优先参考整合包作者，缺少建议时再看游戏版本和模组数量。启动时会为系统预留空间。手写堆参数和固定额度优先。",
             )),
             ISO | INSTANCE_ISOLATION => Some((
                 "isolation-help",
@@ -517,11 +517,6 @@ impl Editor {
                 "concurrency-help",
                 "并发数影响同时传输的文件数量，过高也可能造成重试。",
                 "想限制带宽时请使用传输限速。网络不稳定时可保留默认策略，观察下载任务的来源活动。",
-            )),
-            SMART | LOCAL_SMART => Some((
-                "tuning-help",
-                "根据游戏和运行环境准备额外的 Java 参数。",
-                "只影响使用这项设置的启动，不能保证提高帧率。手动设置过 JVM 参数时，请核对实际采用的配置。",
             )),
             _ => None,
         };
@@ -577,10 +572,9 @@ impl Editor {
                     )
                     .child(muted(
                         match self.values[key].as_str() {
-                            "default"=>"已手动指定的内存参数优先。未指定时，开启智能调优会自动估算，其他情况沿用默认额度。",
-                            "inherit" => "沿用启动器默认值。以后修改默认内存，这个实例也会跟随。",
+                            "inherit" => "这份游戏跟随启动器。也可以单独为它选择推荐值或固定上限。",
                             "fixed" => "拖动快速选额度，或直接输入精确的 MiB。",
-                            _ => "启动时按可用内存和实例的 Mod 数量估算，同时为系统留出空间。",
+                            _ => "优先参考整合包建议。没有建议时按游戏版本和模组规模估算，启动时根据可用内存调整。",
                         },
                         cx,
                     ));
@@ -965,22 +959,10 @@ impl Editor {
                                 "保存后跟随全局 GC 策略，后续全局修改也会生效。"
                             }
                             _ => {
-                                "不确定时跟随游戏推荐。G1 较省内存；分代 ZGC 更重视低停顿，适合内存充裕的设备。"
+                                "默认保留游戏和整合包指定的回收器。没有指定时由 Java 选择。"
                             }
                         };
                         pane = pane.child(muted(hint, cx));
-                    }
-                    if matches!(k, SMART | LOCAL_SMART) {
-                        let note = if k == LOCAL_SMART && self.values[GC] == "default" {
-                            "GC 沿用全局策略。内存预估会随调优设置更新。"
-                        } else if matches!(self.values[GC].as_str(), "g1" | "zgc") {
-                            "优先采用手动选择的回收器，自动内存仍按负载估算。"
-                        } else if self.values[GC] == "unspecified" {
-                            "当前由 Java 或自定义参数接管 GC，智能调优不会追加回收参数。"
-                        } else {
-                            "优先采用游戏推荐的回收器。自动内存参考可用内存和已启用模组，不改变固定上限。"
-                        };
-                        pane = pane.child(muted(note, cx));
                     }
                 }
             }
@@ -1002,18 +984,7 @@ impl Editor {
                 let note = if matches!(self.kind, Kind::Instance(_)) {
                     match &self.instance_preview {
                         Some(Ok(p)) => {
-                            let chosen = if self.values[INSTANCE_MEMORY] == "fixed" {
-                                self.values[MB].trim().parse::<i32>().ok()
-                            } else {
-                                Some(p.allocated_mb)
-                            };
-                            format!(
-                                "物理内存 {} MiB · 当前可用 {} MiB · 分配{} · 固定上限 {} MiB",
-                                p.capacity.total_mb,
-                                p.capacity.available_mb,
-                                chosen.map_or_else(|| "待输入".into(), |n| format!(" {n} MiB")),
-                                p.capacity.max_fixed_mb
-                            )
+                            p.reason.clone()
                         }
                         Some(Err(e)) => format!("无法读取实例内存预估：{e}"),
                         None => "正在读取实例内存预估…".into(),
@@ -1066,7 +1037,12 @@ impl Editor {
                 .max_w(rems(35.))
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap_2()
+                .child(crate::ui::row()
+                    .items_center()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(21.)).text_color(cx.theme().primary)
+                        .child(chosen.map_or_else(||"待输入".into(), |n|if n%1024==0{format!("{} GiB",n/1024)}else{format!("{n} MiB")})))
+                    .child(muted("游戏内存上限 · 按需使用",cx)))
                 .child(
                     div()
                         .h_2()
@@ -1093,14 +1069,8 @@ impl Editor {
                         .flex_wrap()
                         .justify_between()
                         .gap_2()
-                        .child(muted(format!("已使用 {used} / {total} MiB"), cx))
-                        .child(muted(
-                            chosen.map_or_else(
-                                || "游戏分配待输入".into(),
-                                |n| format!("游戏分配 {n} MiB"),
-                            ),
-                            cx,
-                        )),
+                        .child(muted(format!("系统已用 {used} / {total} MiB"), cx))
+                        .child(muted(format!("当前可用 {free} MiB"),cx)),
                 ),
         )
     }
@@ -1165,7 +1135,7 @@ impl Editor {
             return "跟随启动器 · 默认值未读取".into();
         };
         if field == MEMORY && defaults.memory.is_none() {
-            return "跟随启动器 · 按启动配置解析".into();
+            return if defaults.effective(&Default::default()).memory.is_none() { "跟随启动器 · 手写内存参数" } else { "跟随启动器 · 推荐" }.into();
         }
         let values = Record::Game(defaults.clone()).fields();
         let current = &values[field];
@@ -1181,25 +1151,14 @@ impl Editor {
         format!("跟随启动器 · {desc}")
     }
 
-    fn advanced_summary(&self, key: &'static str) -> String {
-        if key == LOCAL_SMART
-            && [JVM_MODE, GAME_MODE, LOCAL_PRIORITY]
-                .iter()
-                .any(|k| self.values[k] != "inherit")
-        {
-            return "含实例独立设置".into();
-        }
+    fn advanced_summary(&self, local:bool) -> String {
         match self.values[GC].as_str() {
             "g1" => "G1".into(),
             "zgc" => "分代 ZGC".into(),
-            "unspecified" => self.summary(GC),
-            _ if key == LOCAL_SMART => match self.values[key].as_str() {
-                "on" => "智能调优 · GC 跟随全局".into(),
-                "off" => "智能调优关闭 · GC 跟随全局".into(),
-                _ => "跟随全局".into(),
-            },
-            _ if self.values[key] == "on" => "智能调优 · 平衡".into(),
-            _ => self.summary(GC),
+            "unspecified" => "Java 或自定义参数".into(),
+            _ if local && [JVM_MODE, GAME_MODE, LOCAL_PRIORITY].iter().any(|k|self.values[k]!="inherit") =>"含实例独立设置".into(),
+            _ if local => "跟随启动器".into(),
+            _ => "跟随游戏或整合包".into(),
         }
     }
     fn summary(&self, key: &'static str) -> String {
@@ -1315,7 +1274,7 @@ impl Render for Editor {
                         window.extend([W, H]);
                     }
                     window.push(TITLE);
-                    let mut advanced = vec![LOCAL_SMART, LOCAL_PRIORITY, GC];
+                    let mut advanced = vec![LOCAL_PRIORITY, GC];
                     for (mode, key) in [(JVM_MODE, JVM), (GAME_MODE, ARGS)] {
                         advanced.push(mode);
                         if self.values[mode] == "custom" {
@@ -1352,7 +1311,7 @@ impl Render for Editor {
                         .children(self.instance_short_policies(w, cx))
                         .child(self.group(
                             "高级启动选项",
-                            self.advanced_summary(LOCAL_SMART),
+                            self.advanced_summary(true),
                             &advanced,
                             w,
                             cx,
@@ -1371,13 +1330,13 @@ impl Render for Editor {
                     }
                     ks.push(TITLE);
                     d = d.child(self.group("游戏窗口", self.summary(WINDOW), &ks, w, cx));
-                    let mut ks = vec![SMART, PRIORITY, GC, JVM, ARGS, PRE];
+                    let mut ks = vec![PRIORITY, GC, JVM, ARGS, PRE];
                     if !self.values[PRE].is_empty() {
                         ks.push(WAIT)
                     }
                     d = d.child(self.group(
                         "高级启动选项",
-                        self.advanced_summary(SMART),
+                        self.advanced_summary(false),
                         &ks,
                         w,
                         cx,

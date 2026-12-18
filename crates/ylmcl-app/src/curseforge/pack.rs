@@ -23,6 +23,8 @@ struct Manifest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Minecraft {
+    #[serde(default)]
+    recommended_ram: serde_json::Value,
     version: String,
     mod_loaders: Vec<Loader>,
 }
@@ -97,7 +99,7 @@ impl Manifest {
 pub(crate) async fn prepare<'a>(
     bytes: &[u8],
     api: impl FnOnce() -> Result<Api<'a>, CommandError>,
-) -> Result<(ModpackPlan, String), CommandError> {
+) -> Result<(ModpackPlan, String, Option<i32>), CommandError> {
     let manifest = Manifest::parse(bytes)?;
     let loader = manifest.loader()?;
     let mut entries = HashSet::new();
@@ -118,6 +120,12 @@ pub(crate) async fn prepare<'a>(
             files,
         },
         manifest.overrides,
+        manifest
+            .minecraft
+            .recommended_ram
+            .as_u64()
+            .filter(|mb| (512..=65536).contains(mb))
+            .map(|v| v as i32),
     ))
 }
 

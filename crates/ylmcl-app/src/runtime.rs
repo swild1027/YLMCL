@@ -1024,12 +1024,8 @@ fn resolve_target(
         if let Some(megabytes) = request.memory_mb {
             settings.memory = Some(ylmcl_contract::MemorySetting::Fixed { megabytes });
         }
-        let memory_mb = launch_settings::memory_mb(
-            request.memory_mb,
-            settings.memory,
-            Some(&instance),
-            settings.smart_tuning == Some(true),
-        )?;
+        let memory_mb =
+            launch_settings::memory_mb(request.memory_mb, settings.memory, Some(&instance))?;
         let memory_mb = launch_settings::instance_budget(&settings, memory_mb)?;
         let java = request
             .java
@@ -1098,7 +1094,7 @@ fn resolve_target(
                     .map(|who| who.player_name.clone())
                     .or_else(|| request.player_name.clone().filter(|name| !name.is_empty()))
                     .unwrap_or_else(|| "Player".to_string()),
-                memory_mb: launch_settings::memory_mb(request.memory_mb, None, None, false)?,
+                memory_mb: launch_settings::memory_mb(request.memory_mb, None, None)?,
                 uuid: identity.map(|who| who.player_uuid.clone()),
                 access_token: identity.and_then(|who| who.access_token.clone()),
                 account_type: account_type.to_owned(),
@@ -1435,7 +1431,7 @@ async fn launch_owned(
             ),
         );
         if let Some(tuning) = prepared.tuning {
-            a.environment("智能调优方案", tuning.description().to_string());
+            a.environment("垃圾回收器", tuning.description().to_string());
         }
     }
     let log_path = prepare_log(&target.scope, &session_id, &prepared)?;

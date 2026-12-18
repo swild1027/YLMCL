@@ -650,12 +650,8 @@ impl AppService {
             let effective =
                 instances::launch_defaults(data)?.effective(&environment.document.settings);
             if effective.memory == Some(ylmcl_contract::MemorySetting::Auto) {
-                let megabytes = crate::launch_settings::memory_mb(
-                    None,
-                    effective.memory,
-                    Some(&environment),
-                    effective.smart_tuning == Some(true),
-                )?;
+                let megabytes =
+                    crate::launch_settings::memory_mb(None, effective.memory, Some(&environment))?;
                 staged.document.settings.memory =
                     Some(ylmcl_contract::MemorySetting::Fixed { megabytes });
             }

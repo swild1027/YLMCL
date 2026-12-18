@@ -391,11 +391,12 @@ impl Panel {
                 "应用备份中的分项选择".to_owned(),
             ));
         }
-        if plan.old_game.jvm_policy != plan.game.jvm_policy {
+        if plan.old_game.jvm_policy.unwrap_or_default().priority
+            != plan.game.jvm_policy.unwrap_or_default().priority
+        {
             let describe = |p: ylmcl_contract::JvmPolicy| {
                 format!(
-                    "智能调优{} · {}",
-                    if p.smart { "开启" } else { "关闭" },
+                    "优先级{}",
                     match p.priority {
                         ylmcl_contract::ProcessPriority::Normal => "正常",
                         ylmcl_contract::ProcessPriority::BelowNormal => "低于正常",

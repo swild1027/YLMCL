@@ -8,7 +8,6 @@ use std::path::Path;
 /// caller kept a MergedVersion or a launch Resolved.
 pub(crate) struct VersionView<'a> {
     pub id: &'a str,
-    pub java_major: i32,
     pub version_type: &'a str,
     pub jvm_arguments: &'a [Value],
     pub default_user_jvm_arguments: &'a [Value],
@@ -309,14 +308,8 @@ pub(crate) fn build_jvm_args(
     } else if conflicting_collectors(args.iter().chain(&extra).map(String::as_str)) {
         return Err(PlanError::ConflictingGc(version.id.to_string()));
     }
-    // Preserve the existing launcher default, but never override an explicit
-    // negative flag. Smart mode resolves its fallback on the selected VM.
-    if launch.garbage_collector == GarbageCollector::Default
-        && version.java_major >= 8
-        && !args.iter().chain(&extra).any(|s| collector(s).is_some())
-    {
-        args.push("-XX:+UseG1GC".into());
-    }
+    // With no explicit policy, preserve the evaluated distribution options.
+    // If neither the game nor the player selected a GC, let this VM choose.
     args.retain(|a| {
         !a.to_lowercase().starts_with("-djna.tmpdir=")
             && !a.to_lowercase().starts_with("-djava.io.tmpdir=")
@@ -530,7 +523,6 @@ mod tests {
     ) -> Result<Vec<String>, PlanError> {
         let version = VersionView {
             id: "26.3",
-            java_major: 21,
             version_type: "release",
             jvm_arguments: &jvm,
             default_user_jvm_arguments: &default_user,
@@ -559,7 +551,6 @@ mod tests {
         let defaults = [json!("-XX:+UseG1GC"), json!("-XX:+UseStringDeduplication")];
         let view = VersionView {
             id: "custom",
-            java_major: 17,
             version_type: "release",
             jvm_arguments: &[],
             default_user_jvm_arguments: &defaults,
@@ -627,6 +618,15 @@ mod tests {
     }
 
     #[test]
+    fn inherited_collector_does_not_invent_a_fallback() {
+        for defaults in [vec![], vec![json!("-XX:-UseZGC")]] {
+            let args = jvm_args(defaults, vec![], 4096).unwrap();
+            assert!(!args
+                .iter()
+                .any(|s| crate::jvm::collector(s).is_some_and(|(_, on)| on)));
+        }
+    }
+    #[test]
     fn a_disabled_collector_flag_is_not_an_enabled_collector() {
         let args = jvm_args(
             vec![json!("-XX:-UseZGC"), json!("-XX:+UseG1GC")],
@@ -662,7 +662,6 @@ mod tests {
         let mut version = VersionView {
             id: "test",
             version_type: "release",
-            java_major: 17,
             jvm_arguments: &[],
             default_user_jvm_arguments: &[],
             game_arguments: &game_arguments,
