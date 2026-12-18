@@ -286,6 +286,11 @@ fn acquire_game_scope(
 ) -> Result<(), CommandError> {
     acquire_scope(coordination, scope, owner.clone())?;
     ensure_previous_session_is_settled(coordination, scope)
+        .map(|rows| {
+            if matches!(owner, BusyOwner::Session(_)) {
+                prune_records(scope, &rows)
+            }
+        })
         .inspect_err(|_| release_scope(coordination, scope, owner))
 }
 
@@ -699,7 +704,7 @@ pub(crate) fn list_sessions(
 fn ensure_previous_session_is_settled(
     coordination: &SharedCoordination,
     scope: &SessionScope,
-) -> Result<(), CommandError> {
+) -> Result<Vec<SessionRecord>, CommandError> {
     let active = active_session_ids(coordination);
     let (records, issues) = read_session_records(scope)?;
     if let Some(issue) = issues.first() {
@@ -719,7 +724,7 @@ fn ensure_previous_session_is_settled(
     {
         ensure_session_is_settled(scope, &derive_report(scope, record, &active))?;
     }
-    Ok(())
+    Ok(records)
 }
 
 fn ensure_session_is_settled(
@@ -1235,7 +1240,6 @@ async fn launch_owned(
     }
     observe(LaunchStage::ResolvingVersion);
     let config = &service.config;
-    prune_terminal_sessions(&target.scope);
     if let Some(instance) = &target.instance {
         let isolation = instance.isolation_override()?;
         target.spec.isolation = isolation.or_else(|| instance.effective_isolation());
@@ -1549,7 +1553,7 @@ async fn launch_owned(
             let (settled, exit) = settled
                 .map(DesktopSessionControl::split)
                 .unwrap_or_default();
-            monitor_session(
+            let outcome = monitor_session(
                 session,
                 monitor_secrets,
                 exit,
@@ -1563,8 +1567,8 @@ async fn launch_owned(
                 sender,
             )
             .await;
-            if let Some(settled) = settled {
-                let _ = settled.send(());
+            if let (Some(settled), Some(report)) = (settled, outcome) {
+                let _ = settled.send(report);
             }
         });
         Ok::<_, CommandError>(record)
@@ -1586,13 +1590,20 @@ async fn launch_owned(
             }
         },
         None => {
-            // A fast JVM may already have exited; read the monitor's durable state.
-            let latest = read_session_records(&target.scope)?
-                .0
-                .into_iter()
-                .find(|r| r.session_id == record.session_id)
-                .unwrap_or(record.clone());
-            derive_report(&target.scope, &latest, &active_session_ids(coordination))
+            // The owner keeps the live record until it has published the exit.
+            // Only a finished monitor requires a receipt read. Do not reload
+            // unrelated historical sessions on the normal launch path.
+            let active = active_session_ids(coordination);
+            if active.contains(&record.session_id) {
+                derive_report(&target.scope, &record, &active)
+            } else {
+                let latest = read_session_records(&target.scope)?
+                    .0
+                    .into_iter()
+                    .find(|r| r.session_id == record.session_id)
+                    .unwrap_or(record.clone());
+                derive_report(&target.scope, &latest, &active)
+            }
         }
     };
     if awaiting.state == SessionState::Lost {
@@ -1741,7 +1752,7 @@ fn prepare_log(
     })?;
     let path = scope.logs_dir.join(format!("{session_id}.log"));
     let mut file = OpenOptions::new()
-        .create(true)
+        .create_new(true)
         .append(true)
         .open(&path)
         .map_err(|error| io_error("create the session log", &path, error.to_string()))?;
@@ -1773,7 +1784,7 @@ async fn monitor_session(
     #[cfg(windows)] mut maximize: bool,
     timeout_ms: Option<u64>,
     sender: Option<oneshot::Sender<SessionReport>>,
-) {
+) -> Option<SessionReport> {
     let StartedSession {
         mut child,
         guard,
@@ -1835,7 +1846,7 @@ async fn monitor_session(
                 if success {
                     drop(guard);
                     let _ = exit.reply.send(outcome);
-                    return;
+                    return None;
                 }
                 let _ = exit.reply.send(outcome);
             }
@@ -1888,8 +1899,9 @@ async fn monitor_session(
     let report = derive_report(scope, &record, &Default::default());
     drop(guard);
     if let Some(sender) = sender {
-        let _ = sender.send(report);
+        let _ = sender.send(report.clone());
     }
+    Some(report)
 }
 
 const RETAIN_TERMINAL_SESSIONS: usize = 8;
@@ -1920,6 +1932,10 @@ fn prune_terminal_sessions(scope: &SessionScope) {
     let Ok((records, _)) = read_session_records(scope) else {
         return;
     };
+    prune_records(scope, &records);
+}
+
+fn prune_records(scope: &SessionScope, records: &[SessionRecord]) {
     for record in records
         .iter()
         .filter(|r| matches!(r.state, SessionState::Exited | SessionState::Terminated))

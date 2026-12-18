@@ -26,7 +26,11 @@ impl Tuning {
     }
 }
 
+#[cfg(test)]
 fn compatible(text: &str, expected: &[&str]) -> Option<i32> {
+    verified_vm(text, expected).map(|vm| vm.major)
+}
+fn verified_vm(text: &str, expected: &[&str]) -> Option<super::java_probe::JavaObservation> {
     let vm = super::java_probe::parse(text).ok()?;
     let hotspot = text
         .lines()
@@ -38,13 +42,18 @@ fn compatible(text: &str, expected: &[&str]) -> Option<i32> {
             .iter()
             .all(|expected| flags.clone().any(|f| f == *expected))
     });
-    (hotspot && reported).then_some(vm.major)
+    (hotspot && reported).then_some(vm)
 }
 
-fn supports(java: &Path, flags: &[&str]) -> Option<i32> {
+fn supports(java: &Path, flags: &'static [&'static str]) -> Option<i32> {
     let mut opts = vec!["-Xms64M", "-Xmx256M", "-XX:+PrintCommandLineFlags"];
     opts.extend_from_slice(flags);
-    compatible(&super::java_probe::run(java, &opts).ok()?, flags)
+    super::java_probe::verified(java, flags, true, || {
+        let output = super::java_probe::run(java, &opts)?;
+        verified_vm(&output, flags).ok_or_else(|| "unconfirmed VM capabilities".to_owned())
+    })
+    .ok()
+    .map(|vm| vm.major)
 }
 
 /// Never replace a distribution's chosen GC, e.g. the ZGC branch of 26.1+.

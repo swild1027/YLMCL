@@ -99,7 +99,7 @@ foreach ($case in 'abort', 'handoff') {
 
         $owner = Identity $monitor
         @{
-            schema_version = 1; session_id = 's-fixture'; state = 'started'; owner_pid = $owner.pid;
+            schema_version = 1; session_id = 's-fixture'; instance_id = 'witness-game'; state = 'started'; owner_pid = $owner.pid;
             owner_created = $owner.created; pid = $manifest.game.pid; process_created = $manifest.game.created;
         } | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding utf8NoBOM
         $monitor.StandardInput.Write('C')
@@ -123,6 +123,8 @@ foreach ($case in 'abort', 'handoff') {
         New-Item -ItemType File -Path $parentSignal | Out-Null
         Await { (Test-Path -LiteralPath $restored) -and (Get-Content -LiteralPath $restored) -eq 's-fixture' } 'Wrong restored profile or session.'
         if (!$monitor.WaitForExit(5000) -or $monitor.ExitCode -ne 0) { throw 'Supervisor did not exit successfully.' }
+        $notification = Get-Content -LiteralPath (Join-Path $profile 'native-desktop/game-exits/s-fixture.json') -Raw | ConvertFrom-Json
+        if ($notification.session -ne 's-fixture' -or $notification.instance -ne 'witness-game') { throw 'Mismatched restored session.' }
         "Native supervisor: abort, Java lease, exit 259, redaction, parent wait and restore passed. Private bytes: $memory MiB."
     } finally {
         foreach ($child in $monitor, $parent, $game) {

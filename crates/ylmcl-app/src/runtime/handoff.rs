@@ -20,15 +20,23 @@ pub struct SessionExit {
 }
 
 pub struct DesktopSessionControl {
-    pub finished: oneshot::Sender<()>,
+    /// Delivered only after log finalization and release of the session lease.
+    pub finished: oneshot::Sender<ylmcl_contract::SessionReport>,
     pub exit: Option<oneshot::Receiver<SessionExit>>,
     pub capture_console: bool,
 }
 
 impl DesktopSessionControl {
     pub(crate) fn observe(finished: oneshot::Sender<()>) -> Self {
+        let (tx, rx) = oneshot::channel();
+        // The legacy observer only waits for settlement. No success signal on monitor loss.
+        tokio::spawn(async move {
+            if rx.await.is_ok() {
+                let _ = finished.send(());
+            }
+        });
         Self {
-            finished,
+            finished: tx,
             exit: None,
             capture_console: true,
         }
@@ -37,7 +45,7 @@ impl DesktopSessionControl {
     pub(super) fn split(
         self,
     ) -> (
-        Option<oneshot::Sender<()>>,
+        Option<oneshot::Sender<ylmcl_contract::SessionReport>>,
         Option<oneshot::Receiver<SessionExit>>,
     ) {
         (Some(self.finished), self.exit)

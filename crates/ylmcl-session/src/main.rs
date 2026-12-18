@@ -229,6 +229,17 @@ mod supervisor {
         serde_json::to_writer_pretty(&mut temp, &receipt)?;
         temp.as_file().sync_all()?;
         temp.persist(record).map_err(|error| error.error)?;
+        // The durable process receipt stays authoritative. This hint lets
+        // an already reopened workbench find the exact failed session.
+        if code != 0 {
+            if let Some(instance) = receipt["instance_id"].as_str() {
+                let _ = ylmcl_session::ExitNotice {
+                    instance: instance.to_owned(),
+                    session: request.session_id.clone(),
+                }
+                .publish(&request.data);
+            }
+        }
         Ok(())
     }
 }

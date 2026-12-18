@@ -297,6 +297,41 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
     }
 }
 
+// Keep the first missing dependency in classpath order. The probes are
+// read-only and scoped to this launch; no cached file-existence decisions.
+fn missing_library(paths: &[PathBuf]) -> Option<&PathBuf> {
+    let first = |files: &[PathBuf]| files.iter().position(|p| !p.is_file());
+    if paths.len() < 64 {
+        return first(paths).map(|i| &paths[i]);
+    }
+    let lanes = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let chunk = paths.len().div_ceil(lanes);
+    std::thread::scope(|s| {
+        let tasks = paths
+            .chunks(chunk)
+            .skip(1)
+            .map(|part| {
+                (
+                    part,
+                    std::thread::Builder::new().spawn_scoped(s, move || first(part)),
+                )
+            })
+            .collect::<Vec<_>>();
+        let front = &paths[..chunk];
+        let mut missing = first(front).map(|i| &front[i]);
+        for (part, job) in tasks {
+            let result = job
+                .ok()
+                .and_then(|h| h.join().ok())
+                .unwrap_or_else(|| first(part));
+            if missing.is_none() {
+                missing = result.map(|i| &part[i]);
+            }
+        }
+        missing
+    })
+}
+
 pub(crate) fn plan(
     config: &AppConfig,
     spec: &LaunchSpec,
@@ -338,7 +373,7 @@ pub(crate) fn plan(
     }
 
     if config.launch_test_hook.is_none() && spec.settings.pre_launch_file_check != Some(false) {
-        if let Some(missing) = plan.classpath.iter().find(|path| !path.is_file()) {
+        if let Some(missing) = missing_library(&plan.classpath) {
             return Err(CommandError::new(
                 ErrorCode::InstallFailed,
                 format!(
@@ -721,5 +756,25 @@ mod architecture_tests {
         let rendered = format!("{prepared:?}");
         assert!(!rendered.contains("SUPER-SECRET-TOKEN"), "{rendered}");
         assert!(rendered.contains("tokens redacted"), "{rendered}");
+    }
+
+    #[test]
+    fn parallel_checks_preserve_order_and_notice_files_restored_between_launches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..128)
+            .map(|i| tmp.path().join(format!("dependency-{i}.jar")))
+            .collect();
+        for path in &paths {
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        assert_eq!(missing_library(&paths), None);
+        for i in [98, 52, 21] {
+            std::fs::remove_file(&paths[i]).unwrap();
+        }
+        for i in [21, 52, 98] {
+            assert_eq!(missing_library(&paths), Some(&paths[i]));
+            std::fs::write(&paths[i], b"repaired").unwrap();
+        }
+        assert_eq!(missing_library(&paths), None);
     }
 }

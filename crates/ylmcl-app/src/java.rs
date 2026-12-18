@@ -193,9 +193,21 @@ pub(crate) fn exe() -> &'static str {
 }
 
 fn observe(path: PathBuf, source: String, managed_id: Option<String>) -> Entry {
+    observe_java(path, source, managed_id, false)
+}
+fn observe_java(
+    path: PathBuf,
+    source: String,
+    managed_id: Option<String>,
+    for_launch: bool,
+) -> Entry {
     let stamp = stamp(&path);
     let observation = if path.is_file() {
-        java_probe::probe(&path)
+        if for_launch {
+            java_probe::for_launch(&path)
+        } else {
+            java_probe::probe(&path)
+        }
     } else {
         Err("no such executable".into())
     };
@@ -640,7 +652,7 @@ pub(crate) fn select_for(
     force: bool,
 ) -> Result<Selection, CommandError> {
     let mut runtimes = if let Some(path) = explicit {
-        vec![observe(path.to_path_buf(), "explicit --java".into(), None).runtime]
+        vec![observe_java(path.to_path_buf(), "explicit --java".into(), None, true).runtime]
     } else if let Some(data) = config.data_dir.as_deref() {
         let known = inventory(data, false, None, None)?;
         if known

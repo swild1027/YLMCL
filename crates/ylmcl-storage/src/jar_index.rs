@@ -64,7 +64,7 @@ impl JarIndex {
         usable: impl Fn(&T) -> bool,
         read: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let Some(before) = stamp(path) else {
+        let Some(before) = file_stamp(path) else {
             self.reads
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return read();
@@ -90,7 +90,7 @@ impl JarIndex {
         self.reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let value = read()?;
-        if usable(&value) && stamp(path).as_ref() == Some(&before) {
+        if usable(&value) && file_stamp(path).as_ref() == Some(&before) {
             if let (Ok(bytes), Ok(conn)) = (serde_json::to_vec(&value), self.connection.lock()) {
                 if let Ok(mut insert) = conn.prepare_cached("INSERT OR REPLACE INTO descriptions(name,parser,stamp,body) VALUES(?1,?2,?3,?4)") {
                     if insert.execute(params![name, parser, before, bytes]).is_ok() { self.dirty.store(true,std::sync::atomic::Ordering::Relaxed); }
@@ -123,7 +123,8 @@ impl Drop for JarIndex {
 }
 
 #[cfg(windows)]
-fn stamp(path: &Path) -> Option<String> {
+/// Advisory file identity and change key. Never authorizes a write or replaces a content check.
+pub fn file_stamp(path: &Path) -> Option<String> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
@@ -164,7 +165,8 @@ fn stamp(path: &Path) -> Option<String> {
     ))
 }
 #[cfg(unix)]
-fn stamp(path: &Path) -> Option<String> {
+/// Advisory file identity and change key. Never authorizes a write or replaces a content check.
+pub fn file_stamp(path: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
     let m = fs::symlink_metadata(path).ok()?;
     m.is_file().then(|| {
@@ -181,7 +183,8 @@ fn stamp(path: &Path) -> Option<String> {
     })
 }
 #[cfg(not(any(windows, unix)))]
-fn stamp(_: &Path) -> Option<String> {
+/// Advisory file identity and change key. Never authorizes a write or replaces a content check.
+pub fn file_stamp(_: &Path) -> Option<String> {
     None
 }
 

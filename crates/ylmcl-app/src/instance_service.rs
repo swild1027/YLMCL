@@ -298,6 +298,25 @@ impl AppService {
         instance_id: &str,
         session_id: Option<&str>,
     ) -> Result<String, CommandError> {
+        self.read_log_tail(instance_id, session_id, false)
+    }
+
+    /// Explicit copy from an exit prompt. Never fall back to another session,
+    /// another instance in the same game tree, or a log supplied by a receipt.
+    pub fn failed_session_log(
+        &self,
+        instance_id: &str,
+        session_id: &str,
+    ) -> Result<String, CommandError> {
+        self.read_log_tail(instance_id, Some(session_id), true)
+    }
+
+    fn read_log_tail(
+        &self,
+        instance_id: &str,
+        session_id: Option<&str>,
+        strict: bool,
+    ) -> Result<String, CommandError> {
         use std::io::{Read, Seek, SeekFrom};
         let reports = self.list_instance_sessions(instance_id)?;
         let logs = reports
@@ -328,8 +347,36 @@ impl AppService {
                 "session log is outside this instance",
             ));
         }
-        let mut file = std::fs::File::open(&log_path)
-            .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
+        let mut file = if strict {
+            let root = instance
+                .game_dir
+                .canonicalize()
+                .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
+            if latest.instance_id.as_deref() != Some(instance_id)
+                || latest.state == ylmcl_contract::SessionState::Started
+                || log_path
+                    != root
+                        .join(".ylmcl")
+                        .join("logs")
+                        .join(format!("{}.log", latest.session_id))
+            {
+                return Err(CommandError::invalid_argument("无法确认本次日志的来源。"));
+            }
+            let mut f = ylmcl_storage::deployment::open_independent_source(&log_path)
+                .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
+            let header = format!(
+                "session: {}\ninstance: {}\n",
+                latest.session_id, instance_id
+            );
+            let mut bytes = vec![0u8; header.len()];
+            if f.read_exact(&mut bytes).is_err() || bytes != header.as_bytes() {
+                return Err(CommandError::invalid_argument("日志与本次运行不匹配。"));
+            }
+            f
+        } else {
+            std::fs::File::open(&log_path)
+                .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?
+        };
         let len = file
             .metadata()
             .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?

@@ -36,8 +36,32 @@ impl Stream {
     }
 }
 
+#[cfg(windows)]
+mod recent;
+
+/// Discovery deliberately refreshes the actual runtime, even after a recent hit.
 pub fn probe(path: &Path) -> Result<JavaObservation, String> {
-    parse(&run(path, &[])?)
+    verified(path, &[], false, || parse(&run(path, &[])?))
+}
+pub fn for_launch(path: &Path) -> Result<JavaObservation, String> {
+    verified(path, &[], true, || parse(&run(path, &[])?))
+}
+
+pub(super) fn verified(
+    path: &Path,
+    flags: &'static [&'static str],
+    allow_hit: bool,
+    check: impl FnOnce() -> Result<JavaObservation, String>,
+) -> Result<JavaObservation, String> {
+    #[cfg(windows)]
+    {
+        recent::probe(path, flags, allow_hit, check)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, flags, allow_hit);
+        check()
+    }
 }
 
 pub(super) fn run(path: &Path, options: &[&str]) -> Result<String, String> {
