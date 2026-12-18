@@ -1107,6 +1107,75 @@ pub(crate) fn remove_managed_version_contents(
     fs::remove_file(&manifest).map_err(|error| storage_error(&manifest, "delete", error))
 }
 
+/// A late player file, alternate layout, changed identity or pending recovery
+/// vetoes removal. No recursive deletion of a visible game, even after checking.
+pub(crate) fn discard_empty_creation(
+    instance: &LoadedInstance,
+    manifest: &str,
+    identity: ylmcl_storage::deployment::Identity,
+) -> Result<bool, CommandError> {
+    let dir = &instance.dir;
+    let game = instance.game_dir();
+    let state = game.join(".ylmcl");
+    let runtime = game.join(".ylmcl-runtime.lock");
+    let install = state.join("install.lock");
+    let file = instance.instance_file();
+    let fail = |e| storage_error(dir, "clean cancelled install", e);
+    if instance.is_local()
+        || instance.document.install_revision != 0
+        || game != dir.join("game")
+        || ylmcl_storage::directory_identity(dir).map_err(fail)? != Some(identity)
+        || ylmcl_storage::sha1_hex(&fs::read(&file).map_err(fail)?) != manifest
+    {
+        return Ok(false);
+    }
+    for (folder, allowed) in [
+        (dir.as_path(), vec![&game, &file]),
+        (game.as_path(), vec![&runtime, &state]),
+        (state.as_path(), vec![&install]),
+    ] {
+        if !folder.try_exists().map_err(fail)? {
+            continue;
+        }
+        let meta = fs::symlink_metadata(folder).map_err(fail)?;
+        if !meta.is_dir() || meta.is_symlink() {
+            return Ok(false);
+        }
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+            return Ok(false);
+        }
+        for child in fs::read_dir(folder).map_err(fail)? {
+            let path = child.map_err(fail)?.path();
+            if !allowed.contains(&&path) {
+                return Ok(false);
+            }
+            if path != game && path != state {
+                let m = fs::symlink_metadata(&path).map_err(fail)?;
+                if !m.is_file() || (path != file && m.len() != 0) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    if install.try_exists().map_err(fail)? {
+        fs::remove_file(&install).map_err(fail)?;
+    }
+    if state.try_exists().map_err(fail)? {
+        fs::remove_dir(&state).map_err(fail)?;
+    }
+    update_launcher_document(instance.data_dir(), |s| {
+        if s.selected_instance_id.as_deref() == Some(instance.id()) {
+            s.selected_instance_id = None;
+        }
+    })?;
+    if ylmcl_storage::sha1_hex(&fs::read(&file).map_err(fail)?) != manifest {
+        return Ok(false);
+    }
+    fs::remove_file(file).map_err(fail)?;
+    Ok(true)
+}
+
 pub(crate) fn finish_managed_version_delete(
     lock: &Path,
     instance_dir: &Path,

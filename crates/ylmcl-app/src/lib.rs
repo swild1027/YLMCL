@@ -923,7 +923,7 @@ impl AppService {
             Some(instance_id) => {
                 let data = self.require_data_dir()?;
                 let instance = instances::load(data, instance_id)?;
-                if let Some(guard) = expected {
+                if let Some(guard) = &expected {
                     guard.check(&instance)?;
                 }
                 if let Some(job) = provided.as_ref() {
@@ -939,6 +939,12 @@ impl AppService {
             settings
                 .cache
                 .clone()
+                .or_else(|| match expected.as_ref() {
+                    Some(install_request::Expected::Fresh(_)) => {
+                        self.config.data_dir.as_ref().map(|p| p.join("cache"))
+                    }
+                    _ => None,
+                })
                 .unwrap_or_else(|| settings.root.join(".ylmcl-download-cache")),
         )
         .map_err(|error| {
@@ -989,6 +995,11 @@ impl AppService {
             ) {
                 job.scope_guard.lock().unwrap().take();
                 return Err(error);
+            }
+            if let (Some(install_request::Expected::Fresh(req)), Some(item)) =
+                (expected, settings.instance.as_ref())
+            {
+                job.note_creation(install_request::Creation::capture(req, item));
             }
             if let Err(error) = job.bind_install(request, &title) {
                 job.finish(JobOutcome::Failed(error.clone()));

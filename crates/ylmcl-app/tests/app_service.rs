@@ -3299,3 +3299,221 @@ async fn manual_multi_sharing_installed_assets_respects_registration_and_edits()
     assert_eq!(state(1, &asset).links, 1);
     assert_eq!(state(0, &asset).links, 3);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn explicit_cancel_forgets_only_its_empty_new_game_and_new_objects() {
+    for player_edit in [false, true] {
+        let tmp = scratch_game_dir();
+        let server = MockServer::start().await;
+        serve_install(&server, "/client");
+        let gate = server.hold_body("/client");
+        let data = tmp.path().join("data");
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let saved = cache.join(format!("{}.blob", ylmcl_storage::sha1_hex(LIBRARY)));
+        std::fs::write(&saved, LIBRARY).unwrap();
+        let config = AppConfig {
+            data_dir: Some(data.clone()),
+            cache: Some(cache.clone()),
+            ..config(&server)
+        };
+        let service = AppService::new(config.clone()).unwrap();
+        let mut events = service.subscribe();
+        let request = ylmcl_contract::CreateAndInstallRequest {
+            dedupe_key: "fresh-cancel".into(),
+            instance: ylmcl_contract::CreateInstanceRequest::new("新建", VERSION),
+            installer_java: None,
+            source_mode: None,
+        };
+        let receipt = service.create_and_install(request.clone()).unwrap();
+        let game = service.instance(&receipt.instance_id).unwrap().game_dir;
+        tokio::time::timeout(Duration::from_secs(10), gate.headers_sent.notified())
+            .await
+            .unwrap();
+        wait_for_first_file(&mut events, &receipt.job_id).await;
+        let index = cache.join(format!(
+            "{}.blob",
+            ylmcl_storage::sha1_hex(&index_document())
+        ));
+        assert!(index.exists(), "test needs an actual fresh cache fill");
+        if player_edit {
+            std::fs::write(game.join("user.txt"), b"mine").unwrap();
+        }
+        assert!(service.cancel(&receipt.job_id).unwrap().cancelled);
+        gate.release.notify_one();
+        let done = service.wait_download(&receipt.job_id).await.unwrap();
+        assert_eq!(
+            done.state,
+            ylmcl_contract::DownloadTaskState::Cancelled,
+            "{done:?}"
+        );
+        assert!(done.persistence_error.is_none(), "{done:?}");
+        assert!(!data
+            .join("acquisition/tasks")
+            .join(format!("{}.json", receipt.job_id))
+            .exists());
+        assert!(!data
+            .join("acquisition/requests")
+            .join(format!("{}.json", ylmcl_storage::sha1_hex(b"fresh-cancel")))
+            .exists());
+        assert!(service.list_downloads().tasks.is_empty());
+        assert!(service.download_history_prefix(1).tasks.is_empty());
+        let reopened = AppService::new(config).unwrap();
+        assert!(reopened.list_downloads().tasks.is_empty());
+        assert_eq!(game.exists(), player_edit);
+        if player_edit {
+            assert_eq!(std::fs::read(game.join("user.txt")).unwrap(), b"mine");
+        }
+        assert_eq!(std::fs::read(&saved).unwrap(), LIBRARY);
+        assert!(!index.exists(), "unused fresh index retained");
+        assert!(!cache.join(".ylmcl/exclusive-fill.v1").exists());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn explicit_cancel_after_pack_extraction_preserves_source_and_player_edits() {
+    use std::io::Write;
+    use ylmcl_contract::{
+        DownloadRecipe, DownloadTaskState, ImportModpackRequest, LocalPackDownloadRequest,
+    };
+    for edited in [false, true] {
+        let tmp = scratch_game_dir();
+        let server = MockServer::start().await;
+        serve_install(&server, "/client");
+        let gate = server.hold_body("/client");
+        let path = tmp.path().join("original.mrpack");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file(
+            "modrinth.index.json",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(serde_json::to_string(&json!({"formatVersion":1,"game":"minecraft","versionId":"qa","name":"QA","dependencies":{"minecraft":VERSION},"files":[]})).unwrap().as_bytes()).unwrap();
+        zip.start_file(
+            "overrides/config/demo.cfg",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"original").unwrap();
+        zip.finish().unwrap();
+        let mut cfg = config(&server);
+        cfg.data_dir = Some(tmp.path().join("data"));
+        cfg.cache = edited.then(|| tmp.path().join("cache"));
+        cfg.modrinth_api_url = server.base.clone();
+        let app = AppService::new(cfg).unwrap();
+        let task = app
+            .start_download(DownloadRecipe::ImportPack(LocalPackDownloadRequest {
+                pack: ImportModpackRequest {
+                    update_from: None,
+                    keep_repair_materials: None,
+                    path: path.clone(),
+                    name: None,
+                    java: None,
+                },
+                installer_java: None,
+            }))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), gate.headers_sent.notified())
+            .await
+            .unwrap();
+        let id = app
+            .download_status(&task.task_id)
+            .unwrap()
+            .instance_id
+            .unwrap();
+        let folder = app.instance(&id).unwrap().game_dir;
+        let file = folder.join("config/demo.cfg");
+        assert_eq!(std::fs::read(&file).unwrap(), b"original");
+        if edited {
+            std::fs::write(&file, b"my edits").unwrap();
+        }
+        assert!(app
+            .control_download(&task.task_id, ylmcl_contract::DownloadAction::Cancel)
+            .unwrap());
+        gate.release.notify_one();
+        let done = app.wait_download(&task.task_id).await.unwrap();
+        assert_eq!(done.state, DownloadTaskState::Cancelled, "{:?}", done.error);
+        assert!(path.is_file());
+        assert_eq!(folder.exists(), edited);
+        if edited {
+            assert_eq!(std::fs::read(&file).unwrap(), b"my edits");
+        }
+        assert!(app.list_downloads().tasks.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn explicit_cancel_after_forge_resolution_retires_installer_and_embedded_jar() {
+    use std::io::{Cursor, Write};
+    let tmp = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let gate = server.hold_body("/manifest.json");
+    let loader = "11.15.1.2318";
+    let ver = format!("{VERSION}-{loader}");
+    let artifact = format!("net.minecraftforge:forge:{ver}");
+    let embedded = format!("forge-{ver}-universal.jar");
+    let url = format!("/net/minecraftforge/forge/{ver}/forge-{ver}-installer.jar");
+    let profile = json!({
+        "install":{"minecraft":VERSION,"path":artifact,"filePath":embedded},
+        "versionInfo":{"id":"qa-forge","inheritsFrom":VERSION,"libraries":[{"name":artifact}]}
+    });
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file(
+        "install_profile.json",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(profile.to_string().as_bytes()).unwrap();
+    zip.start_file(embedded, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"test-forge").unwrap();
+    let bytes = zip.finish().unwrap().into_inner();
+    let sha = ylmcl_storage::sha1_hex(&bytes);
+    server.set(&url, bytes);
+    server.set(&format!("{url}.sha1"), sha.clone());
+    let cache = tmp.path().join("cache");
+    let service = AppService::new(AppConfig {
+        forge_maven_url: server.base.clone(),
+        data_dir: Some(tmp.path().join("data")),
+        cache: Some(cache.clone()),
+        ..config(&server)
+    })
+    .unwrap();
+    let mut instance = ylmcl_contract::CreateInstanceRequest::new("Forge", VERSION);
+    instance.components.push(ylmcl_contract::InstanceComponent {
+        id: "forge".into(),
+        version: loader.into(),
+        source: None,
+    });
+    let receipt = service
+        .create_and_install(ylmcl_contract::CreateAndInstallRequest {
+            instance,
+            dedupe_key: "forge-user-stop".into(),
+            installer_java: None,
+            source_mode: None,
+        })
+        .unwrap();
+    let game = service.instance(&receipt.instance_id).unwrap().game_dir;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(8), gate.headers_sent.notified())
+            .await
+            .is_ok(),
+        "{:?}",
+        service.download_status(&receipt.job_id)
+    );
+    let installer = game.join(".ylmcl/installers").join(format!("{sha}.jar"));
+    let universal = cache.join(format!("{}.blob", ylmcl_storage::sha1_hex(b"test-forge")));
+    assert!(installer.exists() && universal.exists());
+    assert!(service.cancel(&receipt.job_id).unwrap().cancelled);
+    gate.release.notify_one();
+    let done = service.wait_download(&receipt.job_id).await.unwrap();
+    assert_eq!(
+        done.state,
+        ylmcl_contract::DownloadTaskState::Cancelled,
+        "{done:?}"
+    );
+    assert!(!game.exists());
+    assert!(!universal.exists());
+    assert!(!cache.join(format!("{sha}.blob")).exists());
+}

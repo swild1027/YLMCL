@@ -55,11 +55,60 @@ pub struct CancelToken {
 }
 #[derive(Debug, Default)]
 struct Pause {
+    tracked: bool,
+    discard: std::sync::atomic::AtomicBool,
+    part_cleanup_error: std::sync::Mutex<Option<std::io::Error>>,
+    ledger: crate::cache::ownership::Ledger,
     paused: std::sync::Mutex<bool>,
     changed: std::sync::Condvar,
     signal: AbortHandle,
 }
 impl CancelToken {
+    pub fn for_task() -> Self {
+        Self {
+            pause: Arc::new(Pause {
+                tracked: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+    /// Unlike a transport stop or shutdown, a player explicitly discarded this work.
+    pub fn cancel_by_user(&self) {
+        self.pause.discard.store(true, Ordering::Release);
+        self.cancel();
+    }
+    pub(crate) fn discarded(&self) -> bool {
+        self.pause.discard.load(Ordering::Acquire)
+    }
+    pub(crate) fn cache_admission(
+        &self,
+        root: &Path,
+        lock: &Path,
+    ) -> std::io::Result<Option<ylmcl_storage::FileLease>> {
+        self.pause.ledger.acquire(root, lock, self.pause.tracked)
+    }
+    pub(crate) fn remember_new(&self, root: &Path, path: &Path) {
+        if self.pause.tracked {
+            self.pause.ledger.added(root, path);
+        }
+    }
+    pub(crate) fn part_cleanup_failed(&self, error: std::io::Error) {
+        self.pause
+            .part_cleanup_error
+            .lock()
+            .unwrap()
+            .get_or_insert(error);
+    }
+    pub fn settle_cache(&self, cancelled: bool) -> std::io::Result<()> {
+        self.pause.ledger.settle(cancelled && self.discarded())?;
+        self.pause
+            .part_cleanup_error
+            .lock()
+            .unwrap()
+            .take()
+            .map_or(Ok(()), Err)
+    }
     pub fn cancel(&self) {
         self.abort.abort();
         if self.parents.is_empty() {

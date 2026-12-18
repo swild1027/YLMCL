@@ -630,6 +630,7 @@ async fn resolve_installer(
     check_cancel(cancel, "before downloading the installer")?;
     // Metadata sidecars remain small requests; the jar uses this task's file
     // transport, source ordering, retries, cancellation and shared byte bucket.
+    let fresh_dir = job.is_new_install() && matches!(installer_dir.try_exists(), Ok(false));
     let destination = installer_dir.join(format!("{sha1}.jar"));
     let bytes = fetch_installer_artifact(
         download,
@@ -641,7 +642,14 @@ async fn resolve_installer(
         config,
         Some((job, archive)),
     )
-    .await?;
+    .await;
+    if fresh_dir {
+        job.installer_files
+            .lock()
+            .unwrap()
+            .archive(installer_dir, &sha1);
+    }
+    let bytes = bytes?;
     job.finish_stage(archive);
     job.enter_stage(profile_stage);
     if loader == LoaderKind::Forge {

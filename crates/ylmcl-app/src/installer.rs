@@ -7,6 +7,7 @@
 //! commits the marker afterwards; until that commits, an old instance keeps
 //! working.
 
+pub(crate) mod owned;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -347,6 +348,11 @@ pub(crate) async fn run(
         .join(".ylmcl")
         .join("logs")
         .join(format!("installer-{}", safe_name(job_id)));
+    let fresh_logs =
+        progress.filter(|j| j.is_new_install() && matches!(log_dir.try_exists(), Ok(false)));
+    let new_parent = log_dir
+        .parent()
+        .is_some_and(|p| matches!(p.try_exists(), Ok(false)));
     let run_config = InstallerRunConfig {
         side: InstallerSide::Client,
         java: java.clone(),
@@ -360,9 +366,16 @@ pub(crate) async fn run(
         previous_root: Some(live_root.to_path_buf()),
         recorded_products,
     };
-    let report = run_profile_observed(&profile, &run_config, cancel, observe)
-        .await
-        .map_err(map_run_error)?;
+    let report = run_profile_observed(&profile, &run_config, cancel, observe).await;
+    if let Some(job) = fresh_logs {
+        job.installer_files.lock().unwrap().logs(
+            &run_config.log_dir,
+            new_parent,
+            &run_config.java,
+            profile.steps_for(InstallerSide::Client).len(),
+        );
+    }
+    let report = report.map_err(map_run_error)?;
 
     let outputs_root = staging.clone();
     let artifacts = tokio::task::spawn_blocking(move || changed_artifacts(&outputs_root, &before))

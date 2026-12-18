@@ -745,7 +745,11 @@ async fn run_installer_phase(
     ),
     CommandError,
 > {
-    let parent = settings.root.join(".ylmcl/installer-work");
+    let parent = settings.root.join(if job.is_new_install() {
+        ".ylmcl"
+    } else {
+        ".ylmcl/installer-work"
+    });
     std::fs::create_dir_all(&parent)
         .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
     let scratch = tempfile::Builder::new()

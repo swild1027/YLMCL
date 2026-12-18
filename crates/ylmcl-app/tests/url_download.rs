@@ -505,3 +505,43 @@ async fn successful_download_notifications_are_batched_without_replaying_history
         .all(|row| row.kind == "url" && ids.contains(&row.task_id)));
     assert!(f.app.download_successes_since(next).1.is_empty());
 }
+
+#[tokio::test]
+async fn explicit_cancel_removes_link_journal_while_shutdown_keeps_retry() {
+    for shutdown in [false, true] {
+        let fx = Fixture::new().await;
+        let key = ylmcl_storage::sha1_hex(&[7u8; 131072]);
+        let task = fx.start(fx.server.url("/slow"), &fx.output, Some(key.clone()));
+        let id = &task.task_id;
+        let record = fx.data.join("acquisition/tasks").join(format!("{id}.json"));
+
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while fx.app.download_status(id).unwrap().network_bytes == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if shutdown {
+            fx.app.shutdown().await
+        } else {
+            assert!(fx.app.control_download(id, DownloadAction::Cancel).unwrap());
+        }
+        let end = fx.app.wait_download(id).await.unwrap();
+        assert_eq!(
+            end.state,
+            if shutdown {
+                State::RequiresResume
+            } else {
+                State::Cancelled
+            }
+        );
+        assert_eq!(record.exists(), shutdown);
+
+        assert_eq!(
+            fx.app.download_history_prefix(1).tasks.len(),
+            usize::from(shutdown)
+        );
+        assert_eq!(std::fs::read_dir(&fx.output).unwrap().count(), 0);
+    }
+}

@@ -270,11 +270,76 @@ impl AppService {
         let mut install = StartInstallRequest::for_instance(instance_id);
         install.source_mode = request.source_mode;
         install.installer_java.clone_from(&request.installer_java);
-        self.start_install(install)
+        self.start_matching_install(install, Some(Expected::Fresh(request)))
+    }
+}
+
+// Only the one-confirmation path issues this proof. "Create only", installs
+// of existing games and repairs must never acquire ownership by matching a name.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Creation {
+    pub(crate) id: String,
+    key: String,
+    manifest: String,
+    directory: ylmcl_storage::deployment::Identity,
+}
+impl Creation {
+    pub(crate) fn capture(
+        req: &CreateAndInstallRequest,
+        item: &instances::LoadedInstance,
+    ) -> Option<Self> {
+        if item.is_local()
+            || item.document.install_revision != 0
+            || item.document.created_unix_ms != item.document.updated_unix_ms
+        {
+            return None;
+        }
+        Some(Self {
+            id: item.id().into(),
+            key: req.dedupe_key.clone(),
+            manifest: sha1_hex(&std::fs::read(item.instance_file()).ok()?),
+            directory: ylmcl_storage::directory_identity(&item.dir).ok()??,
+        })
+    }
+    pub(crate) fn discard(
+        &self,
+        data: &Path,
+        job: &crate::job::Job,
+        coordination: &crate::runtime::SharedCoordination,
+    ) -> Result<bool, CommandError> {
+        let path = record_path(data, &self.key);
+        let lock = path.with_extension("lock");
+        let fail = |e: std::io::Error| {
+            CommandError::new(ErrorCode::InstallFailed, format!("清理新建游戏失败：{e}"))
+        };
+        let lease = ylmcl_storage::FileLease::acquire_exclusive(&lock).map_err(fail)?;
+        let Some(request) = read_record(&path)? else {
+            return Ok(false);
+        };
+        if request.instance_id != self.id
+            || request.job_id.as_deref() != Some(&job.id)
+            || request.dedupe_key != self.key
+        {
+            return Ok(false);
+        }
+        let item = instances::load(data, &self.id)?;
+        let scope = crate::runtime::SessionScope::for_instance(&item);
+        job.reserve_scope(coordination, scope.clone())?;
+        let removed = instances::discard_empty_creation(&item, &self.manifest, self.directory)?;
+        if removed {
+            drop(job.scope_guard.lock().unwrap().take());
+            instances::finish_managed_version_delete(&scope.lock_path, &item.dir)?;
+        }
+        std::fs::remove_file(&path).map_err(fail)?;
+        drop(lease);
+        // A request key can be used again. Never unlink its synchronization
+        // file while another client may already be waiting for the lease.
+        Ok(removed)
     }
 }
 
 pub(super) enum Expected<'a> {
+    Fresh(&'a CreateAndInstallRequest),
     Created(&'a ylmcl_contract::CreateInstanceRequest),
     Existing(&'a ylmcl_contract::InstanceSummary),
 }
@@ -284,6 +349,7 @@ impl Expected<'_> {
         item: &crate::instances::LoadedInstance,
     ) -> Result<(), CommandError> {
         match self {
+            Self::Fresh(request) => check_created(item, &request.instance),
             Self::Created(request) => check_created(item, request),
             Self::Existing(shown) => {
                 let current = &item.document;

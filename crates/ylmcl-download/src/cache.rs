@@ -1,3 +1,4 @@
+pub(crate) mod ownership;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -119,13 +120,19 @@ pub async fn hold_cache_use(cache: &Path, cancel: &CancelToken) -> Result<CacheU
                 url: "cache".into(),
             });
         }
-        if let Some(lease) = FileLease::try_acquire_async(&path, true)
-            .await
-            .map_err(|source| StorageError::Io {
-                op: "lock_cache_use",
-                path: cache.to_path_buf(),
-                source,
-            })?
+        let token = cancel.clone();
+        let root = cache.to_owned();
+        let lock = path.clone();
+        if let Some(lease) =
+            tokio::task::spawn_blocking(move || token.cache_admission(&root, &lock))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|r| r)
+                .map_err(|source| StorageError::Io {
+                    op: "lock_cache_use",
+                    path: cache.to_path_buf(),
+                    source,
+                })?
         {
             return Ok(CacheUse(Arc::new(CacheUseInner {
                 root: cache.to_owned(),
@@ -369,6 +376,7 @@ impl DownloadManager {
         {
             return Ok(());
         }
+        let fresh = matches!(std::fs::symlink_metadata(&blob),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
         let mut input = tokio::fs::File::open(source)
             .await
             .map_err(|error| StorageError::Io {
@@ -388,6 +396,9 @@ impl DownloadManager {
             });
         }
         writer.commit().await?;
+        if fresh {
+            cancel.remember_new(cache, &blob);
+        }
         Ok(())
     }
 
@@ -444,7 +455,28 @@ impl DownloadManager {
         keep: bool,
     ) -> Result<DownloadReport, DownloadError> {
         if keep {
-            return self.download(spec, target, options).await;
+            // The caller still holds the per-key claim. A different task
+            // cannot have started a new part under this name.
+            struct CancelledParts<'a>(&'a Path, Option<CancelToken>);
+            impl Drop for CancelledParts<'_> {
+                fn drop(&mut self) {
+                    if let Some(token) = self.1.as_ref().filter(|t| t.discarded()) {
+                        for p in [part_path(self.0), part_meta_path(self.0)] {
+                            if let Err(error) = std::fs::remove_file(p) {
+                                if error.kind() != std::io::ErrorKind::NotFound {
+                                    token.part_cleanup_failed(error);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let mut pending = CancelledParts(target, options.cancel.clone());
+            let result = self.download(spec, target, options).await;
+            if result.is_ok() || matches!(result, Err(DownloadError::InitialCooldown { .. })) {
+                pending.1 = None;
+            }
+            return result;
         }
         struct Unfinished<'a>(Option<&'a Path>);
         impl Drop for Unfinished<'_> {
@@ -528,6 +560,7 @@ impl DownloadManager {
         })?;
 
         let blob = cache.join(format!("{sha}.blob"));
+        let mut fresh = false;
         match tokio::fs::symlink_metadata(&blob).await {
             Ok(metadata) if metadata.is_file() && crate::access::ordinary(&metadata) => {
                 if matches!(hash_file(&blob, HashAlgorithm::Sha1).await, Ok(actual) if actual.sha1 == *sha)
@@ -567,7 +600,9 @@ impl DownloadManager {
                 }
                 .into())
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fresh = true;
+            }
             Err(source) => {
                 return Err(StorageError::Io {
                     op: "read_cache_blob",
@@ -577,9 +612,13 @@ impl DownloadManager {
                 .into())
             }
         }
+        let token = options.cancel.clone();
         let report = self
             .download_claimed(spec, &blob, options, keep_resumable_parts)
             .await?;
+        if let Some(token) = token.filter(|_| fresh) {
+            token.remember_new(cache, &blob);
+        }
         Ok((blob, Some(report)))
     }
 
@@ -636,6 +675,7 @@ impl DownloadManager {
                 }
             }
         }
+        let new_alias = matches!(std::fs::symlink_metadata(&alias),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
         let incoming = cache.join(format!("{key}.fetch"));
         let report = self
             .download_claimed(spec, &incoming, options, keep_resumable_parts)
@@ -651,6 +691,7 @@ impl DownloadManager {
             })?,
         };
         let blob = cache.join(format!("{sha}.blob"));
+        let mut fresh = false;
         match tokio::fs::symlink_metadata(&blob).await {
             Ok(meta) if meta.is_file() && crate::access::ordinary(&meta) => {}
             Ok(_) => {
@@ -664,7 +705,9 @@ impl DownloadManager {
                 }
                 .into())
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fresh = true;
+            }
             Err(source) => {
                 return Err(StorageError::Io {
                     op: "read_cache_blob",
@@ -682,11 +725,17 @@ impl DownloadManager {
             // published this immutable file under our recipe claim. Renaming
             // it within this directory needs no second read, copy or sync.
             ylmcl_storage::atomic::atomic_replace(&incoming, &blob).await?;
+            if fresh {
+                cancel.remember_new(cache, &blob);
+            }
         }
         let bytes = serde_json::to_vec(sha).expect("string serialization");
         let mut mapping = AtomicFile::create(&alias, Integrity::None).await?;
         mapping.write_all(&bytes).await?;
         mapping.commit().await?;
+        if new_alias {
+            cancel.remember_new(cache, &alias);
+        }
         let _ = tokio::fs::remove_file(incoming).await;
         Ok((blob, Some(report)))
     }

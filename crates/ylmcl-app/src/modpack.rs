@@ -46,6 +46,7 @@ pub(crate) use reserve::intent as pack_intent;
 pub(crate) use reserve::pack_origin;
 pub(crate) use reserve::recorded_public_mods;
 pub(crate) use reserve::repair::RepairAcquisition;
+pub(crate) use reserve::withdraw::Prepared as PreparedWithdrawal;
 pub use reserve::PackMaterialUsage;
 pub(crate) use reserve::{donor_hints, export_members};
 pub(crate) use reserve::{sharing_member, sharing_release};
@@ -856,6 +857,7 @@ async fn import_plan(
             },
         )
         .await?;
+        job.note_prepared(&instance);
         job.finish_stage("finalizing_import");
         Ok::<_, CommandError>(stats)
     }

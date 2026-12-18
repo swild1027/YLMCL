@@ -2,6 +2,7 @@
 //! can be filled back in. Player configuration, disabled files and worlds never enter that write set.
 pub(crate) mod intent;
 pub(crate) mod repair;
+pub(crate) mod withdraw;
 
 use super::{OverridesDir, PackArchive};
 use crate::{instances, job::Job, AppService};

@@ -67,6 +67,7 @@ pub(crate) struct Job {
     pub(crate) id: String,
     title: String,
     pub(crate) cancel: CancelToken,
+    pub(crate) installer_files: Mutex<crate::installer::owned::Files>,
     pub(crate) task_record: Mutex<Option<crate::tasks::TaskRecord>>,
     pub(crate) stages: Arc<Mutex<Vec<ylmcl_contract::DownloadStage>>>,
     pub(crate) persistence_error: Mutex<Option<String>>,
@@ -179,7 +180,8 @@ impl Job {
         Self {
             id,
             title,
-            cancel: CancelToken::default(),
+            cancel: CancelToken::for_task(),
+            installer_files: Default::default(),
             task_record: Mutex::new(None),
             stages: Arc::new(Mutex::new(Vec::new())),
             persistence_error: Mutex::new(None),
@@ -524,7 +526,7 @@ impl Job {
         }
         self.control
             .store(ControlMode::StoppingByUser as u8, Ordering::Release);
-        self.cancel.cancel();
+        self.cancel.cancel_by_user();
         self.persist();
         self.notify_control_change();
         true
@@ -611,6 +613,12 @@ impl Job {
         if self.finished.swap(true, Ordering::SeqCst) {
             return;
         }
+        *self.installer_files.lock().unwrap() = Default::default();
+        let discarded = self.control_mode() == ControlMode::StoppingByUser
+            && matches!(outcome, JobOutcome::Cancelled);
+        if let Err(e) = self.cancel.settle_cache(discarded) {
+            *self.persistence_error.lock().unwrap() = Some(format!("取消时无法清理部分文件：{e}"));
+        }
         if matches!(outcome, JobOutcome::Succeeded(_) | JobOutcome::Completed(_)) {
             if let Some(record) = self.task_record.lock().unwrap().as_mut() {
                 record.release_instance();
@@ -631,6 +639,11 @@ impl Job {
             settled: false,
         }));
         self.persist();
+        if discarded && self.persistence_error.lock().unwrap().is_none() {
+            if let Err(error) = self.retire_cancelled() {
+                *self.persistence_error.lock().unwrap() = Some(error.message);
+            }
+        }
         self.task_lease.lock().unwrap().take();
         self.scope_guard.lock().unwrap().take();
         if let Some(tasks) = self.task_observers.lock().unwrap().upgrade() {

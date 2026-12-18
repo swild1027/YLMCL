@@ -2082,3 +2082,130 @@ async fn a_local_fingerprint_is_published_once_and_cannot_alias_different_bytes(
 
 #[path = "support/source_reselection.rs"]
 mod source_reselection;
+
+#[tokio::test]
+async fn cancel_only_purges_exclusive_new_cas_files() {
+    for variant in [
+        "private", "borrowed", "held", "shutdown", "changed", "linked",
+    ] {
+        let dir = temp_dir();
+        let server = MockServer::start().await;
+        let download = manager();
+        let cache = dir.path().join("cache");
+        let bytes = b"hello world";
+        let spec = spec(&server, &["/ok"], bytes);
+        let token = CancelToken::for_task();
+        let blob = cache.join(format!("{}.blob", sha1(bytes)));
+        let out = dir.path().join("copy");
+        download
+            .copy_cached(
+                &cache,
+                &spec,
+                &out,
+                DownloadOptions {
+                    cancel: Some(token.child()),
+                    ..Default::default()
+                },
+                Duration::from_secs(3),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(blob.exists());
+        let mut held = None;
+        match variant {
+            "held" => {
+                held = Some(
+                    ylmcl_download::hold_cache_use(&cache, &token)
+                        .await
+                        .unwrap(),
+                )
+            }
+            "borrowed" => {
+                let reader = CancelToken::for_task();
+                download
+                    .copy_cached(
+                        &cache,
+                        &spec,
+                        &dir.path().join("other"),
+                        DownloadOptions {
+                            cancel: Some(reader.clone()),
+                            ..Default::default()
+                        },
+                        Duration::from_secs(3),
+                        true,
+                    )
+                    .await
+                    .unwrap();
+                reader.settle_cache(false).unwrap();
+            }
+            "changed" => std::fs::write(&blob, b"edited file").unwrap(),
+            "linked" => std::fs::hard_link(&blob, dir.path().join("other")).unwrap(),
+            _ => {}
+        }
+        if variant == "shutdown" {
+            token.cancel()
+        } else {
+            token.cancel_by_user()
+        }
+        token.settle_cache(true).unwrap();
+        assert_eq!(blob.exists(), variant != "private", "{variant}");
+        assert_eq!(std::fs::read(out).unwrap(), bytes);
+        drop(held);
+    }
+}
+
+#[tokio::test]
+async fn partial_cache_payload_follows_explicit_discard_but_survives_interrupt() {
+    for manual in [false, true] {
+        let server = MockServer::start().await;
+        let dir = temp_dir();
+        let cache = dir.path().join("cache");
+        let token = CancelToken::for_task();
+        let download = DownloadManager::new(DownloadConfig {
+            speed_limit: Some(1024),
+            ..config()
+        })
+        .unwrap();
+        let body = range_body();
+        let partial = cache.join(format!("{}.blob.part", sha1(&body)));
+        let target = dir.path().join("out");
+        let mut s = spec(&server, &["/no-range"], &body);
+        s.size = None;
+        let job = download.copy_cached(
+            &cache,
+            &s,
+            &target,
+            DownloadOptions {
+                cancel: Some(token.child()),
+                ..Default::default()
+            },
+            Duration::from_secs(3),
+            true,
+        );
+        let signal = async {
+            while !partial.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if manual {
+                token.cancel_by_user()
+            } else {
+                token.cancel()
+            }
+        };
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(job, signal) })
+                .await
+                .unwrap();
+        assert!(matches!(result, Err(DownloadError::Cancelled { .. })));
+        token.settle_cache(manual).unwrap();
+        assert_eq!(partial.is_file(), !manual);
+        assert_eq!(
+            cache
+                .join(format!("{}.blob.part.meta", sha1(&body)))
+                .is_file(),
+            !manual
+        );
+        assert!(!target.exists());
+    }
+}
