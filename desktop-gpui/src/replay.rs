@@ -490,6 +490,7 @@ fn run_session(args: Args) -> Result<()> {
         .with_quit_mode(QuitMode::Explicit)
         .with_assets(art::Art)
         .run(move |cx| {
+            cx.set_global(crate::launch_feedback::TestClipboard::default());
             if let Some(dir) = folder {
                 cx.set_global(crate::player::library::discovery::SearchFixture(dir));
             }

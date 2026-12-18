@@ -746,6 +746,9 @@ impl Driver {
                             value["portrait"]=desktop.portrait.read(cx).inventory_probe();
                             let [lists, identity]=desktop.home_selection.read_counts();
                             value["shelf_reads"]=json!({"library":lists,"identity":identity});
+                            if let Some(text)=&cx.global::<crate::launch_feedback::TestClipboard>().0 {
+                                value["launchCopy"]=json!({"witness":text.contains("YLMCL-WITNESS-EXIT"), "masked": !text.contains("FAKE-DO-NOT-COPY") && !text.contains("TEST-REDACTION-ONLY"), "error":text.contains("required library is missing")});
+                            }
                             value["busy"]=json!(desktop.player_busy || desktop.starting_install || desktop.launching);
                             let prefs=cx.global::<crate::preferences::Preferences>();
                             value["effects"]=json!({"preference":prefs.effects,"rich":prefs.effects.rich(prefs.resources),"reduced":cx.reduce_motion(),"manual":prefs.reduce_motion,"color":prefs.color,"biome":prefs.biome,"classic":prefs.classic_valley,"resources":prefs.resources});

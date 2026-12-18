@@ -218,7 +218,9 @@ impl Desktop {
                     .on_click(cx.listener(move |s, _, w, cx| s.manage(&manage, false, w, cx))),
             );
         let mut actions = div().flex().items_center().gap_1().flex_shrink_0();
-        if !broken && !unsupported {
+        if let Some(status) = self.launch_status(id, false, cx) {
+            actions = actions.child(status);
+        } else if !broken && !unsupported {
             let target = id.clone();
             actions = actions.child(
                 Button::new(SharedString::from(format!("library-play:{id}")))

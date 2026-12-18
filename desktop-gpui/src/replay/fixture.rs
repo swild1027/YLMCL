@@ -86,6 +86,21 @@ impl Fixture {
         } else {
             None
         };
+        if matches!(
+            variant.as_str(),
+            "launch-exit" | "launch-invalid" | "launch-ok"
+        ) {
+            let instance_id = launch_fixture(runtime, &service, data, &variant)?;
+            service
+                .select_instance(ylmcl_contract::SelectInstanceRequest { instance_id })
+                .map_err(|e| io::Error::other(e.message))?;
+            return Ok(Self {
+                service,
+                task: String::new(),
+                _metadata: metadata,
+                _storage: storage,
+            });
+        }
         let games: &[(&str, &str)] = match variant.as_str() {
             "empty" | "recovery" => &[],
             "installed" => &[
@@ -377,4 +392,86 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
     stream.write_all(headers.as_bytes()).await?;
     stream.write_all(body.as_bytes()).await?;
     stream.shutdown().await
+}
+
+// Exercise a real Java process in a disposable profile using only this fixed
+// witness and an explicit developer JDK, with no arbitrary command input.
+fn launch_fixture(
+    runtime: &Runtime,
+    app: &AppService,
+    data: &Path,
+    variant: &str,
+) -> Result<String> {
+    use std::{os::windows::process::CommandExt, process::Command};
+    let bin = std::path::PathBuf::from(
+        std::env::var_os("YLMCL_COMPAT_JDK")
+            .ok_or_else(|| io::Error::other("requires YLMCL_COMPAT_JDK"))?,
+    )
+    .join("bin");
+    let root = data.join("launch-witness");
+    let name = "云杉溪谷";
+    let version = root.join("versions").join(name);
+    std::fs::create_dir_all(&version)?;
+    let source = root.join("LaunchFeedback.java");
+    std::fs::write(
+        &source,
+        r#"public class LaunchFeedback {
+        public static void main(String[] args) throws Exception {
+            System.out.println("YLMCL-WITNESS-MAIN");
+            System.out.println("Authorization: Bearer FAKE-DO-NOT-COPY");
+            System.out.println("--accessToken TEST-REDACTION-ONLY");
+            Thread.sleep(2000);
+            if (java.util.Arrays.asList(args).contains("fail")) throw new IllegalStateException("YLMCL-WITNESS-EXIT");
+        }
+    }"#,
+    )?;
+    let run = |tool: &str, args: &[&std::ffi::OsStr]| -> io::Result<()> {
+        let status = Command::new(bin.join(tool))
+            .creation_flags(0x08000000)
+            .args(args)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other("witness build failed"));
+        }
+        Ok(())
+    };
+    run(
+        "javac.exe",
+        &["--release".as_ref(), "17".as_ref(), source.as_os_str()],
+    )?;
+    let jar = version.join(format!("{name}.jar"));
+    run(
+        "jar.exe",
+        &[
+            "cf".as_ref(),
+            jar.as_os_str(),
+            "-C".as_ref(),
+            root.as_os_str(),
+            "LaunchFeedback.class".as_ref(),
+        ],
+    )?;
+    let libs = if variant == "launch-invalid" {
+        vec![json!({"name":"fixture:missing:1"})]
+    } else {
+        vec![]
+    };
+    let args = if variant == "launch-ok" {
+        vec![]
+    } else {
+        vec!["fail"]
+    };
+    let doc = json!({"id":name,"clientVersion":"1.20.1","type":"release","mainClass":"LaunchFeedback",
+        "javaVersion":{"majorVersion":17},"arguments":{"jvm":["-cp","${classpath}"],"game":args},"libraries":libs,
+        "downloads":{"client":{"url":"http://127.0.0.1:1/cache-only.jar","sha1":ylmcl_storage::sha1_hex(&std::fs::read(&jar)?),"size":jar.metadata()?.len()}}});
+    std::fs::write(version.join(format!("{name}.json")), doc.to_string())?;
+    runtime
+        .block_on(app.add_java(bin.join("java.exe")))
+        .map_err(|e| io::Error::other(e.message))?;
+    Ok(app
+        .add_version_root(ylmcl_contract::AddVersionRootRequest { path: root })
+        .map_err(|e| io::Error::other(e.message))?
+        .versions[0]
+        .instance_id
+        .clone()
+        .ok_or_else(|| io::Error::other("missing witness"))?)
 }

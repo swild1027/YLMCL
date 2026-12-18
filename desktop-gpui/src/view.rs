@@ -177,6 +177,7 @@ impl Desktop {
 }
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.present_failure(window, cx);
         let width: f32 = window.viewport_size().width.into();
         if self.page == Page::Operator {
             let workspace = div()

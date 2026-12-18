@@ -48,6 +48,7 @@ pub(super) struct Missing {
 }
 pub(super) enum Finish {
     Ended(String),
+    Problem(Box<crate::launch_feedback::Problem>),
     Quit,
     Missing(Box<Missing>),
 }
@@ -103,6 +104,7 @@ impl Desktop {
     }
     pub(super) fn accept_missing(&mut self, m: Missing, cx: &mut Context<Self>) {
         self.launching = false;
+        self.refresh_launch_controls(cx);
         self.launch_message = m.message.clone();
         let id = m.intent.instance.clone();
         self.missing_java = Some(m);
@@ -118,7 +120,7 @@ impl Desktop {
         cx.defer(move |cx| {
             let _ = w.update(cx, |_, w, cx| {
                 v.update(cx, |s, cx| {
-                    let current = s.page == Page::Player
+                    let current = matches!(s.page, Page::Library | Page::Manage) || s.page == Page::Player
                         && s.shelf
                             .as_ref()
                             .and_then(|p| p.current())
@@ -137,6 +139,8 @@ impl Desktop {
         cx.notify()
     }
     pub(super) fn start_intent(&mut self, intent: Intent, mode: Mode) {
+        self.launch_feedback.stage = None;
+        self.launch_feedback.waiting_secs = 0;
         self.missing_java = None;
         self.last_attempt = Some(intent.attempt.clone());
         self.last_launch = Some(intent.instance.clone());
@@ -147,11 +151,13 @@ impl Desktop {
         let data = self.data.clone();
         let send = self.send.clone();
         self.runtime.spawn(async move {
+            let instance = intent.instance.clone();
             let e = match crate::run_game(svc, data, intent, mode, &send).await {
                 Ok(Finish::Ended(text)) => crate::Event::GameDone(Ok(text)),
                 Ok(Finish::Quit) => crate::Event::ExitAfterLaunch,
                 Ok(Finish::Missing(m)) => crate::Event::MissingJava(m),
-                Err(e) => crate::Event::GameDone(Err(e)),
+                Ok(Finish::Problem(problem)) => crate::Event::GameDone(Err(problem)),
+                Err(e) => crate::Event::GameDone(Err(Box::new(crate::launch_feedback::Problem::startup(instance, e)))),
             };
             let _ = send.send(e);
         });
@@ -277,6 +283,15 @@ impl Render for Prompt {
                 .flex_wrap()
                 .justify_end()
                 .gap_2()
+                .child(
+                    Button::new("copy-java-failure")
+                        .outline()
+                        .label("复制启动信息")
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(crate::launch_feedback::filtered(&s.m.message)));
+                            w.push_notification("已复制本次 Java 启动信息", cx);
+                        })),
+                )
                 .child(
                     Button::new("cancel-java-launch")
                         .ghost()

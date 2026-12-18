@@ -992,6 +992,7 @@ impl Render for Manage {
                     .child(ui::note(subtitle(&row.instance), cx).truncate()),
             )
             .child(div().flex_1())
+            .children(loaded.and_then(|s|s.launch_status(&row.instance.id,false,cx)))
             .when(self.tab == Section::Overview && can_start, |b| {
                 b.child(
                     Button::new("play-this-game")

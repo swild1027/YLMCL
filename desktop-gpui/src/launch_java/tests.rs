@@ -55,6 +55,7 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
                 });
                 Thread.sleep(2300);
                 java.awt.EventQueue.invokeAndWait(frame::dispose);
+                if (java.nio.file.Files.isRegularFile(java.nio.file.Path.of("qa-fail"))) throw new IllegalStateException("after-window-witness");
             }
         }
     }"#).unwrap();
@@ -151,7 +152,7 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
         let settings = cx.new(|_| settings);
         let files = FileWork::Headless(cx.background_executor().clone());
         let desktop = cx.new(|cx| {
-            let mut d = Desktop::new(data, service.clone(), handle, settings, files, w, cx);
+            let mut d = Desktop::new(data.clone(), service.clone(), handle, settings, files, w, cx);
             d.shelf = Some(shelf);
             d.open_diagnostics(Some(target.clone()), w, cx);
             d
@@ -350,4 +351,80 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
         service.instance_presentation(&target).unwrap().0.settings,
         saved
     );
+
+    if with_window {
+        // Repeat after a confirmed window, then fail after it closes. The
+        // prompt must stay bound to this session and not the first run.
+        fs::write(target_dir.join("qa-fail"), b"witness").unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            assert!(w.try_find("copy-launch-problem").is_none());
+            desktop.update(cx, |d, cx| {
+                d.dispatch_once(
+                    target.clone(),
+                    crate::preferences::LaunchWindow::KeepOpen,
+                    super::Once {
+                        java: Some(java.clone()),
+                        memory: Some(768),
+                    },
+                    w,
+                )
+                .unwrap();
+                cx.notify();
+            });
+        })
+        .unwrap();
+        cx.wait_for(window.into(), wait, |w, cx| {
+            !desktop.read(cx).launching
+                && w.try_find("copy-launch-problem")
+                    .is_some_and(|b| b.disabled() != Some(true))
+        })
+        .await;
+        let attempt = service.launch_attempts(&target).unwrap().remove(0);
+        assert!(
+            attempt
+                .observations
+                .iter()
+                .any(|o| o.stage == ylmcl_contract::LaunchStage::WindowReady)
+        );
+        let session = attempt.session_id.unwrap();
+        assert!(
+            service
+                .failed_session_log(&target, &session)
+                .unwrap()
+                .contains("after-window-witness")
+        );
+        assert!(service.failed_session_log(&other, &session).is_err());
+        cx.update_window(window.into(), |_, w, cx| {
+            assert!(desktop.read(cx).launch_message.contains("游戏异常退出"));
+            w.click("dismiss-launch-problem", cx);
+        })
+        .unwrap();
+        cx.wait_for(window.into(), wait, |w, _| {
+            w.try_find("copy-launch-problem").is_none()
+        })
+        .await;
+        let notice = ylmcl_session::ExitNotice {
+            instance: target.clone(),
+            session: session.clone(),
+        };
+        notice.publish(&data).unwrap();
+        cx.update_window(window.into(), |_, _, cx| {
+            desktop.read(cx).read_exit_notices(Some(session.clone()))
+        })
+        .unwrap();
+        cx.wait_for(window.into(), wait, |w, _| {
+            w.try_find("copy-launch-problem")
+                .is_some_and(|b| b.disabled() != Some(true))
+        })
+        .await;
+        assert!(!ylmcl_session::ExitNotice::exists(&data, &session));
+        let records = service.list_instance_sessions(&target).unwrap().sessions;
+        let log = &records
+            .iter()
+            .find(|r| r.session_id == session)
+            .unwrap()
+            .log_path;
+        fs::write(log, b"session: someone-else\nunrelated private text").unwrap();
+        assert!(service.failed_session_log(&target, &session).is_err());
+    }
 }

@@ -19,6 +19,7 @@ mod legacy_media;
 mod music;
 mod java;
 mod launch_java;
+mod launch_feedback;
 mod modules;
 mod navigation;
 mod notices;
@@ -73,6 +74,8 @@ enum Event {
     InstallStarted(Page, String, Result<String, String>),
     RefreshShelf,
     Launch(String),
+    Stage(LaunchStage),
+    Waiting(u64),
     SessionStarted(String),
     GameOpened(Result<String, String>),
     #[cfg(windows)]
@@ -82,7 +85,8 @@ enum Event {
     ServerLaunchChoice(server::launch_choice::Choice),
     #[cfg(windows)]
     OpenWorkbench,
-    GameDone(Result<String, String>),
+    GameDone(Result<String, Box<launch_feedback::Problem>>),
+    LaunchProblem(Box<launch_feedback::Problem>),
     MissingJava(Box<launch_java::Missing>),
 }
 
@@ -153,6 +157,7 @@ struct Desktop {
     last_attempt: Option<String>,
     last_launch: Option<String>,
     launch_message: String,
+    launch_feedback: launch_feedback::Feedback,
     player_note: String,
     intake: intake::State,
     home_scene: Entity<home_scene::HomeScene>,
@@ -280,7 +285,10 @@ impl Desktop {
                                 });
                             }
                             #[cfg(windows)]
-                            Event::OpenWorkbench => cx.defer(session_window::request_open),
+                            Event::OpenWorkbench => {
+                                this.read_exit_notices(None);
+                                cx.defer(session_window::request_open)
+                            }
                             Event::ExitAfterLaunch => cx.quit(),
                             Event::BackgroundWorkContinues => {
                                 let _ = this.window.update(cx, |_, window, cx| {
@@ -290,7 +298,20 @@ impl Desktop {
                             Event::ServerLaunchChoice(choice) => {
                                 let _ = this.window.update(cx, |_, window, cx| choice.show(window, cx));
                             }
-                            Event::Launch(message) => this.launch_message = message,
+                            Event::Waiting(seconds) => {
+                                this.launch_feedback.waiting_secs = seconds;
+                                this.refresh_launch_controls(cx);
+                            }
+                            Event::Stage(stage) => {
+                                this.launch_feedback.stage = Some(stage);
+                                this.launch_message = stage_label(stage).into();
+                                this.refresh_launch_controls(cx);
+                            }
+                            Event::Launch(message) => {
+                                this.launch_message = message;
+                                this.refresh_launch_controls(cx);
+                            }
+                            Event::LaunchProblem(problem) => this.queue_problem(*problem),
                             Event::SessionStarted(instance) => {
                                 this.music.update(cx, |m, cx| m.session_started(&instance, cx));
                                 if this.page == Page::Diagnostics
@@ -329,7 +350,15 @@ impl Desktop {
                                         }
                                     });
                                 }
-                                this.launch_message = result.unwrap_or_else(|e| e);
+                                this.launch_message = match result {
+                                    Ok(message) => message,
+                                    Err(problem) => {
+                                        let summary = problem.summary.clone();
+                                        this.queue_problem(*problem);
+                                        summary
+                                    }
+                                };
+                                this.refresh_launch_controls(cx);
                             }
                         }
                         cx.notify();
@@ -587,6 +616,7 @@ impl Desktop {
             last_attempt: None,
             last_launch: None,
             launch_message: String::new(),
+            launch_feedback: Default::default(),
             player_note: String::new(),
             intake: Default::default(),
             grass: Arc::new(Image::from_bytes(
@@ -1001,6 +1031,9 @@ impl Desktop {
             Some(accounts) => accounts.selected_account_id.clone(),
             None => {
                 self.player_note = "无法确认启动身份，请刷新账号状态。".into();
+                let _ = self.send.send(Event::LaunchProblem(Box::new(
+                    launch_feedback::Problem::startup(id, self.player_note.clone()),
+                )));
                 return None;
             }
         };
@@ -1097,7 +1130,7 @@ async fn run_game(
             matches!(stage, LaunchStage::SelectingJava | LaunchStage::DownloadingJava),
             Ordering::Relaxed,
         );
-        let _ = send.send(Event::Launch(stage_label(stage).into()));
+        let _ = send.send(Event::Stage(stage));
     };
     let mut request = LaunchRequest::for_instance(intent.instance.clone());
     request.java = intent.once.java.clone();
@@ -1154,10 +1187,7 @@ async fn run_game(
         Err(e) => return Err(e.message),
     };
     if report.state != LaunchState::ProcessStarted {
-        return Ok(Finish::Ended(match report.exit_code {
-            Some(code) => format!("游戏进程已退出，退出码 {code}。"),
-            None => "游戏进程已退出，退出码未记录。".into(),
-        }));
+        return launch_feedback::settled(finished.await, true);
     }
     let _ = send.send(Event::SessionStarted(intent.instance.clone()));
     let observed = |stage| {
@@ -1174,13 +1204,25 @@ async fn run_game(
         let mut consecutive = 0;
         let started = std::time::Instant::now();
         let mut slow = false;
+        let mut displayed = 0;
         loop {
             tokio::select! {biased;
-                ended=&mut finished=>{ended.map_err(|_|"游戏进程监督已中断")?;observed(LaunchStage::ExitedBeforeWindow);return Ok(Finish::Ended(stage_label(LaunchStage::ExitedBeforeWindow).into()))},
-                _=tokio::time::sleep(Duration::from_millis(if slow{1000}else{250}))=>{
+                ended = &mut finished => {
+                    observed(LaunchStage::ExitedBeforeWindow);
+                    return launch_feedback::settled(ended, true);
+                },
+                _=tokio::time::sleep(Duration::from_millis(if consecutive > 0 {250} else if slow {1000} else {150}))=>{
                     if ylmcl_desktop_host::game_window_visible(report.pid){consecutive+=1}else{consecutive=0}
                     if consecutive>=2{break}
-                    if !slow&&started.elapsed()>=Duration::from_secs(20){slow=true;observed(LaunchStage::WindowSlow);}
+                    let seconds = started.elapsed().as_secs();
+                    if !slow && seconds >= 20 {
+                        slow = true;
+                        observed(LaunchStage::WindowSlow);
+                    }
+                    if seconds != displayed {
+                        displayed = seconds;
+                        let _ = send.send(Event::Waiting(seconds));
+                    }
                 }
             }
         }
@@ -1197,8 +1239,7 @@ async fn run_game(
                 let remaining = Duration::from_millis(1400).saturating_sub(started.elapsed());
                 tokio::select! { biased;
                     result = &mut finished => {
-                        result.map_err(|_| "游戏进程监督已中断")?;
-                        return Ok(Finish::Ended("游戏会话已结束。".into()));
+                        return launch_feedback::settled(result, false);
                     }
                     _ = tokio::time::sleep(remaining) => {}
                 }
@@ -1218,38 +1259,36 @@ async fn run_game(
         observed(LaunchStage::WindowDetectionUnavailable);
 
     }
-    finished.await.map_err(|_| "游戏进程监督已中断")?;
-    Ok(Finish::Ended("游戏会话已结束".into()))
+    launch_feedback::settled(finished.await, false)
 }
 
 #[cfg(windows)]
 async fn finish_parked_game(
     service: &AppService,
     policy: LaunchWindow,
-    mut finished: tokio::sync::oneshot::Receiver<()>,
+    mut finished: tokio::sync::oneshot::Receiver<ylmcl_contract::SessionReport>,
     exit: tokio::sync::oneshot::Sender<ylmcl_app::SessionExit>,
     mut reopened: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<launch_java::Finish, String> {
     use launch_java::Finish;
-    let ended = || Finish::Ended("游戏会话已结束。".into());
+
     let restore = policy == LaunchWindow::RestoreAfterGame;
     let idle = service.wait_for_idle_exit();
     tokio::pin!(idle);
     let permit = tokio::select! { biased;
         result = &mut finished => {
-            result.map_err(|_| "游戏进程监督已中断")?;
-            if restore { return Ok(ended()); }
+            let end = launch_feedback::settled(result, false)?;
+            if restore || matches!(end,Finish::Problem(_)) { return Ok(end); }
             let permit = tokio::select! {
                 biased;
-                Ok(()) = &mut reopened => return Ok(ended()),
+                Ok(()) = &mut reopened => return Ok(end),
                 permit = &mut idle => permit.map_err(|error| error.message)?,
             };
             permit.commit();
             return Ok(Finish::Quit);
         }
         Ok(()) = &mut reopened => {
-            finished.await.map_err(|_| "游戏进程监督已中断")?;
-            return Ok(ended());
+            return launch_feedback::settled(finished.await, false);
         }
         permit = &mut idle => permit.map_err(|error| error.message)?,
     };
@@ -1265,13 +1304,13 @@ async fn finish_parked_game(
     // A game that exits before the supervisor commits belongs to the old
     // monitor. Keep the live view, not a second copy of the whole application.
     if !restore {
-        finished.await.map_err(|_| "游戏进程监督已中断")?;
+        let end = launch_feedback::settled(finished.await, false)?;
+        if matches!(end,Finish::Problem(_)) { return Ok(end); }
         permit.commit();
         return Ok(Finish::Quit);
     }
     drop(permit);
-    finished.await.map_err(|_| "游戏进程监督已中断")?;
-    Ok(ended())
+    launch_feedback::settled(finished.await, false)
 }
 
 /// The real desktop root and its startup path. Developer automation only
@@ -1386,7 +1425,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(lease) => Some(lease),
             None => {
                 #[cfg(windows)]
-                if !matches!(mode, entry::Mode::Restore(_)) {
+                if !matches!(&mode, entry::Mode::Restore(id) if !ylmcl_session::ExitNotice::exists(&data,id)) {
                     wake.as_ref().expect("interactive profile").request()?;
                 }
                 return Ok(());
@@ -1402,6 +1441,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         AppService::new(entry::profile_app_config(&data))
         .map_err(|e| e.message)?,
     );
+    let restored = if let entry::Mode::Restore(id) = &mode { Some(id.clone()) } else { None };
     let start_operator = match mode {
         entry::Mode::Instance(id) => {
             let result = runtime.block_on(ylmcl_desktop_host::launch_script::launch_instance(
@@ -1433,6 +1473,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let (_, view) = workbench
                 .open(start_operator, |_| {}, cx)
                 .expect("创建原生工作台");
+            if let Some(id) = restored {
+                view.read(cx).read_exit_notices(Some(id));
+            }
             if activation.borrow_mut().ready().is_err() {
                 cx.quit();
                 return;

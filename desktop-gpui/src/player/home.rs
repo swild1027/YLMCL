@@ -450,7 +450,10 @@ impl Desktop {
             .items_center()
             .gap(px(8.))
             .mt(px(22.))
-            .child(self.play_button(row, cx));
+            .child(match self.launch_status(&item.id, true, cx) {
+                Some(status) => status.into_any_element(),
+                None => self.play_button(row, cx).into_any_element(),
+            });
         for (mods, button, label, icon) in [
             (
                 false,
@@ -783,7 +786,7 @@ impl Desktop {
             .collect::<Vec<_>>();
         let missing = self.home_scene.read(cx).missing_active_picture();
         let same = active.is_some_and(|r| self.last_launch.as_ref() == Some(&r.instance.id));
-        let status = (self.launching || same) && !self.launch_message.is_empty();
+        let status = (self.launching != same) && !self.launch_message.is_empty();
         let message = if self.launching && !same {
             let launching = shelf
                 .and_then(|s| {
