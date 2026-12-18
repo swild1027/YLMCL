@@ -15,6 +15,14 @@ async fn publishing_child() {
     } else {
         let mut tx = InstallTransaction::begin(&root).await.unwrap();
         match operation.as_deref() {
+            Some("asset") => {
+                let h = ExpectedSha1::of_bytes(b"asset");
+                let relative = asset_path(&h);
+                tx.require_current(&relative, None).unwrap();
+                tx.stage_path(&relative, &root.join("input"), Integrity::Sha1(h), None)
+                    .await
+                    .unwrap();
+            }
             Some("detach") => tx
                 .stage_independent(
                     Path::new("revision.json"),
@@ -316,5 +324,84 @@ async fn interrupted_final_cleanup_leaves_no_ambiguous_witnesses() {
                 br#""new-revision""#
             }
         );
+    }
+}
+
+fn asset_path(h: &ExpectedSha1) -> PathBuf {
+    Path::new("assets/objects")
+        .join(&h.hex()[..2])
+        .join(h.hex())
+}
+
+#[tokio::test]
+async fn fresh_assets_survive_crash_boundaries_without_owning_external_files() {
+    let kill = |root: &Path, point: &str| {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "install::crash_tests::publishing_child"])
+            .env("YLMCL_TXN_TEST_ROOT", root)
+            .env("YLMCL_TXN_TEST_CRASH", point)
+            .env("YLMCL_TXN_TEST_OPERATION", "asset")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73), "{point}");
+    };
+    for (point, action) in [
+        ("material", "rollback"),
+        ("marker", "recovery"),
+        ("committed", "keep"),
+        ("material", "edit"),
+        ("material", "replace"),
+        ("material", "link"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let relative = asset_path(&ExpectedSha1::of_bytes(b"asset"));
+        let live = root.join(&relative);
+        let state = state_dir_for(root);
+        std::fs::write(root.join("input"), b"asset").unwrap();
+        kill(root, point);
+        let transactions = transaction_dirs(&state);
+        assert_eq!(transactions.len(), 1);
+        let stage = &transactions[0];
+        assert!(!stage.join(APPLIED_DIR_NAME).join(&relative).exists());
+        let manifest: Manifest =
+            serde_json::from_slice(&std::fs::read(stage.join(MANIFEST_FILE_NAME)).unwrap())
+                .unwrap();
+        assert_eq!(manifest.version, MANIFEST_VERSION);
+        assert!(manifest.entries[0].new_asset.is_some());
+        assert_eq!(std::fs::read(&live).unwrap(), b"asset");
+        match action {
+            "recovery" => kill(root, "recovery"),
+            "edit" => std::fs::write(&live, b"other").unwrap(),
+            "replace" => {
+                let foreign = root.join("replacement");
+                std::fs::write(&foreign, b"asset").unwrap();
+                crate::atomic::atomic_replace_blocking(&foreign, &live).unwrap();
+            }
+            "link" => std::fs::hard_link(&live, root.join("outside")).unwrap(),
+            _ => {}
+        }
+        let contested = matches!(action, "edit" | "replace" | "link");
+        for _ in 0..2 {
+            let report = InstallTransaction::recover(&state).await.unwrap();
+            assert_eq!(
+                report.skipped,
+                usize::from(contested),
+                "{action}: {report:?}"
+            );
+            assert_eq!(live.exists(), contested || action == "keep", "{action}");
+            assert_eq!(root.join("version.json").exists(), action == "keep");
+            if contested {
+                assert_eq!(
+                    std::fs::read(&live).unwrap(),
+                    if action == "edit" { b"other" } else { b"asset" }
+                );
+            }
+            if action == "link" {
+                assert_eq!(std::fs::read(root.join("outside")).unwrap(), b"asset");
+            }
+            assert_eq!(std::fs::read(root.join("input")).unwrap(), b"asset");
+        }
     }
 }

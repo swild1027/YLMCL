@@ -1907,8 +1907,8 @@ impl InstallOrchestrator {
                 }
                 // The canonical object path is derived from a fixed-size digest, never
                 // the index's logical name. On a cold install none of its 256 shards
-                // exists. Validate the common parent once; use the full path resolver
-                // for any existing, redirected or unreadable tree.
+                // exists. Validate the common parent once. For existing objects,
+                // require exact resolved identity or keep full relocation handling.
                 let objects = plan.layout.assets_dir.join("objects");
                 let cold_objects = !plan.assets.objects.is_empty()
                     && matches!(std::fs::symlink_metadata(&objects), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
@@ -1916,6 +1916,9 @@ impl InstallOrchestrator {
                         checked_target(root, original_root, objects.clone())
                             .is_ok_and(|(relative, _)| relative == base.join("objects"))
                     });
+                let ordinary_assets = paths.assets.as_ref()
+                    .filter(|base| ensure_relative_safe(base).is_ok())
+                    .map(|base| root.join(base));
                 for (index, object) in plan.assets.objects.iter().enumerate() {
                     if cancel.is_cancelled() {
                         return Err(OrchestratorError::Cancelled);
@@ -1930,11 +1933,22 @@ impl InstallOrchestrator {
                         continue;
                     }
                     let object_path = object.relative_path();
-                    let (relative, _) = checked_target(
-                        root,
-                        original_root,
-                        plan.layout.assets_dir.join(&object_path),
-                    )?;
+                    let path = plan.layout.assets_dir.join(&object_path);
+                    // One exact resolution already proves both containment and
+                    // the expected hash path. Do not resolve the same leaf three
+                    // times. Hashing and publication still use their own checks.
+                    if ordinary_assets.as_ref().is_some_and(|base| {
+                        path.canonicalize().is_ok_and(|real| real == base.join(&object_path))
+                    }) {
+                        candidates.push(InventoryEntry::Asset {
+                            index,
+                            id: 0,
+                            relative: None,
+                            role: FileRole::AssetObject,
+                        });
+                        continue;
+                    }
+                    let (relative, _) = checked_target(root, original_root, path)?;
                     let standard = paths
                         .assets
                         .as_ref()

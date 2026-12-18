@@ -122,7 +122,7 @@ pub(super) fn spread_asset_work(view: &InventoryView<'_>, work: &mut [usize]) {
         {
             slots.push(position);
             match view.assets[*index].size {
-                Some(n) if n >= 256 * 1024 => bulk.push((std::cmp::Reverse(n), i)),
+                Some(n) if n > 64 * 1024 => bulk.push((std::cmp::Reverse(n), i)),
                 _ => small.push(i),
             }
         }
@@ -131,16 +131,21 @@ pub(super) fn spread_asset_work(view: &InventoryView<'_>, work: &mut [usize]) {
         return;
     }
     bulk.sort_unstable();
-    let n = slots.len();
-    let mut b = 0;
-    for (offset, position) in slots.into_iter().enumerate() {
-        work[position] =
-            if b < bulk.len() && offset >= (b as u64 * n as u64 / bulk.len() as u64) as usize {
-                b += 1;
-                bulk[b - 1].1
-            } else {
-                small[offset - b]
-            };
+    // Distribute small-file work by cumulative bulk bytes rather than file
+    // count. A ten-MiB sound has room for more short fetches than a 70-KiB
+    // language pack. The order of the short jobs remains unchanged.
+    let total = bulk.iter().map(|(n, _)| n.0 as u128).sum::<u128>();
+    let mut sent = 0u128;
+    let mut next = slots.into_iter();
+    let mut i = 0;
+    for (std::cmp::Reverse(bytes), id) in bulk {
+        work[next.next().unwrap()] = id;
+        sent += bytes as u128;
+        let quota = (sent * small.len() as u128 / total) as usize;
+        for &job in &small[i..quota] {
+            work[next.next().unwrap()] = job;
+        }
+        i = quota;
     }
 }
 
@@ -209,12 +214,16 @@ mod tests {
             root: PathBuf::new(),
             assets: None,
         };
-        for large in [0usize, 1, 7, 41, 99, 100] {
+        for large in [0usize, 1, 2, 7, 41, 99, 100] {
             let assets: Vec<_> = (0..100usize)
                 .map(|i| ylmcl_core::AssetObject {
                     sha1: [i as u8; 20],
                     size: Some(if i + large >= 100 {
-                        1_000_000 + i as u64
+                        if large == 2 && i == 99 {
+                            9_000_000
+                        } else {
+                            1_000_000 + i as u64
+                        }
                     } else {
                         12
                     }),
@@ -246,6 +255,10 @@ mod tests {
             let mut work = original.clone();
             spread_asset_work(&view, &mut work);
             assert_eq!(work[12], 12);
+            if large == 2 {
+                assert_eq!(work[0], 99);
+                assert_eq!(work[89], 98);
+            }
             if large == 7 {
                 assert_eq!(work[0], 99);
                 assert_eq!(work[1], 0);

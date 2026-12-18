@@ -25,7 +25,11 @@ pub const BACKUP_DIR_NAME: &str = "backup";
 const PHYSICAL_BACKUP_DIR_NAME: &str = "physical-backup";
 // Older readers may restore over a later edit. Keep v4 journals out of that
 // path, while still understanding older manifests without inventing evidence.
-const MANIFEST_VERSION: u32 = 4;
+const PHYSICAL_WITNESS_VERSION: u32 = 4;
+// v5 can carry the new-file witness inline. Older readers must stop instead
+// of treating a missing sidecar as proof that a fresh asset was not published.
+const INLINE_ASSET_VERSION: u32 = 5;
+const MANIFEST_VERSION: u32 = INLINE_ASSET_VERSION;
 static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
 static RELOCATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 static MANIFEST_NANOS: AtomicU64 = AtomicU64::new(0);
@@ -67,10 +71,31 @@ struct Entry {
     is_marker: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     remove: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    new_asset: Option<Identity>,
 }
 
 impl Entry {
     fn independent_asset(&self) -> bool {
+        self.hash_object() || self.new_asset.is_some() && self.inline_candidate()
+    }
+    // Legacy asset indices also materialize independent, named copies.
+    // Their full ancestry is checked separately from the hash buckets.
+    fn inline_candidate(&self) -> bool {
+        self.hash_object()
+            || (!self.is_marker
+                && !self.remove
+                && self
+                    .relative
+                    .strip_prefix("assets/virtual")
+                    .is_ok_and(|p| p.components().nth(1).is_some())
+                && self.sha1.len() == 40
+                && self
+                    .sha1
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    }
+    fn hash_object(&self) -> bool {
         let hash = &self.sha1;
         !self.is_marker
             && !self.remove
@@ -168,6 +193,14 @@ pub struct InstallTransaction {
 pub enum Materialization {
     IndependentCopy,
     RefsBlockClone,
+}
+
+// A fresh asset uses create_new in the private stage. Its cleanup owner must
+// outlive verification of the whole batch, including any failed sibling.
+struct PreparedEntry {
+    entry: Entry,
+    mode: Materialization,
+    pending: Option<tempfile::TempPath>,
 }
 
 /// The per-target state directory: locks and transaction directories live
@@ -410,6 +443,19 @@ impl InstallTransaction {
             .await
     }
 
+    fn admit_prepared(&mut self, prepared: PreparedEntry) -> Materialization {
+        let PreparedEntry {
+            entry,
+            mode,
+            mut pending,
+        } = prepared;
+        if let Some(temp) = pending.as_mut() {
+            temp.disable_cleanup(true);
+        }
+        self.record_entry(entry);
+        mode
+    }
+
     /// Materialize a path into the transaction, optionally using independent
     /// ReFS block cloning. Both outcomes verify bytes before being staged.
     pub async fn stage_path(
@@ -419,11 +465,10 @@ impl InstallTransaction {
         integrity: Integrity,
         sha256: Option<&str>,
     ) -> Result<Materialization, StorageError> {
-        let (entry, mode) = self
+        let prepared = self
             .prepare_path(relative, source, integrity, sha256)
             .await?;
-        self.record_entry(entry);
-        Ok(mode)
+        Ok(self.admit_prepared(prepared))
     }
 
     /// Prepare already available, distinct content-addressed objects together.
@@ -454,8 +499,8 @@ impl InstallTransaction {
             .await
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
-        for (entry, _) in complete {
-            self.record_entry(entry);
+        for prepared in complete {
+            self.admit_prepared(prepared);
         }
         Ok(true)
     }
@@ -466,7 +511,7 @@ impl InstallTransaction {
         source: &Path,
         integrity: Integrity,
         sha256: Option<&str>,
-    ) -> Result<(Entry, Materialization), StorageError> {
+    ) -> Result<PreparedEntry, StorageError> {
         self.ensure_staging()?;
         validate_relative(relative, &self.target_root)?;
         self.ensure_unique(relative)?;
@@ -478,6 +523,36 @@ impl InstallTransaction {
                     target: self.target_root.join(relative),
                 })?;
         let target = self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative);
+        if let Some(size) = expected.size().filter(|n| {
+            *n <= 64 * 1024
+                && sha256.is_none()
+                && matches!(self.expected.get(relative), Some(None))
+                && !self.detach.contains_key(relative)
+        }) {
+            let mut entry = Entry {
+                relative: relative.to_path_buf(),
+                sha1: expected.hex().to_owned(),
+                size,
+                remove: false,
+                is_marker: false,
+                new_asset: None,
+            };
+            if entry.inline_candidate() {
+                let src = source.to_path_buf();
+                let dest = target.clone();
+                let (cleanup, id) = tokio::task::spawn_blocking(move || {
+                    prepare_fresh_asset(&src, &dest, &expected, size)
+                })
+                .await
+                .map_err(|e| io_error("stage_object_worker", target, std::io::Error::other(e)))??;
+                entry.new_asset = Some(id);
+                return Ok(PreparedEntry {
+                    entry,
+                    mode: Materialization::IndependentCopy,
+                    pending: Some(cleanup),
+                });
+            }
+        }
         // Parent creation belongs to the writer: AtomicFile for a stream,
         // or the clone worker after it has established ReFS eligibility.
         let diagnostic = target.clone();
@@ -498,12 +573,12 @@ impl InstallTransaction {
                 std::io::Error::other(e),
             )
         })??;
-        match prepared {
+        let (mut entry, mode) = match prepared {
             crate::materialize::Prepared::Stream(file) => {
                 let entry = self
                     .prepare_stream(relative, &mut fs::File::from_std(file), integrity, sha256)
                     .await?;
-                Ok((entry, Materialization::IndependentCopy))
+                (entry, Materialization::IndependentCopy)
             }
             crate::materialize::Prepared::Cloned { file, bytes } => {
                 crate::atomic::publish_staged(file, &target).await?;
@@ -513,10 +588,26 @@ impl InstallTransaction {
                     size: bytes,
                     is_marker: false,
                     remove: false,
+                    new_asset: None,
                 };
-                Ok((entry, Materialization::RefsBlockClone))
+                (entry, Materialization::RefsBlockClone)
             }
+        };
+        if entry.inline_candidate()
+            && matches!(self.expected.get(relative), Some(None))
+            && !self.detach.contains_key(relative)
+        {
+            let (_, observed) = observe_file(&target, true).await?;
+            if observed.links != 1 {
+                return Err(StorageError::PathConflict { path: target });
+            }
+            entry.new_asset = Some(observed.identity);
         }
+        Ok(PreparedEntry {
+            entry,
+            mode,
+            pending: None,
+        })
     }
 
     /// Stage a real, independent replacement for already verified content.
@@ -609,6 +700,7 @@ impl InstallTransaction {
             size: copied,
             is_marker: false,
             remove: false,
+            new_asset: None,
         })
     }
 
@@ -661,6 +753,7 @@ impl InstallTransaction {
             size,
             is_marker: false,
             remove: false,
+            new_asset: None,
         });
         Ok(())
     }
@@ -709,6 +802,7 @@ impl InstallTransaction {
             size: 0,
             is_marker: false,
             remove: true,
+            new_asset: None,
         });
         Ok(())
     }
@@ -776,6 +870,7 @@ impl InstallTransaction {
             size: bytes.len() as u64,
             is_marker,
             remove: false,
+            new_asset: None,
         });
         Ok(())
     }
@@ -811,6 +906,9 @@ impl InstallTransaction {
         self.state = TxnState::Applying;
         self.write_manifest().await?;
 
+        // On a cold install the 256 hash buckets have thousands of children.
+        // Only use the preflight while all ordinary directory handles remain held.
+        let pinned = self.pin_asset_parents().await;
         let (mut ordered, markers): (Vec<_>, Vec<_>) =
             (0..self.entries.len()).partition(|&i| !self.entries[i].is_marker);
         ordered.extend(markers);
@@ -818,35 +916,10 @@ impl InstallTransaction {
         let mut applied = Vec::with_capacity(self.entries.len());
         while let Some(entry) = ordered.next() {
             let result = if self.entries[entry].independent_asset() {
-                // Only distinct, canonical hash paths may commit together. Drain every
-                // submitted rename before rollback or publishing the instance marker.
-                let mut batch = vec![entry];
-                while batch.len() < 8
-                    && ordered
-                        .peek()
-                        .is_some_and(|&next| self.entries[next].independent_asset())
-                {
-                    batch.push(ordered.next().unwrap());
-                }
-                let mut pending: Vec<
-                    futures_util::future::BoxFuture<'_, Result<(), StorageError>>,
-                > = Vec::with_capacity(batch.len());
-                for &item in &batch {
-                    pending.push(Box::pin(self.apply_entry(&self.entries[item])));
-                }
-                let mut first_error = None;
-                let results = futures_util::future::join_all(pending).await;
-                for (item, result) in batch.into_iter().zip(results) {
-                    match result {
-                        Ok(()) => applied.push(item),
-                        Err(error) => {
-                            first_error.get_or_insert(error);
-                        }
-                    }
-                }
-                first_error.map_or(Ok(()), Err)
+                self.apply_objects(entry, &mut ordered, &mut applied, pinned.is_some())
+                    .await
             } else {
-                self.apply_entry(&self.entries[entry])
+                self.apply_entry(&self.entries[entry], false)
                     .await
                     .map(|()| applied.push(entry))
             };
@@ -911,7 +984,109 @@ impl InstallTransaction {
         recover_in(&state_dir, expected_root).await
     }
 
-    async fn apply_entry(&self, entry: &Entry) -> Result<(), StorageError> {
+    /// Keep up to eight independent publications active. A slow rename must
+    /// not stop seven other lanes. Do not start new work after a failure, and
+    /// settle every outstanding rename before rollback or the version marker.
+    async fn apply_objects(
+        &self,
+        first: usize,
+        ordered: &mut std::iter::Peekable<impl Iterator<Item = usize>>,
+        applied: &mut Vec<usize>,
+        pinned: bool,
+    ) -> Result<(), StorageError> {
+        use futures_util::{stream::FuturesUnordered, StreamExt};
+        let commit =
+            |i: usize| async move { (i, self.apply_entry(&self.entries[i], pinned).await) };
+        let mut pending = FuturesUnordered::new();
+        pending.push(commit(first));
+        let mut failure = None;
+        loop {
+            while failure.is_none() && pending.len() < 8 {
+                let Some(i) = ordered.next_if(|&i| self.entries[i].independent_asset()) else {
+                    break;
+                };
+                pending.push(commit(i));
+            }
+            match pending.next().await {
+                Some((i, Ok(()))) => applied.push(i),
+                Some((_, Err(e))) => {
+                    failure.get_or_insert(e);
+                }
+                None => return failure.map_or(Ok(()), Err),
+            }
+        }
+    }
+
+    async fn pin_asset_parents(&self) -> Option<Vec<std::fs::File>> {
+        #[cfg(not(windows))]
+        {
+            None
+        }
+        #[cfg(windows)]
+        {
+            let mut directories = std::collections::BTreeSet::new();
+            let mut n = 0;
+            for entry in &self.entries {
+                if entry.new_asset.is_some() {
+                    if !entry.inline_candidate() {
+                        return None;
+                    }
+                    // Prefix order opens every ancestor before its children.
+                    for parent in entry.relative.parent()?.ancestors() {
+                        if !directories.insert(parent.to_owned()) {
+                            break;
+                        }
+                        if directories.len() > 512 {
+                            return None;
+                        }
+                    }
+                    n += 1;
+                }
+            }
+            if n < 128 {
+                return None;
+            }
+            let root = self.target_root.clone();
+            tokio::task::spawn_blocking(move || {
+                use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+                    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+                };
+                let mut held = Vec::with_capacity(directories.len());
+                for relative in directories {
+                    let path = root.join(&relative);
+                    if !relative.as_os_str().is_empty() {
+                        match std::fs::create_dir(&path) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                            Err(_) => return None,
+                        }
+                    }
+                    let dir = std::fs::File::options()
+                        // Attribute-only opens are exempt from Windows sharing checks.
+                        // Request actual directory access or use the full per-file check.
+                        .read(true)
+                        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                        .open(path)
+                        .ok()?;
+                    let meta = dir.metadata().ok()?;
+                    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                    {
+                        return None;
+                    }
+                    held.push(dir);
+                }
+                Some(held)
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+    }
+
+    async fn apply_entry(&self, entry: &Entry, pinned: bool) -> Result<(), StorageError> {
         validate_relative(&entry.relative, &self.target_root)?;
         let staged = self
             .staging_root
@@ -919,10 +1094,49 @@ impl InstallTransaction {
             .join(&entry.relative);
         let target = self.target_root.join(&entry.relative);
         let parent = target.parent().expect("relative transaction path");
-        fs::create_dir_all(parent)
+        if !pinned || entry.new_asset.is_none() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_target", parent, source))?;
+            ensure_within_root(&self.target_root, parent).await?;
+        }
+
+        if let Some(id) = entry.new_asset {
+            if !entry.inline_candidate()
+                || self.detach.contains_key(&entry.relative)
+                || !matches!(self.expected.get(&entry.relative), Some(None))
+            {
+                return Err(StorageError::PathConflict { path: target });
+            }
+            // The Applying manifest already holds this exact physical identity.
+            // A no-replace rename is the only operation this witness authorizes.
+            let diagnostic = target.clone();
+            tokio::task::spawn_blocking(move || {
+                let guard = file_identity::open(&staged, true)
+                    .map_err(|e| io_error("open_staged", &staged, e))?;
+                let seen = file_identity::observe(&guard)
+                    .map_err(|e| io_error("observe_staged", &staged, e))?;
+                if seen.identity != id || seen.links != 1 {
+                    return Err(StorageError::PathConflict { path: staged });
+                }
+                check_publish_space(&target)?;
+                let result = crate::atomic::rename_noclobber_blocking(&staged, &target);
+                drop(guard);
+                match result {
+                    Err(StorageError::Io { source, .. })
+                        if source.kind() == std::io::ErrorKind::AlreadyExists =>
+                    {
+                        Err(StorageError::PathConflict { path: target })
+                    }
+                    other => other,
+                }
+            })
             .await
-            .map_err(|source| io_error("create_target", parent, source))?;
-        ensure_within_root(&self.target_root, parent).await?;
+            .map_err(|e| io_error("publish_new_asset", diagnostic, std::io::Error::other(e)))??;
+            #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
+            interrupt("material");
+            return Ok(());
+        }
 
         // On Windows the open handle denies writes through all aliases. It
         // still allows our rename (and does not block OS-wide directory edits).
@@ -1055,14 +1269,7 @@ impl InstallTransaction {
         })?;
         write_atomic(&applied, &bytes).await?;
 
-        #[cfg(all(feature = "fault-lab", debug_assertions))]
-        if std::env::var_os("YLMCL_TXN_TEST_CRASH").as_deref() == Some("disk-full".as_ref()) {
-            return Err(io_error(
-                "publish_material",
-                &target,
-                std::io::Error::new(std::io::ErrorKind::StorageFull, "fault-lab: disk full"),
-            ));
-        }
+        check_publish_space(&target)?;
         require_identity(&target, previous, false).await?;
         if move_to_backup {
             atomic_replace(&target, &backup_path).await?;
@@ -1128,7 +1335,11 @@ impl InstallTransaction {
 
     fn manifest(&self) -> Manifest {
         Manifest {
-            version: MANIFEST_VERSION,
+            version: if self.entries.iter().any(|entry| entry.new_asset.is_some()) {
+                MANIFEST_VERSION
+            } else {
+                PHYSICAL_WITNESS_VERSION
+            },
             id: self.id.clone(),
             target_root: self.target_root.clone(),
             marker: self.marker.clone(),
@@ -1310,7 +1521,7 @@ async fn rollback_and_record_completion(
     // Cleanup can itself be interrupted. Persist the fact that no target
     // needs more rollback before removing any remaining witnesses.
     manifest.state = TxnState::RolledBack;
-    manifest.version = MANIFEST_VERSION;
+    manifest.version = manifest.version.max(PHYSICAL_WITNESS_VERSION);
     let manifest_path = path.join(MANIFEST_FILE_NAME);
     let bytes = serde_json::to_vec(manifest).map_err(|source| StorageError::Json {
         path: manifest_path.clone(),
@@ -1494,6 +1705,13 @@ fn validate_component(
 fn validate_manifest_entries(manifest: &Manifest) -> Result<(), StorageError> {
     for entry in &manifest.entries {
         validate_relative(&entry.relative, &manifest.target_root)?;
+        if entry.new_asset.is_some()
+            && (manifest.version < INLINE_ASSET_VERSION || !entry.inline_candidate())
+        {
+            return Err(StorageError::PathConflict {
+                path: manifest.target_root.join(&entry.relative),
+            });
+        }
     }
     if let Some(marker) = &manifest.marker {
         validate_relative(marker, &manifest.target_root)?;
@@ -1528,6 +1746,45 @@ async fn rollback_entry(
         .join(STAGED_FILES_DIR_NAME)
         .join(&entry.relative);
     let parent = target.parent().expect("relative transaction path");
+    if let Some(published) = entry.new_asset {
+        if version < INLINE_ASSET_VERSION || !entry.inline_candidate() {
+            return Err(StorageError::PathConflict { path: target });
+        }
+        // This operation has no predecessor and never writes a sidecar.
+        // Refuse contradictory evidence instead of discarding a backup.
+        for path in [&applied, &backup] {
+            match fs::symlink_metadata(path).await {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_error("inspect_asset_evidence", path, e)),
+                Ok(_) => {
+                    return Err(StorageError::PathConflict {
+                        path: path.to_owned(),
+                    })
+                }
+            }
+        }
+        // A failed no-replace rename leaves our object at the private name.
+        // In particular, a competing file at the destination is never ours.
+        if let Some((_, seen)) = observe_optional(&staged, false).await? {
+            return if seen.identity == published && seen.links == 1 {
+                Ok(false)
+            } else {
+                Err(StorageError::PathConflict { path: staged })
+            };
+        }
+        let live = observe_optional(&target, true).await?;
+        if live.is_none() {
+            return Ok(false);
+        }
+        ensure_within_root(target_root, parent).await?;
+        let guard = require_published(&target, entry, Some(published), live).await?;
+        require_identity(&target, Some(published), true).await?;
+        fs::remove_file(&target)
+            .await
+            .map_err(|e| io_error("remove_new_file", &target, e))?;
+        drop(guard);
+        return Ok(true);
+    }
     let marker =
         match fs::read(&applied).await {
             Ok(bytes) => Some(serde_json::from_slice::<AppliedMarker>(&bytes).map_err(
@@ -1551,7 +1808,7 @@ async fn rollback_entry(
         && backup_file.is_none()
         && !entry.remove
         && observe_optional(&staged, false).await?.is_some()
-        && (version == MANIFEST_VERSION
+        && (version >= PHYSICAL_WITNESS_VERSION
             || observe_optional(
                 &staging_root
                     .join(PHYSICAL_BACKUP_DIR_NAME)
@@ -1569,7 +1826,7 @@ async fn rollback_entry(
     if live.is_some() {
         ensure_within_root(target_root, parent).await?;
     }
-    if version < MANIFEST_VERSION {
+    if version < PHYSICAL_WITNESS_VERSION {
         let old_physical = staging_root
             .join(PHYSICAL_BACKUP_DIR_NAME)
             .join(&entry.relative);
@@ -1856,6 +2113,74 @@ async fn copy_part_for_publish(
     result
 }
 
+// The private transaction is itself a stage. For a new asset
+// there is no older staged target to replace. Create the independent file once,
+// using the very handle that supplies its durable identity. The worker can
+// never publish to the game root, even if its waiter vanishes.
+fn prepare_fresh_asset(
+    source: &Path,
+    target: &Path,
+    expected: &ExpectedSha1,
+    size: u64,
+) -> Result<(tempfile::TempPath, Identity), StorageError> {
+    use std::io::{Read, Write};
+    let file =
+        std::fs::File::open(source).map_err(|e| io_error("open_material_source", source, e))?;
+    let mut data = Vec::with_capacity(size as usize + 1);
+    file.take(size + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| io_error("read_source", source, e))?;
+    if data.len() as u64 != size {
+        return Err(StorageError::SizeMismatch {
+            target: target.into(),
+            expected: size,
+            actual: data.len() as u64,
+        });
+    }
+    let actual = crate::sha1_digest(&data);
+    if expected.digest() != actual {
+        return Err(StorageError::ChecksumMismatch {
+            target: target.into(),
+            expected: expected.hex().to_owned(),
+            actual: hex::encode(actual),
+        });
+    }
+    let parent = target.parent().expect("canonical asset");
+    std::fs::create_dir_all(parent).map_err(|e| io_error("create_staging", parent, e))?;
+    let mut out = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|e| io_error("create_staged_asset", target, e))?;
+    let cleanup = tempfile::TempPath::try_from_path(target.to_owned())
+        .map_err(|e| io_error("guard_staged_asset", target, e))?;
+    out.write_all(&data)
+        .map_err(|e| io_error("write_staged_asset", target, e))?;
+    out.sync_all()
+        .map_err(|e| io_error("sync_staged_asset", target, e))?;
+    let seen =
+        file_identity::observe(&out).map_err(|e| io_error("observe_staged_asset", target, e))?;
+    if seen.links != 1 {
+        return Err(StorageError::PathConflict {
+            path: target.to_owned(),
+        });
+    }
+    Ok((cleanup, seen.identity))
+}
+
+fn check_publish_space(_target: &Path) -> Result<(), StorageError> {
+    #[cfg(all(feature = "fault-lab", debug_assertions))]
+    if std::env::var_os("YLMCL_TXN_TEST_CRASH").as_deref() == Some("disk-full".as_ref()) {
+        return Err(io_error(
+            "publish_material",
+            _target,
+            std::io::Error::new(std::io::ErrorKind::StorageFull, "fault-lab: disk full"),
+        ));
+    }
+    Ok(())
+}
+
 /// Reject a target parent that resolves outside the target root.
 ///
 /// `validate_relative` is lexical; a junction or symlink created below the
@@ -2061,6 +2386,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cold_asset_no_replace_and_rollback_protect_the_late_winner() {
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        let mut tx = InstallTransaction::begin(&root).await.unwrap();
+        let source = dir.path().join("source");
+        let mut targets = Vec::new();
+        for i in 0..132u32 {
+            let bytes = i.to_le_bytes();
+            let h = ExpectedSha1::of_bytes(&bytes);
+            let path = Path::new("assets/objects")
+                .join(&h.hex()[..2])
+                .join(h.hex());
+            fs::write(&source, bytes).unwrap();
+            tx.require_current(&path, None).unwrap();
+            tx.stage_path(&path, &source, Integrity::Sha1(h), None)
+                .await
+                .unwrap();
+            targets.push(root.join(path));
+        }
+        // A legacy named copy has its own identity, even when its contents
+        // also appear among the hash objects. A late arrival must win.
+        let path = Path::new("assets/virtual/legacy/sounds/menu.ogg");
+        tx.require_current(path, None).unwrap();
+        tx.stage_path(
+            path,
+            &source,
+            Integrity::Sha1(ExpectedSha1::of_bytes(&131u32.to_le_bytes())),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(tx.entries.last().unwrap().new_asset.is_some());
+        targets.push(root.join(path));
+        let mut journal = tx.manifest();
+        assert_eq!(journal.version, MANIFEST_VERSION);
+        validate_manifest_entries(&journal).unwrap();
+        journal.version = PHYSICAL_WITNESS_VERSION;
+        assert!(validate_manifest_entries(&journal).is_err());
+        journal.version = MANIFEST_VERSION;
+        journal.entries[0].relative = "mods/mod.jar".into();
+        assert!(validate_manifest_entries(&journal).is_err());
+        #[cfg(windows)]
+        {
+            let pinned = tx.pin_asset_parents().await.expect("ordinary test root");
+            let bucket = targets[0].parent().unwrap();
+            let moved = bucket.with_file_name("moved");
+            assert!(fs::rename(bucket, &moved).is_err());
+            drop(pinned);
+            fs::rename(bucket, &moved).unwrap();
+            fs::rename(&moved, bucket).unwrap();
+        }
+        let last = targets.pop().unwrap();
+        fs::create_dir_all(last.parent().unwrap()).unwrap();
+        let prior = 131u32.to_le_bytes();
+        fs::write(&last, prior).unwrap();
+        let identity = |path: &Path| {
+            file_identity::observe(&file_identity::open(path, false).unwrap())
+                .unwrap()
+                .identity
+        };
+        let player = identity(&last);
+        tx.stage_json("version.json", &json!({"id":"test"}))
+            .await
+            .unwrap();
+        let error = tx.commit_retained().await.err().unwrap();
+        assert!(
+            matches!(error,StorageError::PathConflict{ref path} if path.file_name()==last.file_name()),
+            "{error:?}"
+        );
+        assert!(!root.join("version.json").exists());
+        assert!(targets.iter().all(|p| !p.exists()));
+        let report = InstallTransaction::recover(state_dir_for(&root))
+            .await
+            .unwrap();
+        assert_eq!(report.skipped, 0, "{report:?}");
+        assert_eq!(identity(&last), player);
+        assert_eq!(fs::read(last).unwrap(), prior);
+    }
+
+    #[tokio::test]
     async fn parallel_asset_stage_checks_every_copy_before_admission() {
         let dir = test_dir();
         let root = dir.path().join("game");
@@ -2074,6 +2479,8 @@ mod tests {
         let (first, second) = (dir.path().join("first"), dir.path().join("second"));
         fs::write(&first, b"one").unwrap();
         fs::write(&second, b"bad").unwrap();
+        tx.require_current(&x, None).unwrap();
+        tx.require_current(&y, None).unwrap();
         let group = [
             (x.as_path(), first.as_path(), a.clone()),
             (y.as_path(), second.as_path(), b.clone()),
