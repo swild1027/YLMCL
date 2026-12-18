@@ -26,7 +26,7 @@ pub(super) fn checked(root: &Path, name: &str) -> Result<PathBuf, CommandError> 
 
 // Consume the leaf metadata already observed while rejecting reparse points.
 // This is a current observation, not a reusable permission or content proof.
-fn checked_observation(
+pub(super) fn checked_observation(
     root: &Path,
     name: &str,
 ) -> Result<(PathBuf, Option<std::fs::Metadata>), CommandError> {
@@ -52,6 +52,75 @@ fn checked_observation(
     }
     Ok((path, leaf))
 }
+
+/// During import the candidate is private. The guard covers just the current
+/// directory chain, never the files or a later pass. Each leaf is still read.
+#[derive(Default)]
+struct ReceiptDirectory {
+    #[cfg(windows)]
+    held: Vec<(PathBuf, std::fs::File)>,
+}
+impl ReceiptDirectory {
+    #[cfg(windows)]
+    fn observe(
+        &mut self,
+        root: &Path,
+        name: &str,
+    ) -> Result<(PathBuf, Option<std::fs::Metadata>), CommandError> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        // BACKUP_SEMANTICS allows directory reads; OPEN_REPARSE_POINT
+        // inspects the named component itself. Only share read access.
+        const DIRECTORY: u32 = 0x02000000;
+        const OPEN_REPARSE: u32 = 0x00200000;
+        let safe = SafeRelativePath::parse(name).map_err(error)?;
+        let leaf = root.join(safe.as_str());
+        let parent = leaf.parent().ok_or_else(|| error("材料路径无效"))?;
+        while self
+            .held
+            .last()
+            .is_some_and(|(p, _)| !parent.starts_with(p))
+        {
+            self.held.pop();
+        }
+        let current = self
+            .held
+            .last()
+            .map_or(root, |(p, _)| p.as_path())
+            .to_owned();
+        let mut path = current.clone();
+        for part in parent.strip_prefix(&current).map_err(error)?.components() {
+            path.push(part);
+            let handle = std::fs::File::options()
+                .read(true)
+                .share_mode(1)
+                .custom_flags(DIRECTORY | OPEN_REPARSE)
+                .open(&path);
+            let Ok(handle) = handle else {
+                self.held.clear();
+                return checked_observation(root, name);
+            };
+            let m = handle.metadata().map_err(error)?;
+            if !m.is_dir() || m.file_attributes() & 0x400 != 0 {
+                return Err(error("材料路径指向链接或不是目录，请检查实例目录。"));
+            }
+            self.held.push((path.clone(), handle));
+        }
+        let meta = std::fs::symlink_metadata(&leaf).map_err(error)?;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(error("材料路径指向链接，请检查实例目录。"));
+        }
+        Ok((leaf, Some(meta)))
+    }
+    #[cfg(not(windows))]
+    fn observe(
+        &mut self,
+        root: &Path,
+        name: &str,
+    ) -> Result<(PathBuf, Option<std::fs::Metadata>), CommandError> {
+        checked_observation(root, name)
+    }
+}
+
 fn valid_hash(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
@@ -220,10 +289,14 @@ pub(super) async fn retain(
     let mut recorded_members = 0;
     let mut recorded_bytes = 0u64;
     let mut recorded_external = 0;
+    let mut directory = ReceiptDirectory::default();
     for (relative, entry) in origins {
+        if job.cancel.is_paused() {
+            directory = ReceiptDirectory::default();
+        }
         job.checkpoint().await?;
         tokio::task::consume_budget().await;
-        let (path, observed) = checked_observation(&game, &relative)?;
+        let (path, observed) = directory.observe(&game, &relative)?;
         let size = observed
             .filter(|m| m.is_file())
             .ok_or_else(|| error(format!("导入的文件不存在或不再是普通文件：{relative}")))?
@@ -294,6 +367,8 @@ pub(super) async fn retain(
             },
         );
     }
+    #[cfg(windows)]
+    drop(directory);
     if input.keep {
         job.checkpoint().await?;
         let size = tokio::fs::metadata(input.source)

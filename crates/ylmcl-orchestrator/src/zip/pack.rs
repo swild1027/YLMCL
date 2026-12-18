@@ -38,6 +38,73 @@ pub struct PackArchive {
 
 type OpenZip = ZipArchive<BufReader<File>>;
 
+/// Limit buffered output to 64 ordinary siblings (4 MiB). Entries that can
+/// alias or require an observer keep their original synchronous ordering.
+struct SmallWrites {
+    pool: rayon::ThreadPool,
+    entries: Vec<(std::path::PathBuf, Vec<u8>)>,
+}
+impl SmallWrites {
+    fn new(total: usize) -> Option<Self> {
+        if total < 256 {
+            return None;
+        }
+        let count = std::thread::available_parallelism().ok()?.get().min(4);
+        if count < 2 {
+            return None;
+        }
+        Some(Self {
+            pool: rayon::ThreadPoolBuilder::new()
+                .num_threads(count)
+                .build()
+                .ok()?,
+            entries: Vec::new(),
+        })
+    }
+    fn accepts(&self, target: &Path) -> bool {
+        target
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.is_ascii() && !n.contains('~'))
+    }
+    fn push(&mut self, path: std::path::PathBuf, data: Vec<u8>) -> Result<(), String> {
+        if self.entries.len() == 64
+            || self
+                .entries
+                .first()
+                .is_some_and(|(p, _)| p.parent() != path.parent())
+            || self.entries.iter().any(|(p, _)| {
+                p.file_name()
+                    .unwrap()
+                    .eq_ignore_ascii_case(path.file_name().unwrap())
+            })
+        {
+            self.flush()?;
+        }
+        self.entries.push((path, data));
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), String> {
+        use rayon::prelude::*;
+        let Some((path, _)) = self.entries.first() else {
+            return Ok(());
+        };
+        let parent = path.parent().ok_or("Missing directory")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let write = |(file, data): &(std::path::PathBuf, Vec<u8>)| {
+            fs::write(file, data).map_err(|e| format!("{}: {e}", file.display()))
+        };
+        if self.entries.len() < 4 {
+            self.entries.iter().try_for_each(write)?
+        } else {
+            self.pool
+                .install(|| self.entries.par_iter().try_for_each(write))?;
+        }
+        self.entries.clear();
+        Ok(())
+    }
+}
+
 // Pack extraction and names() have always visited normalized names in sort order.
 // Mod metadata normally needs only a few exact lookups; those can use ZipArchive's
 // existing index without copying every class and asset name into another index.
@@ -310,6 +377,7 @@ impl PackArchive {
             &mut remaining,
             false,
             &mut None,
+            None,
             &|| Ok(()),
         )
         .map(|_| ())
@@ -363,6 +431,7 @@ impl PackArchive {
                 remaining,
                 wanted.contains(source),
                 &mut None,
+                None,
                 checkpoint,
             )? {
                 receipts.insert(source.clone(), proof);
@@ -439,6 +508,7 @@ impl PackArchive {
             }
         };
         let names = sorted_names(&self.names, &self.zip);
+        let mut writers = SmallWrites::new(names.len());
         for (name, &index) in names {
             checkpoint()?;
             let path = Path::new(name);
@@ -448,6 +518,9 @@ impl PackArchive {
             let relative = safe_entry_path(name)?;
             let target = staging.join(relative);
             if name.ends_with('/') {
+                if let Some(w) = &mut writers {
+                    w.flush()?;
+                }
                 fs::create_dir_all(&target).map_err(|error| error.to_string())?;
                 continue;
             }
@@ -460,10 +533,14 @@ impl PackArchive {
                 remaining,
                 wanted.contains(name),
                 &mut inspector,
+                writers.as_mut(),
                 checkpoint,
             )? {
                 receipts.insert(name.clone(), result);
             }
+        }
+        if let Some(w) = &mut writers {
+            w.flush()?;
         }
         for (source, target) in mapped {
             let index = names
@@ -479,6 +556,7 @@ impl PackArchive {
                 remaining,
                 wanted.contains(source),
                 &mut inspector,
+                None,
                 checkpoint,
             )? {
                 receipts.insert(source.clone(), result);
@@ -501,6 +579,7 @@ fn copy_entry(
     remaining: &mut u64,
     record: bool,
     inspector: &mut Option<&mut dyn MemberInspector>,
+    pending: Option<&mut SmallWrites>,
     checkpoint: &impl Fn() -> Result<(), String>,
 ) -> Result<Option<ExtractedMember>, String> {
     let entry = zip.by_index(index).map_err(|error| error.to_string())?;
@@ -512,6 +591,26 @@ fn copy_entry(
         .checked_sub(size)
         .ok_or_else(|| format!("archive exceeds the {MAX_UNPACKED_BYTES}-byte extraction limit"))?;
     let observer = inspector.as_deref_mut().filter(|i| i.wants(name, size));
+    if let Some(writers) = pending {
+        if observer.is_none() && size <= 64 * 1024 && writers.accepts(target) {
+            let mut data = Vec::with_capacity(size as usize + 1);
+            entry
+                .take(size + 1)
+                .read_to_end(&mut data)
+                .map_err(|e| format!("{name}: {e}"))?;
+            if data.len() as u64 != size {
+                return Err(format!("uncompressed size mismatch for {name}"));
+            }
+            checkpoint()?;
+            let proof = record.then(|| ExtractedMember {
+                size,
+                sha1: ylmcl_storage::sha1_hex(&data),
+            });
+            writers.push(target.to_owned(), data)?;
+            return Ok(proof);
+        }
+        writers.flush()?;
+    }
     let mut options = File::options();
     options.create(true).write(true).truncate(true);
     #[cfg(windows)]
@@ -665,5 +764,76 @@ mod tests {
             fs::read(out.join("overrides/config/stable.cfg")).unwrap(),
             b"stable"
         );
+    }
+
+    #[test]
+    fn batched_siblings_keep_exact_bytes_limits_and_cancellation() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("many.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        let mut wanted = BTreeSet::new();
+        for i in 0..261u32 {
+            let name = format!("overrides/config/{i:03}.cfg");
+            zip.start_file(&name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&i.to_le_bytes()).unwrap();
+            wanted.insert(name);
+        }
+        zip.finish().unwrap();
+        let mut pack = PackArchive::open(&path).unwrap();
+        let out = scratch.path().join("out");
+        let mut remaining = 261 * 4;
+        let proofs = pack
+            .extract_recorded(
+                Path::new("overrides"),
+                &out,
+                &[],
+                &[],
+                &mut remaining,
+                &wanted,
+                &|| Ok(()),
+            )
+            .unwrap();
+        assert_eq!((remaining, proofs.len()), (0, 261));
+        for (i, name) in wanted.iter().enumerate() {
+            let bytes = (i as u32).to_le_bytes();
+            assert_eq!(fs::read(out.join(name)).unwrap(), bytes);
+            assert_eq!(proofs[name].sha1, ylmcl_storage::sha1_hex(&bytes));
+        }
+        let budget = scratch.path().join("budget");
+        assert!(pack
+            .extract_recorded(
+                Path::new("overrides"),
+                &budget,
+                &[],
+                &[],
+                &mut 15,
+                &wanted,
+                &|| Ok(())
+            )
+            .is_err());
+        let cancel = scratch.path().join("cancel");
+        let calls = std::cell::Cell::new(0);
+        remaining = 261 * 4;
+        let err = pack
+            .extract_recorded(
+                Path::new("overrides"),
+                &cancel,
+                &[],
+                &[],
+                &mut remaining,
+                &wanted,
+                &|| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() > 150 {
+                        Err("stop".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err, "stop");
+        assert!(!cancel.join("overrides/config/260.cfg").exists());
     }
 }
