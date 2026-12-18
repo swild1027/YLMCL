@@ -69,10 +69,10 @@ impl Problem {
         if self.session.is_some() {
             return match self.title {
                 "游戏未能启动" => {
-                    "游戏进程在窗口出现前就退出了。可以复制本次日志，查看退出前发生了什么。"
+                    "还没检测到游戏窗口，游戏进程就退出了。"
                 }
                 "无法确认游戏状态" => "启动器与游戏失去了联系。请先确认游戏是否仍在运行。",
-                _ => "游戏没有正常关闭。再次启动前，可以先复制这次运行的日志，方便排查原因。",
+                _ => "游戏没有正常关闭。再次启动前，可以先复制这次运行的信息，方便排查原因。",
             }
             .into();
         }
@@ -278,6 +278,7 @@ impl Desktop {
                                     .filter(|s| !s.trim().is_empty());
                                 let _ = prompt.update(cx, |p, cx| {
                                     let text = if let Some(log) = log {
+                                        p.has_log = true;
                                         p.state =
                                             "复制日志末尾，已过滤常见凭据。分享前请检查隐私。";
                                         format!("{header}\n\n{log}")

@@ -1010,7 +1010,10 @@ impl Render for Manage {
                                 w.window_handle(),
                                 Page::Manage,
                                 cx,
-                                move |d, w, cx| d.launch_from_task(id, w, cx),
+                                move |d, w, cx| {
+                                    d.launch(id, cx.global::<crate::preferences::Preferences>().launch_window, w);
+                                    cx.notify();
+                                },
                             );
                         })),
                 )

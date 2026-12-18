@@ -50,6 +50,7 @@ for (const variant of ["launch-exit", "launch-invalid", "launch-ok"]) {
     } else {
       await wait(id("copy-launch-problem"));
       await send("pause",{ms:420});
+      await wait(label(variant==="launch-exit"?"复制本次日志":"复制启动信息"));
       await shot("failed");
       await click(id("copy-launch-problem"));
       const copied=(await inspect()).launchCopy;
@@ -62,20 +63,21 @@ for (const variant of ["launch-exit", "launch-invalid", "launch-ok"]) {
       await wait(id("play"));
     }
     if (variant==="launch-exit") {
-      // A second attempt from the overview opens the existing task panel.
+      // The overview starts the same instance directly, without a second dialog.
       // Dismissing the first notice must not swallow this failure.
       await click(id("card-manage"));
       await wait(id("play-this-game"));
       await click(id("play-this-game"));
-      await wait(id("task-launch-state"));
+      await wait(id("launch-near-action"));
       await send("pause",{ms:500});
       await shot("overview");
       await wait(id("copy-launch-problem"));
       await send("pause",{ms:380});
+      await wait(label("复制本次日志"));
       await shot("again");
       await click(id("dismiss-launch-problem"));
       await wait(id("copy-launch-problem"),true);
-      await click(id("close-task-launch"));
+      await wait(id("play-this-game"));
       await wait(id("task-launch-state"),true);
     }
     assert.equal((await inspect()).selected,selection);
