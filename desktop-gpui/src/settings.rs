@@ -37,6 +37,18 @@ pub(crate) enum Tab {
 pub(crate) enum SceneLead {#[default] Artwork, Layout, Music}
 use editor::Kind;
 pub(crate) use editor::{Editor, LaunchOptionsSaved};
+/// Route state only. Forms and their undo histories stay with their owners.
+/// Never restore a pending cleanup, credential or destructive confirmation.
+#[derive(Clone, Copy)]
+pub(crate) struct Location {
+    tab: Tab,
+    isolation: bool,
+    community: bool,
+    lead: SceneLead,
+    media_first: bool,
+    offset: Point<Pixels>,
+}
+
 pub(crate) struct Workspace {
     owner: WeakEntity<crate::Desktop>,
     prefs: Entity<preferences::Panel>,
@@ -54,6 +66,7 @@ pub(crate) struct Workspace {
     isolation: bool,
     community: bool,
     community_scroll: ScrollHandle,
+    pages: [ScrollHandle; Tab::ALL.len()],
     editors: Vec<(Kind, Entity<Editor>)>,
     extra: Option<Entity<maintenance::Tools>>,
     backup: Option<(Entity<portable::Panel>, Subscription)>,
@@ -153,6 +166,54 @@ fn tab(label: &'static str, active: bool, cx: &App) -> Button {
         )
 }
 impl Workspace {
+    fn section_scroll(&self, cx: &App) -> Option<ScrollHandle> {
+        let kind = match self.tab {
+            Tab::Download if self.community => return Some(self.community_scroll.clone()),
+            Tab::Download => Kind::Downloads,
+            Tab::Game if self.isolation => Kind::Isolation,
+            Tab::Game => Kind::Game,
+            _ => return Some(self.pages[self.tab as usize].clone()),
+        };
+        self.editors
+            .iter()
+            .find(|(k, _)| k == &kind)
+            .map(|(_, e)| e.read(cx).scroll.clone())
+    }
+
+    pub(crate) fn location(&self, cx: &App) -> Location {
+        Location {
+            tab: self.tab,
+            isolation: self.isolation,
+            community: self.community,
+            lead: self.scene_lead,
+            media_first: self.media_first,
+            offset: self
+                .section_scroll(cx)
+                .map(|s| s.offset())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn restore_location(
+        &mut self,
+        location: Location,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(location.tab, w, cx);
+        match location.tab {
+            Tab::Game => self.isolation = location.isolation,
+            Tab::Download => self.community = location.community,
+            Tab::Scene => self.scene_lead = location.lead,
+            Tab::Backup => self.media_first = location.media_first,
+            _ => {}
+        }
+        if let Some(scroll) = self.section_scroll(cx) {
+            scroll.set_offset(location.offset);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn focus_scene(&mut self,lead:SceneLead,w:&mut Window,cx:&mut Context<Self>){
         self.select(Tab::Scene,w,cx);
         self.scene_lead=lead;
@@ -219,6 +280,7 @@ impl Workspace {
             isolation: false,
             community: false,
             community_scroll: ScrollHandle::new(),
+            pages: std::array::from_fn(|_| ScrollHandle::new()),
             editors: Vec::new(),
             extra: None,
             backup: None,
@@ -614,6 +676,7 @@ impl Render for Workspace {
             Tab::Look => body.child(
                 div()
                     .id("appearance-scroll")
+                    .track_scroll(&self.pages[self.tab as usize])
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
@@ -623,6 +686,7 @@ impl Render for Workspace {
             Tab::Scene => body.child(
                 div()
                     .id("home-settings-scroll")
+                    .track_scroll(&self.pages[self.tab as usize])
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
@@ -640,6 +704,7 @@ impl Render for Workspace {
             Tab::Window => body.child(
                 div()
                     .id("window-settings-scroll")
+                    .track_scroll(&self.pages[self.tab as usize])
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
@@ -651,6 +716,7 @@ impl Render for Workspace {
                 body.child(
                     div()
                         .id("storage-scroll")
+                        .track_scroll(&self.pages[self.tab as usize])
                         .min_h_0()
                         .flex_1()
                         .overflow_y_scroll()
@@ -660,6 +726,7 @@ impl Render for Workspace {
             Tab::Maintenance => body.child(
                 div()
                     .id("announcements-scroll")
+                    .track_scroll(&self.pages[self.tab as usize])
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()
@@ -673,6 +740,7 @@ impl Render for Workspace {
                 body.child(
                     div()
                         .id("maintenance-scroll")
+                        .track_scroll(&self.pages[self.tab as usize])
                         .min_h_0()
                         .flex_1()
                         .overflow_y_scroll()

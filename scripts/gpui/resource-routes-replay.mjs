@@ -2,13 +2,14 @@
 import { startReplay } from "./agent-client.mjs";
 import { withTestWindow } from "../window-fixture.mjs";
 import { join, resolve } from "node:path";
-import { mkdir, copyFile, writeFile, readFile, readdir } from "node:fs/promises";
+import { mkdir, copyFile, writeFile, readFile, readdir, rename } from "node:fs/promises";
 import assert from "node:assert/strict";
 const [binary, out] = process.argv.slice(2);
 assert(binary && out, "Pass a debug ui-replay executable and a fresh output directory");
 const output = resolve(out);
 await mkdir(output);
-for (const branch of ["mod", "curse", "twins"]) {
+const retry = process.argv.includes("--retry");
+for (const branch of retry ? ["twins"] : ["mod", "curse", "twins"]) {
   const root = join(output, branch);
   await mkdir(root);
   await withTestWindow(root, async (work) => {
@@ -136,21 +137,51 @@ for (const branch of ["mod", "curse", "twins"]) {
         const picked = await capture("04-picked");
         assert(picked.some((e) => e.id === "selected-resource-game" && e.label.includes("同名 2")));
         assert(picked.some((e) => e.id === "confirm-file" && !e.disabled));
+        const profiles = (await readdir(data)).filter((n) => n.startsWith("ylmcl-ui-replay-"));
+        assert.equal(profiles.length, 1);
+        assert(/^i-[a-z0-9-]+$/.test(secondId));
+        const dir = join(data, profiles[0], "instances", secondId, "game", "resourcepacks");
+        const target = join(dir, "moss.zip");
+        const marker = "QA: an existing player file";
+        if (retry) {
+          await mkdir(dir, { recursive: true });
+          await writeFile(target, marker, { flag: "wx" });
+        }
         await click("confirm-file");
         await wait("confirm-file", "absent");
         await pause(300);
+        if (retry) {
+          await click("go-resource-task");
+          await wait("重试任务");
+          await capture("04-conflict");
+          assert.equal(await readFile(target, "utf8"), marker);
+          await rename(target, target + ".qa-original");
+          await click("重试任务");
+          await wait("manage-completed");
+          await click("nav-back");
+        }
         await wait("receipt-target");
         await capture("04-installed");
         await click("go-resource-task");
         await pause(410);
         assert.equal((await all()).page, "transfers");
-        await capture("04-task");
+        const task = await capture("04-task");
+        assert(task.some((e) => e.id === "task-title" && e.label.includes("同名 2")));
+        // Retiring a task must preserve the file and its verified receipt.
+        await call("resize", { width: 1050, height: 1000 });
+        await click("remove-record");
+        await click("confirm-remove-task");
+        await wait("task-title", "absent");
         await click("nav-back");
         await wait("receipt-target");
+        await wait("go-resource-task", "absent");
+        await call("resize", { width: 1050, height: 700 });
         await click("receipt-target");
         await wait("back-instance");
-        await capture("04-manager");
-        await click("nav-back");
+        const manager = await capture("04-manager");
+        assert.equal((await status()).managed, secondId);
+        assert(manager.some((e) => e.id === "back-instance" && e.label === "返回资源详情"));
+        await click("back-instance");
         await wait("resource-back");
         await click("resource-back");
         await click("resource-tools");
@@ -175,8 +206,7 @@ for (const branch of ["mod", "curse", "twins"]) {
         const original = await capture("09-sibling");
         assert(original.some((e) => e.id === "selected-receipts-game" && e.label.includes("同名 1")));
         assert(!original.some((e) => e.id?.startsWith("ask-")));
-        const profiles = (await readdir(data)).filter((n) => n.startsWith("ylmcl-ui-replay-"));
-        assert.equal(profiles.length, 1);
+        if (retry) assert.equal(await readFile(target + ".qa-original", "utf8"), marker);
         const readPack = async (instance) => {
           assert(/^i-[a-z0-9-]+$/.test(instance));
           return readFile(
@@ -209,5 +239,5 @@ for (const branch of ["mod", "curse", "twins"]) {
   });
 }
 console.log(
-  "PASS incompatible game, credentials and back navigation, two same-name games, loopback resource installation, task, manager and both receipts",
+  retry ? "PASS conflict protected original, task retry updated resource receipt for the second game" : "PASS incompatible game, credentials and back navigation, two same-name games, loopback resource installation, task, manager and both receipts",
 );

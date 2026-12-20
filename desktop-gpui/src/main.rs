@@ -138,9 +138,7 @@ struct Desktop {
     settings_page: Option<Entity<settings::Workspace>>,
     modules: Entity<modules::Modules>,
     _module_events: [Subscription; 2],
-    before_operator: Page,
     trail: navigation::history::Trail,
-    operator_return_scroll: Point<Pixels>,
     catalog_sub: Option<Subscription>,
     transfers: Option<Entity<transfers::Transfers>>,
     badge: transfers::Badge,
@@ -210,42 +208,28 @@ impl Desktop {
                                                 Err(_) => v.clear_target(cx),
                                             }
                                         });
-                                        if let Some(j) = &this.java {
-                                            j.update(cx, |j, cx| {
-                                                j.update_rows(shelf.rows.clone(), cx)
-                                            });
-                                        }
-                                        if let Some(diag) = &this.diagnostics {
-                                            let default =
-                                                shelf.current().map(|r| r.instance.id.clone());
-                                            diag.update(cx, |d, cx| {
-                                                d.update_rows(
-                                                    shelf.rows.clone(),
-                                                    shelf.issues.clone(),
-                                                    default,
-                                                    cx,
-                                                )
-                                            })
-                                        }
-                                        if let Some(transfers) = &this.transfers
-                                            && this.shelf.as_ref().is_none_or(|prior| !Arc::ptr_eq(&prior.rows, &shelf.rows)) {
-                                            transfers.update(cx, |t,cx| {t.game_names(&shelf);cx.notify()});
-                                        }
-                                        if let Some(resources) = &this.resources {
-                                            resources.update(cx, |r, cx| {
-                                                r.refresh_browse_context(&shelf, cx)
-                                            });
-                                        }
+                                        let rows_changed = this.shelf.as_ref().is_none_or(|prior|
+                                            !Arc::ptr_eq(&prior.rows, &shelf.rows)
+                                        );
+                                        this.sync_shelf_views(&shelf, rows_changed, cx);
                                         if this.page == Page::Player && !cx.reduce_motion()
                                             && let Some((old,new)) = this.shelf.as_ref().and_then(player::Shelf::current).zip(shelf.current())
                                             && old.instance.id != new.instance.id
                                         {
                                             this.selected_at = Some(std::time::Instant::now());
                                         }
+                                        if let Some(t) = &this.transfers {
+                                            t.update(cx, |t, cx| t.shelf_ready(Some(&shelf), cx));
+                                        }
                                         this.shelf = Some(shelf);
                                         this.library_rows.invalidate()
                                     }
-                                    Err(e) => this.player_note = e,
+                                    Err(e) => {
+                                        if let Some(t) = &this.transfers {
+                                            t.update(cx, |t, cx| t.shelf_ready(None, cx));
+                                        }
+                                        this.player_note = e;
+                                    }
                                 }
                                 this.continue_file_drop(cx);
                             }
@@ -597,9 +581,7 @@ impl Desktop {
             catalog: None,
             java: None,
             diagnostics: None,
-            before_operator: Page::Player,
             trail: Default::default(),
-            operator_return_scroll: point(px(0.), px(0.)),
             catalog_sub: None,
             transfers: None,
             badge: Default::default(),
@@ -626,6 +608,30 @@ impl Desktop {
         };
         this.bind_window_observers(window, cx);
         this
+    }
+
+    // Renames publish a new set of labels directly, without a disk rescan.
+    fn sync_shelf_views(&self, shelf: &player::Shelf, rows_changed: bool, cx: &mut Context<Self>) {
+        if let Some(j) = &self.java {
+            j.update(cx, |j, cx| j.update_rows(shelf.rows.clone(), cx));
+        }
+        if let Some(diag) = &self.diagnostics {
+            let default = shelf.current().map(|r| r.instance.id.clone());
+            diag.update(cx, |d, cx| {
+                d.update_rows(shelf.rows.clone(), shelf.issues.clone(), default, cx)
+            })
+        }
+        if let Some(transfers) = &self.transfers
+            && rows_changed
+        {
+            transfers.update(cx, |t, cx| {
+                t.game_names(shelf);
+                cx.notify()
+            });
+        }
+        if let Some(resources) = &self.resources {
+            resources.update(cx, |r, cx| r.refresh_browse_context(shelf, cx));
+        }
     }
 
     fn start(&mut self, start_operator: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -713,6 +719,7 @@ impl Desktop {
                 _ => {}
             }
             if (self.page == Page::Operator) != (next == Page::Operator) {
+                view::install_theme(next, cx);
                 let handle = self.window;
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, w, _| {
@@ -739,13 +746,32 @@ impl Desktop {
     fn open_transfers(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.before_page(Page::Transfers, cx);
         if self.transfers.is_none() {
-            let t =
-                cx.new(|_| {
-                    let mut t=transfers::Transfers::new(self.service.clone(), self.runtime.clone(),self.scroll.clone());
-                    if let Some(shelf)=&self.shelf {t.game_names(shelf)}
-                    t
-                });
-            self.transfers_sub = Some(cx.subscribe(&t, |s, _, e: &transfers::TaskNav, cx| {
+            let t = cx.new(|_| {
+                let mut t = transfers::Transfers::new(
+                    self.service.clone(),
+                    self.runtime.clone(),
+                    self.scroll.clone(),
+                );
+                if let Some(shelf) = &self.shelf {
+                    t.game_names(shelf)
+                }
+                t
+            });
+            self.transfers_sub = Some(cx.subscribe(&t, |s, source, e: &transfers::TaskNav, cx| {
+                if let transfers::TaskNav::Retired(id) = e {
+                    s.trail.forget_task(id);
+                    s.sync_resource_receipt(id, None, cx);
+                    return;
+                }
+                if let transfers::TaskNav::ResourceRetry(id, attempt) = e {
+                    s.sync_resource_receipt(id, Some(attempt), cx);
+                    return;
+                }
+                if let transfers::TaskNav::Observe(id) = e {
+                    s.observe_new_job(id.clone(), false, cx);
+                    return;
+                }
+                let from = source.read(cx).selected_id();
                 let e = e.clone();
                 let win = s.window;
                 let owner = cx.weak_entity();
@@ -753,14 +779,32 @@ impl Desktop {
                     let _ = win.update(cx, |_, w, cx| {
                         owner.update(cx, |s, cx| {
                             use transfers::TaskNav::*;
+                            if s.page != Page::Transfers
+                                || s.transfers.as_ref().and_then(|t| t.read(cx).selected_id())
+                                    != from
+                            {
+                                return;
+                            }
+                            if let Library(id) | Manage(id, _) = &e
+                                && !s.shelf.as_ref().is_some_and(|shelf| {
+                                    shelf.rows.iter().any(|r| r.instance.id == *id)
+                                })
+                            {
+                                if let Some(t) = &s.transfers {
+                                    t.update(cx, |t, cx| t.await_game(e, cx));
+                                    s.refresh_player();
+                                }
+                                return;
+                            }
                             match e {
-                                Return => if s.page==Page::Transfers {s.return_from_tasks(w,cx)},
+                                Observe(_) | Retired(_) | ResourceRetry(..) => unreachable!(),
+                                Return => s.return_from_tasks(w, cx),
                                 Library(id) => {
-                                    s.only_favorites=false;
-                                    s.discovery.update(cx, |d,cx|d.return_to_games(w,cx));
-                                    s.open_library(w,cx);
+                                    s.only_favorites = false;
+                                    s.discovery.update(cx, |d, cx| d.return_to_games(w, cx));
+                                    s.open_library(w, cx);
                                     s.library_rows.reveal(id.clone());
-                                    s.restore_library_focus(id,w,cx);
+                                    s.restore_library_focus(id, w, cx);
                                 }
                                 Game => s.open_catalog(w, cx),
                                 Import(path) => s.open_import(path, w, cx),
@@ -787,6 +831,35 @@ impl Desktop {
             .update(cx, |v, cx| v.open(id, cx));
         cx.notify()
     }
+    /// Resume a parked view without dispatching a new navigation or
+    /// replaying the command that originally opened it.
+    fn resume_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Operator => {
+                if let Some(view) = &self.operator {
+                    view.update(cx, |v, cx| v.enter(w, cx));
+                }
+            }
+            Page::Transfers => {
+                if let Some(view) = &self.transfers
+                {
+                    view.update(cx, |v, cx| v.resume(cx));
+                }
+            }
+            Page::Java => self.open_java(w, cx),
+            Page::Catalog => {
+                if let Some(view) = &self.catalog {
+                    view.update(cx, |v, cx| v.enter(w, cx));
+                }
+            }
+            Page::Diagnostics => {
+                if let Some(view) = &self.diagnostics {
+                    view.update(cx, |v, cx| v.refresh(cx));
+                }
+            }
+            _ => {}
+        }
+    }
     fn return_from_tasks(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let focus = self.browse_focus.take();
         if self.return_to_visit(self.browse_return, w, cx) {
@@ -797,12 +870,7 @@ impl Desktop {
         }
         self.browse_focus = focus;
         self.set_page(self.browse_return, cx);
-        if self.page == Page::Java {
-            self.open_java(w, cx);
-        }
-        if let Some(c) = self.catalog.as_ref().filter(|_| self.page == Page::Catalog) {
-            c.update(cx, |v, cx| v.enter(w, cx))
-        }
+        self.resume_page(w, cx);
         let focus = self.browse_focus.take();
         let offset = self.browse_scroll;
         let scroll = self.scroll.clone();
@@ -927,50 +995,13 @@ impl Desktop {
             self.operator_sub = Some(cx.subscribe(
                 &view,
                 |s, _, _: &server::workspace::ToPlayer, cx| {
-                    s.set_page(s.before_operator, cx);
                     let win = s.window;
                     let owner = cx.weak_entity();
                     cx.defer(move |cx| {
                         let _ = win.update(cx, |_, w, cx| {
-                            owner.update(cx, |s, cx| {
-                                s.player_focus.focus(w, cx);
-                                match s.page {
-                                    Page::Java => s.open_java(w, cx),
-                                    Page::Transfers => {
-                                        if let Some(t) = &s.transfers {
-                                            t.update(cx, |t, cx| t.resume(cx))
-                                        }
-                                    }
-                                    Page::Catalog => {
-                                        if let Some(t) = &s.catalog {
-                                            t.update(cx, |t, cx| t.enter(w, cx))
-                                        }
-                                    }
-                                    Page::Diagnostics => {
-                                        if let Some(t) = &s.diagnostics {
-                                            t.update(cx, |t, cx| t.refresh(cx))
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                                let pos = s.operator_return_scroll;
-                                let scroll = s.scroll.clone();
-                                w.on_next_frame(move |w, _| {
-                                    scroll.set_offset(pos);
-                                    w.refresh()
-                                });
-                                cx.notify()
-                            })
+                            let _ = owner.update(cx, |s, cx| s.resume_player(w, cx));
                         });
                     });
-                    s.discovery.update(cx, |d, cx| d.bootstrap(cx));
-                    if s.shelf.is_none() {
-                        s.refresh_player()
-                    }
-                    s.portrait
-                        .update(cx, |p, cx| p.set_visible(s.page.has_portrait(), cx));
-                    view::install_theme(s.page, cx);
-                    cx.notify();
                 },
             ));
             self.operator_join_sub = Some(cx.subscribe(
@@ -995,16 +1026,8 @@ impl Desktop {
             ));
             self.operator = Some(view);
         }
-        if self.page != Page::Operator {
-            self.before_operator = self.page;
-            self.operator_return_scroll = self.scroll.offset();
-        }
         self.set_page(Page::Operator, cx);
-        view::install_theme(self.page, cx);
-        self.operator
-            .as_ref()
-            .unwrap()
-            .update(cx, |v, cx| v.enter(w, cx));
+        self.resume_page(w, cx);
         cx.notify()
     }
     fn launch(&mut self, id: String, policy: LaunchWindow, w: &Window) {

@@ -356,12 +356,24 @@ async fn local_client_join_goes_through_the_real_workspace_and_launch_observer(
         w.click("join-despite-difference", cx)
     })
     .unwrap();
-    cx.wait_for(window.into(), wait, |_, cx| {
+    cx.wait_for(window.into(), wait, |w, cx| {
         let d = desktop.read(cx);
-        !d.launching && d.launch_message.contains("重新核对")
+        !d.launching
+            && d.launch_message.contains("重新核对")
+            && w.try_find("dismiss-launch-problem").is_some()
+            && w.try_find("copy-launch-problem").is_some()
     })
     .await;
     assert!(!witness.exists());
+    // The refusal now opens the same failure prompt as a player launch.
+    // A click on the status panel underneath would be intercepted.
+    cx.update_window(window.into(), |_, w, cx| w.click("dismiss-launch-problem", cx))
+        .unwrap();
+    cx.wait_for(window.into(), wait, |w, _| {
+        w.try_find("dismiss-launch-problem").is_none()
+            && w.try_find("close-task-launch").is_some()
+    })
+    .await;
     cx.update_window(window.into(), |_, w, cx| w.click("close-task-launch", cx))
         .unwrap();
     cx.wait_for(window.into(), wait, |w, _| {

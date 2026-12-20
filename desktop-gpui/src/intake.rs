@@ -358,7 +358,6 @@ impl Desktop {
     fn enter_player(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Operator {
             self.set_page(Page::Player, cx);
-            crate::view::install_theme(Page::Player, cx);
             self.player_focus.focus(w, cx);
             if self.shelf.is_none() {
                 self.refresh_player()

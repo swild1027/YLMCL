@@ -745,6 +745,7 @@ impl Driver {
                         if value["query"].as_str()==Some("player-stage"){
                             value["portrait"]=desktop.portrait.read(cx).inventory_probe();
                             let [lists, identity]=desktop.home_selection.read_counts();
+                            value["managed"]=json!(desktop.manager.as_ref().map(|m|m.read(cx).instance_id()));
                             value["shelf_reads"]=json!({"library":lists,"identity":identity});
                             if let Some(text)=&cx.global::<crate::launch_feedback::TestClipboard>().0 {
                                 value["launchCopy"]=json!({"witness":text.contains("YLMCL-WITNESS-EXIT"), "masked": !text.contains("FAKE-DO-NOT-COPY") && !text.contains("TEST-REDACTION-ONLY"), "error":text.contains("required library is missing")});

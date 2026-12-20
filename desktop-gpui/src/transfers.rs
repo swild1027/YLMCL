@@ -27,6 +27,9 @@ use ylmcl_contract::{
 #[derive(Clone)]
 pub enum TaskNav {
     Return,
+    Observe(String),
+    ResourceRetry(String, String),
+    Retired(String),
     Library(String),
     Manage(String, bool),
     Launch(String),
@@ -139,11 +142,17 @@ fn completion_title(kind: &str) -> &'static str {
 // unrelated error and does not discard tasks from the durable history list.
 struct DownloadNotice;
 
-fn task_label(title:&str,game:Option<&str>)->String {
-    match game{
-        Some(name) if name.strip_prefix(title).is_some_and(|s|s.starts_with(" · 同名 ")) => name.to_owned(),
-        Some(name) if name!=title => format!("{title} · {name}"),
-        _=>title.to_owned(),
+fn task_label(title: &str, game: Option<&str>) -> String {
+    match game {
+        Some(name)
+            if name
+                .strip_prefix(title)
+                .is_some_and(|s| s.starts_with(" · 同名 ")) =>
+        {
+            name.to_owned()
+        }
+        Some(name) if name != title => format!("{title} · {name}"),
+        _ => title.to_owned(),
     }
 }
 
@@ -154,9 +163,18 @@ fn show_download_completions(
 ) {
     // Use the already published library. A notification must not trigger
     // a second registration scan when its install completes.
-    let game=completed.last().and_then(|n|n.instance_id.as_ref()).and_then(|id|
-        desktop.shelf.as_ref()?.rows.iter().find(|row|&row.instance.id==id && row.namesake.is_some())
-    ).map(crate::player::Row::display_name);
+    let game = completed
+        .last()
+        .and_then(|n| n.instance_id.as_ref())
+        .and_then(|id| {
+            desktop
+                .shelf
+                .as_ref()?
+                .rows
+                .iter()
+                .find(|row| &row.instance.id == id)
+        })
+        .map(crate::player::Row::display_name);
     let window = desktop.window;
     let owner = cx.weak_entity();
     cx.defer(move |cx| {
@@ -167,7 +185,13 @@ fn show_download_completions(
             } else {
                 "下载中心 · 任务完成"
             };
-            let label=task_label(newest.title.strip_prefix("链接下载 · ").unwrap_or(&newest.title),game.as_deref());
+            let label = task_label(
+                newest
+                    .title
+                    .strip_prefix("链接下载 · ")
+                    .unwrap_or(&newest.title),
+                game.as_deref(),
+            );
             let text = if completed.len() == 1 {
                 format!("{label} · 查看任务")
             } else {
@@ -220,11 +244,12 @@ fn needs_tick(active: &[Summary], selected: Option<&str>, origins: bool) -> bool
 }
 
 pub struct Transfers {
-    namesakes:std::collections::HashMap<String,String>,
+    game_labels: std::collections::HashMap<String, String>,
     service: Arc<AppService>,
     runtime: Handle,
     page: Option<SnapshotPage>,
     selected: Option<String>,
+    pending_game: Option<TaskNav>,
     scroll: ScrollHandle,
     list_offset: Point<Pixels>,
     pages: usize,
@@ -247,21 +272,30 @@ pub struct Transfers {
     pub(crate) detail_reads: u64,
 }
 impl Transfers {
-    pub(crate) fn game_names(&mut self, shelf:&crate::player::Shelf) {
-        self.namesakes.clear();
-        self.namesakes.extend(shelf.rows.iter().filter(|row|row.namesake.is_some())
-            .map(|row|(row.instance.id.clone(),row.display_name())));
+    pub(crate) fn game_names(&mut self, shelf: &crate::player::Shelf) {
+        self.game_labels.clear();
+        self.game_labels.extend(
+            shelf
+                .rows
+                .iter()
+                .map(|row| (row.instance.id.clone(), row.display_name())),
+        );
     }
-    fn label(&self,title:&str,id:Option<&str>)->String{
-        task_label(title,id.and_then(|value|self.namesakes.get(value)).map(String::as_str))
+    fn label(&self, title: &str, id: Option<&str>) -> String {
+        task_label(
+            title,
+            id.and_then(|value| self.game_labels.get(value))
+                .map(String::as_str),
+        )
     }
     pub fn new(service: Arc<AppService>, runtime: Handle, scroll: ScrollHandle) -> Self {
         Self {
-            namesakes: Default::default(),
+            game_labels: Default::default(),
             service,
             runtime,
             page: None,
             selected: None,
+            pending_game: None,
             scroll,
             list_offset: point(px(0.), px(0.)),
             pages: 1,
@@ -295,6 +329,10 @@ impl Transfers {
     }
 
     pub fn leave(&mut self) {
+        if self.pending_game.take().is_some() {
+            self.note = None;
+        }
+        self.confirm_remove = None;
         self.log = Default::default();
         self.visible = false;
         self.serial += 1;
@@ -303,12 +341,25 @@ impl Transfers {
         self.observe = None;
         self.timer = None;
     }
+
+    pub(crate) fn list_offset(&self) -> Point<Pixels> {
+        self.list_offset
+    }
+
+    pub(crate) fn restore_list_offset(&mut self, offset: Point<Pixels>) {
+        self.list_offset = offset;
+    }
+
     pub(crate) fn selected_id(&self) -> Option<String> {
         self.selected.clone()
     }
     pub fn open(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
         self.list_offset = point(px(0.), px(0.));
         self.scroll.set_offset(self.list_offset);
+        if self.selected != selected {
+            self.stage_fold = Default::default();
+            self.previous = Default::default();
+        }
         self.selected = selected;
         self.confirm_remove = None;
         self.note = None;
@@ -419,6 +470,9 @@ impl Transfers {
                                     })
                                 })
                             {
+                                if let Some(id) = id {
+                                    cx.emit(TaskNav::Retired(id));
+                                }
                                 s.select(None, cx);
                                 s.note = Some("任务已取消。".into());
                                 return;
@@ -471,6 +525,7 @@ impl Transfers {
         self.stage_fold = Default::default();
         self.previous = Default::default();
         self.log = Default::default();
+        self.pending_game = None;
         self.selected = id;
         self.note = None;
         if let Some(page) = self.page.as_mut() {
@@ -479,8 +534,53 @@ impl Transfers {
         self.read(cx);
         cx.notify()
     }
+    /// A receipt may be visible a frame before its library row. A departure
+    /// or another selection cancels the navigation, never the install.
+    pub(crate) fn await_game(&mut self, target: TaskNav, cx: &mut Context<Self>) {
+        self.pending_game = Some(target);
+        self.note = Some("正在同步游戏库…".into());
+        cx.notify();
+    }
+
+    pub(crate) fn shelf_ready(
+        &mut self,
+        shelf: Option<&crate::player::Shelf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(next) = self.pending_game.take() else {
+            return;
+        };
+        let id = match &next {
+            TaskNav::Manage(id, _) | TaskNav::Library(id) => id,
+            _ => return,
+        };
+        if shelf.is_some_and(|s| s.rows.iter().any(|row| &row.instance.id == id)) {
+            self.note = None;
+            cx.emit(next);
+        } else {
+            self.note = Some(
+                if shelf.is_some() {
+                    "游戏库里已找不到这份游戏。请检查它是否已移除或隐藏。"
+                } else {
+                    "暂时无法读取游戏库，请稍后再试。"
+                }
+                .into(),
+            );
+        }
+        cx.notify();
+    }
+
+    fn active_attempt(&self) -> Option<(&str, &str)> {
+        let detail = self.page.as_ref()?.detail.as_ref()?.as_ref().ok()?;
+        (self.selected.as_deref() == Some(&detail.task_id))
+            .then_some((detail.task_id.as_str(), detail.execution_id.as_str()))
+    }
+
     fn check_receipt(&mut self, r: ylmcl_contract::ResourceHandleRequest, cx: &mut Context<Self>) {
-        let id = self.selected.clone();
+        let Some((task_id, execution_id)) = self.active_attempt() else {
+            return;
+        };
+        let (task_id, execution_id) = (task_id.to_owned(), execution_id.to_owned());
         let svc = self.service.clone();
         let task = self
             .runtime
@@ -491,7 +591,7 @@ impl Transfers {
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.message));
             let _ = v.update(cx, |s, cx| {
-                if s.selected == id {
+                if s.active_attempt() == Some((&task_id, &execution_id)) {
                     use ylmcl_contract::ResourceFileCheck::*;
                     s.note = Some(r.map_or_else(
                         |e| e,
@@ -523,6 +623,7 @@ impl Transfers {
         }
         let svc = self.service.clone();
         self.action_busy = true;
+        let target = id.clone();
         let task = self.runtime.spawn_blocking(move || {
             let snap = svc.download_status(&id).map_err(|e| e.message)?;
             if snap.execution_id != exec {
@@ -534,20 +635,35 @@ impl Transfers {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = v.update(cx, |s, cx| {
                 s.action_busy = false;
-                s.confirm_remove = None;
-                match r {
-                    Ok(()) => {
-                        s.page = None;
-                        s.select(None, cx)
-                    }
-                    Err(e) => s.note = Some(e),
-                }
+                s.finish_dismiss(&target, r, cx);
                 cx.notify()
             });
         })
         .detach();
         cx.notify()
     }
+    fn finish_dismiss(&mut self, target: &str, result: Result<(), String>, cx: &mut Context<Self>) {
+        // The disk can finish after the player has opened another receipt.
+        // Never reset its confirmation, note or scroll position.
+        if result.is_ok() {
+            cx.emit(TaskNav::Retired(target.to_owned()));
+        }
+        if self.selected.as_deref() != Some(target) {
+            if result.is_ok() && self.visible {
+                self.read(cx);
+            }
+            return;
+        }
+        self.confirm_remove = None;
+        match result {
+            Ok(()) => {
+                self.page = None;
+                self.select(None, cx);
+            }
+            Err(e) => self.note = Some(e),
+        }
+    }
+
     fn act(
         &mut self,
         id: String,
@@ -568,10 +684,17 @@ impl Transfers {
             }
             match action {
                 Some(action) => match svc.control_download(&id, action).map_err(|e| e.message)? {
-                    true => Ok(()),
+                    true => Ok(None),
                     false => Err("此阶段已不能执行该操作，请查看最新状态".to_owned()),
                 },
-                None => svc.retry_download(&id).map(drop).map_err(|e| e.message),
+                None => svc
+                    .retry_download(&id)
+                    .map(|job| match job.kind.as_str() {
+                        "install" | "pack" | "pack_import" => Some(TaskNav::Observe(job.task_id)),
+                        "resource" => Some(TaskNav::ResourceRetry(job.task_id, job.execution_id)),
+                        _ => None,
+                    })
+                    .map_err(|e| e.message),
             }
         });
         cx.spawn(async move |view, cx| {
@@ -579,7 +702,10 @@ impl Transfers {
             let _ = view.update(cx, |s, cx| {
                 s.action_busy = false;
                 if s.selected.as_ref() == Some(&target) {
-                    s.note = r.err()
+                    s.note = r.as_ref().err().cloned()
+                }
+                if let Ok(Some(event)) = r {
+                    cx.emit(event);
                 }
                 s.read(cx);
                 cx.notify()
@@ -588,6 +714,7 @@ impl Transfers {
         .detach();
         cx.notify()
     }
+
 }
 // Only the detail panel needs a navigation destination. A reserved ID
 // (or a missing stage after a restart) is not proof of publication.
@@ -677,6 +804,39 @@ mod recovery_tests {
 mod parked_tests {
     use super::{AppService, Arc, Transfers};
     use gpui_kit::{AppContext as _, TestAppContext};
+
+    #[gpui_kit::test]
+    async fn late_removal_and_parked_handoff_never_replace_another_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let service = Arc::new(AppService::new(Default::default()).unwrap());
+        cx.update(|cx| {
+            let view =
+                cx.new(|_| Transfers::new(service, runtime.handle().clone(), Default::default()));
+            view.update(cx, |s, cx| {
+                s.open(Some("older".into()), cx);
+                s.await_game(super::TaskNav::Manage("from-older".into(), true), cx);
+                s.select(Some("newer".into()), cx);
+                assert!(s.pending_game.is_none());
+                s.confirm_remove = Some(("newer".into(), "current".into()));
+                s.note = Some("newer".into());
+                s.finish_dismiss("older", Ok(()), cx);
+                s.finish_dismiss("older", Err("older".into()), cx);
+                assert_eq!(s.selected.as_deref(), Some("newer"));
+                assert!(s.confirming("newer", "current"));
+                assert_eq!(s.note.as_deref(), Some("newer"));
+                s.await_game(super::TaskNav::Library("gone".into()), cx);
+                s.shelf_ready(None, cx);
+                assert!(s.note.as_ref().is_some_and(|v| v.contains("游戏库")));
+                s.await_game(super::TaskNav::Library("gone".into()), cx);
+                s.leave();
+                assert!(s.pending_game.is_none());
+                assert!(s.note.is_none());
+                assert!(s.confirm_remove.is_none());
+            });
+        });
+    }
 
     #[gpui_kit::test]
     async fn resuming_a_parked_task_keeps_the_action_result(cx: &mut TestAppContext) {
@@ -814,7 +974,7 @@ impl Render for Transfers {
             } else {
                 state(detail.state)
             };
-            let title = self.label(file.unwrap_or(&detail.title),detail.instance_id.as_deref());
+            let title = self.label(file.unwrap_or(&detail.title), detail.instance_id.as_deref());
             let headline = ui::panel(cx).gap_3().child(
                 ui::row()
                     .gap_4()
@@ -1334,7 +1494,7 @@ impl Render for Transfers {
                 );
                 for task in rows {
                     let id = task.task_id.clone();
-                    let title=self.label(&task.title,task.instance_id.as_deref());
+                    let title = self.label(&task.title, task.instance_id.as_deref());
                     let ink = state_color(task.state, cx);
                     let status = task_activity(task.state, &task.kind, &task.phase);
                     body = body.child(

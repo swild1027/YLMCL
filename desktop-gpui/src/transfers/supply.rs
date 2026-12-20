@@ -37,6 +37,7 @@ impl Transfers {
         cx: &mut Context<Self>,
     ) {
         let service = self.service.clone();
+        let target = (id.clone(), execution.clone());
         let task = self.runtime.spawn_blocking(move || {
             service
                 .supply_pack_files(&id, &execution, paths)
@@ -45,6 +46,9 @@ impl Transfers {
         cx.spawn(async move |view, cx| {
             let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
+                if s.active_attempt() != Some((&target.0, &target.1)) {
+                    return;
+                }
                 s.note = result.err();
                 s.read(cx);
                 cx.notify()
@@ -70,7 +74,7 @@ impl Transfers {
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.to_string()));
             let _ = view.update(cx, |s, cx| {
-                if s.selected.as_ref() != Some(&id) {
+                if s.active_attempt() != Some((&id, &execution)) {
                     return;
                 }
                 match result {
@@ -126,7 +130,11 @@ impl Transfers {
                     .child(
                         Button::new(("pack-file-page", i))
                             .outline()
-                            .label(if n.unavailable { "查看文件页" } else { "前往下载" })
+                            .label(if n.unavailable {
+                                "查看文件页"
+                            } else {
+                                "前往下载"
+                            })
                             .tooltip("在浏览器打开这个版本的 CurseForge 文件页")
                             .on_click(move |_, _, cx| cx.open_url(&page)),
                     ),

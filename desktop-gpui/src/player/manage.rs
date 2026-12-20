@@ -210,9 +210,7 @@ impl Desktop {
         match self.page {
             Page::Library => self.restore_library_focus(id, w, cx),
             _ => {
-                if self.page == Page::Java {
-                    self.open_java(w, cx);
-                }
+                self.resume_page(w, cx);
                 let offset = self.manage_scroll;
                 let scroll = self.scroll.clone();
                 w.on_next_frame(move |w, cx| {
@@ -488,6 +486,9 @@ impl Manage {
                     .iter()
                     .find(|r| r.instance.id == *id)
                     .and_then(|r| r.namesake);
+            }
+            if renamed && let Some(shelf) = &desktop.shelf {
+                desktop.sync_shelf_views(shelf, true, cx);
             }
         });
         cx.notify();
@@ -907,6 +908,9 @@ impl Render for Manage {
             Some(Page::Java) => "返回 Java 环境",
             Some(Page::Diagnostics) => "返回运行与诊断",
             Some(Page::Transfers) => "返回下载任务",
+            Some(Page::Resources) => "返回资源详情",
+            Some(Page::Catalog) => "返回发现",
+            Some(Page::Settings) => "返回设置",
             _ => "返回游玩",
         };
         let active_owner = self.owner.upgrade();

@@ -170,7 +170,13 @@ impl Desktop {
         self.browse_category(Cat::Mod, w, cx);
     }
     pub(crate) fn browse_category(&mut self, cat: Cat, w: &mut Window, cx: &mut Context<Self>) {
-        let scope = self.center_scope.clone();
+        let scope = self.center_scope.as_ref().map(|scope| {
+            self.shelf
+                .as_ref()
+                .and_then(|s| s.rows.iter().find(|r| r.instance.id == scope.instance.id))
+                .unwrap_or(scope)
+                .clone()
+        });
         let scope_id = scope.as_ref().map(|r| r.instance.id.as_str());
         let browsing = matches!(self.page, Page::Resources | Page::Catalog);
         let prior =

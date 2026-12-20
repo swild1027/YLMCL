@@ -31,6 +31,7 @@ const HEAP_PRESETS: [i32; 6] = [2, 4, 6, 8, 12, 16];
 const SPEED_PRESETS: [u64; 6] = [1, 5, 10, 20, 50, 100];
 const MIB: u64 = 1024 * 1024;
 pub(crate) struct Editor {
+    pub(super) scroll: ScrollHandle,
     owner: Option<WeakEntity<crate::Desktop>>,
     batch: actions::Batch,
     kind: Kind,
@@ -127,6 +128,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut s = Self {
+            scroll: ScrollHandle::new(),
             kind,
             command_only,
             svc,
@@ -1364,6 +1366,7 @@ impl Render for Editor {
             div().size_full().min_h_0().flex().flex_col().gap_2().child(
                 div()
                     .id("settings-form-scroll")
+                    .track_scroll(&self.scroll)
                     .min_h_0()
                     .flex_1()
                     .overflow_y_scroll()

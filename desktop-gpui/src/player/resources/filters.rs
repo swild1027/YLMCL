@@ -153,6 +153,17 @@ impl Resources {
         shelf: &crate::player::Shelf,
         cx: &mut Context<Self>,
     ) {
+        // Keep the original scope ID even if the game no longer exists.
+        // Losing the scope would let a sole remaining game be auto-selected.
+        if let Some(scope) = &mut self.scope
+            && let Some(current) = shelf
+                .rows
+                .iter()
+                .find(|row| row.instance.id == scope.instance.id)
+        {
+            *scope = current.clone();
+            cx.notify();
+        }
         if self.chosen.is_some() && self.category != Cat::Modpack {
             self.targets_dirty = true;
             cx.notify();

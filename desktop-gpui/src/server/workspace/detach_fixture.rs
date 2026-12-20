@@ -209,6 +209,7 @@ async fn local_detach_checks_gates_and_reopens_the_original_registration(
     .unwrap();
     cx.wait_for(window.into(), wait, |w, _| {
         w.try_find("cancel-schedule").is_some()
+            && w.try_find("confirm-local-detach").is_none()
     })
     .await;
     cx.update_window(window.into(), |_, w, cx| w.click("cancel-schedule", cx))

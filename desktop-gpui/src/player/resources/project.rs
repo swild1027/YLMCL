@@ -116,15 +116,17 @@ impl Resources {
             .filter(|d| d.project == p.project_id && d.source == p.source_id)
         {
             let job = result.job.clone();
-            let mut actions = div().flex().gap_2().child(
-                Button::new("go-resource-task")
-                    .outline()
-                    .label("查看下载任务")
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        let job = job.clone();
-                        s.navigate(w, cx, move |d, _, cx| d.open_transfers(Some(job), cx));
-                    })),
-            );
+            let mut actions = div().flex().flex_wrap().gap_2().when(!result.retired, |d| {
+                d.child(
+                    Button::new("go-resource-task")
+                        .outline()
+                        .label("查看下载任务")
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            let job = job.clone();
+                            s.navigate(w, cx, move |d, _, cx| d.open_transfers(Some(job), cx));
+                        })),
+                )
+            });
             if let Some(r) = &result.receipt {
                 let id = result.instance.clone();
                 let mods = self.category == Cat::Mod;
@@ -133,6 +135,7 @@ impl Resources {
                     receipt_id: r.receipt_id.clone(),
                 };
                 let key = result.job.clone();
+                let expected_receipt = r.receipt_id.clone();
                 actions = actions
                     .child(
                         Button::new("receipt-target")
@@ -149,6 +152,7 @@ impl Resources {
                             .label("核对文件收据")
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 let key = key.clone();
+                                let expected_receipt = expected_receipt.clone();
                                 let req = receipt.clone();
                                 let svc = s.service.clone();
                                 let j = s.rt.spawn_blocking(move || svc.check_resource_file(req));
@@ -159,7 +163,9 @@ impl Resources {
                                         .and_then(|r| r.map_err(|e| e.message));
                                     let _ = v.update(cx, |s, cx| {
                                         if let Some(d) =
-                                            s.delivery.as_mut().filter(|d| d.job == key)
+                                            s.delivery.as_mut().filter(|d| {
+                                                d.job == key && d.receipt.as_ref().is_some_and(|r| r.receipt_id == expected_receipt)
+                                            })
                                         {
                                             d.status = r.map_or_else(
                                                 |e| e,

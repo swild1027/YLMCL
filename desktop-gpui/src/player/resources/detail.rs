@@ -6,6 +6,9 @@ use ylmcl_contract::{
 };
 pub(super) struct Delivery {
     pub(super) job: String,
+    pub(super) retired: bool,
+    execution: String,
+    file: String,
     pub(super) project: String,
     pub(super) source: String,
     pub(super) instance: String,
@@ -340,7 +343,20 @@ impl Resources {
                         s.installing = false;
                         s.chosen = None;
                         if let Some((target, project, source, file)) = single {
-                            s.watch_receipt(j.task_id.clone(), target, project, source, file, cx)
+                            s.watch_receipt(
+                                Delivery {
+                                    job: j.task_id.clone(),
+                                    execution: j.execution_id.clone(),
+                                    instance: target,
+                                    project,
+                                    source,
+                                    file,
+                                    status: "已提交下载，可以继续浏览。".into(),
+                                    receipt: None,
+                                    retired: false,
+                                },
+                                cx,
+                            )
                         }
                         cx.notify()
                     });
@@ -367,27 +383,62 @@ impl Resources {
         .detach();
         cx.notify()
     }
-    fn watch_receipt(
+    pub(crate) fn tracks_delivery(&self, id: &str) -> bool {
+        self.delivery
+            .as_ref()
+            .is_some_and(|d| d.job == id && !d.retired)
+    }
+
+    pub(crate) fn sync_delivery(
         &mut self,
-        job: String,
-        instance: String,
-        project: String,
-        source: String,
-        file: String,
+        id: &str,
+        attempt: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        self.delivery = Some(Delivery {
-            job: job.clone(),
-            instance: instance.clone(),
-            project: project.clone(),
-            source: source.clone(),
-            status: "已提交下载，可以继续浏览。".into(),
-            receipt: None,
-        });
+        if !self.tracks_delivery(id) {
+            return;
+        }
+        let Some(mut d) = self.delivery.take() else {
+            return;
+        };
+        if let Some(execution) = attempt {
+            if d.execution == execution {
+                self.delivery = Some(d);
+                return;
+            }
+            d.execution = execution.to_owned();
+            d.status = "正在重试下载。".into();
+            d.receipt = None;
+            self.watch_receipt(d, cx);
+        } else if d.receipt.is_some() {
+            // An installed file can still be checked after its history row is gone.
+            d.retired = true;
+            self.delivery = Some(d);
+        }
+        cx.notify();
+    }
+
+    fn watch_receipt(&mut self, d: Delivery, cx: &mut Context<Self>) {
+        let job = d.job.clone();
+        let execution = d.execution.clone();
+        let instance = d.instance.clone();
+        let project = d.project.clone();
+        let source = d.source.clone();
+        let file = d.file.clone();
+        self.delivery = Some(d);
         let svc = self.service.clone();
         let id = job.clone();
+        let attempt = execution.clone();
         let task = self.rt.spawn(async move {
             let snap = svc.wait_download(&id).await.map_err(|e| e.message)?;
+            if snap.execution_id != attempt {
+                return Err("任务已更新，请核对当前进度。".to_owned());
+            }
+            if snap.state == ylmcl_contract::DownloadTaskState::Cancelled
+                && snap.persistence_error.is_none()
+            {
+                return Ok(None);
+            }
             if snap.state != ylmcl_contract::DownloadTaskState::Succeeded {
                 return Err(snap
                     .error
@@ -405,14 +456,19 @@ impl Resources {
             {
                 return Err("安装回执与所选文件或实例不一致，请核对任务。".into());
             }
-            Ok(r)
+            Ok(Some(r))
         });
         cx.spawn(async move |v, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = v.update(cx, |s, cx| {
-                if let Some(d) = s.delivery.as_mut().filter(|d| d.job == job) {
+                if let Some(d) = s
+                    .delivery
+                    .as_mut()
+                    .filter(|d| d.job == job && d.execution == execution && !d.retired)
+                {
                     match r {
-                        Ok(r) => {
+                        Ok(None) => s.delivery = None,
+                        Ok(Some(r)) => {
                             d.status = format!(
                                 "{} · {}",
                                 if r.reused {
