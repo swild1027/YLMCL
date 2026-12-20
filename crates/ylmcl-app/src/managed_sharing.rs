@@ -21,6 +21,7 @@ use ylmcl_storage::{
 
 pub(crate) mod automatic;
 mod in_place;
+pub(crate) use in_place::lookup as lookup_modrinth_artifacts;
 mod selection;
 pub use selection::SharingScan;
 const POOL: &str = "managed-sharing";

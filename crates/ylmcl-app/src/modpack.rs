@@ -56,7 +56,7 @@ pub(crate) use upgrade::review_only;
 
 enum PackFormat {
     Modrinth(Option<ylmcl_contract::PlatformPackOrigin>),
-    CurseForge(Option<ylmcl_contract::PlatformPackOrigin>),
+    CurseForge(Option<ylmcl_contract::PlatformPackOrigin>, Vec<ylmcl_contract::PackRequirement>),
     Prism,
     Hmcl,
     Mcbbs,
@@ -405,11 +405,15 @@ async fn import_curseforge_manifest<'a>(
     api: impl Fn() -> Result<curseforge::Api<'a>, CommandError>,
 ) -> Result<ImportModpackResponse, CommandError> {
     job.import_update(&PackImportUpdate::ResolvingDependencies);
-    let (plan, prefix, recommended) = job
+    let (plan, prefix, recommended, needs) = job
         .metadata(|| curseforge::pack::prepare(manifest, &api))
         .await?;
     let mut overrides = checked_overrides_prefix(&prefix)?;
-    overrides.memory_mb=recommended;
+    overrides.memory_mb = recommended;
+    if service.config.pack_inbox.is_none() && !needs.is_empty() {
+        let n=&needs[0];
+        return Err(ylmcl_contract::AcquisitionError::new(ylmcl_contract::AcquisitionFailureReason::SourceRestricted,format!("有 {} 个必需文件无法自动下载。{} · {}。{}",needs.len(),n.path,n.reason,n.page)).to_command_error());
+    }
     import_plan(
         service,
         job,
@@ -421,7 +425,7 @@ async fn import_curseforge_manifest<'a>(
             overrides,
             name: None,
         },
-        PackFormat::CurseForge(origin),
+        PackFormat::CurseForge(origin, needs),
     )
     .await
 }
@@ -491,7 +495,7 @@ async fn import_plan(
     }
     let (adapter, format) = match source {
         PackFormat::Modrinth(_) => (MODRINTH_ADAPTER, "mrpack"),
-        PackFormat::CurseForge(_) => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
+        PackFormat::CurseForge(..) => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
         PackFormat::Prism => (PRISM_PACK_ADAPTER, "prism"),
         PackFormat::Hmcl => (HMCL_PACK_ADAPTER, "hmcl"),
         PackFormat::Mcbbs => (MCBBS_PACK_ADAPTER, "mcbbs"),
@@ -514,7 +518,7 @@ async fn import_plan(
             })?
     };
     let platform = match &source {
-        PackFormat::Modrinth(origin) | PackFormat::CurseForge(origin) => origin.as_ref(),
+        PackFormat::Modrinth(origin) | PackFormat::CurseForge(origin, _) => origin.as_ref(),
         _ => None,
     };
     if platform.is_some_and(|origin| origin.archive_sha1 != pack_sha1) {
@@ -683,7 +687,7 @@ async fn import_plan(
         let keep_materials = request.keep_repair_materials.or_else(|| {
             matches!(
                 source,
-                PackFormat::Modrinth(_) | PackFormat::CurseForge(_) | PackFormat::Prism
+                PackFormat::Modrinth(_) | PackFormat::CurseForge(..) | PackFormat::Prism
             )
             .then_some(false)
         });
@@ -723,7 +727,7 @@ async fn import_plan(
             .as_ref()
             .map(|m| reserve::recordable_entries(&m.archive_members, &plan))
             .unwrap_or_default();
-        let mut stats = populate(
+        let mut stats = Box::pin(populate(
             service,
             job,
             &game_dir,
@@ -740,7 +744,7 @@ async fn import_plan(
                 prism_evidence,
                 record_members: materials.is_some(),
             },
-        )
+        ))
         .await?;
         job.set_phase("finalizing_import");
         let mut index = match materials {
@@ -992,9 +996,11 @@ async fn populate(
         service.file_downloader(Some(job))?
     };
     let cache = service.configured_file_cache(Some(job))?.map(Arc::new);
+    let needs = match source { PackFormat::CurseForge(_, needs) => needs.as_slice(), _=>&[] };
     let transfers = plan
         .files
         .iter()
+        .filter(|file| needs.is_empty() || !file.downloads.is_empty())
         .map(|file| {
             let checksum = ylmcl_storage::FileHash::new(&file.hash_format, &file.hash)
                 .map_err(|e| CommandError::invalid_argument(format!("{}：{e}", file.path)))?;
@@ -1124,8 +1130,12 @@ async fn populate(
         };
         Ok::<_, CommandError>(result)
     };
-    let files = async {
-        let game_dir = pending.as_ref().map_or(game_dir, |d| d.path());
+    let delivery = curseforge::supply::Delivery {
+        service,job,cancel:&token,cache:cache.as_deref().map(PathBuf::as_path),
+        game:pending.as_ref().map_or(game_dir, |d| d.path()),download:&download,
+    };
+    let bulk = async {
+        let game_dir = delivery.game;
         if total != 0 && pending.is_none() {
             job.import_update(&PackImportUpdate::ProcessingFiles {
                 completed: 0,
@@ -1254,8 +1264,12 @@ async fn populate(
         Ok::<_, CommandError>(verified_files)
     };
 
-    let ((overrides_count, extracted, prism_identities), verified_files) = if pending.is_some() {
-        overlap::join(extract, files, &token, || {
+    let files = async {
+        if needs.is_empty() { return Ok((bulk.await?,Vec::new())); }
+        overlap::join(Box::pin(bulk), Box::pin(delivery.automatic(needs.to_vec())), &token, || {}).await
+    };
+    let ((overrides_count, extracted, prism_identities), (verified_files, remaining)) = if pending.is_some() {
+        overlap::join(Box::pin(extract), Box::pin(files), &token, || {
             started.store(true, std::sync::atomic::Ordering::Relaxed);
             job.import_update(&PackImportUpdate::ProcessingFiles {
                 completed: interim.load(std::sync::atomic::Ordering::Relaxed),
@@ -1266,6 +1280,10 @@ async fn populate(
     } else {
         (extract.await?, files.await?)
     };
+    if !needs.is_empty() {
+        Box::pin(delivery.wait(remaining,total)).await?;
+        job.import_update(&PackImportUpdate::ProcessingFiles {completed:total,total});
+    }
     if let Some(pending) = pending {
         job.checkpoint().await?;
         let target = game_dir.to_owned();

@@ -14,7 +14,10 @@ use ylmcl_contract::{
 
 use crate::{credentials, metadata, resource_names, resource_source::ResolvedFile, AppConfig};
 
+#[cfg(any(test, feature = "pack-fixture"))]
+mod fixture;
 pub(crate) mod pack;
+pub(crate) mod supply;
 
 const API: &str = "https://api.curseforge.com/v1";
 const SOURCE_ID: &str = ResourceSource::CurseForge.id();
@@ -127,6 +130,8 @@ pub(crate) async fn configure(client: &Client, raw: &str) -> Result<(), CommandE
     let api = Api {
         client,
         key: key_header(raw)?,
+        #[cfg(any(test, feature = "pack-fixture"))]
+        fixture: false,
     };
     // The CDN can serve a cached GET even with an invalid key. A read-only
     // batch lookup uses POST, so the service actually checks this credential.
@@ -156,9 +161,19 @@ pub(crate) async fn configure(client: &Client, raw: &str) -> Result<(), CommandE
 pub(crate) struct Api<'a> {
     client: &'a Client,
     key: HeaderValue,
+    #[cfg(any(test, feature = "pack-fixture"))]
+    fixture: bool,
 }
 
 impl<'a> Api<'a> {
+    #[cfg(any(test, feature = "pack-fixture"))]
+    pub(crate) fn fixture(client: &'a Client) -> Self {
+        Self {
+            client,
+            key: HeaderValue::from_static("offline"),
+            fixture: true,
+        }
+    }
     pub(crate) fn configured(client: &'a Client) -> Result<Self, CommandError> {
         let key = if let Ok(raw) = std::env::var(KEY_ENV) {
             Some(key_header(&raw)?)
@@ -197,13 +212,22 @@ impl<'a> Api<'a> {
                 "尚未配置 CurseForge API key，请在设置 → CurseForge 中添加。",
             )
         })?;
-        Ok(Self { client, key })
+        Ok(Self {
+            client,
+            key,
+            #[cfg(any(test, feature = "pack-fixture"))]
+            fixture: false,
+        })
     }
 
     async fn request<T: DeserializeOwned>(
         &self,
         request: RequestBuilder,
     ) -> Result<T, CommandError> {
+        #[cfg(any(test, feature = "pack-fixture"))]
+        if self.fixture {
+            return fixture::metadata(request);
+        }
         let response = metadata::fetch_request(
             request.header("x-api-key", self.key.clone()),
             "CurseForge API",
@@ -943,6 +967,20 @@ impl File {
         }
     }
 
+    fn blocked_reason(&self, project: &Project) -> &'static str {
+        if self.is_early_access_content {
+            "此文件仍在抢先体验阶段"
+        } else if self.is_available == Some(false) {
+            "CurseForge 已将此版本标为不可用"
+        } else if project.allow_mod_distribution == Some(false) {
+            "作者关闭了 CurseForge 第三方分发"
+        } else if self.download_url.as_deref().is_none_or(str::is_empty) {
+            "CurseForge 未提供下载地址"
+        } else {
+            "无法确认下载地址的来源"
+        }
+    }
+
     fn artifact_url(&self, project: &Project) -> Option<&str> {
         if project.allow_mod_distribution == Some(false)
             || self.is_available == Some(false)
@@ -1035,8 +1073,10 @@ impl File {
             error(
                 Failure::SourceRestricted,
                 format!(
-                    "CurseForge 不允许第三方下载「{}」的文件 {}，请前往项目页面。",
-                    project.name, self.file_name
+                    "「{}」的 {} 暂时无法自动下载。{}。",
+                    project.name,
+                    self.file_name,
+                    self.blocked_reason(project)
                 ),
             )
         })?;

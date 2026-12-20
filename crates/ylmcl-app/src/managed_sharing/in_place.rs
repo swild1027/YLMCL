@@ -62,8 +62,10 @@ pub(super) fn source(app: &AppService) -> Result<&str> {
     Err(failure("需要使用 Modrinth 官方来源核验发行文件"))
 }
 pub(super) fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .user_agent(concat!(
+    let builder = reqwest::Client::builder();
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder.user_agent(concat!(
             "YLMCL/",
             env!("CARGO_PKG_VERSION"),
             " (managed storage)"
@@ -86,7 +88,7 @@ pub(super) fn cdn(base: &str, value: &str) -> bool {
                 && value.starts_with(&format!("{base}/")))
     })
 }
-pub(super) async fn lookup(
+pub(crate) async fn lookup(
     app: &AppService,
     items: &BTreeMap<String, u64>,
 ) -> Result<BTreeMap<String, String>> {

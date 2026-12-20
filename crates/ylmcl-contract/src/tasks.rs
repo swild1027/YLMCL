@@ -210,7 +210,22 @@ pub struct DownloadAttempt {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackRequirement {
+    pub unavailable: bool,
+    pub path: String,
+    pub size: u64,
+    pub sha1: String,
+    pub project: String,
+    pub page: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadTaskSnapshot {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_files: Vec<PackRequirement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_feedback: Option<String>,
     pub execution: DownloadExecutionDetails,
     pub task_id: String,
     pub execution_id: String,

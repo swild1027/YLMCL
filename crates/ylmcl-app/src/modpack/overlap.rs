@@ -17,7 +17,7 @@ pub(super) fn eligible(
     let Some(zip) = archive else {
         return false;
     };
-    if !matches!(source, PackFormat::CurseForge(_) | PackFormat::Modrinth(_))
+    if !matches!(source, PackFormat::CurseForge(..) | PackFormat::Modrinth(_))
         || plan.files.len() < 16
         || !overrides.archives.is_empty()
         || overrides.selected.is_some()

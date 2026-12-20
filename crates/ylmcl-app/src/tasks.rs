@@ -104,6 +104,8 @@ impl TaskFacts {
             self.verified_bytes
         };
         DownloadTaskSnapshot {
+            required_files: Vec::new(),
+            file_feedback: None,
             execution: self.execution,
             task_id: self.task_id,
             execution_id: self.execution_id,
@@ -1643,6 +1645,9 @@ impl Job {
         }
         let record = record.as_ref().expect("registered task");
         let mut snapshot = self.project(record).into_snapshot();
+        if record.live && is_active(snapshot.state) {
+            (snapshot.required_files, snapshot.file_feedback) = self.supplies.snapshot();
+        }
         snapshot.persistence_error = self.persistence_error.lock().unwrap().clone();
         let active = record.live && matches!(snapshot.state, State::Running | State::Paused);
         let control = self.control_mode();
@@ -1671,7 +1676,7 @@ impl Job {
                     }
                     .into(),
                 )
-            } else if active && !can_pause {
+            } else if active && !can_pause && snapshot.phase != "awaiting_files" {
                 Some("当前正在运行安装程序或提交结果，可离开此页，等待操作完成。".into())
             } else {
                 None

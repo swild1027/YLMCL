@@ -211,7 +211,7 @@ impl AppService {
         let plan = match source {
             PackInput::Modrinth(plan) => plan,
             PackInput::CurseForge(bytes) => {
-                let (mut plan, _, _) =
+                let (mut plan, _, _, _) =
                     crate::curseforge::pack::prepare(&bytes, || self.curseforge()).await?;
                 plan.files = ylmcl_core::modrinth::resolve_pack_files(plan.files)
                     .map_err(|e| invalid(e.to_string()))?;

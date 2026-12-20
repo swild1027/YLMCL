@@ -137,6 +137,8 @@ pub struct AppConfig {
     /// M2: the community resource source host. Tests point this at a local
     /// HTTP fixture; it is not a second registry or a business rule owner.
     pub modrinth_api_url: String,
+    /// Interactive pack clients can wait for verified files. Empty disables directory probing.
+    pub pack_inbox: Option<PathBuf>,
     /// Forge's Maven host; the installer jar lives under
     /// `net/minecraftforge/forge/<game>-<forge>/`.
     pub forge_maven_url: String,
@@ -186,6 +188,9 @@ pub struct AppConfig {
     /// production.
     #[doc(hidden)]
     pub test_panic: Option<String>,
+    #[cfg(any(test, feature = "pack-fixture"))]
+    #[doc(hidden)]
+    pub pack_fixture: bool,
     /// Test hook: run this program with these arguments instead of a real JDK,
     /// so process start and exit-code capture can be proven without a game.
     /// Never set outside tests.
@@ -216,6 +221,7 @@ impl Default for AppConfig {
             java_api_url: "https://api.adoptium.net".into(),
             manifest_url: DEFAULT_MANIFEST_URL.to_string(),
             fabric_meta_url: DEFAULT_FABRIC_META_URL.to_string(),
+            pack_inbox: None,
             modrinth_api_url: resource_source::DEFAULT_MODRINTH_API_URL.to_string(),
             forge_maven_url: DEFAULT_FORGE_MAVEN_URL.to_string(),
             neoforge_maven_url: DEFAULT_NEOFORGE_MAVEN_URL.to_string(),
@@ -238,6 +244,8 @@ impl Default for AppConfig {
             progress_capacity: 1024,
             user_agent: None,
             test_panic: None,
+            #[cfg(any(test, feature = "pack-fixture"))]
+            pack_fixture: false,
             launch_test_hook: None,
             data_dir: None,
             auth: auth::AuthSettings::default(),
@@ -543,6 +551,8 @@ impl AppService {
     }
 
     fn curseforge(&self) -> Result<curseforge::Api<'_>, CommandError> {
+        #[cfg(any(test, feature = "pack-fixture"))]
+        if self.config.pack_fixture {return Ok(curseforge::Api::fixture(&self.curseforge_client));}
         curseforge::Api::configured(&self.curseforge_client)
     }
 

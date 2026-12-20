@@ -29,6 +29,7 @@ pub use server_creation::{
 mod tasks;
 mod versions;
 pub use tasks::{
+    PackRequirement,
     ActiveDownloads, CatalogPackDownloadRequest, CatalogPackRelease, DownloadAttempt,
     DownloadExecutionDetails, DownloadOriginActivity, DownloadRecipe, DownloadStage,
     DownloadStageState, DownloadTaskList, DownloadTaskPage, DownloadTaskSnapshot,

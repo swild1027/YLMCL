@@ -67,6 +67,7 @@ pub(crate) struct Job {
     pub(crate) id: String,
     title: String,
     pub(crate) cancel: CancelToken,
+    pub(crate) supplies: crate::curseforge::supply::Inbox,
     pub(crate) installer_files: Mutex<crate::installer::owned::Files>,
     pub(crate) task_record: Mutex<Option<crate::tasks::TaskRecord>>,
     pub(crate) stages: Arc<Mutex<Vec<ylmcl_contract::DownloadStage>>>,
@@ -181,6 +182,7 @@ impl Job {
             id,
             title,
             cancel: CancelToken::for_task(),
+            supplies: Default::default(),
             installer_files: Default::default(),
             task_record: Mutex::new(None),
             stages: Arc::new(Mutex::new(Vec::new())),
@@ -496,7 +498,7 @@ impl Job {
     }
 
     // A paused-only download center has no progress timer to wake it.
-    fn notify_control_change(&self) {
+    pub(crate) fn notify_control_change(&self) {
         if let Some(tasks) = self.task_observers.lock().unwrap().upgrade() {
             tasks.notify();
         }
@@ -613,6 +615,7 @@ impl Job {
         if self.finished.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.supplies.clear();
         *self.installer_files.lock().unwrap() = Default::default();
         let discarded = self.control_mode() == ControlMode::StoppingByUser
             && matches!(outcome, JobOutcome::Cancelled);

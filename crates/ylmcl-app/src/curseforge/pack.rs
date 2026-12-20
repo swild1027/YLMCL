@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
-use ylmcl_contract::CommandError;
+use ylmcl_contract::{CommandError, PackRequirement};
 use ylmcl_core::{ModpackPlan, PackFile, PackLoader};
 
 use super::{error, Api, Failure, File, Project};
@@ -99,7 +99,7 @@ impl Manifest {
 pub(crate) async fn prepare<'a>(
     bytes: &[u8],
     api: impl FnOnce() -> Result<Api<'a>, CommandError>,
-) -> Result<(ModpackPlan, String, Option<i32>), CommandError> {
+) -> Result<(ModpackPlan, String, Option<i32>, Vec<PackRequirement>), CommandError> {
     let manifest = Manifest::parse(bytes)?;
     let loader = manifest.loader()?;
     let mut entries = HashSet::new();
@@ -108,10 +108,11 @@ pub(crate) async fn prepare<'a>(
         .iter()
         .filter(|entry| entry.required && entries.insert((entry.project_id, entry.file_id)))
         .collect();
+    let mut needs = Vec::new();
     let files = if required.is_empty() {
         Vec::new()
     } else {
-        resolve_required(required, &api()?).await?
+        resolve_required(required, &api()?, Some(&mut needs)).await?
     };
     Ok((
         ModpackPlan {
@@ -126,12 +127,14 @@ pub(crate) async fn prepare<'a>(
             .as_u64()
             .filter(|mb| (512..=65536).contains(mb))
             .map(|v| v as i32),
+        needs,
     ))
 }
 
 async fn resolve_required(
     required: Vec<&Entry>,
     api: &Api<'_>,
+    mut needs: Option<&mut Vec<PackRequirement>>,
 ) -> Result<Vec<PackFile>, CommandError> {
     let mut project_ids: Vec<_> = required.iter().map(|entry| entry.project_id).collect();
     project_ids.sort_unstable();
@@ -182,7 +185,7 @@ async fn resolve_required(
             let file = files
                 .get(&(entry.project_id, entry.file_id))
                 .ok_or_else(missing)?;
-            let file = resolve_entry(project, file)?;
+            let file = resolve_entry(project, file, needs.as_deref_mut())?;
             if !paths.insert(file.path.to_ascii_lowercase()) {
                 return Err(CommandError::invalid_argument(format!(
                     "CurseForge 整合包含有重名文件：{}。",
@@ -211,10 +214,14 @@ pub(crate) async fn prepare_references<'a>(
             required: true,
         })
         .collect();
-    resolve_required(entries.iter().collect(), &api()?).await
+    resolve_required(entries.iter().collect(), &api()?, None).await
 }
 
-fn resolve_entry(project: &Project, file: &File) -> Result<PackFile, CommandError> {
+fn resolve_entry(
+    project: &Project,
+    file: &File,
+    needs: Option<&mut Vec<PackRequirement>>,
+) -> Result<PackFile, CommandError> {
     let directory = match project.class_id {
         Some(6) => "mods",
         Some(12) => "resourcepacks",
@@ -229,6 +236,48 @@ fn resolve_entry(project: &Project, file: &File) -> Result<PackFile, CommandErro
             ))
         }
     };
+    if let Some(needs) = needs.filter(|_| {
+        !file.is_server_pack
+            && !file.is_early_access_content
+            && file.artifact_url(project).is_none()
+            && file.file_length > 0
+    }) {
+        if let Some(hash) = file.sha1() {
+            let path = format!("{directory}/{}", safe_file_name(&file.file_name)?);
+            let section = match directory {
+                "mods" => "mc-mods",
+                "shaderpacks" => "shaders",
+                _ => "texture-packs",
+            };
+            if !project.slug.is_empty()
+                && project
+                    .slug
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                let page = format!(
+                    "https://www.curseforge.com/minecraft/{section}/{}/files/{}",
+                    project.slug, file.id
+                );
+                needs.push(PackRequirement {
+                    unavailable: file.is_available == Some(false),
+                    path: path.clone(),
+                    size: file.file_length,
+                    sha1: hash.to_ascii_lowercase(),
+                    project: project.name.clone(),
+                    page,
+                    reason: file.blocked_reason(project).into(),
+                });
+                return Ok(PackFile {
+                    path,
+                    size: Some(file.file_length),
+                    hash_format: "sha1".into(),
+                    hash: hash.to_ascii_lowercase(),
+                    downloads: Vec::new(),
+                });
+            }
+        }
+    }
     let file = file.resolve(project)?;
     Ok(PackFile {
         path: format!("{directory}/{}", safe_file_name(&file.file_name)?),
