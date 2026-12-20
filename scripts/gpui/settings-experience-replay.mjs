@@ -151,8 +151,27 @@ try{
   await shot("quick-go");
   await op("press",{key:"enter"});
   await until(async()=> !(await op("inspect",{query:"intake",limit:1})).intake.dialog);
-  await wait("cache-completed");
+  const scrollStorage=async(dy)=>{
+    await op("move",{target:{by:"point",x:.65,y:.63}});
+    await op("scroll",{dx:0,dy});
+    await pause(220);
+  };
+  // The storage mode diagrams and manual sharing controls precede the
+  // cache now. Stay at the compact viewport and drive the real scroll area.
+  const reveal=async key=>{
+    await scrollStorage(1900);
+    for(let i=0;i<14;i++){
+      const e=await control(key);
+      if(e && e.bounds.y>=110 && e.bounds.y+e.bounds.height<=600)return;
+      await scrollStorage(-150);
+    }
+    await shot("missing-"+key);
+    assert.fail("Could not reveal "+key);
+  };
+  await wait("storage-modes-guide");
   await shot("storage");
+  await scrollStorage(-350);
+  await wait("cache-completed");
   await click("problem-stores");
   await wait("storage-area-0",true);
   const attention=(await op("inspect",{query:"storage-area-"})).elements;
@@ -161,24 +180,24 @@ try{
   assert(attention.some(e=>e.label.includes("原位置不可用")));
   await shot("needs-attention");
   await click("current-stores");
-  const scrollStorage=async(dy)=>{
-    await op("move",{target:{by:"point",x:.65,y:.63}});
-    await op("scroll",{dx:0,dy});
-    await pause(220);
-  };
-  await scrollStorage(-245);
+  await reveal("storage-area-1");
   await click("storage-area-1");
+  await reveal("reset-store-1");
   await click("reset-store-1");
   await shot("compare-locations");
+  await reveal("cancel-store");
   await click("cancel-store");
+  await reveal("reset-store-1");
   await wait("reset-store-1");
-  await scrollStorage(500);
+  await reveal("prior-stores");
   await click("prior-stores");
   await shot("previous");
   await click("current-stores");
-  await scrollStorage(-275);
+  await reveal("measure-store-0");
   await click("measure-store-0");
+  await reveal("cache-completed");
   await click("cache-completed");
+  await reveal("apply-cache");
   await wait("apply-cache");
   await shot("preview");
   const original=(await control("cache-preview")).label;
@@ -189,11 +208,14 @@ try{
   await wait("apply-cache");
   assert.equal((await control("cache-preview")).label,original);
   await click("apply-cache");
+  await reveal("storage-status");
   await wait("storage-status");
   const receipt=(await control("storage-status")).label;
   assert(receipt.includes("已移除文件逻辑量") && receipt.includes("卷可用空间变化"),receipt);
   await shot("receipt");
+  await reveal("cache-completed");
   await click("cache-completed");
+  await reveal("cache-preview");
   await wait("cache-preview");
   assert.equal((await control("cache-preview")).label,"暂无可清理的文件");
   await wait("apply-cache",true);
