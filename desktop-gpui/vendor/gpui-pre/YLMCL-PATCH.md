@@ -24,3 +24,12 @@ The YLMCL window can accept a file on any control. The local addition
 and consumes an accepted drop through the existing `stop_active_drag`. It
 never caches file paths from an earlier hover. Internal drags keep their
 normal hit testing.
+
+Stage 6Z18 transfers a decoded single-frame WebP of at least 1 MiB to
+the atlas on first upload if the encoded source is at most half as large.
+The decoder cache retains its identity, dimensions, delay and compressed
+source. Another device or window can reconstruct pixels on a cache miss.
+CPU consumers that request a borrowed buffer retain stable storage. Frames
+constructed by the launcher, animations and smaller images keep the ordinary
+path. The background editor borrows the frame for filtering. No change to
+resolution, texture format, capacity tiers or the atlas eviction schedule.

@@ -626,7 +626,13 @@ impl Asset for ImageDecoder {
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let renderer = cx.svg_renderer();
-        async move { source.to_image_data(renderer).map_err(Into::into) }
+        async move {
+            let mut decoded = source.to_image_data(renderer).map_err(ImageCacheError::from)?;
+            if let Some(image)=Arc::get_mut(&mut decoded) {
+                image.allow_atlas_transfer(source);
+            }
+            Ok(decoded)
+        }
     }
 }
 

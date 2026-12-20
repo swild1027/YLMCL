@@ -39,6 +39,37 @@ pub struct RenderImageParams {
     pub frame_index: usize,
 }
 
+// A static WebP is already retained by the asset cache. Transfer its one
+// decoded frame to the atlas on the first upload, then keep just the
+// encoded source. An atlas miss (new window/device) can recreate the exact
+// same BGRA bytes without a new asset id or a placeholder frame.
+struct Reloadable {
+    source: std::sync::Arc<crate::Image>,
+    size: Size<DevicePixels>,
+    delay: Delay,
+    initial: std::sync::Mutex<Option<image::RgbaImage>>,
+    // Only API clients explicitly borrowing pixels require stable storage.
+    borrowed: std::sync::OnceLock<image::RgbaImage>,
+}
+impl Reloadable {
+    fn pixels(&self) -> Result<image::RgbaImage> {
+        if let Some(first) = self.initial.lock().unwrap().take() {
+            return Ok(first);
+        }
+        let mut frames = crate::platform::decode_webp_image(&self.source.bytes)?;
+        let frame = frames
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("WebP yielded no image"))?;
+        anyhow::ensure!(
+            frames.is_empty()
+                && frame.buffer().dimensions()
+                    == (self.size.width.0 as u32, self.size.height.0 as u32),
+            "inconsistent WebP frame"
+        );
+        Ok(frame.into_buffer())
+    }
+}
+
 /// A cached and processed image, in BGRA format
 pub struct RenderImage {
     /// The ID associated with this image
@@ -46,6 +77,7 @@ pub struct RenderImage {
     /// The scale factor of this image on render.
     pub(crate) scale_factor: f32,
     data: SmallVec<[Frame; 1]>,
+    reloadable: Option<Box<Reloadable>>,
 }
 
 impl PartialEq for RenderImage {
@@ -65,18 +97,71 @@ impl RenderImage {
             id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
             scale_factor: 1.0,
             data: data.into(),
+            reloadable: None,
         }
+    }
+
+    pub(crate) fn allow_atlas_transfer(&mut self, source: std::sync::Arc<crate::Image>) {
+        if !matches!(source.format, crate::ImageFormat::Webp)
+            || self.data.len() != 1
+            || self.data[0].buffer().as_raw().len() < 1024 * 1024
+            || source.bytes.len() > self.data[0].buffer().as_raw().len() / 2
+        {
+            return;
+        }
+        let size = self.size(0);
+        let frame = self.data.pop().unwrap();
+        self.reloadable = Some(Box::new(Reloadable {
+            source,
+            size,
+            delay: frame.delay(),
+            initial: std::sync::Mutex::new(Some(frame.into_buffer())),
+            borrowed: Default::default(),
+        }));
+    }
+
+    pub(crate) fn upload_bytes(&self, index: usize) -> Result<Cow<'_, [u8]>> {
+        if let Some(data) = &self.reloadable {
+            anyhow::ensure!(index == 0, "invalid frame index");
+            if let Some(stable) = data.borrowed.get() {
+                return Ok(Cow::Borrowed(stable.as_raw()));
+            }
+            return data.pixels().map(|image| Cow::Owned(image.into_raw()));
+        }
+        Ok(Cow::Borrowed(
+            self.as_bytes(index)
+                .ok_or_else(|| anyhow::anyhow!("invalid frame index"))?,
+        ))
     }
 
     /// Convert this image into a byte slice.
     pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
-        self.data
-            .get(frame_index)
-            .map(|frame| frame.buffer().as_raw().as_slice())
+        self.frame_buffer(frame_index)
+            .map(|b| b.as_raw().as_slice())
+    }
+
+    /// Borrow the original BGRA storage for a read-only image operation.
+    /// No full-size Vec copy is needed by filters that accept ImageBuffer.
+    pub fn frame_buffer(&self, frame_index: usize) -> Option<&image::RgbaImage> {
+        if let Some(data) = &self.reloadable {
+            if frame_index != 0 {
+                return None;
+            }
+            if data.borrowed.get().is_none() {
+                let _ = data.borrowed.set(data.pixels().ok()?);
+            }
+            return data.borrowed.get();
+        }
+        self.data.get(frame_index).map(Frame::buffer)
     }
 
     /// Get the size of this image, in pixels.
     pub fn size(&self, frame_index: usize) -> Size<DevicePixels> {
+        if frame_index == 0
+            && let Some(data) = &self.reloadable
+        {
+            return data.size;
+        }
         self.data
             .get(frame_index)
             .map(|frame| {
@@ -94,6 +179,11 @@ impl RenderImage {
 
     /// Get the delay of this frame from the previous
     pub fn delay(&self, frame_index: usize) -> Delay {
+        if frame_index == 0
+            && let Some(data) = &self.reloadable
+        {
+            return data.delay;
+        }
         self.data
             .get(frame_index)
             .map(|frame| frame.delay())
@@ -102,7 +192,7 @@ impl RenderImage {
 
     /// Get the number of frames for this image.
     pub fn frame_count(&self) -> usize {
-        self.data.len()
+        self.data.len() + usize::from(self.reloadable.is_some())
     }
 }
 
@@ -110,7 +200,7 @@ impl fmt::Debug for RenderImage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ImageData")
             .field("id", &self.id)
-            .field("size", &self.data.first().map(|f| f.buffer().dimensions()))
+            .field("size", &(self.frame_count() > 0).then(|| self.size(0)))
             .finish()
     }
 }

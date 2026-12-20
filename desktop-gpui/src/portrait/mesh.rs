@@ -139,6 +139,18 @@ impl Camera {
 }
 
 pub fn vertices(slim: bool, layers: bool, camera: Camera, aspect: f32) -> Vec<Vertex> {
+    let mut out = Vec::new();
+    write_vertices(slim, layers, camera, aspect, &mut out);
+    out
+}
+
+pub fn write_vertices(
+    slim: bool,
+    layers: bool,
+    camera: Camera,
+    aspect: f32,
+    out: &mut Vec<Vertex>,
+) {
     let pose = if let Camera::Inventory(p) = camera {
         p
     } else {
@@ -172,7 +184,8 @@ pub fn vertices(slim: bool, layers: bool, camera: Camera, aspect: f32) -> Vec<Ve
     } else {
         0
     };
-    let mut out = Vec::with_capacity((if layers { 432 } else { 216 }) + extra);
+    out.clear();
+    out.reserve_exact((if layers { 432 } else { 216 }) + extra);
     for outer in 0..=usize::from(layers) {
         for (i, &(pos, dim, pivot, base, overlay, roll)) in parts.iter().enumerate() {
             let pad = if outer == 0 {
@@ -241,7 +254,8 @@ pub fn vertices(slim: bool, layers: bool, camera: Camera, aspect: f32) -> Vec<Ve
                 };
                 let light = ((dot(l).max(0.) + dot(r).max(0.)) * 0.6 + 0.4).min(1.);
                 let tex = [[u, v], [u + uw, v], [u + uw, v + vh], [u, v + vh]];
-                for j in [0, 2, 1, 0, 3, 2] {
+                // Each pair of triangles has four distinct transformed corners.
+                let face: [Vertex; 4] = std::array::from_fn(|j| {
                     let [x, y, z] = transform(corners[j]);
                     let offset = match i {
                         4 => -1.9,
@@ -260,16 +274,16 @@ pub fn vertices(slim: bool, layers: bool, camera: Camera, aspect: f32) -> Vec<Ve
                     );
                     let clip = camera.clip(camera.view(q), aspect);
                     // WebGPU's depth interval is [0,1], WebGL's was [-1,1].
-                    out.push(Vertex {
+                    Vertex {
                         clip,
                         uv: tex[j].map(|v| v as f32 / 64.),
                         tint: [light, light, light, 1.],
-                    });
-                }
+                    }
+                });
+                out.extend([0, 2, 1, 0, 3, 2].map(|j| face[j]));
             }
         }
     }
-    out
 }
 
 #[cfg(test)]

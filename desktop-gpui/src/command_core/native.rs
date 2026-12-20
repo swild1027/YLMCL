@@ -21,6 +21,26 @@ pub(super) struct Maps {
     base: image::RgbaImage,
     energy: image::RgbaImage,
 }
+// The three baked WebP bases are opaque. A 2592-square inspection
+// view would otherwise hold both a 19 MiB RGB and a 26 MiB RGBA buffer.
+fn decode_base(input: &[u8], edge: u32) -> Result<image::RgbaImage> {
+    use image::ImageDecoder;
+    let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(input))?;
+    ensure!(decoder.dimensions() == (edge, edge));
+    if decoder.color_type() != image::ColorType::Rgb8 {
+        return Ok(image::DynamicImage::from_decoder(decoder)?.into_rgba8());
+    }
+    let mut image = image::RgbaImage::new(edge, edge);
+    let n = (edge as usize).pow(2);
+    let out: &mut [u8] = image.as_mut();
+    decoder.read_image(&mut out[..n * 3])?;
+    for i in (0..n).rev() {
+        let color = [out[i * 3], out[i * 3 + 1], out[i * 3 + 2], 255];
+        out[i * 4..i * 4 + 4].copy_from_slice(&color);
+    }
+    Ok(image)
+}
+
 impl Maps {
     pub(super) fn load(detail: bool, icon: bool) -> Result<Self> {
         // Only embedded, fixed-size, reviewed inputs. Decode on an existing
@@ -32,8 +52,7 @@ impl Maps {
         } else {
             (include_bytes!("../../assets/core-clay.webp"), 1296)
         };
-        let base =
-            image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)?.into_rgba8();
+        let base = decode_base(bytes, edge)?;
         ensure!(base.dimensions() == (edge, edge));
         let (transfer, expected): (&[u8], _) = if icon {
             (
@@ -325,3 +344,31 @@ impl Gpu {
 
 #[cfg(all(test, feature = "ui-replay"))]
 mod frames;
+
+// Compare the two conversion paths on the exact shipping textures, including
+// the high-resolution inspector which has a different width from the card.
+#[cfg(test)]
+#[test]
+fn command_maps_match_standard_decode_byte_for_byte() {
+    for (bytes, edge) in [
+        (
+            include_bytes!("../../assets/core-clay.webp").as_slice(),
+            1296,
+        ),
+        (
+            include_bytes!("../../assets/core-clay-detail.webp").as_slice(),
+            2592,
+        ),
+        (
+            include_bytes!("../../assets/core-clay-icon.webp").as_slice(),
+            432,
+        ),
+    ] {
+        let original = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)
+            .unwrap()
+            .into_rgba8();
+        let next = decode_base(bytes, edge).unwrap();
+        assert_eq!(original.dimensions(), next.dimensions());
+        assert!(original.as_raw() == next.as_raw());
+    }
+}

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::{
     font::nameplate,
     gpu::FrameSpec,
-    mesh::{Camera, vertices},
+    mesh::{Camera, write_vertices},
     skin::Skin,
 };
 
@@ -52,7 +52,14 @@ impl Preview {
         }
         let sources = self.inputs.as_ref().unwrap().clone();
         let aspect = spec.width as f32 / spec.height as f32;
-        let mut mesh = vertices(sources.skin.slim, spec.layers, spec.camera, aspect);
+        let mut mesh = self.session.take_vertices();
+        write_vertices(
+            sources.skin.slim,
+            spec.layers,
+            spec.camera,
+            aspect,
+            &mut mesh,
+        );
         let body = mesh.len() as u32;
         if let Some(plate) = &sources.nameplate {
             spec.camera

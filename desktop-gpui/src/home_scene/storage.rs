@@ -167,13 +167,9 @@ impl Photo {
         let (width, height) = (dimensions.width.0 as u32, dimensions.height.0 as u32);
         let scale = width.max(height) as f32 / 1600.;
         let blurred = {
-            // The pinned image API needs a Vec. Keep that input in this job,
-            // not in Photo. Blur treats channels independently, so BGRA stays
-            // BGRA and doesn't need a second colour conversion.
-            let source = self.original.as_bytes(0).expect("prepared photo frame");
-            let input = RgbaImage::from_raw(width, height, source.to_vec())
-                .expect("render frame matches its dimensions");
-            image::imageops::fast_blur(&input, f32::from(blur) * scale.max(0.5))
+            // Blur treats each channel independently, including BGRA.
+            let input = self.original.frame_buffer(0).expect("prepared photo frame");
+            image::imageops::fast_blur(input, f32::from(blur) * scale.max(0.5))
         };
         texture_from_bgra(blurred)
     }

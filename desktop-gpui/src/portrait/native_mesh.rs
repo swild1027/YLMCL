@@ -24,6 +24,9 @@ pub struct MeshSources {
 #[derive(Default)]
 pub struct NativeMeshSession {
     gpu: Mutex<Option<Gpu>>,
+    // One spare per visible model. Old GPUI scenes can still reference
+    // earlier poses, so only the final owner may recycle a vertex allocation.
+    spare: Mutex<Vec<super::mesh::Vertex>>,
     failed: AtomicBool,
     on_failure: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -33,6 +36,9 @@ impl NativeMeshSession {
             on_failure: Mutex::new(Some(Box::new(on_failure))),
             ..Self::default()
         }
+    }
+    pub fn take_vertices(&self) -> Vec<super::mesh::Vertex> {
+        std::mem::take(&mut *self.spare.lock().unwrap())
     }
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
@@ -46,6 +52,15 @@ pub struct NativeMeshFrame {
     pub body: u32,
     pub width: u32,
     pub height: u32,
+}
+impl Drop for NativeMeshFrame {
+    fn drop(&mut self) {
+        let mut spare = self.session.spare.lock().unwrap();
+        if self.vertices.capacity() <= MAX_VERTICES && self.vertices.capacity() > spare.capacity() {
+            self.vertices.clear();
+            *spare = std::mem::take(&mut self.vertices);
+        }
+    }
 }
 impl NativeMeshFrame {
     pub(crate) fn paint(
@@ -482,4 +497,21 @@ mod tests {
         assert_eq!(large, (704, 960));
         assert_eq!(inventory_capacity(Some(large), (219, 309)), (256, 320));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rebuilding_a_pose_reuses_capacity_without_carrying_hidden_layers() {
+    use super::mesh::{Camera, Pose, write_vertices};
+    let session = Arc::new(NativeMeshSession::default());
+    let mut mesh = session.take_vertices();
+    let camera = Camera::Inventory(Pose::REST);
+    write_vertices(false, true, camera, 0.71, &mut mesh);
+    let reference = mesh.clone();
+    let pointer = mesh.as_ptr();
+    write_vertices(true, false, camera, 0.71, &mut mesh);
+    assert_eq!(mesh.len(), 216);
+    write_vertices(false, true, camera, 0.71, &mut mesh);
+    assert_eq!(pointer, mesh.as_ptr());
+    assert!(bytemuck::cast_slice::<_, u8>(&mesh) == bytemuck::cast_slice::<_, u8>(&reference));
 }
