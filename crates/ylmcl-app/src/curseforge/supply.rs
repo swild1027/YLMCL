@@ -362,7 +362,28 @@ impl Delivery<'_> {
         self.job.set_phase("awaiting_files");
         self.job.notify_control_change();
         let mut seen = BTreeMap::new();
-        let mut feedback = None;
+        // Keep only exact expected paths. One bounded blocking dispatch per
+        // check, independent of the number of missing files. A quiet tick
+        // must not recreate the UI list, feedback or stage strings.
+        let watched = |files: &[Need]| {
+            files
+                .iter()
+                .filter_map(|n| Path::new(&n.path).file_name().map(|name| dir.join(name)))
+                .collect::<Vec<_>>()
+        };
+        let mut watch = if dir.is_absolute() {
+            watched(&needs)
+        } else {
+            Vec::new()
+        };
+        self.job.stage_count(
+            "processing_files",
+            (total - initial) as u64,
+            total as u64,
+            "files",
+        );
+        self.job
+            .stage_count("awaiting_files", 0, initial as u64, "files");
         loop {
             self.check().await?;
             let before = needs.len();
@@ -370,38 +391,51 @@ impl Delivery<'_> {
             let explicit = !paths.is_empty();
             if explicit {
                 seen.clear();
-            } else if dir.is_absolute() {
-                paths.extend(
-                    needs
+            } else if !watch.is_empty() {
+                let token = self.cancel.clone();
+                (watch, paths) = tokio::task::spawn_blocking(move || {
+                    let found = watch
                         .iter()
-                        .filter_map(|n| Path::new(&n.path).file_name().map(|name| dir.join(name))),
-                );
+                        .take_while(|_| !token.is_cancelled())
+                        .filter(|p| {
+                            std::fs::symlink_metadata(p).is_ok_and(|m| ordinary(&m) && m.is_file())
+                        })
+                        .cloned()
+                        .collect();
+                    (watch, found)
+                })
+                .await
+                .map_err(failure)?;
             }
             let previously_checked = seen.len();
             self.match_files(&mut needs, paths, &mut seen).await?;
             if needs.len() != before {
-                feedback = Some(format!("已核对 {} 个文件。", initial - needs.len()));
-            } else if explicit || seen.len() > previously_checked {
-                feedback = Some("文件与清单不符或还没下载完。请核对版本，文件名可以不同。".into());
-            }
-            inbox.show(&needs, feedback.clone());
-            self.job.stage_count(
-                "processing_files",
-                (total - needs.len()) as u64,
-                total as u64,
-                "files",
-            );
-            self.job.stage_count(
-                "awaiting_files",
-                (initial - needs.len()) as u64,
-                initial as u64,
-                "files",
-            );
-            if needs.is_empty() {
+                if dir.is_absolute() {
+                    watch = watched(&needs);
+                }
+                inbox.show(
+                    &needs,
+                    Some(format!("已核对 {} 个文件。", initial - needs.len())),
+                );
+                self.job.stage_count(
+                    "processing_files",
+                    (total - needs.len()) as u64,
+                    total as u64,
+                    "files",
+                );
+                self.job.stage_count(
+                    "awaiting_files",
+                    (initial - needs.len()) as u64,
+                    initial as u64,
+                    "files",
+                );
                 self.job.notify_control_change();
-                return Ok(());
-            }
-            if explicit || seen.len() > previously_checked || needs.len() != before {
+                if needs.is_empty() {
+                    return Ok(());
+                }
+            } else if explicit || seen.len() > previously_checked {
+                inbox.inner.lock().unwrap().feedback =
+                    Some("文件与清单不符或还没下载完。请核对版本，文件名可以不同。".into());
                 self.job.notify_control_change();
             }
             tokio::select! {

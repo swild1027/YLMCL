@@ -2,17 +2,27 @@
 use crate::SafeRelativePath;
 
 pub fn eligible(name: &str) -> bool {
-    let Ok(path) = SafeRelativePath::parse(name) else {
+    let Some((parent, file)) = name.rsplit_once('/') else {
         return false;
     };
-    let parts: Vec<_> = path.as_str().split('/').collect();
-    match &parts[..] {
-        ["mods", file] | ["versions", _, "mods", file] => {
-            file.to_ascii_lowercase().ends_with(".jar")
+    let expected = match parent {
+        "mods" => "jar",
+        "resourcepacks" | "shaderpacks" => "zip",
+        other
+            if other
+                .strip_prefix("versions/")
+                .and_then(|p| p.strip_suffix("/mods"))
+                .is_some_and(|v| !v.contains('/')) =>
+        {
+            "jar"
         }
-        ["resourcepacks" | "shaderpacks", file] => file.to_ascii_lowercase().ends_with(".zip"),
-        _ => false,
-    }
+        _ => return false,
+    };
+    // Most receipt members are configuration paths. Discard non-candidates
+    // before building a validated path. Still validate every possible hit.
+    file.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(expected))
+        && SafeRelativePath::parse(name).is_ok()
 }
 
 pub enum Observation<S> {

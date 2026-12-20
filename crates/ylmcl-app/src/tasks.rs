@@ -1511,11 +1511,48 @@ impl Job {
             .is_some_and(|record| record.live)
     }
     fn project(&self, record: &TaskRecord) -> TaskFacts {
-        let mut facts = record.facts.clone();
-        if !record.live || (self.is_finished() && !is_active(facts.state)) {
-            return facts;
+        let stored = &record.facts;
+        if !record.live || (self.is_finished() && !is_active(stored.state)) {
+            return stored.clone();
         }
+        // This is an owned DTO. Do not deep-clone the previous checkpoint's
+        // current files, failure details and stages just to overwrite them.
+        let mut facts = TaskFacts {
+            execution: Default::default(),
+            stages: Vec::new(),
+            phase: String::new(),
+            task_id: stored.task_id.clone(),
+            execution_id: stored.execution_id.clone(),
+            attempt: stored.attempt,
+            kind: stored.kind.clone(),
+            title: stored.title.clone(),
+            instance_id: stored.instance_id.clone(),
+            created_unix_ms: stored.created_unix_ms,
+            updated_unix_ms: stored.updated_unix_ms,
+            state: stored.state,
+            cache_hits: stored.cache_hits,
+            network_bytes: stored.network_bytes,
+            verified_bytes: stored.verified_bytes,
+            total_bytes: stored.total_bytes,
+            total_bytes_complete: stored.total_bytes_complete,
+            error: stored.error.clone(),
+            result: stored.result.clone(),
+            source_page: stored.source_page.clone(),
+            previous_attempts: stored.previous_attempts.clone(),
+        };
         let outcome = self.outcome();
+        let state = self.visible_state(record, outcome.as_ref());
+        self.update_facts(&mut facts, state, outcome, &record.prepared_result);
+        facts
+    }
+
+    fn update_facts(
+        &self,
+        facts: &mut TaskFacts,
+        state: State,
+        outcome: Option<JobOutcome>,
+        prepared_result: &Option<Arc<Value>>,
+    ) {
         let activity = self.activity();
         facts.phase.clone_from(&activity.phase);
         facts.network_bytes = activity.network_bytes;
@@ -1528,12 +1565,12 @@ impl Job {
             failed_files_dropped,
             reason: outcome.as_ref().and_then(|_| self.reason()),
         };
-        facts.stages = self.stages.lock().unwrap().clone();
-        facts.state = self.visible_state(record, outcome.as_ref());
+        facts.stages.clone_from(&self.stages.lock().unwrap());
+        facts.state = state;
         match outcome {
             Some(JobOutcome::Succeeded(ref outcome)) => {
                 facts.result =
-                    Some(record.prepared_result.clone().unwrap_or_else(|| {
+                    Some(prepared_result.clone().unwrap_or_else(|| {
                         Arc::new(crate::install_events::outcome_to_json(outcome))
                     }));
             }
@@ -1571,7 +1608,6 @@ impl Job {
                 }
             }
         }
-        facts
     }
 
     fn visible_state(&self, record: &TaskRecord, outcome: Option<&JobOutcome>) -> State {
@@ -1710,7 +1746,13 @@ impl Job {
             if !record.live {
                 return Ok(());
             }
-            record.facts = self.project(record);
+            // The checkpoint writer already has exclusive access to this
+            // record. Preserve immutable fields and reuse its allocations.
+            if !self.is_finished() || is_active(record.facts.state) {
+                let outcome = self.outcome();
+                let state = self.visible_state(record, outcome.as_ref());
+                self.update_facts(&mut record.facts, state, outcome, &record.prepared_result);
+            }
             record.facts.updated_unix_ms = now_ms();
             if record.facts.state == State::Succeeded {
                 record.prepared_result = None;
