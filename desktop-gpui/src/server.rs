@@ -10,6 +10,8 @@ use std::{
 use ylmcl_app::AppService;
 use ylmcl_desktop_host::suite::request;
 mod clients;
+#[cfg(test)]
+mod overview_tests;
 mod duty;
 mod intake;
 pub(crate) mod launch_choice;
@@ -90,8 +92,42 @@ pub struct ContextInfo {
     commands: Vec<String>,
 }
 pub fn context(data: &Path, id: &str) -> Result<ContextInfo, String> {
-    let details: Details = rpc(data, id, "details")?;
-    let prefs: Prefs = rpc(data, id, "preferences")?;
+    context_with(|op| {
+        let mut message = json!({"op":op,"id":id});
+        if op == "details" {
+            message["includeOverview"] = json!(true);
+        }
+        request(data, message)
+    })
+}
+
+// Older signed managers ignore includeOverview. Only an absent extension
+// selects the original calls. Never turn a partial error into an empty card.
+fn context_with(
+    mut read: impl FnMut(&str) -> Result<Value, String>,
+) -> Result<ContextInfo, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Overview {
+        preferences: Prefs,
+        lineage: Value,
+        latest_backup: Result<Value, String>,
+        pending: Result<u64, String>,
+    }
+    let mut facts = read("details")?;
+    let extra = facts.as_object_mut().and_then(|obj| obj.remove("overview"));
+    let details: Details = decode(facts, "details")?;
+    let (prefs, batch) = if let Some(value) = extra {
+        let Overview {
+            preferences,
+            lineage,
+            latest_backup,
+            pending,
+        } = decode(value, "details.overview")?;
+        (preferences, Some((lineage, latest_backup, pending)))
+    } else {
+        (decode(read("preferences")?, "preferences")?, None)
+    };
     let jar = if prefs.jar.is_empty() {
         details.launch_jar.clone()
     } else {
@@ -117,16 +153,27 @@ pub fn context(data: &Path, id: &str) -> Result<ContextInfo, String> {
             _ => false,
         })
         .collect();
-    let backup = if prefs.show_backups {
-        rpc::<Option<Latest>>(data, id, "latestBackup").map(|v| v.map(|b| b.created))
+    let (lineage, latest, pending) = if let Some(batch) = batch {
+        batch
     } else {
-        Ok(None)
+        let latest = if prefs.show_backups {
+            read("latestBackup")
+        } else {
+            Ok(Value::Null)
+        };
+        let pending = if prefs.show_maintenance {
+            read("pendingSummary")
+                .and_then(|v| decode::<Pending>(v, "pendingSummary"))
+                .map(|p| p.count)
+        } else {
+            Ok(0)
+        };
+        (read("lineage")?, latest, pending)
     };
-    let pending = if prefs.show_maintenance {
-        rpc::<Pending>(data, id, "pendingSummary").map(|p| p.count)
-    } else {
-        Ok(0)
-    };
+    let backup = latest
+        .and_then(|v| decode::<Option<Latest>>(v, "latestBackup"))
+        .map(|v| v.map(|b| b.created));
+    let lineage = decode(lineage, "lineage")?;
     Ok(ContextInfo {
         order,
         details,
@@ -135,7 +182,7 @@ pub fn context(data: &Path, id: &str) -> Result<ContextInfo, String> {
         sections,
         backup,
         pending,
-        lineage: rpc(data, id, "lineage")?,
+        lineage,
         clients: prefs.clients,
         commands: prefs.commands,
     })

@@ -1018,14 +1018,7 @@ impl Service {
             }
             "preferences" => {
                 let mut prefs = Preferences::load(&dir)?;
-                if let Some(launch) = modpacks::launch(&root)? {
-                    // A saved managed target with null Java is an explicit
-                    // automatic choice. Older untouched profiles have no target.
-                    if prefs.jar != modpacks::MANAGED_TARGET && prefs.java.is_none() {
-                        prefs.java = Some(launch.java);
-                    }
-                    prefs.jar = modpacks::MANAGED_TARGET.into();
-                }
+                prefs.apply_launch(modpacks::launch(&root)?);
                 // Editor-only projection: generic reads must round-trip the
                 // stored policy, not persist today's inherited pack limit.
                 if req["jvmEditor"] == true {
@@ -1111,6 +1104,41 @@ impl Service {
                 }
                 p.save(&dir)?;
                 return Ok(Value::Null);
+            }
+            "details" if req["includeOverview"] == true => {
+                let (mut facts, launch) = inspect::inspect_with_launch(&root)?;
+                let mut prefs = Preferences::load(&dir)?;
+                prefs.apply_launch(launch);
+                let lineage = read_optional(&dir.join("clone.json"))?;
+                // These two immutable summaries have always been independent
+                // of the process lock. Never hold up commands behind the vault.
+                drop(_directory);
+                drop(server);
+                let backup = if prefs.show_backups {
+                    backup::latest(&vault).map(|mut row| {
+                        if row.is_null() {
+                            Value::Null
+                        } else {
+                            json!({"createdAt":row.get_mut("createdAt").map(Value::take)})
+                        }
+                    })
+                } else {
+                    Ok(Value::Null)
+                };
+                let pending = if prefs.show_maintenance {
+                    maintenance::pending(&draft)
+                        .map(|rows| rows.as_array().expect("validated changes").len())
+                } else {
+                    Ok(0)
+                };
+                self.routes.recheck(id, &root)?;
+                facts["overview"] = json!({
+                    "preferences":{"java":prefs.java,"jar":prefs.jar,"order":prefs.order,
+                       "showWorlds":prefs.show_worlds,"showBackups":prefs.show_backups,
+                       "showMaintenance":prefs.show_maintenance,"clients":prefs.clients,"commands":prefs.commands},
+                    "lineage":lineage,"latestBackup":backup,"pending":pending
+                });
+                return Ok(facts);
             }
             "details" => return inspect::inspect(&root),
             "logTail" => return server.runtime.tail(&req["cursor"]),

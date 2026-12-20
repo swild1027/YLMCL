@@ -43,6 +43,17 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    /// Resolve the same managed target in the editor and the overview.
+    /// A saved managed target with null Java is an explicit automatic choice.
+    pub(crate) fn apply_launch(&mut self, launch: Option<crate::modpacks::Launch>) {
+        if let Some(launch) = launch {
+            if self.jar != crate::modpacks::MANAGED_TARGET && self.java.is_none() {
+                self.java = Some(launch.java);
+            }
+            self.jar = crate::modpacks::MANAGED_TARGET.into();
+        }
+    }
+
     pub fn reset_overview(&mut self) {
         self.order = OVERVIEW_ORDER.map(String::from).to_vec();
         self.show_worlds = true;

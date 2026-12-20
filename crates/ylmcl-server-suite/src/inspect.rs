@@ -75,6 +75,12 @@ pub(crate) fn configured_port(root: &Path) -> Result<u16, String> {
 }
 
 pub fn inspect(root: &Path) -> Result<Value, String> {
+    inspect_with_launch(root).map(|(details, _)| details)
+}
+
+pub(crate) fn inspect_with_launch(
+    root: &Path,
+) -> Result<(Value, Option<crate::modpacks::Launch>), String> {
     if !plain(root)?.is_dir() {
         return Err("请选择服务端目录".into());
     }
@@ -143,7 +149,8 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
             facts["fabricLoader"] = json!(loader);
         }
     }
-    if let Some(launch) = crate::modpacks::launch(root)? {
+    let managed = crate::modpacks::launch(root)?;
+    if let Some(launch) = &managed {
         facts["name"] = json!(launch.name);
         facts["kind"] = json!(launch.kind);
         facts["version"] = json!(launch.version);
@@ -156,7 +163,7 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
             facts["launchJar"] = json!(loader.entry);
         }
     }
-    Ok(facts)
+    Ok((facts, managed))
 }
 
 struct Core {

@@ -81,3 +81,49 @@ fn benchmark_registry_poll_dispatch() {
         );
     }
 }
+
+#[test]
+fn overview_preserves_partial_errors_and_respects_hidden_sections() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let root = tmp.path().join("server");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(root.join("server.properties"), "server-port=25579").unwrap();
+    let svc = Service::new(data.clone());
+    let id = registry::register(&data, &root).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dir = data.join("servers").join(&id);
+    let backup = dir.join("backups/backup-321");
+    fs::create_dir_all(&backup).unwrap();
+    fs::create_dir_all(dir.join("maintenance")).unwrap();
+    fs::write(dir.join("maintenance/pending.json"), b"{").unwrap();
+    fs::write(
+        backup.join("info.json"),
+        r#"{"createdAt":321,"files":["unneeded"]}"#,
+    )
+    .unwrap();
+    let normal = svc.dispatch(json!({"op":"details","id":id})).unwrap();
+    assert!(normal.get("overview").is_none());
+    let request = || svc.dispatch(json!({"op":"details","id":id,"includeOverview":true}));
+    let mut full = request().unwrap();
+    let view = full.as_object_mut().unwrap().remove("overview").unwrap();
+    assert_eq!(normal, full);
+    assert!(view["pending"]["Err"].is_string());
+    assert_eq!(view["latestBackup"]["Ok"], json!({"createdAt":321}));
+    assert!(view["preferences"].get("jvmArgs").is_none());
+    fs::write(backup.join("info.json"), b"{").unwrap();
+    assert!(request().unwrap()["overview"]["latestBackup"]["Err"].is_string());
+    let mut prefs = Preferences::default();
+    prefs.show_maintenance = false;
+    prefs.show_backups = false;
+    prefs.save(&dir).unwrap();
+    let hidden = request().unwrap();
+    assert_eq!(hidden["overview"]["pending"], json!({"Ok":0}));
+    assert_eq!(hidden["overview"]["latestBackup"], json!({"Ok":null}));
+    fs::write(dir.join("clone.json"), b"{").unwrap();
+    assert!(request().is_err());
+    assert!(svc.dispatch(json!({"op":"status","id":id})).is_ok());
+}
