@@ -18,7 +18,7 @@ use tokio::runtime::Handle;
 use ylmcl_app::AppService;
 use ylmcl_contract::{
     CheckModUpdatesRequest, CheckModUpdatesResponse, DownloadRecipe, DownloadTaskSnapshot,
-    DownloadTaskState, GetVersionSettingsRequest, InstallLocalModRequest, ListLocalModsRequest,
+    DownloadTaskState, InstallLocalModRequest, ListLocalModsRequest,
     ListLocalModsResponse, LocalModRow, ModUpdateApplyRequest, ModUpdateApplyResponse,
     ModUpdateRow, ModUpdateState, RemoveLocalModRequest,
 };
@@ -74,28 +74,13 @@ struct Inventory {
     updates_allowed: Result<bool, String>,
 }
 fn inventory(svc: &AppService, id: &str) -> Result<Inventory, String> {
-    let dirs = svc.instance_directories(id).map_err(|e| e.message)?;
-    let listing = svc
-        .list_local_mods(ListLocalModsRequest {
-            instance_id: id.into(),
-        })
-        .map_err(|e| e.message)?;
-    if listing.mods_dir != dirs.writable_dir.join("mods") {
-        return Err("读取期间实例目录布局已变化，请刷新 Mod 列表。".into());
-    }
-    let updates_allowed = svc
-        .version_settings(&GetVersionSettingsRequest {
-            instance_id: id.into(),
-        })
-        .map(|r| r.settings.disable_mod_updates != Some(true))
-        .map_err(|e| e.message);
+    let observed = svc.mod_inventory(id).map_err(|e| e.message)?;
     Ok(Inventory {
-        listing,
-        shared: dirs.shared_writable_dir,
-        updates_allowed,
+        listing: observed.listing,
+        shared: observed.shared,
+        updates_allowed: observed.updates_allowed.map_err(|e| e.message),
     })
 }
-
 enum Change {
     Power(Vec<(String, String)>, bool),
     Import(PathBuf),

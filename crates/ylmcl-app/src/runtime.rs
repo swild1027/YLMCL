@@ -56,6 +56,9 @@ impl From<DesktopSessionControl> for DesktopStart {
 const SESSION_SCHEMA_VERSION: u32 = 1;
 const SESSION_FILE_SUFFIX: &str = ".json";
 
+mod activity;
+pub use activity::SessionActivity;
+
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2022,11 +2025,8 @@ pub(crate) fn list_instance_sessions(
         )
     })?;
     // Session observation only reads the current instance document.
-    let registry = instances::find(data_dir, instance_id)?;
-    let instance = registry
-        .find(instance_id)
-        .expect("find returned a registry containing the instance");
-    list_sessions(coordination, &SessionScope::for_instance(instance))
+    let instance = instances::load(data_dir, instance_id)?;
+    list_sessions(coordination, &SessionScope::for_instance(&instance))
 }
 
 /// Session listing for an ad-hoc game directory.

@@ -393,18 +393,18 @@ impl AppService {
         expected: Option<&[Item]>,
     ) -> Result<Catalog> {
         let data = self.require_data_dir()?;
-        let dirs = source_root(self, id)?;
+        let instance = instances::load(data, id)?;
+        let dirs = checked_dirs(resource_install::ResourceDirs::for_instance(&instance)?)?;
         let mut c = Catalog {
             world: world.map(str::to_owned),
             root: dirs.writable.clone(),
             id: id.into(),
-            components: self.instance(id)?.components,
+            components: instance.document.components.clone(),
             expanded: extra.clone(),
             ..Default::default()
         };
         let mut ev = Evidence::default();
         if world.is_none() {
-            let instance = instances::load(data, id)?;
             match crate::modpack::export_members(&instance) {
                 Ok(map) => ev.release = map,
                 Err(_) => c.warnings.push("发行清单无法核对，未推断发行归属。".into()),

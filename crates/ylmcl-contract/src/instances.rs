@@ -513,6 +513,17 @@ pub struct SessionReport {
     pub owned_by_this_process: bool,
 }
 
+impl SessionReport {
+    /// A lost supervisor is not proof of exit. An actual terminal receipt
+    /// wins over a stale observation of the same numeric process id.
+    pub fn observed_alive(&self) -> Option<bool> {
+        match self.state {
+            SessionState::Exited | SessionState::Terminated => Some(false),
+            SessionState::Started | SessionState::Lost => self.process_alive,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListSessionsResponse {
     pub sessions: Vec<SessionReport>,

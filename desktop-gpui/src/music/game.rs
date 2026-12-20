@@ -2,7 +2,6 @@
 //! monitor does not tell us that it is safe to resume audio.
 use std::collections::BTreeSet;
 use ylmcl_app::AppService;
-use ylmcl_contract::{SessionReport, SessionState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Gate {
@@ -18,66 +17,20 @@ pub(super) struct Probe {
     pub rescan: bool,
 }
 
-pub(super) fn state(report: &SessionReport) -> Gate {
-    if matches!(
-        report.state,
-        SessionState::Exited | SessionState::Terminated
-    ) || report.process_alive == Some(false)
-    {
-        Gate::Clear
-    } else if report.process_alive == Some(true) {
-        Gate::Running
-    } else {
-        Gate::Unknown
+fn state(alive: Option<bool>) -> Gate {
+    match alive {
+        Some(true) => Gate::Running,
+        Some(false) => Gate::Clear,
+        None => Gate::Unknown,
     }
 }
 
-pub(super) fn probe(service: &AppService, mut ids: BTreeSet<String>, scan_all: bool) -> Probe {
-    let mut rescan = false;
-    let mut uncertain = false;
-    if scan_all {
-        match service.list_instances() {
-            Ok(list) => {
-                rescan = !list.issues.is_empty();
-                uncertain = rescan;
-                ids.extend(list.instances.into_iter().map(|i| i.id));
-            }
-            Err(_) => {
-                uncertain = true;
-                rescan = true;
-            }
-        }
-    }
-    let mut playing = false;
-    let mut follow = BTreeSet::new();
-    for id in ids {
-        match service.list_instance_sessions(&id) {
-            Ok(r) => {
-                let running = r.sessions.iter().any(|s| state(s) == Gate::Running);
-                let unknown =
-                    !r.issues.is_empty() || r.sessions.iter().any(|s| state(s) == Gate::Unknown);
-                playing |= running;
-                uncertain |= unknown;
-                if running || unknown {
-                    follow.insert(id);
-                }
-            }
-            Err(_) => {
-                uncertain = true;
-                follow.insert(id);
-            }
-        }
-    }
+pub(super) fn probe(service: &AppService, ids: BTreeSet<String>, scan_all: bool) -> Probe {
+    let activity = service.session_activity(ids, scan_all);
     Probe {
-        gate: if playing {
-            Gate::Running
-        } else if uncertain {
-            Gate::Unknown
-        } else {
-            Gate::Clear
-        },
-        follow,
-        rescan,
+        gate: state(activity.running),
+        follow: activity.follow,
+        rescan: activity.rescan,
     }
 }
 
@@ -102,11 +55,11 @@ mod tests {
             log_path: Default::default(),
             owned_by_this_process: false,
         };
-        assert_eq!(state(&report), Gate::Unknown);
+        assert_eq!(state(report.observed_alive()), Gate::Unknown);
         report.process_alive = Some(true);
-        assert_eq!(state(&report), Gate::Running);
+        assert_eq!(state(report.observed_alive()), Gate::Running);
         report.state = SessionState::Started;
         report.process_alive = Some(false);
-        assert_eq!(state(&report), Gate::Clear);
+        assert_eq!(state(report.observed_alive()), Gate::Clear);
     }
 }

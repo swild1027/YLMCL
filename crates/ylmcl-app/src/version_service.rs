@@ -133,12 +133,14 @@ fn local_version_registrar(
 ) -> version_pools::RegisterFn {
     Arc::new(
         move |game_root: &Path, folder: &str, components: Vec<InstanceComponent>| {
-            let (layout, id) = instances::local_layout(game_root, folder)?;
-            let scope = runtime::SessionScope::for_local_metadata(&data_dir, &id);
-            let owner = runtime::BusyOwner::Config("register local version".to_string());
-            let _guard = runtime::ScopeGuard::acquire(&coordination, scope, owner)?;
-            let instance = instances::register_local_version(&data_dir, layout, id, components)?;
-            Ok(instance.id().to_string())
+            let (instance, _guard) = crate::instance_service::register_local(
+                &data_dir,
+                &coordination,
+                game_root,
+                folder,
+                components,
+            )?;
+            Ok(instance.document.id)
         },
     )
 }
@@ -401,31 +403,33 @@ impl AppService {
         let mut classified = version_pools::add_root(data_dir, &request)?;
         if classified.snapshot.pool.kind == ylmcl_contract::VersionPoolKind::Managed {
             let id = &classified.snapshot.pool.pool_id;
-            let registry = instances::find(data_dir, id)?;
-            let instance = registry.find(id).ok_or_else(|| {
-                CommandError::invalid_argument("managed instance disappeared; refresh and retry")
-            })?;
-            version_pools::attach_managed_version(instance, &mut classified.snapshot);
+            let instance = instances::load(data_dir, id)?;
+            version_pools::attach_managed_version(&instance, &mut classified.snapshot);
             return Ok(classified.snapshot);
         }
-        let mut classified = version_pools::register_pool(classified, &|root: &Path,
-                                                                        folder: &str,
-                                                                        components: Vec<
-            InstanceComponent,
-        >| {
-            self.register_local_version(root, folder, components)
-                .map(|summary| summary.id)
-        });
-        for entry in &mut classified.snapshot.versions {
-            if let Some(instance) = entry
-                .instance_id
-                .as_deref()
-                .and_then(|id| instances::load(data_dir, id).ok())
-            {
-                version_pools::personalize(&instance, entry);
-            }
-        }
-        Ok(classified.snapshot)
+        // A root registration does not project a selected game per row.
+        // Keep the launcher-document error path, but validate it once here.
+        let mut validated = false;
+        Ok(version_pools::register_pool(
+            classified,
+            |root, entry, parts| {
+                let (instance, _guard) = crate::instance_service::register_local(
+                    data_dir,
+                    &self.coordination,
+                    root,
+                    &entry.version_id,
+                    parts,
+                )?;
+                if !validated {
+                    instances::launcher_state(data_dir)?;
+                    validated = true;
+                }
+                if instances::pack_candidate::visible(&instance).unwrap_or(false) {
+                    version_pools::personalize(&instance, entry);
+                }
+                Ok(instance.document.id)
+            },
+        ))
     }
 
     pub fn host_memory_capacity(&self) -> Result<ylmcl_contract::HostMemoryCapacity, CommandError> {
@@ -458,21 +462,23 @@ impl AppService {
 
     pub fn version_cover(&self, instance_id: &str) -> Result<VersionCover, CommandError> {
         let instance = instances::load(self.require_data_dir()?, instance_id)?;
-        version_pools::instance_cover(&instance, &mut Default::default()).map(|(cover, _)| cover)
+        version_pools::instance_cover(&instance, &mut Default::default(), None)
+            .map(|(cover, _)| cover)
     }
 
     /// Resolve a registered row's cover, automatic classification, explicit
     /// classification, and favorite from the same record, even before install.
     pub fn instance_card(&self, id: &str) -> Result<InstanceCard, CommandError> {
         let instance = instances::load(self.require_data_dir()?, id)?;
-        Self::loaded_card(&instance, &mut Default::default())
+        Self::loaded_card(&instance, &mut Default::default(), None)
     }
 
     pub(crate) fn loaded_card(
         instance: &instances::LoadedInstance,
         dirs: &mut version_pools::CoverDirectories,
+        marker: Option<(PathBuf, serde_json::Value)>,
     ) -> Result<InstanceCard, CommandError> {
-        let (cover, automatic_category) = version_pools::instance_cover(instance, dirs)?;
+        let (cover, automatic_category) = version_pools::instance_cover(instance, dirs, marker)?;
         let settings = &instance.document.settings;
         Ok(InstanceCard {
             cover,

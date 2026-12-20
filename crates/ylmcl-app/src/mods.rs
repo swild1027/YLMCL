@@ -545,6 +545,12 @@ fn row_with_description(
     }
 }
 
+pub struct ModInventory {
+    pub listing: ListLocalModsResponse,
+    pub shared: bool,
+    pub updates_allowed: Result<bool, CommandError>,
+}
+
 pub(crate) fn collect_rows(
     data_dir: &Path,
     instance_id: &str,
@@ -559,6 +565,16 @@ pub(crate) fn collect_rows_with(
     observed: Option<&[ResourceReceipt]>,
 ) -> Result<ListLocalModsResponse, CommandError> {
     let dirs = resource_install::resource_root(data_dir, instance_id)?;
+    collect_in_dirs(data_dir, instance_id, use_index, observed, dirs)
+}
+
+fn collect_in_dirs(
+    data_dir: &Path,
+    instance_id: &str,
+    use_index: bool,
+    observed: Option<&[ResourceReceipt]>,
+    dirs: resource_install::ResourceDirs,
+) -> Result<ListLocalModsResponse, CommandError> {
     let root = dirs.root;
     let writable = dirs.writable;
     let mods_dir = writable.join("mods");
@@ -874,6 +890,32 @@ impl AppService {
     ) -> Result<ListLocalModsResponse, CommandError> {
         let data = self.require_data_dir()?;
         collect_rows_with(data, &request.instance_id, true, None)
+    }
+
+    /// List against one resolved layout. Keep the independent post-scan
+    /// check because a player can change isolation while JARs are open.
+    pub fn mod_inventory(&self, id: &str) -> Result<ModInventory, CommandError> {
+        let data = self.require_data_dir()?;
+        let dirs = resource_install::resource_root(data, id)?;
+        let shared = dirs.shared;
+        let listing = collect_in_dirs(data, id, true, None, dirs)?;
+        let updates_allowed = match crate::instances::load(data, id) {
+            Ok(instance) => {
+                let now = resource_install::ResourceDirs::for_instance(&instance)?;
+                if now.shared != shared || now.writable.join("mods") != listing.mods_dir {
+                    return Err(invalid_argument(
+                        "读取期间实例目录布局已变化，请刷新 Mod 列表。",
+                    ));
+                }
+                Ok(instance.document.settings.disable_mod_updates != Some(true))
+            }
+            Err(error) => Err(error),
+        };
+        Ok(ModInventory {
+            listing,
+            shared,
+            updates_allowed,
+        })
     }
 
     /// Enable or disable one row. A managed row goes through the existing
@@ -1273,11 +1315,8 @@ impl AppService {
     ) -> Result<ModUpdateApplyResponse, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?;
-        let registry = crate::instances::find(data_dir, &request.instance_id)?;
-        let instance = registry
-            .find(&request.instance_id)
-            .expect("instance found in registry");
-        let scope = runtime::SessionScope::for_instance(instance);
+        let instance = crate::instances::load(data_dir, &request.instance_id)?;
+        let scope = runtime::SessionScope::for_instance(&instance);
         let owner = runtime::BusyOwner::Config("mod-update".into());
         let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
         ensure_mod_updates_allowed(data_dir, &request.instance_id)?;

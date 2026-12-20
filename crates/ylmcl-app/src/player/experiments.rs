@@ -3,7 +3,7 @@ use crate::resource_install::{instance_receipts, resource_root};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
-use ylmcl_contract::{LaunchRequest, ListLocalModsRequest, SessionReport, SessionState};
+use ylmcl_contract::{LaunchRequest, ListLocalModsRequest, SessionReport};
 
 fn play_dirs() -> impl Iterator<Item = &'static str> {
     super::world_management::CONTENT
@@ -46,11 +46,7 @@ fn observe_run(run: &mut TrialRun, session: &SessionReport) -> bool {
         Some(0) => "exited_zero",
         Some(_) => "exited_nonzero",
         None if run.observation == "ended_without_exit_code"
-            || session.process_alive == Some(false)
-            || matches!(
-                session.state,
-                SessionState::Exited | SessionState::Terminated
-            ) =>
+            || session.observed_alive() == Some(false) =>
         {
             "ended_without_exit_code"
         }

@@ -62,11 +62,15 @@ impl InstanceLaunch {
             })
             .map_err(|e| e.message)?
             .settings;
+        let (defaults, isolation) = match svc.launch_preferences() {
+            Ok((defaults, policy)) => (Ok(defaults), Some(policy)),
+            Err(error) => (Err(error.message), None),
+        };
         Ok(Self {
             id: id.into(),
             settings,
-            defaults: svc.launch_defaults().map_err(|e| e.message),
-            isolation: svc.launcher_state().ok().map(|s| s.isolation_policy),
+            defaults,
+            isolation,
         })
     }
 

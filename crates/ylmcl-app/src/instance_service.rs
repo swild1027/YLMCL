@@ -26,6 +26,25 @@ pub struct InstanceShelf {
     pub storage_attention: Option<crate::storage_center::Area>,
 }
 
+/// Registration has three consumers (one game, a selected root and discovery).
+/// Keep identity checks and the per-instance metadata lease identical.
+pub(crate) fn register_local(
+    data_dir: &Path,
+    coordination: &runtime::SharedCoordination,
+    game_root: &Path,
+    folder: &str,
+    components: Vec<InstanceComponent>,
+) -> Result<(instances::LoadedInstance, runtime::ScopeGuard), CommandError> {
+    let (layout, id) = instances::local_layout(game_root, folder)?;
+    let scope = runtime::SessionScope::for_local_metadata(data_dir, &id);
+    let owner = runtime::BusyOwner::Config("register local version".to_string());
+    let guard = runtime::ScopeGuard::acquire(coordination, scope, owner)?;
+    Ok((
+        instances::register_local_version(data_dir, layout, id, components)?,
+        guard,
+    ))
+}
+
 impl AppService {
     /// Create the first persisted instance document. The returned id is stable
     /// and unrelated to the display name and game version; its directory is
@@ -51,23 +70,15 @@ impl AppService {
         components: Vec<InstanceComponent>,
     ) -> Result<InstanceSummary, CommandError> {
         let data_dir = self.require_data_dir()?;
-        let (layout, id) = instances::local_layout(game_root, folder)?;
-        let scope = runtime::SessionScope::for_local_metadata(data_dir, &id);
-        let owner = runtime::BusyOwner::Config("register local version".to_string());
-        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
-        let instance = instances::register_local_version(data_dir, layout, id, components)?;
+        let (instance, _guard) =
+            register_local(data_dir, &self.coordination, game_root, folder, components)?;
         let selection = instances::launcher_state(data_dir)?.selected_instance_id;
         Ok(instance.summary(selection.as_deref() == Some(instance.id())))
     }
 
     /// Preview the external version directory a delete confirmation will remove.
     pub fn local_version_delete_path(&self, instance_id: &str) -> Result<PathBuf, CommandError> {
-        let registry = instances::find(self.require_data_dir()?, instance_id)?;
-        instances::local_delete_path(
-            registry
-                .find(instance_id)
-                .expect("instance found in registry"),
-        )
+        instances::local_delete_path(&instances::load(self.require_data_dir()?, instance_id)?)
     }
 
     /// Resolve the directories used for opening folders and addressing game data.
@@ -75,10 +86,7 @@ impl AppService {
         &self,
         instance_id: &str,
     ) -> Result<InstanceDirectories, CommandError> {
-        let registry = instances::find(self.require_data_dir()?, instance_id)?;
-        let instance = registry
-            .find(instance_id)
-            .expect("instance found in registry");
+        let instance = instances::load(self.require_data_dir()?, instance_id)?;
         let version = instance.runtime_version()?;
         let game_root = instance.game_dir();
         let writable_dir = instance.writable_game_dir(&version, instance.isolation_override()?);
@@ -127,10 +135,10 @@ impl AppService {
                 .iter()
                 .map(|instance| {
                     let selected = registry.selected_instance_id.as_deref() == Some(instance.id());
-                    (
-                        instance.summary(selected),
-                        Self::loaded_card(instance, &mut dirs),
-                    )
+                    let mut marker = None;
+                    let summary = instance
+                        .summary_observing(selected, |path, json| marker = Some((path, json)));
+                    (summary, Self::loaded_card(instance, &mut dirs, marker))
                 })
                 .collect();
             InstanceShelf {
@@ -214,13 +222,7 @@ impl AppService {
         request: RenameInstanceRequest,
     ) -> Result<InstanceSummary, CommandError> {
         let data_dir = self.require_data_dir()?;
-        let registry = instances::find(data_dir, &request.instance_id)?;
-        let instance = registry
-            .find(&request.instance_id)
-            .ok_or_else(|| {
-                CommandError::invalid_argument("instance disappeared; refresh and retry")
-            })?
-            .clone();
+        let instance = instances::load(data_dir, &request.instance_id)?;
         let scope = runtime::SessionScope::for_instance_metadata(&instance);
         let owner = runtime::BusyOwner::Config("rename".to_string());
         let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
@@ -231,11 +233,8 @@ impl AppService {
         &self,
         request: ylmcl_contract::UpdateInstanceConfigRequest,
     ) -> Result<InstanceSummary, CommandError> {
-        let registry = instances::find(self.require_data_dir()?, &request.instance_id)?;
-        let instance = registry
-            .find(&request.instance_id)
-            .ok_or_else(|| CommandError::invalid_argument("instance disappeared"))?;
-        let scope = runtime::SessionScope::for_instance_metadata(instance);
+        let instance = instances::load(self.require_data_dir()?, &request.instance_id)?;
+        let scope = runtime::SessionScope::for_instance_metadata(&instance);
         let owner = runtime::BusyOwner::Config("configuration".to_string());
         let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
         instances::update_config(self.require_data_dir()?, request)
@@ -448,14 +447,11 @@ impl AppService {
         instance_id: &str,
         operation: &str,
     ) -> Result<Option<runtime::ScopeGuard>, CommandError> {
-        let registry = instances::find(data_dir, instance_id)?;
-        let instance = registry
-            .find(instance_id)
-            .expect("instance found in registry");
+        let instance = instances::load(data_dir, instance_id)?;
         if !instance.is_local() {
             return Ok(None);
         }
-        let scope = runtime::SessionScope::for_instance_metadata(instance);
+        let scope = runtime::SessionScope::for_instance_metadata(&instance);
         let owner = runtime::BusyOwner::Config(operation.to_string());
         runtime::ScopeGuard::acquire(&self.coordination, scope, owner).map(Some)
     }
@@ -492,6 +488,19 @@ impl AppService {
         self.download_runtime
             .configure(&policy)
             .map_err(|e| CommandError::new(ylmcl_contract::ErrorCode::InstallFailed, e.to_string()))
+    }
+
+    /// Single read for the two inherited settings shown together in the editor.
+    pub fn launch_preferences(
+        &self,
+    ) -> Result<
+        (
+            ylmcl_contract::LaunchDefaults,
+            ylmcl_contract::IsolationPolicy,
+        ),
+        CommandError,
+    > {
+        instances::launch_preferences(self.require_data_dir()?)
     }
 
     pub fn launch_defaults(&self) -> Result<ylmcl_contract::LaunchDefaults, CommandError> {

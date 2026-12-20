@@ -364,6 +364,10 @@ impl LoadedInstance {
     }
 
     pub(crate) fn is_installed(&self) -> bool {
+        self.installed_observing(|_, _| {})
+    }
+
+    fn installed_observing(&self, observe: impl FnOnce(PathBuf, Value)) -> bool {
         let Ok(version) = self.runtime_version() else {
             return false;
         };
@@ -383,12 +387,18 @@ impl LoadedInstance {
         // The committed marker names the jar it actually installed. A loader
         // instance may inherit its client jar from another version id, so the
         // marker decides instead of assuming the folder equals the version.
-        let jar_id = fs::read(&marker)
+        let metadata = fs::read(&marker)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|value| value.get("jar").and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_else(|| version.clone());
-        if self.client_jar_path(&jar_id).is_file() {
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let jar_id = metadata
+            .as_ref()
+            .and_then(|v| v.get("jar")?.as_str())
+            .unwrap_or(&version);
+        let present = self.client_jar_path(jar_id).is_file();
+        if let Some(doc) = metadata.filter(Value::is_object) {
+            observe(marker, doc);
+        }
+        if present {
             return true;
         }
         if !self.id().starts_with("copy-i-") || !self.preserves_existing_layout() {
@@ -571,6 +581,14 @@ impl LoadedInstance {
     }
 
     pub(crate) fn summary(&self, selected: bool) -> InstanceSummary {
+        self.summary_observing(selected, |_, _| {})
+    }
+
+    pub(crate) fn summary_observing(
+        &self,
+        selected: bool,
+        observe: impl FnOnce(PathBuf, Value),
+    ) -> InstanceSummary {
         InstanceSummary {
             play_note: self.document.settings.play_note.clone(),
             schema_version: self.document.schema_version,
@@ -591,7 +609,7 @@ impl LoadedInstance {
             isolation_policy: self.document.settings.isolation_policy,
             effective_isolation: self.effective_isolation(),
             install_revision: self.document.install_revision,
-            installed: self.is_installed(),
+            installed: self.installed_observing(observe),
             selected,
             created_unix_ms: self.document.created_unix_ms,
             updated_unix_ms: self.document.updated_unix_ms,
@@ -1785,10 +1803,16 @@ pub(crate) fn set_launcher_settings(
     load_launcher_state(data_dir)
 }
 
-pub(crate) fn launch_defaults(data: &Path) -> Result<ylmcl_contract::LaunchDefaults, CommandError> {
+pub(crate) fn launch_preferences(
+    data: &Path,
+) -> Result<(ylmcl_contract::LaunchDefaults, IsolationPolicy), CommandError> {
     Ok(read_launcher_document(data)?
-        .map(|d| d.launch_defaults)
+        .map(|d| (d.launch_defaults, d.isolation_policy))
         .unwrap_or_default())
+}
+
+pub(crate) fn launch_defaults(data: &Path) -> Result<ylmcl_contract::LaunchDefaults, CommandError> {
+    launch_preferences(data).map(|pair| pair.0)
 }
 
 impl LauncherDocument {

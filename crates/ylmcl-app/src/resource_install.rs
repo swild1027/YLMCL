@@ -38,11 +38,7 @@ pub(crate) fn resource_root(
     data_dir: &Path,
     instance_id: &str,
 ) -> Result<ResourceDirs, CommandError> {
-    let registry = instances::find(data_dir, instance_id)?;
-    let instance = registry
-        .find(instance_id)
-        .ok_or_else(|| CommandError::invalid_argument("instance disappeared"))?;
-    ResourceDirs::for_instance(instance)
+    ResourceDirs::for_instance(&instances::load(data_dir, instance_id)?)
 }
 
 impl ResourceDirs {

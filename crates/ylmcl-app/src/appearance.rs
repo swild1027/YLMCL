@@ -103,15 +103,12 @@ impl AppService {
             AppearanceTarget::Offline => {
                 Ok(("Player".to_string(), ylmcl_core::offline_uuid("Player")))
             }
-            AppearanceTarget::Instance(id) => crate::instances::find(self.require_data_dir()?, id)?
-                .find(id)
-                .map(|instance| {
-                    let i = instance.summary(false).identity;
-                    (i.name, i.uuid)
-                })
-                .ok_or_else(|| {
-                    CommandError::invalid_argument("instance disappeared; refresh and retry")
-                }),
+            AppearanceTarget::Instance(id) => {
+                let identity = crate::instances::load(self.require_data_dir()?, id)?
+                    .document
+                    .identity;
+                Ok((identity.name, identity.uuid))
+            }
             AppearanceTarget::Account(id) => self
                 .accounts()?
                 .accounts

@@ -73,14 +73,10 @@ enum Activity {
 }
 
 fn session_activity(s: &SessionReport) -> Activity {
-    if matches!(s.state, SessionState::Exited | SessionState::Terminated)
-        || s.process_alive == Some(false)
-    {
-        Activity::Ended
-    } else if s.process_alive == Some(true) {
-        Activity::Running
-    } else {
-        Activity::Unknown
+    match s.observed_alive() {
+        Some(false) => Activity::Ended,
+        Some(true) => Activity::Running,
+        None => Activity::Unknown,
     }
 }
 

@@ -437,21 +437,21 @@ pub(crate) struct ClassifiedPool {
 pub(crate) type RegisterFn =
     Arc<dyn Fn(&Path, &str, Vec<InstanceComponent>) -> Result<String, CommandError> + Send + Sync>;
 
-pub(crate) type RegisterRef<'a> =
-    &'a dyn Fn(&Path, &str, Vec<InstanceComponent>) -> Result<String, CommandError>;
-
 pub(crate) fn register_pool(
     mut classified: ClassifiedPool,
-    register: RegisterRef<'_>,
-) -> ClassifiedPool {
-    let root = classified.snapshot.pool.root.clone();
+    mut register: impl FnMut(
+        &Path,
+        &mut LocalVersionEntry,
+        Vec<InstanceComponent>,
+    ) -> Result<String, CommandError>,
+) -> VersionPoolSnapshot {
+    let root = &classified.snapshot.pool.root;
     for entry in &mut classified.snapshot.versions {
         let components = classified
             .components
-            .get(&entry.version_id)
-            .cloned()
+            .remove(&entry.version_id)
             .unwrap_or_default();
-        match register(&root, &entry.version_id, components) {
+        match register(root, entry, components) {
             Ok(instance_id) => entry.instance_id = Some(instance_id),
             Err(error) => entry.issues.push(VersionIssue {
                 code: VersionIssueCode::RegistrationFailed,
@@ -462,7 +462,7 @@ pub(crate) fn register_pool(
             }),
         }
     }
-    classified
+    classified.snapshot
 }
 
 pub(crate) fn classify_pool(
@@ -505,6 +505,10 @@ fn version_directories(root: &Path) -> Result<VersionDirectories, VersionPoolIss
 }
 
 fn read_version_document(id: &str, dir: &Path) -> Result<VersionDocument, VersionIssue> {
+    read_sized_document(id, dir).map(|(doc, _)| doc)
+}
+
+fn read_sized_document(id: &str, dir: &Path) -> Result<(VersionDocument, usize), VersionIssue> {
     let bytes = fs::read(dir.join(format!("{id}.json"))).map_err(|error| VersionIssue {
         code: VersionIssueCode::UnreadableVersionJson,
         message: if error.kind() == std::io::ErrorKind::NotFound {
@@ -523,10 +527,13 @@ fn read_version_document(id: &str, dir: &Path) -> Result<VersionDocument, Versio
             message: "version document is valid JSON but not an object".into(),
         });
     }
-    Ok(VersionDocument {
-        id: id.into(),
-        json,
-    })
+    Ok((
+        VersionDocument {
+            id: id.into(),
+            json,
+        },
+        bytes.len(),
+    ))
 }
 
 pub(crate) fn classify_pool_detailed(
@@ -706,21 +713,26 @@ pub(crate) fn personalize(instance: &instances::LoadedInstance, entry: &mut Loca
     }
 }
 
-/// Per shelf refresh only. Keep successful directory listings for external
-/// roots shared by multiple instances. Do not cache files, errors or authorizations.
+/// One shelf refresh only. Many loaders inherit from one vanilla JSON.
 #[derive(Default)]
-pub(crate) struct CoverDirectories(BTreeMap<PathBuf, VersionDirectories>);
+pub(crate) struct CoverDirectories {
+    roots: BTreeMap<PathBuf, VersionDirectories>,
+    // Retain at most one small, successfully parsed parent, keyed by its
+    // full directory and id. Never used for launch, repair or authorization.
+    parent: Option<(PathBuf, Arc<VersionDocument>)>,
+}
 
 pub(crate) fn instance_cover(
     instance: &instances::LoadedInstance,
     listings: &mut CoverDirectories,
+    mut marker: Option<(PathBuf, Value)>,
 ) -> Result<(VersionCover, VersionCategory), CommandError> {
     let dir = instance.version_dir(&instance.runtime_version()?);
     let root = instance.game_dir();
     let disk_category = if dir.is_dir() {
         let managed;
         let dirs = if instance.is_local() {
-            match listings.0.entry(root) {
+            match listings.roots.entry(root) {
                 std::collections::btree_map::Entry::Occupied(slot) => Some(&*slot.into_mut()),
                 std::collections::btree_map::Entry::Vacant(slot) => version_directories(slot.key())
                     .ok()
@@ -736,10 +748,35 @@ pub(crate) fn instance_cover(
                 dirs.iter()
                     .find(|(_, path)| path_key(path) == path_key(&dir))
             })?;
-            let chain = resolve_chain(id, |id| read_version_document(id, dirs.get(id)?).ok());
+            let chain = resolve_chain(id, |key| {
+                let folder = dirs.get(key)?;
+                // The summary can donate its just-read marker to this row only.
+                // Exact path match is required, never a same-name file in another root.
+                if key == id {
+                    if let Some((path, json)) = marker.take() {
+                        if path == folder.join(format!("{key}.json")) {
+                            return Some(Arc::new(VersionDocument {
+                                id: key.into(),
+                                json,
+                            }));
+                        }
+                    }
+                }
+                if let Some((path, doc)) = &listings.parent {
+                    if path == folder && doc.id == key {
+                        return Some(Arc::clone(doc));
+                    }
+                }
+                let (doc, bytes) = read_sized_document(key, folder).ok()?;
+                let doc = Arc::new(doc);
+                if instance.is_local() && key != id && bytes <= 256 * 1024 {
+                    listings.parent = Some((folder.clone(), Arc::clone(&doc)));
+                }
+                Some(doc)
+            });
             Some(match chain {
                 Ok(documents) => {
-                    let refs = documents.iter().collect::<Vec<_>>();
+                    let refs = documents.iter().map(Arc::as_ref).collect::<Vec<_>>();
                     loader_category(LoaderRegistry::new().select(&refs).kind())
                 }
                 Err(_) => VersionCategory::Broken,
@@ -1281,8 +1318,9 @@ fn run_scan(
         match classify_discovered_root(&root) {
             Ok(classified) => {
                 found.push(root.clone());
-                let classified = register_pool(classified, register.as_ref());
-                task.push_pool(classified.snapshot);
+                task.push_pool(register_pool(classified, |root, entry, parts| {
+                    register(root, &entry.version_id, parts)
+                }));
             }
             Err(issue) => task.push_issue(issue),
         }
@@ -1790,6 +1828,90 @@ mod tests {
             if round == 0 {
                 write(&root.path().join("versions/1.20.1/1.20.1.json"), "{");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn inherited_covers_do_not_cross_roots_or_outlive_a_refresh() {
+        let data = TempDir::new().unwrap();
+        let app = crate::AppService::new(crate::AppConfig {
+            data_dir: Some(data.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let roots = [vanilla_root(), vanilla_root()];
+        let mut children = Vec::new();
+        for root in &roots {
+            for name in ["child-a", "child-b"] {
+                let path = root.path().join("versions").join(name);
+                write(
+                    &path.join(format!("{name}.json")),
+                    &format!(r#"{{"id":"{name}","inheritsFrom":"1.20.1"}}"#),
+                );
+            }
+            let pool = app
+                .add_version_root(AddVersionRootRequest {
+                    path: root.path().to_owned(),
+                })
+                .unwrap();
+            children.push(
+                pool.versions
+                    .iter()
+                    .filter(|v| v.version_id.starts_with("child-"))
+                    .map(|v| v.instance_id.clone().unwrap())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        for broken in [None, Some(1), Some(0), None] {
+            for (i, root) in roots.iter().enumerate() {
+                let path = root.path().join("versions/1.20.1/1.20.1.json");
+                write(
+                    &path,
+                    if broken == Some(i) {
+                        "{"
+                    } else {
+                        r#"{"id":"1.20.1","type":"release","mainClass":"net.minecraft.client.main.Main"}"#
+                    },
+                );
+            }
+            let shelf = app.open_instance_shelf().await.unwrap();
+            for (i, ids) in children.iter().enumerate() {
+                assert_eq!(ids.len(), 2);
+                for id in ids {
+                    let (_, card) = shelf.rows.iter().find(|r| &r.0.id == id).unwrap();
+                    let category = card.as_ref().unwrap().automatic_category;
+                    assert_eq!(category, app.instance_card(id).unwrap().automatic_category);
+                    assert_eq!(category == VersionCategory::Broken, broken == Some(i));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_cards_use_their_own_marker_and_keep_inherited_jar_semantics() {
+        let data = TempDir::new().unwrap();
+        let app = crate::AppService::new(crate::AppConfig {
+            data_dir: Some(data.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let inst = app
+            .create_instance(ylmcl_contract::CreateInstanceRequest::new(
+                "managed", "1.20.1",
+            ))
+            .unwrap();
+        let dir = inst.game_dir.join("versions");
+        write(&dir.join("base/base.jar"), "base");
+        for (doc, installed) in [
+            (r#"{"id":"1.20.1","jar":"base","type":"release"}"#, true),
+            ("{", false),
+            (r#"{"id":"1.20.1","jar":"missing"}"#, false),
+        ] {
+            write(&dir.join("1.20.1/1.20.1.json"), doc);
+            let (summary, card) = app.open_instance_shelf().await.unwrap().rows.pop().unwrap();
+            assert_eq!(summary.installed, installed);
+            assert_eq!(summary, app.instance(&inst.id).unwrap());
+            assert_eq!(card.unwrap(), app.instance_card(&inst.id).unwrap());
         }
     }
 
