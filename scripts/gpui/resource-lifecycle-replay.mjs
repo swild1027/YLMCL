@@ -44,9 +44,11 @@ try {
   await call({op:"screenshot"});
   await choose("节约","economy");
   await click("instance-library");
-  await expect({library:true,valley:false,inventory:false});
+  // The library now draws the interactive player. Economy keeps visible
+  // resources and retires the portrait only on leaving that surface.
+  await expect({library:true,valley:false,inventory:true});
   await click("download-tasks");
-  await expect({library:false,transfers:true});
+  await expect({library:false,transfers:true,inventory:false});
   await click("player");
   await expect({transfers:false,valley:true,inventory:true});
   await call({op:"pause",ms:500});
