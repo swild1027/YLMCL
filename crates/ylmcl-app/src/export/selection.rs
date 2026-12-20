@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use ylmcl_contract::InstanceSummary;
 use ylmcl_orchestrator::zip::{PackArchive, MAX_UNPACKED_BYTES};
-use ylmcl_storage::copy_hash::sha256_file;
+use ylmcl_storage::copy_hash::sha256_file_bytes;
 #[path = "selection/restore.rs"]
 mod restore;
 pub use restore::Restore;
@@ -225,7 +225,7 @@ impl Plan {
 fn valid(p: &str) -> bool {
     !p.is_empty()
         && p.split('/')
-            .all(|n| crate::resource_source::safe_file_name(n).is_ok_and(|s| s == n))
+            .all(|n| crate::resource_source::checked_file_name(n).is_ok_and(|s| s == n))
 }
 fn classify(path: &str) -> (&'static str, String, bool) {
     let p = path.to_ascii_lowercase();
@@ -380,16 +380,17 @@ pub(crate) fn checked_dirs(
 }
 impl AppService {
     pub fn export_catalog(&self, id: &str, extra: &BTreeSet<String>) -> Result<Catalog> {
-        self.scan_export(id, extra, None)
+        self.scan_export(id, extra, None, None)
     }
     pub(crate) fn export_world_catalog(&self, id: &str, world: &str) -> Result<Catalog> {
-        self.scan_export(id, &BTreeSet::new(), Some(world))
+        self.scan_export(id, &BTreeSet::new(), Some(world), None)
     }
     fn scan_export(
         &self,
         id: &str,
         extra: &BTreeSet<String>,
         world: Option<&str>,
+        expected: Option<&[Item]>,
     ) -> Result<Catalog> {
         let data = self.require_data_dir()?;
         let dirs = source_root(self, id)?;
@@ -445,10 +446,32 @@ impl AppService {
             PathBuf::new()
         };
         let mut todo = vec![start];
-        let mut seen = BTreeSet::new();
+        // During review the first catalog is immutable and sorted. Compare
+        // records in read_dir order and detect additions, duplicates and
+        // removals without retaining a second tree of path strings.
+        let changed = || bad("文件或归属发生变化，请重新扫描");
+        let mut checked_items = expected.map_or_else(Vec::new, |items| vec![false; items.len()]);
+        let mut count = 0;
+        let mut visited = 0;
+        let mut emit = |item: Item, items: &mut Vec<Item>| -> Result<()> {
+            if let Some(expected) = expected {
+                let i = expected
+                    .binary_search_by(|e| e.path.cmp(&item.path))
+                    .map_err(|_| changed())?;
+                if expected[i] != item || std::mem::replace(&mut checked_items[i], true) {
+                    return Err(changed());
+                }
+            } else {
+                items.push(item);
+            }
+            Ok(())
+        };
         while let Some(rel) = todo.pop() {
             let folder = dirs.writable.join(&rel);
             plain(&folder)?;
+            // Only one spelling of a directory is traversed. A case clash
+            // between valid descendants must first clash among siblings.
+            let mut seen = std::collections::HashSet::new();
             let mut empty = true;
             for entry in fs::read_dir(&folder).map_err(bad)? {
                 empty = false;
@@ -464,7 +487,8 @@ impl AppService {
                 let meta = plain(&entry.path()).ok();
                 let directory = meta.as_ref().is_some_and(fs::Metadata::is_dir);
                 let mut blocked = None;
-                if !valid(&path) || !seen.insert(path.to_lowercase()) {
+                let unique = valid(&path) && seen.insert(name.to_lowercase());
+                if !unique {
                     blocked = Some("文件名无效或大小写冲突")
                 } else if protected(&name, top)
                     || crate::managed_sharing::is_deployment_stage(&name)
@@ -488,7 +512,10 @@ impl AppService {
                         _ => {}
                     }
                 }
-                if seen.len() + c.items.len() > 2 * MAX_ENTRIES {
+                if unique {
+                    visited += 1;
+                }
+                if visited + count > 2 * MAX_ENTRIES {
                     return Err(bad("资料过多，请缩小选择范围"));
                 }
                 if directory && blocked.is_none() {
@@ -506,37 +533,49 @@ impl AppService {
                 } else {
                     Origin::Unknown
                 };
-                c.items.push(Item {
-                    path,
-                    group,
-                    section,
-                    private,
-                    directory,
-                    origin,
-                    blocked,
-                    size: meta
-                        .as_ref()
-                        .filter(|m| m.is_file())
-                        .map_or(0, fs::Metadata::len),
-                    modified: meta.and_then(|m| m.modified().ok()),
-                });
+                count += 1;
+                emit(
+                    Item {
+                        path,
+                        group,
+                        section,
+                        private,
+                        directory,
+                        origin,
+                        blocked,
+                        size: meta
+                            .as_ref()
+                            .filter(|m| m.is_file())
+                            .map_or(0, fs::Metadata::len),
+                        modified: meta.and_then(|m| m.modified().ok()),
+                    },
+                    &mut c.items,
+                )?;
             }
             if empty && !rel.as_os_str().is_empty() {
                 let path = zip_name(&rel);
                 let (group, section, private) = classify(&path);
-                c.items.push(Item {
-                    path,
-                    group,
-                    section,
-                    private,
-                    directory: true,
-                    origin: Origin::Unknown,
-                    blocked: None,
-                    size: 0,
-                    modified: None,
-                });
+                count += 1;
+                emit(
+                    Item {
+                        path,
+                        group,
+                        section,
+                        private,
+                        directory: true,
+                        origin: Origin::Unknown,
+                        blocked: None,
+                        size: 0,
+                        modified: None,
+                    },
+                    &mut c.items,
+                )?;
             }
         }
+        if expected.is_some_and(|items| items.len() != count) {
+            return Err(changed());
+        }
+        c.items.shrink_to_fit();
         c.items.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         c.extra.sort();
         Ok(c)
@@ -547,7 +586,7 @@ pub struct Review {
     id: String,
     root: PathBuf,
     components: Vec<ylmcl_contract::InstanceComponent>,
-    selected: BTreeMap<String, Option<String>>,
+    selected: Vec<(String, Option<[u8; 32]>)>,
     whole_world: Option<String>,
     share: bool,
     extra: Vec<String>,
@@ -655,25 +694,22 @@ impl AppService {
         if c.expanded != plan.extra || source_root(self, &c.id)?.writable != c.root {
             return Err(bad("目录选择已改变，请刷新"));
         }
-        let current = self.scan_export(&c.id, &plan.extra, c.world.as_deref())?;
-        if c.components != current.components || c.root != current.root || c.items != current.items
-        {
+        let current = self.scan_export(&c.id, &plan.extra, c.world.as_deref(), Some(&c.items))?;
+        if c.components != current.components || c.root != current.root {
             return Err(bad("文件或归属发生变化，请重新扫描"));
         }
         let share = plan.preset == Preset::Share;
         let _worlds = lock_worlds(
             &c.root,
-            current
-                .items
-                .iter()
-                .filter(|i| i.reason(plan.preset).is_none() && plan.files.contains(&i.path))
-                .map(|i| &i.path),
+            c.selections(plan)
+                .filter(|(i, on)| *on && i.reason(plan.preset).is_none())
+                .map(|(i, _)| &i.path),
         )?;
-        let mut selected = BTreeMap::new();
+        let mut selected = Vec::with_capacity(plan.files.len());
         let mut size = 0u64;
         let mut roots = BTreeSet::new();
-        for item in &current.items {
-            if !plan.files.contains(&item.path) {
+        for (item, on) in c.selections(plan) {
+            if !on {
                 continue;
             }
             if share && item.path.rsplit('/').next() == Some("mmc-pack.json") {
@@ -686,13 +722,16 @@ impl AppService {
             let digest = if item.directory {
                 None
             } else {
-                Some(sha256_file(&file).map_err(bad)?)
+                Some(sha256_file_bytes(&file).map_err(bad)?)
             };
             size = size
                 .checked_add(item.size)
                 .ok_or_else(|| bad("总大小超限"))?;
-            roots.insert(item.path.split('/').next().unwrap().to_owned());
-            selected.insert(item.path.clone(), digest);
+            let root = item.path.split('/').next().unwrap();
+            if !roots.contains(root) {
+                roots.insert(root.to_owned());
+            }
+            selected.push((item.path.clone(), digest));
         }
         if selected.len() != plan.files.len() {
             return Err(bad("方案中的文件当前不可用，请核对选择"));
@@ -749,7 +788,7 @@ pub(super) fn publish(
     if source != review.root || info.components != review.components {
         return Err(bad("实例已改变，请重新预览"));
     }
-    let _worlds = lock_worlds(source, review.selected.keys())?;
+    let _worlds = lock_worlds(source, review.selected.iter().map(|(path, _)| path))?;
     for (name, bytes) in &review.headers {
         writer.add_bytes(name, bytes)?;
     }
@@ -781,13 +820,15 @@ pub(super) fn publish(
             &checked(source, &format!("saves/{world}"), true)?,
             &mut facts,
         )?;
-        if facts.len() != review.selected.values().filter(|s| s.is_some()).count()
+        if facts.len() != review.selected.iter().filter(|(_, s)| s.is_some()).count()
             || facts.iter().any(|(path, hash)| {
+                let key = format!("{prefix}{}", zip_name(path));
                 review
                     .selected
-                    .get(&format!("{prefix}{}", zip_name(path)))
-                    .and_then(Option::as_ref)
-                    != Some(hash)
+                    .binary_search_by(|(path, _)| path.cmp(&key))
+                    .ok()
+                    .and_then(|i| review.selected[i].1)
+                    .is_none_or(|digest| hex::encode(digest) != *hash)
             })
         {
             return Err(bad("导出期间世界发生变化，请重新预览"));

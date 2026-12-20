@@ -577,6 +577,10 @@ pub(crate) async fn list_files(
 /// A file name is taken from the source, so it is reduced to one plain segment
 /// before it becomes part of an instance path.
 pub(crate) fn safe_file_name(name: &str) -> Result<String, CommandError> {
+    checked_file_name(name).map(str::to_owned)
+}
+
+pub(crate) fn checked_file_name(name: &str) -> Result<&str, CommandError> {
     let name = name.trim();
     let base = name
         .split('.')
@@ -603,7 +607,7 @@ pub(crate) fn safe_file_name(name: &str) -> Result<String, CommandError> {
             "{name:?} is not a valid resource file name"
         )));
     }
-    Ok(name.to_string())
+    Ok(name)
 }
 
 /// The exact bytes behind one `file_id`, resolved again at install time.

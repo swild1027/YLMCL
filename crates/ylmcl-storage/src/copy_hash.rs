@@ -8,9 +8,13 @@ use std::{
 };
 
 pub fn sha256_file(path: &Path) -> io::Result<String> {
+    sha256_file_bytes(path).map(hex::encode)
+}
+
+pub fn sha256_file_bytes(path: &Path) -> io::Result<[u8; 32]> {
     let mut hash = Sha256::new();
     io::copy(&mut File::open(path)?, &mut hash)?;
-    Ok(hex::encode(hash.finalize()))
+    Ok(hash.finalize().into())
 }
 /// A backup or restore manifest describes the private file read back from disk.
 pub fn copy_verified_sha256(

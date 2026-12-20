@@ -152,7 +152,7 @@ impl StoredArchive {
         name: &str,
         path: &Path,
         limit: u64,
-        expected: Option<&str>,
+        expected: Option<&[u8; 32]>,
     ) -> Result<(), CommandError> {
         use sha2::Digest;
         let mut digest = expected.map(|_| sha2::Sha256::new());
@@ -208,7 +208,7 @@ impl StoredArchive {
             )));
         }
         if let (Some(hash), Some(expected)) = (digest, expected) {
-            if format!("{:x}", hash.finalize()) != expected {
+            if &<[u8; 32]>::from(hash.finalize()) != expected {
                 return Err(invalid_argument(format!("{name} 已改变，请重新预览。")));
             }
         }
@@ -324,14 +324,16 @@ fn collect_config(
 }
 
 fn zip_name(relative: &Path) -> String {
-    relative
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+    let mut name = String::with_capacity(relative.as_os_str().len());
+    for part in relative.components() {
+        if let Component::Normal(part) = part {
+            if !name.is_empty() {
+                name.push('/');
+            }
+            name.push_str(&part.to_string_lossy());
+        }
+    }
+    name
 }
 
 fn publish_export(

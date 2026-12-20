@@ -258,3 +258,37 @@ fn catalog_selection_and_multiword_filter_agree_with_individual_checks() {
     assert!(!c.items[0].matches("!ÉTÉ"));
     assert!(c.items[0].matches(" "));
 }
+
+#[test]
+fn recheck_compares_every_path_even_if_not_selected_and_detects_renames() {
+    let (_tmp, svc, id, root) = fixture();
+    let extra = BTreeSet::new();
+    let catalog = svc.export_catalog(&id, &extra).unwrap();
+    let mut plan = Plan::new(&catalog, Preset::Custom);
+    plan.files.insert("config/cfg.txt".into());
+    let source = root.join("scripts/player.zs");
+    let moved = root.join("scripts/other.zs");
+    assert!(svc.review_export(&catalog, &plan).is_ok());
+    fs::rename(&source, &moved).unwrap();
+    assert!(svc.review_export(&catalog, &plan).is_err());
+    fs::rename(&moved, &source).unwrap();
+    assert!(svc.review_export(&catalog, &plan).is_ok());
+    fs::write(&source, "extra bytes that change its length").unwrap();
+    assert!(svc.review_export(&catalog, &plan).is_err());
+}
+#[test]
+fn same_leaf_in_separate_directories_is_independent() {
+    let (_tmp, svc, id, root) = fixture();
+    let extra = BTreeSet::new();
+    for parent in ["one", "two"] {
+        let path = root.join("config").join(parent);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("same.cfg"), parent).unwrap();
+    }
+    let catalog = svc.export_catalog(&id, &extra).unwrap();
+    let plan = Plan::new(&catalog, Preset::Private);
+    assert!(
+        plan.files.contains("config/one/same.cfg") && plan.files.contains("config/two/same.cfg")
+    );
+    assert!(svc.review_export(&catalog, &plan).is_ok());
+}
