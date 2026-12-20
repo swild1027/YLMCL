@@ -120,6 +120,7 @@ fn discover(
         crate::resource_install::resource_donor_hints(data, &games, &sha1)
     };
     let mut roots = Vec::new();
+    let mut seen_addons = BTreeSet::new();
     for i in registry
         .instances
         .into_iter()
@@ -134,7 +135,11 @@ fn discover(
                 .map(|(sha, path)| (FileHash::sha1(sha), path)),
         );
         let game = i.game_dir();
-        hints.extend(crate::addons::donor_hints(&game, wanted));
+        // Add-on ledgers belong to the root. Pack and revision receipts
+        // still belong to each individual instance.
+        if seen_addons.insert(game.clone()) {
+            hints.extend(crate::addons::donor_hints(&game, wanted));
+        }
         if !sha1.is_empty() {
             if let Ok(Some(materials)) = ylmcl_storage::revision::current_materials(&game, i.id()) {
                 hints.extend(
@@ -151,7 +156,7 @@ fn discover(
             }
         }
         if !hints.is_empty() {
-            roots.push((i.game_dir(), hints));
+            roots.push((game, hints));
         }
     }
     InstalledArtifacts::from_receipts(roots)

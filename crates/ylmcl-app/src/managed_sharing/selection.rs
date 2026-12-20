@@ -83,7 +83,14 @@ impl SharingScan {
     }
 }
 
-fn owner(data: &Path, inst: &LoadedInstance, store: Option<&Store>, pool: Pool) -> Result<Owner> {
+type PoolClaims = std::cell::OnceCell<Result<BTreeSet<String>>>;
+fn owner(
+    data: &Path,
+    inst: &LoadedInstance,
+    store: Option<&Store>,
+    pool: Pool,
+    scan_claims: Option<&PoolClaims>,
+) -> Result<Owner> {
     let (game, rel) = in_place::location(data, inst)?;
     if game != checked(&pool.root, &rel)? || inst.is_local() != pool.external {
         return Err(stale_pair());
@@ -125,7 +132,18 @@ fn owner(data: &Path, inst: &LoadedInstance, store: Option<&Store>, pool: Pool) 
         }
         issued(inst, &game)?.1
     };
-    let claims = crate::addons::claims(if pool.external { &pool.root } else { &game })?.1;
+    // A read-only preview can share the root ledger. The guarded write
+    // path always reloads claims, owner identity and content independently.
+    let owned;
+    let claims = if let Some(shared) = scan_claims.filter(|_| pool.external) {
+        shared
+            .get_or_init(|| crate::addons::claims(&pool.root).map(|r| r.1))
+            .as_ref()
+            .map_err(Clone::clone)?
+    } else {
+        owned = crate::addons::claims(if pool.external { &pool.root } else { &game })?.1;
+        &owned
+    };
     material.retain(|path, _| {
         let key = if pool.external {
             rel.join(path).to_string_lossy().replace('\\', "/")
@@ -213,8 +231,9 @@ impl AppService {
             let store = Store::open_scoped(pool.root.clone(), false, true, pool.external)?;
             let mut files: BTreeMap<(String, u64), Vec<(usize, String)>> = BTreeMap::new();
             let mut directories = BTreeSet::new();
+            let claims = PoolClaims::new();
             for inst in games {
-                let item = match owner(&data, inst, store.as_ref(), pool.clone()) {
+                let item = match owner(&data, inst, store.as_ref(), pool.clone(), Some(&claims)) {
                     Ok(i) => i,
                     Err(e) => {
                         result.skipped.push((inst.id().into(), e.message));
@@ -232,9 +251,9 @@ impl AppService {
                 }
                 let j = result.owners.len();
                 for name in item.material.keys() {
-                    let file = checked(&item.game.directory, Path::new(name))?;
-                    match fs::symlink_metadata(file) {
-                        Ok(m) if m.is_file() && m.len() > 0 => files
+                    let (_, meta) = checked_metadata(&item.game.directory, Path::new(name))?;
+                    match meta {
+                        Some(m) if m.is_file() && m.len() > 0 => files
                             .entry((
                                 if pool.external {
                                     name.split_once('/').ok_or_else(stale_pair)?.0.to_string()
@@ -245,9 +264,7 @@ impl AppService {
                             ))
                             .or_default()
                             .push((j, name.clone())),
-                        Ok(_) => {}
-                        Err(e) if e.kind() == ErrorKind::NotFound => {}
-                        Err(e) => return Err(failure(e)),
+                        _ => {}
                     }
                 }
                 result.owners.push(item);
@@ -400,7 +417,7 @@ impl AppService {
         for idx in &owners {
             let before = &plan.owners[*idx];
             let i = instances::load(&data, &before.game.id)?;
-            let item = owner(&data, &i, Some(&store), pool.clone())?;
+            let item = owner(&data, &i, Some(&store), pool.clone(), None)?;
             if !guards
                 .get(&local(&i.game_dir())?)
                 .is_some_and(|g| g.owns(&SessionScope::for_instance(&i)))

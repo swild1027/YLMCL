@@ -233,8 +233,15 @@ impl AssetObjectSources {
 
     pub fn from_game_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Self {
         let mut roots = Vec::new();
+        // Multiple launcher registrations often share exactly one game
+        // directory. Preserve the original preference order and only memoize
+        // successful lookups within this single discovery pass.
+        let mut accepted = std::collections::HashSet::new();
         for dir in dirs {
-            let Ok(game) = fs::canonicalize(dir) else {
+            if accepted.contains(&dir) {
+                continue;
+            }
+            let Ok(game) = fs::canonicalize(&dir) else {
                 continue;
             };
             let Ok(objects) = fs::canonicalize(game.join("assets/objects")) else {
@@ -244,6 +251,7 @@ impl AssetObjectSources {
                 && objects.is_dir()
                 && !roots.iter().any(|r: &Arc<PathBuf>| **r == objects)
             {
+                accepted.insert(dir);
                 roots.push(Arc::new(objects));
             }
         }

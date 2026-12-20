@@ -357,6 +357,14 @@ fn hex(s: &str, size: usize) -> bool {
 
 // Never follow a redirected component below the canonical launcher root.
 fn checked(root: &Path, path: &Path) -> Result<PathBuf, CommandError> {
+    checked_metadata(root, path).map(|(p, _)| p)
+}
+
+fn checked_metadata(
+    root: &Path,
+    path: &Path,
+) -> Result<(PathBuf, Option<fs::Metadata>), CommandError> {
+    let mut leaf = None;
     let mut out = root.to_owned();
     for part in path.components() {
         let std::path::Component::Normal(name) = part else {
@@ -373,12 +381,13 @@ fn checked(root: &Path, path: &Path) -> Result<PathBuf, CommandError> {
                 if redirected {
                     return Err(failure("路径含重解析点"));
                 }
+                leaf = Some(m);
             }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => leaf = None,
             Err(e) => return Err(failure(e)),
         }
     }
-    Ok(out)
+    Ok((out, leaf))
 }
 
 fn local(path: &Path) -> Result<PathBuf, CommandError> {
