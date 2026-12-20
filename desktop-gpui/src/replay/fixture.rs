@@ -40,8 +40,11 @@ impl Fixture {
             });
             Ok::<_, io::Error>((endpoint, task))
         })?;
+        let pack_fixture=agent && std::env::var("YLMCL_REPLAY_LIBRARY").as_deref()==Ok("pack-files");
         let service = Arc::new(
             AppService::new(AppConfig {
+                pack_fixture,
+                pack_inbox:Some(data.join("Downloads")),
                 manifest_url: format!("{endpoint}/manifest"),
                 java_api_url: endpoint.clone(),
                 fabric_meta_url: endpoint.clone(),
@@ -64,6 +67,11 @@ impl Fixture {
         } else {
             String::new()
         };
+        if pack_fixture {
+            std::fs::create_dir_all(data.join("Downloads"))?;
+            let task=runtime.block_on(async {service.start_pack_file_fixture(data)}).map_err(|e|io::Error::other(e.message))?;
+            return Ok(Self{service,task,_metadata:metadata,_storage:None});
+        }
         let storage = if variant == "storage" {
             use ylmcl_app::storage_center::Area;
             let root = tempfile::tempdir()?;

@@ -65,6 +65,9 @@ fn kind_label(task: &Snapshot, s: &Stage) -> &'static str {
 }
 
 fn current(task: &Snapshot) -> Option<&Stage> {
+    if task.phase == "awaiting_files" {
+        return task.stages.iter().find(|s|s.id=="processing_files");
+    }
     let active = |s: &&Stage| s.state == Status::Active;
     // Nested source work runs before the install planner becomes active.
     task.stages
@@ -271,7 +274,7 @@ pub(super) fn steps(task: &Snapshot, cx: &App) -> Option<Div> {
             .gap_1()
             .child(ui::row().mb_2().child(ui::section("分阶段进度")).when(
                 rows.iter().filter(|s| s.state == Status::Active).count() > 1
-                    && task.state == State::Running,
+                    && task.state == State::Running && task.phase != "awaiting_files",
                 |d| d.child(ui::note("多项同时进行", cx)),
             ));
     if archive {

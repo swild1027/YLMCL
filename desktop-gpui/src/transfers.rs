@@ -5,6 +5,7 @@ mod link;
 mod log;
 mod progress;
 mod stages;
+mod supply;
 use crate::ui;
 use gpui_kit::{assets::IconName as Glyph, prelude::FluentBuilder as _};
 use gpui_kit::{
@@ -214,7 +215,7 @@ struct SnapshotPage {
 // visible, changing progress and open source counters need a clock.
 fn needs_tick(active: &[Summary], selected: Option<&str>, origins: bool) -> bool {
     active.iter().any(|task| {
-        task.state == State::Running && (origins || selected.is_none_or(|id| id == task.task_id))
+        task.state == State::Running && (origins || (task.phase != "awaiting_files" && selected.is_none_or(|id| id == task.task_id)))
     })
 }
 
@@ -808,7 +809,7 @@ impl Render for Transfers {
                 None
             };
             let ink = state_color(detail.state, cx);
-            let blurb = if detail.state == State::Succeeded {
+            let blurb = if detail.phase == "awaiting_files" && detail.state == State::Running { "等待补齐文件" } else if detail.state == State::Succeeded {
                 completion_title(&detail.kind)
             } else {
                 state(detail.state)
@@ -869,6 +870,7 @@ impl Render for Transfers {
             if let Some(e) = &detail.control_reason {
                 body = body.child(ui::note(e.clone(), cx))
             }
+            if self.waiting_pack().is_some() {body = body.child(Self::supply_panel(detail, cx));}
             let pack = matches!(detail.kind.as_str(), "pack" | "pack_import");
             let recovery = pack_recovery(
                 &detail.kind,

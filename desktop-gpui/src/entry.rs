@@ -16,6 +16,7 @@ pub(crate) fn profile_app_config(data: &Path) -> ylmcl_app::AppConfig {
     ylmcl_app::AppConfig {
         data_dir: Some(data.to_owned()),
         cache: Some(data.join("cache")),
+        pack_inbox: Some(dirs::download_dir().unwrap_or_default()),
         ..Default::default()
     }
 }

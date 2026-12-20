@@ -38,6 +38,7 @@ pub(crate) fn select(
 #[derive(Default)]
 pub(super) struct State {
     hover: Option<Hint>,
+    pack_files: bool,
     sequence: u64,
     checking: bool,
     awaiting_games: Option<(Kind, PathBuf)>,
@@ -192,9 +193,10 @@ pub(crate) fn modal_file<V: 'static>(
     .detach();
 }
 
-fn overlay(hint: Hint, cx: &App) -> impl IntoElement {
+fn overlay(hint: Hint, supply: bool, cx: &App) -> impl IntoElement {
     let t = cx.theme();
     let (title, body, color, icon) = match hint {
+        Ok(()) if supply => ("松开以核对整合包文件","只接收与这次安装完全匹配的文件，原件保留",t.primary,IconName::Package),
         Ok(()) => (
             "松开以识别内容",
             "可拖入整合包、服主套件、游戏目录、模组、世界和个人资料",
@@ -249,7 +251,9 @@ impl Desktop {
                         && !w.has_active_sheet(cx)
                         && event.bounds.contains(&event.event.position);
                     let next = inside.then(|| hint(event.drag(cx).paths()));
-                    if s.intake.hover != next {
+                    let pack_files = inside && s.page == Page::Transfers && s.transfers.as_ref().is_some_and(|t|t.read(cx).takes_pack_files(event.drag(cx).paths()));
+                    if s.intake.hover != next || s.intake.pack_files != pack_files {
+                        s.intake.pack_files = pack_files;
                         s.intake.hover = next;
                         cx.notify()
                     }
@@ -272,6 +276,9 @@ impl Desktop {
                     }
                 } else {
                     match hint(paths.paths()) {
+                        Ok(()) if s.page==Page::Transfers && s.transfers.as_ref().is_some_and(|t|t.read(cx).takes_pack_files(paths.paths())) => {
+                            if let Some(t)=&s.transfers { t.update(cx,|p,cx|p.drop_pack_files(paths.paths(),cx)); }
+                        }
                         Ok(()) => s.inspect_drop(paths.paths().to_vec(), w, cx),
                         Err(e) => w.push_notification(e, cx),
                     }
@@ -280,7 +287,7 @@ impl Desktop {
                 cx.notify();
                 true
             }))
-            .children(tip.map(|v| overlay(v, cx)))
+            .children(tip.map(|v| overlay(v, self.intake.pack_files, cx)))
             .when(self.intake.checking && tip.is_none(), |d| {
                 d.child(
                     div()

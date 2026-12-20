@@ -47,6 +47,7 @@ pub(super) fn stage_label(kind: &str, id: &str) -> &'static str {
         "downloading_archive" if matches!(kind, "pack_import" | "pack") => "下载整合包",
         "downloading_archive" => "下载资源文件",
         "extracting_overrides" => "解压实例文件",
+        "awaiting_files" => "等待补齐文件",
         "processing_files" => "准备整合包文件",
         "downloading_components" => "获取整合包组件",
         "extracting_components" => "解压组件文件",
