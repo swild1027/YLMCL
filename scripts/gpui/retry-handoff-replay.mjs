@@ -27,6 +27,19 @@ const snap=async name=>{await pause(350);const shot=await call("screenshot");awa
 try{
  await call("resize",{width:1040,height:760});
  await pause(600);
+ if(process.argv.includes("--light")){
+   await click("window-preferences");
+   await click("外观");
+   await wait("effects-guide");
+   for(const [name,key,value] of [["轻量","preference","simple"],["浅色","color","light"]]){
+     await call("click",{target:{by:"label",name}});
+     for(let i=0;i<40 && (await state()).effects[key]!==value;i++) await pause(75);
+     assert.equal((await state()).effects[key],value);
+   }
+   assert((await state()).effects.reduced);
+   await click("player");
+   await pause(400);
+ }
  const initial=await state();
  const profiles=(await readdir(root)).filter(s=>s.startsWith("ylmcl-ui-replay-"));
  assert.equal(profiles.length,1);
@@ -40,6 +53,15 @@ try{
  await click(rows[0].id);
  await wait("重试任务");
  await snap("failed");
+ const problem=(await call("inspect",{limit:120})).elements;
+ assert(problem.some(e=>e.id==="task-problem-heading" && e.label.includes("整合包可能不完整")));
+ assert(!problem.some(e=>e.id==="task-error-raw" || e.id==="task-conflict-folder"));
+ await click("task-error-details");
+ await wait("task-error-raw");
+ assert((await call("inspect",{limit:120})).elements.some(e=>e.id==="task-error-raw" && e.label.includes("EOCD")));
+ await snap("details");
+ await click("task-error-details");
+ await wait("task-error-raw",true);
  const bytes=zip({
    "modrinth.index.json":Buffer.from(JSON.stringify({formatVersion:1,game:"minecraft",versionId:"retry",name:"晨间山谷",dependencies:{minecraft:"1.20.1"},files:[]})),
    "overrides/config/retry.txt":Buffer.from("new pack")
@@ -48,6 +70,7 @@ try{
  await click("重试任务");
  await wait("manage-completed");
  await snap("installed");
+ assert.equal((await call("inspect",{limit:1})).notifications,0);
  const names=(await readdir(join(data,"instances"))).filter(n=>n.startsWith("pack-"));
  assert.equal(names.length,1);
  await click("manage-completed");
@@ -80,10 +103,18 @@ try{
  await snap("renamed");
  await click("find-imported-game");
  await wait("library-play:"+names[0]);
+ const marker="located-game:"+names[0];
+ await wait(marker);
  await snap("library");
+ const hits=(await call("inspect",{limit:130})).elements.filter(e=>e.id?.startsWith("located-game:"));
+ assert.deepEqual(hits.map(e=>e.id),[marker]);
+ await call("wait_for",{target:id(marker),state:"absent",timeout_ms:4000});
+ await snap("settled");
+ if(process.argv.includes("--light")) assert((await state()).effects.reduced);
+ assert.equal((await call("inspect",{limit:1})).notifications,0);
  assert.equal((await state()).selected,initial.selected);
  assert.equal(next.selected,initial.selected);
  assert.deepEqual(await readFile(path),bytes);
- console.log("PASS retry reaches the imported game and preserves the home choice");
+ console.log("PASS folded ZIP error, retry, current name, transient target only, original home choice");
 } catch(e){await snap("error").catch(()=>{});throw e}
 finally{await app.close()}

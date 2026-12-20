@@ -2246,6 +2246,41 @@ impl AppService {
         tasks.sort_by_key(|task| std::cmp::Reverse(task.created_unix_ms));
         ylmcl_contract::DownloadTaskList { tasks, issues }
     }
+    /// A folder shortcut is read-only and belongs to a single failed attempt.
+    pub fn download_conflict_folder(
+        &self,
+        id: &str,
+        execution: &str,
+    ) -> Result<PathBuf, CommandError> {
+        let changed = || CommandError::invalid_argument("任务已变化，请重新核对下载任务。");
+        let job = self.tasks.entry(id)?.job()?;
+        let (target, error) = {
+            let guard = job.task_record.lock().unwrap();
+            let record = guard.as_ref().ok_or_else(changed)?;
+            let DownloadRecipe::Resource(request) = &record.recipe else {
+                return Err(changed());
+            };
+            if record.foreign
+                || record.facts.task_id != id
+                || record.facts.execution_id != execution
+                || record.facts.state != State::Failed
+                || record.facts.instance_id.as_ref() != Some(&request.instance_id)
+            {
+                return Err(changed());
+            }
+            request.validate()?;
+            let target = request.target.clone().unwrap_or_else(|| {
+                ylmcl_contract::ResourceInstallTarget::Mods {
+                    instance_id: request.instance_id.clone(),
+                }
+            });
+            (target, record.facts.error.clone().ok_or_else(changed)?)
+        };
+        let dirs =
+            crate::resource_install::resource_root(self.require_data_dir()?, target.instance_id())?;
+        crate::resource_install::conflict_folder(dirs, &target, &error)
+    }
+
     pub fn download_status(&self, id: &str) -> Result<DownloadTaskSnapshot, CommandError> {
         self.tasks.entry(id)?.snapshot()
     }

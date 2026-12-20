@@ -66,6 +66,7 @@ impl Desktop {
     pub(super) fn library_row(
         &self,
         row: &Row,
+        located: f32,
         record: &Record,
         selected: bool,
         cx: &Context<Self>,
@@ -93,6 +94,28 @@ impl Desktop {
         };
         let title = row.display_name();
         let manage = id.clone();
+        let mark: Hsla = if t.background.l > 0.5 {
+            rgb(0x176da5)
+        } else {
+            rgb(0x86d6ff)
+        }
+        .into();
+        let edge = if selected {
+            t.primary.opacity(0.43)
+        } else {
+            t.border.opacity(0.57)
+        };
+        let fill = if selected { t.accent } else { t.secondary };
+        let hover_edge = t.primary.opacity(0.60);
+        let (edge, fill, hover_edge) = if located > 0. {
+            (
+                edge.blend(mark.opacity(0.92 * located)),
+                fill.blend(mark.opacity(0.11 * located)),
+                hover_edge.blend(mark.opacity(located)),
+            )
+        } else {
+            (edge, fill, hover_edge)
+        };
         let mut line = div()
             .id(format!("library-row:{id}"))
             .test_support()
@@ -107,13 +130,24 @@ impl Desktop {
             .pr(px(12.))
             .rounded(px(if dense { 8. } else { 13. }))
             .border_1()
-            .border_color(if selected {
-                t.primary.opacity(0.43)
-            } else {
-                t.border.opacity(0.57)
+            .border_color(edge)
+            .bg(fill)
+            .hover(move |d| d.border_color(hover_edge))
+            .when(located > 0., |d| {
+                d.relative().child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .w(px(3.))
+                        .h(px(if dense { 24. } else { 35. }))
+                        .rounded_full()
+                        .bg(mark.opacity(located))
+                        .id(format!("located-game:{id}"))
+                        .test_support()
+                        .role(Role::Status)
+                        .aria_label(format!("已定位到 {title}")),
+                )
             })
-            .bg(if selected { t.accent } else { t.secondary })
-            .hover(|d| d.border_color(t.primary.opacity(0.60)))
             .child(
                 Button::new(SharedString::from(format!("choose-{id}")))
                     .ghost()

@@ -153,7 +153,16 @@ for (const branch of retry ? ["twins"] : ["mod", "curse", "twins"]) {
         if (retry) {
           await click("go-resource-task");
           await wait("重试任务");
-          await capture("04-conflict");
+          const failure = await capture("04-conflict");
+          assert(failure.some(e => e.id === "task-problem-heading" && e.label === "已有同名文件"));
+          assert(failure.some(e => e.id === "task-problem-help" && e.label.includes("moss.zip") && !e.label.includes(data)));
+          assert(failure.some(e => e.id === "task-conflict-folder" && !e.disabled));
+          assert(!failure.some(e => e.id === "task-error-raw"));
+          assert.equal((await all()).notifications, 0, "a previous install must not cover a failure");
+          await click("task-error-details");
+          const expanded = await capture("04-technical");
+          assert(expanded.some(e => e.id === "task-error-raw" && e.label.includes("not managed by this receipt")));
+          // Intentionally leave this disclosure open. It belongs to this attempt only.
           assert.equal(await readFile(target, "utf8"), marker);
           await rename(target, target + ".qa-original");
           await click("重试任务");
@@ -162,10 +171,12 @@ for (const branch of retry ? ["twins"] : ["mod", "curse", "twins"]) {
         }
         await wait("receipt-target");
         await capture("04-installed");
+        assert.equal((await all()).notifications, 0, "this project already shows its own receipt");
         await click("go-resource-task");
         await pause(410);
         assert.equal((await all()).page, "transfers");
         const task = await capture("04-task");
+        assert(!task.some((e) => e.id === "task-error-raw" || e.id === "task-conflict-folder"));
         assert(task.some((e) => e.id === "task-title" && e.label.includes("同名 2")));
         // Retiring a task must preserve the file and its verified receipt.
         await call("resize", { width: 1050, height: 1000 });

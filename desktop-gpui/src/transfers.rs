@@ -1,5 +1,7 @@
 //! A projection of the engine's live and persisted tasks. Leaving this page
 //! drops observation, not the download. Never infer success from file presence.
+mod issue;
+pub(crate) use issue::resource_summary;
 mod launch;
 mod link;
 mod log;
@@ -41,16 +43,65 @@ impl EventEmitter<TaskNav> for Transfers {}
 #[derive(Default, PartialEq, Eq)]
 pub(crate) struct Badge {
     pub count: usize,
-    installs: Vec<(String, String, State)>,
+    pub waiting: usize,
+    pub single_waiting: Option<String>,
+    installs: Vec<(String, String, State, bool)>,
     phase: String,
     pub attention: Option<&'static str>,
 }
+// The engine keeps these jobs live so it can accept files and resume them.
+// Count tasks here, never the number of files required by a particular job.
+fn needs_files(state: State, phase: &str) -> bool {
+    state == State::Running && phase == "awaiting_files"
+}
+
+fn waiting(task: &Summary) -> bool {
+    needs_files(task.state, &task.phase)
+}
+
+pub(crate) fn waiting_ink(cx: &App) -> Hsla {
+    if cx.theme().background.l > 0.5 {
+        rgb(0x895215).into()
+    } else {
+        rgb(0xffc984).into()
+    }
+}
+
 impl Badge {
+    fn from_tasks(tasks: &[Summary], latest: Option<&Summary>) -> Self {
+        let mut badge = Self {
+            attention: latest
+                .filter(|t| matches!(t.state, State::Failed | State::RequiresResume))
+                .map(|t| state(t.state)),
+            ..Self::default()
+        };
+        for t in tasks {
+            if waiting(t) {
+                badge.waiting += 1;
+                badge.single_waiting = (badge.waiting == 1).then(|| t.task_id.clone());
+            } else {
+                if badge.count == 0 {
+                    badge.phase = task_activity(t.state, &t.kind, &t.phase).to_owned();
+                }
+                badge.count += 1;
+            }
+            if matches!(t.kind.as_str(), "install" | "pack" | "pack_import")
+                && let Some(id) = &t.instance_id
+            {
+                badge
+                    .installs
+                    .push((id.clone(), t.task_id.clone(), t.state, waiting(t)));
+            }
+        }
+        badge
+    }
+
     pub(crate) fn installation(&self, instance: &str) -> Option<(String, &'static str)> {
-        let (_, task, state) = self.installs.iter().find(|(id, _, _)| id == instance)?;
+        let (_, task, state, pending) = self.installs.iter().find(|(id, ..)| id == instance)?;
         Some((
             task.clone(),
             match state {
+                State::Running if *pending => "待补齐文件",
                 State::Paused => "安装已暂停",
                 State::Cancelling => "正在取消",
                 _ => "查看安装进度",
@@ -58,7 +109,14 @@ impl Badge {
         ))
     }
     pub fn description(&self, submitting: bool) -> String {
-        if self.count > 0 {
+        if self.waiting > 0 && self.count > 0 {
+            format!(
+                "{} 项待补齐 · 另有 {} 项任务 · {}",
+                self.waiting, self.count, self.phase
+            )
+        } else if self.waiting > 0 {
+            format!("查看全部任务 · {} 项待补齐文件", self.waiting)
+        } else if self.count > 0 {
             format!("{} 项任务 · {}", self.count, self.phase)
         } else if submitting {
             "正在提交安装".into()
@@ -81,27 +139,7 @@ pub(crate) fn observe_badge(
                 .run(move || {
                     let live = svc.active_downloads();
                     let (sequence, completed) = svc.download_successes_since(success_cursor);
-                    let next = Badge {
-                        count: live.tasks.len(),
-                        installs: live
-                            .tasks
-                            .iter()
-                            .filter(|t| matches!(t.kind.as_str(), "install" | "pack"))
-                            .filter_map(|t| {
-                                Some((t.instance_id.clone()?, t.task_id.clone(), t.state))
-                            })
-                            .collect(),
-                        phase: live
-                            .tasks
-                            .first()
-                            .map(|t| task_activity(t.state, &t.kind, &t.phase).to_owned())
-                            .unwrap_or_default(),
-                        attention: live
-                            .latest_finished
-                            .as_ref()
-                            .filter(|t| matches!(t.state, State::Failed | State::RequiresResume))
-                            .map(|t| state(t.state)),
-                    };
+                    let next = Badge::from_tasks(&live.tasks, live.latest_finished.as_ref());
                     (next, sequence, completed)
                 })
                 .await
@@ -156,30 +194,56 @@ fn task_label(title: &str, game: Option<&str>) -> String {
     }
 }
 
+pub(crate) fn clear_download_notice(w: &mut Window, cx: &mut App) {
+    w.remove_notification::<DownloadNotice>(cx);
+}
+
+fn already_shown(desktop: &crate::Desktop, job: &str, cx: &App) -> bool {
+    match desktop.page {
+        crate::Page::Transfers => desktop.transfers.as_ref().is_some_and(|t| {
+            t.read(cx)
+                .selected
+                .as_deref()
+                .is_none_or(|current| current == job)
+        }),
+        crate::Page::Resources => desktop
+            .resources
+            .as_ref()
+            .is_some_and(|r| r.read(cx).shows_delivery(job)),
+        _ => false,
+    }
+}
+
 fn show_download_completions(
     desktop: &crate::Desktop,
-    completed: Vec<Summary>,
+    mut completed: Vec<Summary>,
     cx: &mut Context<crate::Desktop>,
 ) {
-    // Use the already published library. A notification must not trigger
-    // a second registration scan when its install completes.
-    let game = completed
-        .last()
-        .and_then(|n| n.instance_id.as_ref())
-        .and_then(|id| {
-            desktop
-                .shelf
-                .as_ref()?
-                .rows
-                .iter()
-                .find(|row| &row.instance.id == id)
-        })
-        .map(crate::player::Row::display_name);
     let window = desktop.window;
     let owner = cx.weak_entity();
     cx.defer(move |cx| {
         let _ = window.update(cx, |_, w, cx| {
-            let newest = completed.last().expect("nonempty completion batch");
+            // A batch can contain both a receipt already in front of the
+            // player and an unrelated background completion. Filter by ID
+            // immediately before display, then recount and choose the link.
+            let Some(shell) = owner.upgrade() else { return };
+            let desktop = shell.read(cx);
+            completed.retain(|task| !already_shown(desktop, &task.task_id, cx));
+            let Some(newest) = completed.last() else {
+                return;
+            };
+            let game = newest
+                .instance_id
+                .as_ref()
+                .and_then(|id| {
+                    desktop
+                        .shelf
+                        .as_ref()?
+                        .rows
+                        .iter()
+                        .find(|row| &row.instance.id == id)
+                })
+                .map(crate::player::Row::display_name);
             let title = if completed.len() == 1 {
                 completion_title(&newest.kind)
             } else {
@@ -239,7 +303,9 @@ struct SnapshotPage {
 // visible, changing progress and open source counters need a clock.
 fn needs_tick(active: &[Summary], selected: Option<&str>, origins: bool) -> bool {
     active.iter().any(|task| {
-        task.state == State::Running && (origins || (task.phase != "awaiting_files" && selected.is_none_or(|id| id == task.task_id)))
+        task.state == State::Running
+            && !waiting(task)
+            && (origins || selected.is_none_or(|id| id == task.task_id))
     })
 }
 
@@ -264,6 +330,7 @@ pub struct Transfers {
     previous: crate::disclosure::Disclosure,
     log: log::Log,
     confirm_remove: Option<(String, String)>,
+    error_details: Option<(String, String)>,
     observe: Option<Task<()>>,
     timer: Option<Task<()>>,
     #[cfg(all(windows, feature = "ui-replay"))]
@@ -310,6 +377,7 @@ impl Transfers {
             previous: Default::default(),
             log: Default::default(),
             confirm_remove: None,
+            error_details: None,
             observe: None,
             timer: None,
             #[cfg(all(windows, feature = "ui-replay"))]
@@ -360,6 +428,7 @@ impl Transfers {
             self.stage_fold = Default::default();
             self.previous = Default::default();
         }
+        self.error_details = None;
         self.selected = selected;
         self.confirm_remove = None;
         self.note = None;
@@ -526,6 +595,7 @@ impl Transfers {
         self.previous = Default::default();
         self.log = Default::default();
         self.pending_game = None;
+        self.error_details = None;
         self.selected = id;
         self.note = None;
         if let Some(page) = self.page.as_mut() {
@@ -777,6 +847,38 @@ mod recovery_tests {
     }
 
     #[test]
+    fn pending_files_never_inflate_running_progress_or_link_an_arbitrary_pack() {
+        let job = |id: &str, phase: &str| super::Summary {
+            task_id: id.to_owned(),
+            execution_id: "test".into(),
+            kind: "pack".into(),
+            title: "same".into(),
+            instance_id: Some(id.to_owned()),
+            created_unix_ms: 0,
+            state: State::Running,
+            phase: phase.to_owned(),
+        };
+        let one = job("one", "awaiting_files");
+        let busy = job("two", "downloading");
+        let other = job("three", "awaiting_files");
+        let badge = super::Badge::from_tasks(&[one.clone(), busy.clone()], None);
+        assert_eq!((badge.waiting, badge.count), (1, 1));
+        assert_eq!(badge.single_waiting.as_deref(), Some("one"));
+        assert_eq!(badge.installation("one").unwrap().1, "待补齐文件");
+        assert_eq!(badge.installation("two").unwrap().1, "查看安装进度");
+        let mut items = [one, other];
+        let badge = super::Badge::from_tasks(&items, None);
+        assert_eq!((badge.waiting, badge.count), (2, 0));
+        assert!(badge.single_waiting.is_none());
+        assert!(!super::needs_tick(&items, None, true));
+        items[0].state = State::Cancelling;
+        let badge = super::Badge::from_tasks(&items, None);
+        assert_eq!(badge.single_waiting.as_deref(), Some("three"));
+        items[1].state = State::Failed;
+        assert!(!super::waiting(&items[1]));
+    }
+
+    #[test]
     fn publication_and_recovery_are_independent() {
         let interrupted = State::RequiresResume;
         for kind in ["pack", "pack_import"] {
@@ -892,13 +994,7 @@ fn state_color(state: State, cx: &App) -> Hsla {
     match state {
         State::Running | State::Succeeded => t.primary,
         State::Failed => t.danger,
-        State::Paused | State::RequiresResume => {
-            if t.background.l > 0.5 {
-                rgb(0x895215).into()
-            } else {
-                rgb(0xffc984).into()
-            }
-        }
+        State::Paused | State::RequiresResume => waiting_ink(cx),
         State::Cancelled | State::Cancelling => t.muted_foreground,
     }
 }
@@ -968,8 +1064,15 @@ impl Render for Transfers {
             } else {
                 None
             };
-            let ink = state_color(detail.state, cx);
-            let blurb = if detail.phase == "awaiting_files" && detail.state == State::Running { "等待补齐文件" } else if detail.state == State::Succeeded {
+            let pending = needs_files(detail.state, &detail.phase);
+            let ink = if pending {
+                waiting_ink(cx)
+            } else {
+                state_color(detail.state, cx)
+            };
+            let blurb = if pending {
+                "待补齐文件"
+            } else if detail.state == State::Succeeded {
                 completion_title(&detail.kind)
             } else {
                 state(detail.state)
@@ -1020,17 +1123,13 @@ impl Render for Transfers {
                             ),
                     ),
             );
-            body = body.child(headline.child(stages::headline(detail,cx)));
-            if let Some(e) = &detail.error {
-                body = body.child(ui::message(e.message.clone(), true, cx))
-            }
-            if let Some(e) = &detail.persistence_error {
-                body = body.child(ui::message(e.clone(), true, cx))
-            }
+            body = body.child(headline.child(stages::headline(detail, cx)));
             if let Some(e) = &detail.control_reason {
                 body = body.child(ui::note(e.clone(), cx))
             }
-            if self.waiting_pack().is_some() {body = body.child(Self::supply_panel(detail, cx));}
+            if self.waiting_pack().is_some() {
+                body = body.child(Self::supply_panel(detail, cx));
+            }
             let pack = matches!(detail.kind.as_str(), "pack" | "pack_import");
             let recovery = pack_recovery(
                 &detail.kind,
@@ -1041,6 +1140,16 @@ impl Render for Transfers {
             let recover_import = recovery.is_some() && detail.instance_id.is_none();
             let retry_label = recovery.unwrap_or("重试任务");
             let mut controls = ui::row().flex_wrap();
+            if detail.state == State::Failed
+                && detail.kind == "resource"
+                && detail
+                    .error
+                    .as_ref()
+                    .and_then(AppService::resource_conflict_name)
+                    .is_some()
+            {
+                controls = controls.child(self.conflict_button(cx));
+            }
             for (allowed, label, action) in [
                 (detail.can_pause, "暂停", Some(DownloadAction::Pause)),
                 (detail.can_resume, "继续", Some(DownloadAction::Resume)),
@@ -1082,10 +1191,13 @@ impl Render for Transfers {
                             })),
                     )
                 }
-                if detail.kind=="pack_import" {
-                    let key=id.clone();
-                    controls=controls.child(
-                        Button::new("find-imported-game").primary().h(px(38.)).label("在游戏库查看")
+                if detail.kind == "pack_import" {
+                    let key = id.clone();
+                    controls = controls.child(
+                        Button::new("find-imported-game")
+                            .primary()
+                            .h(px(38.))
+                            .label("在游戏库查看")
                             .icon(ui::icon(Glyph::Gamepad2))
                             .tooltip("副本已保存在本机。可以在游戏库继续安装，不会自动启动。")
                             .on_click(cx.listener(move |_,_,_,cx|cx.emit(TaskNav::Library(key.clone()))))
@@ -1109,11 +1221,15 @@ impl Render for Transfers {
             }
             // Only a completed job has a public game target. A paused pack
             // import can already hold an id for an unpublished candidate.
-            body = body.when(
-                !terminal || detail.can_retry || (detail.state==State::Succeeded && detail.instance_id.is_some()),
-                |d| d.child(controls),
-            );
-            body=body.children(stages::steps(detail,cx));
+            if detail.error.is_some() || detail.persistence_error.is_some() {
+                body = body.child(self.problem_panel(detail, controls, cx));
+            } else if !terminal
+                || detail.can_retry
+                || (detail.state == State::Succeeded && detail.instance_id.is_some())
+            {
+                body = body.child(controls);
+            }
+            body = body.children(stages::steps(detail, cx));
             if let Some(imported) = detail
                 .result
                 .as_ref()
@@ -1236,7 +1352,8 @@ impl Render for Transfers {
                         ),
                     );
             }
-            if let Some(a) = &detail.execution.activity
+            if !pending
+                && let Some(a) = &detail.execution.activity
                 && !a.current_files.is_empty()
             {
                 body = body.child(ui::section("正在处理的文件"));
@@ -1402,6 +1519,7 @@ impl Render for Transfers {
                     Active if detail.state != State::Running => {
                         (state(detail.state), cx.theme().muted_foreground)
                     }
+                    Active if pending => ("待补齐", waiting_ink(cx)),
                     Active => ("进行中", cx.theme().primary),
                     Done => ("完成", cx.theme().foreground),
                     Incomplete
@@ -1440,72 +1558,93 @@ impl Render for Transfers {
                 );
             }
         } else {
-            for (label, rows) in [("进行中", &page.active), ("任务历史", &page.history)] {
-                if rows.is_empty() {
-                    if page.active.is_empty() && page.history.is_empty() && label == "进行中" {
-                        body = body.child(
-                            ui::panel(cx)
-                                .py_6()
-                                .items_center()
-                                .child(
-                                    ui::icon(Glyph::CloudDownload)
-                                        .size(px(38.))
-                                        .text_color(t.primary),
-                                )
-                                .child(ui::section("还没有下载任务"))
-                                .child(ui::note(
-                                    "开始下载或安装后，你可以在这里查看进度、暂停或继续。",
-                                    cx,
-                                ))
-                                .child(
-                                    ui::row().child(
-                                        Button::new("empty-download-game")
-                                            .primary()
-                                            .label("下载游戏")
-                                            .on_click(
-                                                cx.listener(|_, _, _, cx| cx.emit(TaskNav::Game)),
-                                            ),
-                                    ),
-                                ),
-                        );
-                    } else if label == "进行中" {
-                        body = body.child(
-                            ui::row()
-                                .gap_3()
-                                .child(ui::icon(Glyph::Check).text_color(t.primary))
-                                .child(ui::note("没有进行中的任务", cx))
-                                .child(
-                                    Button::new("empty-download-game")
-                                        .ghost()
-                                        .label("下载游戏")
-                                        .on_click(
-                                            cx.listener(|_, _, _, cx| cx.emit(TaskNav::Game)),
-                                        ),
-                                ),
-                        );
-                    }
+            let pending = page.active.iter().filter(|t| waiting(t)).count();
+            if page.active.is_empty() && page.history.is_empty() {
+                body = body.child(
+                    ui::panel(cx)
+                        .py_6()
+                        .items_center()
+                        .child(
+                            ui::icon(Glyph::CloudDownload)
+                                .size(px(38.))
+                                .text_color(t.primary),
+                        )
+                        .child(ui::section("还没有下载任务"))
+                        .child(ui::note(
+                            "开始下载或安装后，你可以在这里查看进度、暂停或继续。",
+                            cx,
+                        ))
+                        .child(
+                            ui::row().child(
+                                Button::new("empty-download-game")
+                                    .primary()
+                                    .label("下载游戏")
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TaskNav::Game))),
+                            ),
+                        ),
+                );
+            } else if page.active.is_empty() {
+                body = body.child(
+                    ui::row()
+                        .gap_3()
+                        .child(ui::icon(Glyph::Check).text_color(t.primary))
+                        .child(ui::note("没有进行中的任务", cx))
+                        .child(
+                            Button::new("empty-download-game")
+                                .ghost()
+                                .label("下载游戏")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(TaskNav::Game))),
+                        ),
+                );
+            }
+            for (label, rows, count, needs_input) in [
+                ("待补齐文件", &page.active, pending, true),
+                ("进行中", &page.active, page.active.len() - pending, false),
+                ("任务历史", &page.history, page.history.len(), false),
+            ] {
+                if count == 0 {
                     continue;
                 }
                 body = body.child(
                     ui::row()
                         .pt_3()
                         .child(ui::section(label))
-                        .child(ui::note(rows.len().to_string(), cx)),
+                        .child(ui::note(
+                            if needs_input {
+                                format!("{count} 项安装")
+                            } else {
+                                count.to_string()
+                            },
+                            cx,
+                        ))
+                        .when(needs_input, |r| {
+                            r.child(ui::note("补齐后会自动继续安装。", cx))
+                        }),
                 );
-                for task in rows {
+                for task in rows.iter().filter(|t| waiting(t) == needs_input) {
                     let id = task.task_id.clone();
                     let title = self.label(&task.title, task.instance_id.as_deref());
-                    let ink = state_color(task.state, cx);
-                    let status = task_activity(task.state, &task.kind, &task.phase);
+                    let (ink, status) = if needs_input {
+                        (waiting_ink(cx), "去补齐")
+                    } else {
+                        (
+                            state_color(task.state, cx),
+                            task_activity(task.state, &task.kind, &task.phase),
+                        )
+                    };
                     body = body.child(
                         Button::new(SharedString::from(format!("task-{id}")))
                             .ghost()
-                            .accessibility_label(format!("查看任务：{title}"))
+                            .accessibility_label(format!("查看任务：{title} · {status}"))
                             .tooltip(format!("{title} · {status}"))
                             .w_full()
                             .h(px(68.))
                             .rounded(px(12.))
-                            .bg(t.secondary)
+                            .bg(if needs_input {
+                                ink.opacity(0.09)
+                            } else {
+                                t.secondary
+                            })
                             .child(
                                 ui::row()
                                     .w_full()
@@ -1549,9 +1688,10 @@ impl Render for Transfers {
                                             .text_color(t.muted_foreground),
                                     ),
                             )
-                            .on_click(
-                                cx.listener(move |s, _, _, cx| s.select(Some(id.clone()), cx)),
-                            ),
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                clear_download_notice(w, cx);
+                                s.select(Some(id.clone()), cx);
+                            })),
                     );
                 }
             }

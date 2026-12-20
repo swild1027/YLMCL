@@ -681,6 +681,7 @@ impl Desktop {
             // An exit belongs to the old route, regardless of whether the
             // transition came from a toolbar, a history visit or an engine receipt.
             match self.page {
+                Page::Library => self.library_rows.clear_locator(),
                 Page::Manage if next != Page::Operator => {
                     if self.manager.as_ref().is_some_and(|m| m.read(cx).can_bookmark(cx)) {
                         self.manager = None;
@@ -725,6 +726,12 @@ impl Desktop {
                     let _ = handle.update(cx, |_, w, _| {
                         w.set_window_title(session_window::title(next == Page::Operator));
                     });
+                });
+            }
+            if next == Page::Transfers {
+                let handle = self.window;
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, w, cx| transfers::clear_download_notice(w, cx));
                 });
             }
             self.page = next;
@@ -803,7 +810,7 @@ impl Desktop {
                                     s.only_favorites = false;
                                     s.discovery.update(cx, |d, cx| d.return_to_games(w, cx));
                                     s.open_library(w, cx);
-                                    s.library_rows.reveal(id.clone());
+                                    s.library_rows.reveal(id.clone(), cx);
                                     s.restore_library_focus(id, w, cx);
                                 }
                                 Game => s.open_catalog(w, cx),

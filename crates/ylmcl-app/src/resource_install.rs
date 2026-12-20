@@ -24,6 +24,46 @@ use ylmcl_storage::sha1_hex;
 
 use crate::{instances, modpack, resource_source, runtime, AppService};
 
+const NAME_CONFLICT: &str =
+    " already exists and is not managed by this receipt or has changed; move it before installing this file";
+
+impl AppService {
+    /// Display only. Never hand a path from an error or history record to the OS.
+    pub fn resource_conflict_name(error: &CommandError) -> Option<&str> {
+        if error.code != ErrorCode::InstallFailed {
+            return None;
+        }
+        let file = Path::new(error.message.strip_suffix(NAME_CONFLICT)?)
+            .file_name()?
+            .to_str()?;
+        resource_source::checked_file_name(file).ok()
+    }
+}
+
+/// Re-derive the folder from the current installation and the exact recipe.
+/// A moved instance or a changed isolation policy invalidates the old action.
+pub(crate) fn conflict_folder(
+    dirs: ResourceDirs,
+    target: &ResourceInstallTarget,
+    error: &CommandError,
+) -> Result<PathBuf, CommandError> {
+    let changed = || CommandError::invalid_argument("资源位置已变化，请回到这份游戏核对安装目录。");
+    target.validate()?;
+    ensure_writable(&dirs)?;
+    let child = dirs
+        .writable
+        .strip_prefix(&dirs.root)
+        .map_err(|_| changed())?
+        .join(target.relative_dir());
+    let dir = crate::player::checked_under(&dirs.root, &child).map_err(|_| changed())?;
+    let file = AppService::resource_conflict_name(error).ok_or_else(changed)?;
+    let expected = dir.join(file);
+    if !dir.is_dir() || error.message.strip_suffix(NAME_CONFLICT) != expected.to_str() {
+        return Err(changed());
+    }
+    Ok(dir)
+}
+
 pub(crate) struct ResourceDirs {
     pub root: PathBuf,
     pub writable: PathBuf,
@@ -851,10 +891,7 @@ impl AppService {
             Some(true) => {
                 return Err(CommandError::new(
                     ErrorCode::InstallFailed,
-                    format!(
-                        "{} already exists and is not managed by this receipt or has changed; move it before installing this file",
-                        destination.display(),
-                    ),
+                    format!("{}{NAME_CONFLICT}", destination.display(),),
                 ));
             }
             None => {}

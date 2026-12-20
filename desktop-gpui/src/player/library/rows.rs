@@ -77,7 +77,17 @@ impl Item {
     }
 }
 
+const LOCATE_HOLD: std::time::Duration = std::time::Duration::from_millis(1100);
+const LOCATE_FADE: std::time::Duration = std::time::Duration::from_millis(440);
+
+struct Locator {
+    id: String,
+    since: std::time::Instant,
+    _timer: gpui_kit::Task<()>,
+}
+
 pub(crate) struct Rows {
+    locator: Option<Locator>,
     pub(super) state: ListState,
     pub(super) header_focus: FocusHandle,
     pub(super) items: Vec<Item>,
@@ -95,6 +105,7 @@ impl Rows {
             dirty: true,
             filters: None,
             restore: None,
+            locator: None,
         }
     }
 }
@@ -136,10 +147,65 @@ impl Rows {
         self.dirty = true;
     }
 
-    pub(crate) fn reveal(&mut self, id:String) {
-        self.restore(Anchor {key: Key::Instance(id), index:0,source:None,offset:px(0.)});
+    // Only a deliberate jump from a receipt marks the row. Ordinary
+    // back/forward restoration, filtering and reordering never replay it.
+    pub(crate) fn reveal(&mut self, id: String, cx: &mut gpui_kit::Context<crate::Desktop>) {
+        self.restore(Anchor {
+            key: Key::Instance(id.clone()),
+            index: 0,
+            source: None,
+            offset: px(0.),
+        });
+        let since = std::time::Instant::now();
+        let timer = cx.spawn(async move |desktop, cx| {
+            // Nothing repaints during the hold. Only the visible target
+            // requests frames for the short tail, when effects allow it.
+            cx.background_executor().timer(LOCATE_HOLD).await;
+            let _ = desktop.update(cx, |_, cx| cx.notify());
+            cx.background_executor().timer(LOCATE_FADE).await;
+            let _ = desktop.update(cx, |d, cx| {
+                if d.library_rows
+                    .locator
+                    .as_ref()
+                    .is_some_and(|l| l.since == since)
+                {
+                    d.library_rows.clear_locator();
+                    cx.notify();
+                }
+            });
+        });
+        self.locator = Some(Locator {
+            id,
+            since,
+            _timer: timer,
+        });
     }
+
+    pub(crate) fn clear_locator(&mut self) {
+        self.locator = None;
+    }
+
+    pub(super) fn locate_strength(&self, id: &str, window: &gpui_kit::Window, cx: &App) -> f32 {
+        let Some(l) = self.locator.as_ref().filter(|l| l.id == id) else {
+            return 0.;
+        };
+        let Some(elapsed) = l.since.elapsed().checked_sub(LOCATE_HOLD) else {
+            return 1.;
+        };
+        if elapsed >= LOCATE_FADE {
+            return 0.;
+        }
+        let prefs = cx.global::<crate::preferences::Preferences>();
+        if cx.reduce_motion() || !prefs.effects.rich(prefs.resources) {
+            return 1.;
+        }
+        window.request_animation_frame();
+        let t = elapsed.as_secs_f32() / LOCATE_FADE.as_secs_f32();
+        1. - t * t * (3. - 2. * t)
+    }
+
     pub fn start(&mut self) {
+        self.clear_locator();
         self.restore(Anchor {
             key: Key::Header,
             index: 0,

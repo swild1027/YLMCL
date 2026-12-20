@@ -135,7 +135,9 @@ impl Desktop {
                 )
             })
             .when(
-                self.badge.count == 0 && (self.badge.attention.is_some() || self.starting_install),
+                self.badge.waiting == 0
+                    && self.badge.count == 0
+                    && (self.badge.attention.is_some() || self.starting_install),
                 |b| {
                     b.child(div().size(px(6.)).rounded_full().bg(
                         if self.badge.attention.is_some() {
@@ -191,6 +193,40 @@ impl Desktop {
                     .tooltip("查找页面与操作 · Ctrl+K")
                     .on_click(cx.listener(|s, _, w, cx| s.quick_go(w, cx))),
             )
+            .when(self.badge.waiting != 0, |bar| {
+                let ink = crate::transfers::waiting_ink(cx);
+                let n = self.badge.waiting;
+                bar.child(
+                    Button::new("waiting-tasks")
+                        .ghost()
+                        .h(px(30.))
+                        .px_2()
+                        .rounded(px(8.))
+                        .bg(ink.opacity(0.11))
+                        .text_color(ink)
+                        .accessibility_label(format!("{n} 项安装待补齐文件"))
+                        .tooltip(if n == 1 {
+                            "打开这项安装，补齐文件后会自动继续"
+                        } else {
+                            "查看需要补齐文件的安装任务"
+                        })
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{n} 项待补齐")),
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            if s.badge.waiting == 0 {
+                                return;
+                            }
+                            if s.page != Page::Transfers {
+                                s.browse_focus = w.focused(cx);
+                            }
+                            s.open_transfers(s.badge.single_waiting.clone(), cx);
+                        })),
+                )
+            })
             .child(jobs)
             .when(java || diagnostics || self.page != Page::Player, |bar| {
                 bar.child(self.tools_menu(java, diagnostics, cx))

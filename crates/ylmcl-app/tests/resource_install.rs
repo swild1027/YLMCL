@@ -1392,6 +1392,36 @@ async fn an_existing_unmanaged_file_is_never_overwritten() {
     assert_eq!(error.code, ErrorCode::InstallFailed);
     assert!(error.message.contains("not managed"), "{error}");
     assert_eq!(
+        AppService::resource_conflict_name(&error),
+        Some("example-mod.jar")
+    );
+    let task = app
+        .start_download(ylmcl_contract::DownloadRecipe::Resource(request(
+            &instance.id,
+            None,
+        )))
+        .unwrap();
+    let failed = app.wait_download(&task.task_id).await.unwrap();
+    assert_eq!(failed.state, ylmcl_contract::DownloadTaskState::Failed);
+    let folder = || app.download_conflict_folder(&task.task_id, &task.execution_id);
+    assert_eq!(folder().unwrap(), mods);
+    assert!(app
+        .download_conflict_folder(&task.task_id, "different-attempt")
+        .is_err());
+    let moved = instance.game_dir.join("mods-away");
+    std::fs::rename(&mods, &moved).unwrap();
+    assert!(folder().is_err());
+    std::fs::rename(&moved, &mods).unwrap();
+    let retry = app.retry_download(&task.task_id).unwrap();
+    assert_ne!(task.execution_id, retry.execution_id);
+    app.wait_download(&task.task_id).await.unwrap();
+    assert!(folder().is_err());
+    assert_eq!(
+        app.download_conflict_folder(&retry.task_id, &retry.execution_id)
+            .unwrap(),
+        mods
+    );
+    assert_eq!(
         std::fs::read(&user_file).unwrap(),
         b"the player put this here"
     );

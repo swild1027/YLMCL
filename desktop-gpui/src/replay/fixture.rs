@@ -40,11 +40,16 @@ impl Fixture {
             });
             Ok::<_, io::Error>((endpoint, task))
         })?;
-        let pack_fixture=agent && std::env::var("YLMCL_REPLAY_LIBRARY").as_deref()==Ok("pack-files");
+        let variant = if agent {
+            std::env::var("YLMCL_REPLAY_LIBRARY").unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let pack_fixture = matches!(variant.as_str(), "pack-files" | "pack-pair");
         let service = Arc::new(
             AppService::new(AppConfig {
                 pack_fixture,
-                pack_inbox:Some(data.join("Downloads")),
+                pack_inbox: Some(data.join("Downloads")),
                 manifest_url: format!("{endpoint}/manifest"),
                 java_api_url: endpoint.clone(),
                 fabric_meta_url: endpoint.clone(),
@@ -62,15 +67,31 @@ impl Fixture {
         service
             .version_scan_bootstrap()
             .map_err(|e| io::Error::other(e.message))?;
-        let variant = if agent {
-            std::env::var("YLMCL_REPLAY_LIBRARY").unwrap_or_default()
-        } else {
-            String::new()
-        };
         if pack_fixture {
             std::fs::create_dir_all(data.join("Downloads"))?;
-            let task=runtime.block_on(async {service.start_pack_file_fixture(data)}).map_err(|e|io::Error::other(e.message))?;
-            return Ok(Self{service,task,_metadata:metadata,_storage:None});
+            let task = runtime
+                .block_on(async {
+                    let first = service.start_pack_file_fixture(data)?;
+                    if variant == "pack-pair" {
+                        service.start_download(DownloadRecipe::PreparePack(
+                            ImportModpackRequest {
+                                path: data.join("fixture.zip"),
+                                keep_repair_materials: None,
+                                update_from: None,
+                                name: Some("远方灯塔 · 补件回放".into()),
+                                java: None,
+                            },
+                        ))?;
+                    }
+                    Ok::<_, ylmcl_contract::CommandError>(first)
+                })
+                .map_err(|e| io::Error::other(e.message))?;
+            return Ok(Self {
+                service,
+                task,
+                _metadata: metadata,
+                _storage: None,
+            });
         }
         let storage = if variant == "storage" {
             use ylmcl_app::storage_center::Area;

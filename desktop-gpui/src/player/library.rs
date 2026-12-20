@@ -45,7 +45,7 @@ impl Desktop {
             );
         }
         self.sync_library(cx);
-        let render_item = cx.processor(|s, ix, _, cx| s.library_item(ix, cx));
+        let render_item = cx.processor(|s, ix, w, cx| s.library_item(ix, w, cx));
         let status = if !self.player_note.is_empty() {
             Some(self.player_note.as_str())
         } else if !self.launch_message.is_empty() {
@@ -110,7 +110,7 @@ impl Desktop {
         });
     }
 
-    fn library_item(&self, ix: usize, cx: &Context<Self>) -> AnyElement {
+    fn library_item(&self, ix: usize, w: &Window, cx: &Context<Self>) -> AnyElement {
         match self.library_rows.items.get(ix) {
             Some(Item::Header) => self.library_header(cx).into_any_element(),
             Some(Item::Group(label, count)) => ui::row()
@@ -135,6 +135,7 @@ impl Desktop {
                 let row = &shelf.rows[record.index];
                 self.library_row(
                     row,
+                    self.library_rows.locate_strength(&row.instance.id, w, cx),
                     record,
                     shelf.selected.as_ref() == Some(&row.instance.id),
                     cx,

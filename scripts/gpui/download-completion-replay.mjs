@@ -17,7 +17,10 @@ const pack=zip({"modrinth.index.json": JSON.stringify({
   formatVersion:1,game:"minecraft",versionId:"receipt",name:"山谷来信",
   dependencies:{minecraft:"1.21.1"},files:[]
 })});
-const handler = createServer((request, response) => {
+// Deliver the first response only after the player has left the detail page.
+let release;
+const background = new Promise(resolve => { release = resolve; });
+const handler = createServer(async (request, response) => {
   const archive = request.url.startsWith("/pack?");
   const content = archive ? pack : bytes;
   response.writeHead(200, {
@@ -26,6 +29,7 @@ const handler = createServer((request, response) => {
     "Content-Length": content.length,
     Connection: "close",
   });
+  if (!archive && request.method !== "HEAD") await background;
   response.end(request.method === "HEAD" ? undefined : content);
 });
 await new Promise((ok) => handler.listen(0, "127.0.0.1", ok));
@@ -52,6 +56,10 @@ try {
   await call({op:"type",text:directory});
   await click(id("link-submit"));
   await call({op:"wait_for",target:id("link-submit"),absent:true,timeout_ms:5000});
+  await call({op:"wait_for",target:id("task-title"),timeout_ms:4000});
+  await click(id("player"));
+  await call({op:"wait_for",target:id("play"),timeout_ms:4000});
+  release();
   let saved;
   for(let i=0;i<20&&!saved;i++){
     try { saved = await readFile(join(directory, "completion-fixture.bin")); }
@@ -68,8 +76,11 @@ try {
   // This toolkit exposes the toast visually; the captured frame is also the evidence
   // for the heading and content, separate from the on-disk success assertion above.
   const evidence = await call({op:"screenshot"});
+  await click(id("nav-back"));
   await call({op:"wait_for",target:id("task-reveal"),timeout_ms:4000});
   await call({op:"wait_for",target:id("task-import"),absent:true,timeout_ms:500});
+  await call({op:"pause",ms:480});
+  assert.equal((await call({op:"inspect",limit:1})).notifications,0,"opening the receipt retires the old success");
   // Temporary download links have no public source page. The next action
   // must use the saved file and still stop at explicit import confirmation.
   await click(id("from-link"));
@@ -85,7 +96,7 @@ try {
   await call({op:"wait_for",target:id("task-source"),absent:true,timeout_ms:500});
   assert.deepEqual(await readFile(join(directory, "selected.mrpack")), pack);
   await call({op:"pause",ms:450});
-  assert.equal((await call({op:"inspect",limit:1})).notifications,1,"success messages should share one visible notification");
+  assert.equal((await call({op:"inspect",limit:1})).notifications,0,"a visible receipt should not trigger a second success message");
   await call({op:"screenshot"});
   await click(id("task-import"));
   await call({op:"wait_for",target:id("pack-file-name"),timeout_ms:4000});
@@ -112,6 +123,7 @@ try {
   await call({op:"screenshot"});
   console.log(JSON.stringify({downloaded: saved.length, screenshot:evidence, taskRows:tasks.length}));
 } finally {
+  release();
   if(session) await session.close();
   await new Promise(ok=>handler.close(ok));
 }

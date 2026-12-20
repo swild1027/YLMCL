@@ -6,7 +6,7 @@ impl Transfers {
         (self.visible
             && self.selected.as_ref() == Some(&d.task_id)
             && !d.required_files.is_empty()
-            && d.state == State::Running
+            && needs_files(d.state, &d.phase)
             && d.can_cancel)
             .then_some(d)
     }
@@ -92,13 +92,41 @@ impl Transfers {
         .detach()
     }
     pub(super) fn supply_panel(d: &Snapshot, cx: &mut Context<Self>) -> Div {
-        let mut panel=ui::panel(cx).gap_2()
-            .child(ui::row().flex_wrap().justify_between()
-                .child(ui::row().child(ui::icon(Glyph::PackagePlus).text_color(cx.theme().primary))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(17.)).child(format!("还需补齐 {} 个文件",d.required_files.len()))))
-                .child(Button::new("choose-pack-files").outline().icon(ui::icon(Glyph::FolderOpen))
-                    .label("选择文件…").on_click(cx.listener(|s,_,_,cx|s.pick_files(cx)))))
-            .child(ui::note("请将指定版本保存到系统「下载」文件夹，或把已有文件拖到这里。核对通过后会自动继续安装。",cx));
+        let ink = waiting_ink(cx);
+        let heading = format!("还需补齐 {} 个文件", d.required_files.len());
+        let mut panel = ui::panel(cx)
+            .gap_2()
+            .border_color(ink.opacity(0.36))
+            .child(
+                ui::row()
+                    .flex_wrap()
+                    .justify_between()
+                    .child(
+                        ui::row()
+                            .child(ui::icon(Glyph::PackagePlus).text_color(ink))
+                            .child(
+                                div()
+                                    .id("waiting-file-count")
+                                    .role(Role::Status)
+                                    .aria_label(heading.clone())
+                                    .test_support()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(17.))
+                                    .child(heading),
+                            ),
+                    )
+                    .child(
+                        Button::new("choose-pack-files")
+                            .outline()
+                            .icon(ui::icon(Glyph::FolderOpen))
+                            .label("选择文件…")
+                            .on_click(cx.listener(|s, _, _, cx| s.pick_files(cx))),
+                    ),
+            )
+            .child(ui::note(
+                "把对应版本的文件拖到这里，或保存到系统「下载」文件夹。核对通过后会自动继续安装。",
+                cx,
+            ));
         if let Some(note) = &d.file_feedback {
             panel = panel.child(ui::message(note.clone(), false, cx));
         }

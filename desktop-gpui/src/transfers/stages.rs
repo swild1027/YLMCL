@@ -65,9 +65,6 @@ fn kind_label(task: &Snapshot, s: &Stage) -> &'static str {
 }
 
 fn current(task: &Snapshot) -> Option<&Stage> {
-    if task.phase == "awaiting_files" {
-        return task.stages.iter().find(|s|s.id=="processing_files");
-    }
     let active = |s: &&Stage| s.state == Status::Active;
     // Nested source work runs before the install planner becomes active.
     task.stages
@@ -94,10 +91,13 @@ fn current(task: &Snapshot) -> Option<&Stage> {
 pub(super) fn headline(task: &Snapshot, cx: &App) -> Div {
     let ink = state_color(task.state, cx);
     let mut panel = div().flex().flex_col().min_w_0().gap_2();
+    // The supply panel gives the exact remaining files. Don't imply a
+    // stalled network transfer by showing the parent's 0% here.
     if matches!(
         task.state,
         State::Running | State::Paused | State::Cancelling
-    ) {
+    ) && !super::needs_files(task.state, &task.phase)
+    {
         let stage = current(task);
         let label = stage.map_or_else(
             || stage_label(&task.kind, &task.phase),
@@ -184,6 +184,9 @@ fn draw_row(task: &Snapshot, s: &Stage, cx: &App) -> impl IntoElement + use<> {
     let label = kind_label(task, s);
     let (text, ink) = match s.state {
         Status::Done => ("完成", t.primary),
+        Status::Active if super::needs_files(task.state, &task.phase) => {
+            ("待补齐", super::waiting_ink(cx))
+        }
         Status::Active if active => (state(task.state), state_color(task.state, cx)),
         Status::Waiting => (if live { "等待" } else { "未开始" }, t.muted_foreground),
         _ => (
@@ -274,7 +277,8 @@ pub(super) fn steps(task: &Snapshot, cx: &App) -> Option<Div> {
             .gap_1()
             .child(ui::row().mb_2().child(ui::section("分阶段进度")).when(
                 rows.iter().filter(|s| s.state == Status::Active).count() > 1
-                    && task.state == State::Running && task.phase != "awaiting_files",
+                    && task.state == State::Running
+                    && task.phase != "awaiting_files",
                 |d| d.child(ui::note("多项同时进行", cx)),
             ));
     if archive {
@@ -287,6 +291,7 @@ pub(super) fn steps(task: &Snapshot, cx: &App) -> Option<Div> {
         );
     }
     if task.state == State::Running
+        && !super::needs_files(task.state, &task.phase)
         && let Some(a) = &task.execution.activity
         && let Some(first) = a.current_files.first()
     {

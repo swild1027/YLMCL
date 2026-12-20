@@ -383,6 +383,15 @@ impl Resources {
         .detach();
         cx.notify()
     }
+    pub(crate) fn shows_delivery(&self, job: &str) -> bool {
+        self.delivery
+            .as_ref()
+            .zip(self.project.as_ref())
+            .is_some_and(|(d, p)| {
+                !d.retired && d.job == job && d.source == p.source_id && d.project == p.project_id
+            })
+    }
+
     pub(crate) fn tracks_delivery(&self, id: &str) -> bool {
         self.delivery
             .as_ref()
@@ -442,7 +451,7 @@ impl Resources {
             if snap.state != ylmcl_contract::DownloadTaskState::Succeeded {
                 return Err(snap
                     .error
-                    .map(|e| e.message)
+                    .map(|e| crate::transfers::resource_summary(&e))
                     .unwrap_or_else(|| "任务尚未成功完成，请在下载任务查看。".into()));
             }
             let r: ylmcl_contract::ResourceInstallResponse =
