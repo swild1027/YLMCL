@@ -30,50 +30,70 @@ pub fn platform_mod_ids<'a>(components: impl IntoIterator<Item = &'a str>) -> BT
 
 impl EnvironmentSnapshot {
     pub fn differences(base: &Self, local: &Self, candidate: &Self) -> Vec<FileDifference> {
-        let keys: BTreeSet<_> = base
-            .files
-            .keys()
-            .chain(local.files.keys())
-            .chain(candidate.files.keys())
-            .collect();
-        keys.into_iter()
-            .filter_map(|path| {
-                let (old, here, next) = (
-                    base.files.get(path),
-                    local.files.get(path),
-                    candidate.files.get(path),
-                );
-                let action = if [old, here, next].contains(&Some(&None)) {
-                    FileAction::Unknown
-                } else if here == next {
-                    return None;
-                } else if old == here {
-                    if next.is_none() {
-                        FileAction::AuthorRemoved
-                    } else if old.is_none() {
-                        FileAction::AuthorAdded
-                    } else {
-                        FileAction::AuthorChanged
-                    }
-                } else if old == next {
-                    if here.is_none() {
-                        FileAction::PlayerRemoved
-                    } else if old.is_none() {
-                        FileAction::PlayerAdded
-                    } else {
-                        FileAction::PlayerChanged
-                    }
-                } else {
-                    FileAction::Conflict
-                };
-                Some(FileDifference {
+        // All three snapshots already have ordered keys. Merge the cursors
+        // directly and only allocate a path for a reported difference.
+        let mut sides = [
+            base.files.iter().peekable(),
+            local.files.iter().peekable(),
+            candidate.files.iter().peekable(),
+        ];
+        let mut output = Vec::new();
+        while let Some(path) = sides
+            .iter_mut()
+            .filter_map(|side| side.peek().map(|&(key, _)| key))
+            .min()
+        {
+            let [old, here, next] = sides.each_mut().map(|side| {
+                side.next_if(|&(key, _)| key == path)
+                    .map(|(_, digest)| digest)
+            });
+            if let Some(action) = FileAction::between(old, here, next) {
+                output.push(FileDifference {
                     path: path.clone(),
                     action,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        output
     }
 }
+
+impl FileAction {
+    /// Outer None is absent. A present entry with no digest is unknown,
+    /// even when two or all three sides cannot be read.
+    pub fn between(
+        old: Option<&Option<String>>,
+        here: Option<&Option<String>>,
+        next: Option<&Option<String>>,
+    ) -> Option<Self> {
+        if [old, here, next].contains(&Some(&None)) {
+            return Some(Self::Unknown);
+        }
+        if here == next {
+            return None;
+        }
+        Some(if old == here {
+            if next.is_none() {
+                Self::AuthorRemoved
+            } else if old.is_none() {
+                Self::AuthorAdded
+            } else {
+                Self::AuthorChanged
+            }
+        } else if old == next {
+            if here.is_none() {
+                Self::PlayerRemoved
+            } else if old.is_none() {
+                Self::PlayerAdded
+            } else {
+                Self::PlayerChanged
+            }
+        } else {
+            Self::Conflict
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileAction {
@@ -237,6 +257,33 @@ mod tests {
             .map(|(k, a)| (k.to_string(), a))
         );
     }
+    #[test]
+    fn merge_keeps_sorted_results_and_unknown_entries_on_any_side() {
+        let mut base = snap(&[("b", "old"), ("d", "release")]);
+        let mut local = snap(&[("a", "mine"), ("b", "old")]);
+        let mut next = snap(&[("b", "new"), ("c", "new"), ("d", "release")]);
+        base.files.insert("e".into(), None);
+        local.files.insert("f".into(), None);
+        next.files.insert("g".into(), None);
+        use FileAction::*;
+        assert_eq!(
+            EnvironmentSnapshot::differences(&base, &local, &next)
+                .into_iter()
+                .map(|row| (row.path, row.action))
+                .collect::<Vec<_>>(),
+            [
+                ("a", PlayerAdded),
+                ("b", AuthorChanged),
+                ("c", AuthorAdded),
+                ("d", PlayerRemoved),
+                ("e", Unknown),
+                ("f", Unknown),
+                ("g", Unknown)
+            ]
+            .map(|(p, a)| (p.to_string(), a))
+        );
+    }
+
     #[test]
     fn trial_closure_handles_shared_dependencies_and_cycles() {
         let graph = BTreeMap::from([

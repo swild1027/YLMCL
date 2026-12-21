@@ -795,7 +795,7 @@ async fn import_plan(
             let mut protected = std::collections::BTreeSet::new();
             if let Some(base) = index.as_ref().filter(|_| binding.merge_token.is_some()) {
                 if let (Some(upstream), Some(effective)) =
-                    (reserve::as_baseline(base), base.effective())
+                    (reserve::as_baseline(base), base.effective.as_ref())
                 {
                     protected.extend(
                         upstream

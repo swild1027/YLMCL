@@ -13,8 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use ylmcl_contract::{
     CommandError, ErrorCode, ExportVersionLaunchScriptRequest, ExportVersionLaunchScriptResponse,
-    ExportVersionZipRequest, ExportVersionZipResponse, LocalModRow, ResourceReceipt,
-    EXPORT_ENTRY_LIMIT, EXPORT_MANIFEST_ENTRY, EXPORT_TOTAL_LIMIT_BYTES,
+    ExportVersionZipRequest, ExportVersionZipResponse, LocalModRow, EXPORT_ENTRY_LIMIT,
+    EXPORT_MANIFEST_ENTRY, EXPORT_TOTAL_LIMIT_BYTES,
 };
 
 use crate::{resource_install, AppService};
@@ -232,16 +232,14 @@ impl StoredArchive {
 fn manifest_for(
     instance: &ylmcl_contract::InstanceSummary,
     rows: &[LocalModRow],
-    receipts: &[ResourceReceipt],
 ) -> Vec<u8> {
     let game_version = instance.game_version().unwrap_or_default();
     let mods: Vec<serde_json::Value> = rows
         .iter()
         .filter(|row| row.enabled)
         .map(|row| {
-            let receipt = receipts
-                .iter()
-                .find(|receipt| receipt.file_name.eq_ignore_ascii_case(&row.file_name));
+            // The row already carries the receipt matched by relative path.
+            // A second filename-only scan can bind a different resource.
             json!({
                 "file_name": row.file_name,
                 "relative_path": row.relative_path,
@@ -252,11 +250,11 @@ fn manifest_for(
                 "project_id": row.project_id,
                 "version_id": row.version_id,
                 "file_id": row.file_id,
-                "receipt_sha1": receipt.map(|receipt| receipt.sha1.clone()),
+                "receipt_sha1": row.sha1,
             })
         })
         .collect();
-    let manifest = json!({
+    let mut manifest = json!({
         "format": EXPORT_MANIFEST_ENTRY,
         "schema_version": 1,
         "instance_id": instance.id,
@@ -264,10 +262,10 @@ fn manifest_for(
         "minecraft_version": game_version,
         "components": instance.components,
         "created_unix_ms": now_unix_ms(),
-        "mods": mods,
         "config_included": true,
         "excluded": ["saves", "logs", "cache", "launcher state", "disabled Mods"],
     });
+    manifest["mods"] = serde_json::Value::Array(mods);
     serde_json::to_vec_pretty(&manifest).unwrap_or_default()
 }
 
@@ -389,8 +387,7 @@ impl AppService {
         fs::create_dir_all(parent).map_err(|error| storage_error(parent, "create", error))?;
 
         let rows = crate::mods::collect_rows(data_dir, &request.instance_id)?.rows;
-        let receipts = resource_install::instance_receipts(data_dir, &request.instance_id, &root);
-        let manifest = manifest_for(&instance, &rows, &receipts);
+        let manifest = manifest_for(&instance, &rows);
         let mut files: Vec<(String, PathBuf)> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
         for row in rows.iter().filter(|row| row.enabled) {

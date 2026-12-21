@@ -52,10 +52,38 @@ impl Tab {
         matches!(self, Self::Overview | Self::Terminal)
     }
 }
-type SaveSelection = (
-    Option<String>,
-    tokio::sync::oneshot::Sender<Result<(), String>>,
-);
+type SaveSelection = (u64, Option<String>);
+
+// A navigation preference has a single current value. Never coalesce
+// commands or actual server writes. Finish the last unseen preference
+// even if the workspace was closed while a previous write was in flight.
+async fn save_selections(
+    path: PathBuf,
+    mut requests: tokio::sync::watch::Receiver<SaveSelection>,
+    failures: tokio::sync::watch::Sender<Option<(u64, String)>>,
+) {
+    while requests.changed().await.is_ok() {
+        let (revision, id) = requests.borrow_and_update().clone();
+        let path = path.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            if let Some(id) = id {
+                let value = serde_json::to_vec(&id).map_err(|e| e.to_string())?;
+                ylmcl_storage::write_atomic_blocking(path, &value).map_err(|e| e.to_string())
+            } else {
+                match std::fs::remove_file(path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                    _ => Ok(()),
+                }
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        if let Err(e) = result {
+            let _ = failures.send(Some((revision, e)));
+        }
+    }
+}
 
 pub struct ToPlayer;
 impl EventEmitter<ToPlayer> for Workspace {}
@@ -109,7 +137,7 @@ pub struct Workspace {
     read_request: Option<tokio::task::AbortHandle>,
     read_capacity: Arc<tokio::sync::Semaphore>,
     first: bool,
-    positions: tokio::sync::mpsc::UnboundedSender<SaveSelection>,
+    positions: tokio::sync::watch::Sender<SaveSelection>,
     _subscriptions: Vec<Subscription>,
 }
 impl Workspace {
@@ -176,30 +204,28 @@ impl Workspace {
             s.set_preference("jar", json!(jar), cx)
         });
         let path = data.join("native-desktop/operator-selection.json");
-        let (positions, mut rx) = tokio::sync::mpsc::unbounded_channel::<SaveSelection>();
-        runtime.spawn(async move {
-            while let Some((id, ack)) = rx.recv().await {
-                let path = path.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    if let Some(id) = id {
-                        let value = serde_json::to_vec(&id).map_err(|e| e.to_string())?;
-                        ylmcl_storage::write_atomic_blocking(path, &value)
-                            .map_err(|e| e.to_string())
-                    } else {
-                        match std::fs::remove_file(path) {
-                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                                Err(e.to_string())
-                            }
-                            _ => Ok(()),
+        let (positions, requests) = tokio::sync::watch::channel((0, None));
+        let (failures, mut errors) = tokio::sync::watch::channel(None);
+        runtime.spawn(save_selections(path, requests, failures));
+        cx.spawn(async move |view, cx| {
+            while errors.changed().await.is_ok() {
+                let Some((revision, error)) = errors.borrow_and_update().clone() else {
+                    continue;
+                };
+                if view
+                    .update(cx, |s, cx| {
+                        if s.positions.borrow().0 == revision {
+                            s.notice = Some(Err(format!("未保存本次选服：{error}")));
+                            cx.notify();
                         }
-                    }
-                })
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r);
-                let _ = ack.send(result);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
             }
-        });
+        })
+        .detach();
         let duty = cx.new(|cx| super::duty::Duty::new(data.clone(), runtime.clone(), w, cx));
         let link_sub = cx.subscribe(&duty, |s: &mut Self, _, e: &super::duty::OpenLinked, cx| {
             if s.selected.as_ref() != Some(&e.server) {
@@ -530,22 +556,10 @@ impl Workspace {
     fn update_selection(&mut self, id: Option<String>, cx: &mut Context<Self>) -> bool {
         let changed = self.selected != id;
         if changed {
-            let owner = id.clone();
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            if self.positions.send((owner.clone(), tx)).is_ok() {
-                cx.spawn(async move |v, cx| {
-                    let result = rx.await.map_err(|e| e.to_string()).and_then(|r| r);
-                    if let Err(error) = result {
-                        let _ = v.update(cx, |s, cx| {
-                            if s.selected == owner {
-                                s.notice = Some(Err(format!("未保存本次选服：{error}")));
-                                cx.notify()
-                            }
-                        });
-                    }
-                })
-                .detach()
-            }
+            self.positions.send_modify(|(revision, latest)| {
+                *revision = revision.wrapping_add(1);
+                latest.clone_from(&id);
+            });
             if let (Some(key), Some(work)) = (self.selected.take(), self.workshop.take()) {
                 work.suspend(cx);
                 self.saved_workshops.insert(key, work);
@@ -933,5 +947,39 @@ mod projection_tests {
             assert!(workshop.view(Tab::Changes).is_none());
         })
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod selection_writes {
+    use super::save_selections;
+    use tokio::sync::watch;
+
+    #[test]
+    fn burst_before_writer_runs_keeps_the_latest_revision_even_after_close() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("selected.json");
+        let run = |destination, last| {
+            let (tx, rx) = watch::channel((0, None));
+            let (errors, observer) = watch::channel(None);
+            for n in 1..=4096 {
+                tx.send_replace((n, Some(n.to_string())));
+            }
+            tx.send_replace((4097, last));
+            drop(tx);
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(save_selections(destination, rx, errors));
+            observer.borrow().clone()
+        };
+        assert!(run(file.clone(), Some("selected".into())).is_none());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#""selected""#);
+        assert!(run(file.clone(), None).is_none());
+        assert!(!file.exists());
+        assert_eq!(
+            run(tmp.path().to_owned(), Some("closed".into())).unwrap().0,
+            4097
+        );
     }
 }

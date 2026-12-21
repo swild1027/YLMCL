@@ -388,9 +388,7 @@ pub fn display_target(target: &Path, game_dir: &Path) -> String {
         .replace('\\', "/")
 }
 
-pub fn human_target(target: &Path, game_dir: &Path) -> String {
-    display_target(target, game_dir)
-}
+pub use display_target as human_target;
 
 pub fn format_size(bytes: u64) -> String {
     const KIB: f64 = 1024.0;

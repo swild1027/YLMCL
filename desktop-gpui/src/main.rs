@@ -621,7 +621,8 @@ impl Desktop {
                 d.update_rows(shelf.rows.clone(), shelf.issues.clone(), default, cx)
             })
         }
-        if let Some(transfers) = &self.transfers
+        if self.page == Page::Transfers
+            && let Some(transfers) = &self.transfers
             && rows_changed
         {
             transfers.update(cx, |t, cx| {
@@ -699,7 +700,7 @@ impl Desktop {
                 }
                 Page::Transfers => {
                     if let Some(t) = &self.transfers {
-                        t.update(cx, |s, _| s.leave());
+                        t.update(cx, |s, _| s.park());
                     }
                 }
                 Page::Catalog => {
@@ -729,6 +730,9 @@ impl Desktop {
                 });
             }
             if next == Page::Transfers {
+                if let (Some(view), Some(shelf)) = (&self.transfers, &self.shelf) {
+                    view.update(cx, |t, _| t.game_names(shelf));
+                }
                 let handle = self.window;
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, w, cx| transfers::clear_download_notice(w, cx));
@@ -754,15 +758,11 @@ impl Desktop {
         self.before_page(Page::Transfers, cx);
         if self.transfers.is_none() {
             let t = cx.new(|_| {
-                let mut t = transfers::Transfers::new(
+                transfers::Transfers::new(
                     self.service.clone(),
                     self.runtime.clone(),
                     self.scroll.clone(),
-                );
-                if let Some(shelf) = &self.shelf {
-                    t.game_names(shelf)
-                }
-                t
+                )
             });
             self.transfers_sub = Some(cx.subscribe(&t, |s, source, e: &transfers::TaskNav, cx| {
                 if let transfers::TaskNav::Retired(id) = e {

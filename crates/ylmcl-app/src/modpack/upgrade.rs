@@ -57,13 +57,9 @@ fn scan(root: &Path) -> Result<EnvironmentSnapshot, CommandError> {
         .map(|r| r.to_string())
         .collect();
     while let Some(rel) = todo.pop() {
-        let Ok(path) = reserve::checked(root, &rel) else {
-            out.files.insert(rel, None);
-            continue;
-        };
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+        let (path, meta) = match reserve::checked_observation(root, &rel) {
+            Ok((path, Some(meta))) => (path, meta),
+            Ok((_, None)) => continue,
             Err(_) => {
                 out.files.insert(rel, None);
                 continue;
@@ -161,30 +157,31 @@ fn compare_read_only(
     if !case_insensitive {
         return EnvironmentSnapshot::differences(base, local, next);
     }
-    let mut spellings = BTreeMap::new();
-    let mut normalize = |snapshot: &EnvironmentSnapshot| {
-        let mut result = EnvironmentSnapshot::default();
+    // Preserve the last spelling in base/local/candidate order. Two
+    // spellings on one side are ambiguous, not two writers or a deletion.
+    let mut grouped = BTreeMap::new();
+    for (side, snapshot) in [base, local, next].into_iter().enumerate() {
         for (path, digest) in &snapshot.files {
-            let key = path.to_lowercase();
-            result
-                .files
-                .entry(key.clone())
-                .and_modify(|observed| *observed = None)
-                .or_insert_with(|| digest.clone());
-            spellings.insert(key, path.clone());
+            let (spelling, observed) = grouped
+                .entry(path.to_lowercase())
+                .or_insert((path, [None; 3]));
+            *spelling = path;
+            observed[side] = Some(if observed[side].is_some() {
+                &None
+            } else {
+                digest
+            });
         }
-        result
-    };
-    let base = normalize(base);
-    let local = normalize(local);
-    let next = normalize(next);
-    let mut differences = EnvironmentSnapshot::differences(&base, &local, &next);
-    for difference in &mut differences {
-        difference.path = spellings
-            .remove(&difference.path)
-            .expect("observed spelling");
     }
-    differences
+    grouped
+        .into_values()
+        .filter_map(|(path, [old, here, next])| {
+            FileAction::between(old, here, next).map(|action| FileDifference {
+                path: path.clone(),
+                action,
+            })
+        })
+        .collect()
 }
 
 fn core(path: &str) -> bool {
@@ -225,26 +222,28 @@ fn coordinate(
     prism: bool,
 ) -> Result<Coordinated, CommandError> {
     let upstream = reserve::as_baseline(prior).ok_or_else(|| error("旧版缺少发行清单"))?;
-    let effective = prior.effective().ok_or_else(|| error("旧版缺少生效基线"))?;
+    let effective = prior.effective.as_ref().unwrap_or(&upstream);
     let component_change =
         effective.components != local.components || effective.components != next.components;
     // Previously approved local bytes in E do not become author defaults.
     // Use U on those paths at the next upgrade as well. Explicit Mod commands
     // are projected separately and may own both the active and disabled path.
-    let mut base = effective.clone();
-    for path in effective.files.keys().chain(upstream.files.keys()) {
-        let choice_path = path.strip_suffix(".disabled").unwrap_or(path);
-        if prior.choices().contains_key(choice_path) {
-            continue;
-        }
-        match upstream.files.get(path) {
-            Some(expected) if effective.files.get(path) != Some(expected) => {
-                base.files.insert(path.clone(), expected.clone());
+    let mut base = std::borrow::Cow::Borrowed(effective);
+    if prior.effective.is_some() {
+        for path in effective.files.keys().chain(upstream.files.keys()) {
+            let choice_path = path.strip_suffix(".disabled").unwrap_or(path);
+            if prior.choices().contains_key(choice_path) {
+                continue;
             }
-            None => {
-                base.files.remove(path);
+            match upstream.files.get(path) {
+                Some(expected) if effective.files.get(path) != Some(expected) => {
+                    base.to_mut().files.insert(path.clone(), expected.clone());
+                }
+                None => {
+                    base.to_mut().files.remove(path);
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     // An absent entry in an old index does not prove the publisher omitted it.
@@ -252,7 +251,7 @@ fn coordinate(
     if !prior.review_roots_v1 {
         for path in local.files.keys().chain(next.files.keys()) {
             if review_only(path) && local.files.get(path) != next.files.get(path) {
-                base.files.entry(path.clone()).or_insert(None);
+                base.to_mut().files.entry(path.clone()).or_insert(None);
             }
         }
     }
@@ -272,6 +271,7 @@ fn coordinate(
             aliases.insert(key);
         }
     }
+    drop(spellings);
     let mut hold_core = if component_change {
         Some("游戏或加载器已变，保留新版的 Mod 与配置组合")
     } else if prism {
@@ -284,30 +284,38 @@ fn coordinate(
     let mut projected = None;
     if hold_core.is_none() {
         match pack_intent::project_choices(&upstream, local, next, identities, prior.choices()) {
-            Ok(p)
-                if !EnvironmentSnapshot::differences(&base, local, &p.effective)
+            Ok(p) => {
+                let differences = EnvironmentSnapshot::differences(&base, local, &p.effective);
+                if differences
                     .iter()
-                    .any(|d| core(&d.path) && unsafe_difference(d.action)) =>
-            {
-                projected = Some(p)
+                    .any(|d| core(&d.path) && unsafe_difference(d.action))
+                {
+                    hold_core = Some("本机与新版同时修改了相关文件，保留新版的 Mod 与配置组合");
+                } else {
+                    projected = Some((p, differences));
+                }
             }
-            Ok(_) => hold_core = Some("本机与新版同时修改了相关文件，保留新版的 Mod 与配置组合"),
             Err(_) => hold_core = Some("有玩家选择无法对应到唯一新版成员，保留新版组合"),
         }
     }
-    let projection = projected.unwrap_or_else(|| pack_intent::Projection {
-        effective: next.clone(),
-        choices: prior
-            .choices()
-            .iter()
-            .map(|(p, c)| {
-                let mut choice = c.clone();
-                choice.deferred = true;
-                (p.clone(), choice)
-            })
-            .collect(),
-        placements: Vec::new(),
-        retained: Vec::new(),
+    let (projection, differences) = projected.unwrap_or_else(|| {
+        (
+            pack_intent::Projection {
+                effective: next.clone(),
+                choices: prior
+                    .choices()
+                    .iter()
+                    .map(|(p, c)| {
+                        let mut choice = c.clone();
+                        choice.deferred = true;
+                        (p.clone(), choice)
+                    })
+                    .collect(),
+                placements: Vec::new(),
+                retained: Vec::new(),
+            },
+            EnvironmentSnapshot::differences(&base, local, next),
+        )
     });
     let next_keys: BTreeSet<_> = next.files.keys().map(|path| path.to_lowercase()).collect();
     let unknown: BTreeSet<_> = local
@@ -327,7 +335,7 @@ fn coordinate(
         }
     }
     let mut apply = Vec::new();
-    for d in EnvironmentSnapshot::differences(&base, local, &projection.effective) {
+    for d in differences {
         let folded = d.path.to_lowercase();
         let subtree = format!("{folded}/");
         let path_overlap = next_keys
@@ -376,7 +384,14 @@ fn coordinate(
             reason: reason.into(),
         })
         .collect();
-    let changes = compare_read_only(&base, local, &projection.effective, cfg!(windows));
+    drop((aliases, next_keys, unknown));
+    // Only preview presents this list. Applying a confirmed merge must
+    // recompute the strict decisions and token, but never uses the UI list.
+    let changes = if binding.merge_token.is_none() {
+        compare_read_only(&base, local, &projection.effective, cfg!(windows))
+    } else {
+        Vec::new()
+    };
     let has_work = !apply.is_empty()
         || !projection.placements.is_empty()
         || !projection.retained.is_empty()
@@ -418,9 +433,7 @@ fn coordinate(
             &apply,
             prism,
         );
-        Some(ylmcl_storage::sha1_hex(
-            &serde_json::to_vec(&(evidence, decision)).map_err(error)?,
-        ))
+        Some(reserve::evidence_digest(&(evidence, decision))?)
     } else {
         None
     };
@@ -450,12 +463,21 @@ fn source_observation(
         local
             .files
             .retain(|path, _| !addon_paths.contains(&path.to_lowercase()));
-        if let Some(effective) = index.effective() {
+        let fallback;
+        let effective = match &index.effective {
+            Some(e) => Some(e),
+            None => {
+                fallback = reserve::as_baseline(index);
+                fallback.as_ref()
+            }
+        };
+        if let Some(effective) = effective {
             local.files.extend(
                 effective
                     .files
-                    .into_iter()
-                    .filter(|(path, _)| addon_paths.contains(&path.to_lowercase())),
+                    .iter()
+                    .filter(|(path, _)| addon_paths.contains(&path.to_lowercase()))
+                    .map(|(path, hash)| (path.clone(), hash.clone())),
             );
         }
     }

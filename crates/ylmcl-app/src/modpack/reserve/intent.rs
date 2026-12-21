@@ -397,6 +397,18 @@ pub(in crate::modpack) fn project_choices(
     identities: &Identities,
     choices: &Choices,
 ) -> Result<Projection, CommandError> {
+    // One project can have several artifacts. Duplicates are evidence of
+    // ambiguity, not permission to choose an arbitrary path.
+    let mut by_project = std::collections::HashMap::new();
+    if choices.values().any(|c| c.project.is_some()) {
+        for (path, project) in identities {
+            by_project
+                .entry(project)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(path));
+        }
+    }
+    let additions = std::cell::OnceCell::new();
     let mut effective = next.clone();
     let mut carried = Choices::new();
     let mut retained = Vec::new();
@@ -409,26 +421,28 @@ pub(in crate::modpack) fn project_choices(
             return Err(error(format!("{previous} 在删除后重新出现，需手动核对")));
         }
         let same = next.files.get(previous);
-        let matching: Vec<_> = identities
-            .iter()
-            .filter_map(|(path, id)| (choice.project.as_ref() == Some(id)).then_some(path))
-            .collect();
+        let matching = choice.project.as_ref().and_then(|key| by_project.get(key));
         let unknown = || {
             error(format!(
                 "不能确认 {previous} 的新版身份；请独立试装，不自动迁移玩家选择。"
             ))
         };
-        let target = match matching.as_slice() {
-            [path] if same.is_none() || *path == previous => Some(*path),
-            [] if same.and_then(Option::as_ref) == Some(&choice.sha1)
+        let target = match matching {
+            Some(Some(path)) if same.is_none() || *path == previous => Some(*path),
+            None if same.and_then(Option::as_ref) == Some(&choice.sha1)
                 && !identities.contains_key(previous) =>
             {
                 Some(previous)
             }
-            [] if same.is_none() => None,
+            None if same.is_none() => None,
             _ => return Err(unknown()),
         };
         let (key, updated) = if let Some(target) = target {
+            // Project identity alone cannot turn a config, world or another
+            // resource kind into an eligible destination for a Mod command.
+            if !target.starts_with("mods/") || !ylmcl_core::pack_repair::eligible(target) {
+                return Err(unknown());
+            }
             let hash = next
                 .files
                 .get(target)
@@ -452,13 +466,18 @@ pub(in crate::modpack) fn project_choices(
         } else {
             // Retain the tombstone even when this edition doesn't ship the member.
             // Same bytes at a new path are not proof of a logical rename.
-            if next.files.iter().any(|(path, hash)| {
-                !upstream.files.contains_key(path)
-                    && (hash.as_ref() == Some(&choice.sha1)
-                        || choice.project.is_none()
-                            && path.starts_with("mods/")
-                            && !identities.contains_key(path))
-            }) {
+            let (hashes, unbound) = additions.get_or_init(|| {
+                let mut hashes = std::collections::HashSet::new();
+                let mut unbound = false;
+                for (path, hash) in &next.files {
+                    if !upstream.files.contains_key(path) {
+                        hashes.extend(hash.as_ref());
+                        unbound |= path.starts_with("mods/") && !identities.contains_key(path);
+                    }
+                }
+                (hashes, unbound)
+            });
+            if hashes.contains(&choice.sha1) || choice.project.is_none() && *unbound {
                 return Err(unknown());
             }
             if choice.action == Choice::Keep
@@ -537,7 +556,7 @@ mod tests {
         assert!(index.pending.is_none());
         assert!(index.choices.contains_key("mods/a.jar"));
         assert!(!index.choices.contains_key("mods/b.jar"));
-        let effective = index.effective().unwrap();
+        let effective = index.effective.as_ref().unwrap();
         assert!(effective.files.contains_key("mods/a.jar.disabled"));
         assert!(effective.files.contains_key("mods/b.jar"));
     }
@@ -546,6 +565,33 @@ mod tests {
         EnvironmentSnapshot {
             files: BTreeMap::from([(path.into(), Some(hash.into()))]),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mod_choice_cannot_move_to_configuration_or_another_resource_kind() {
+        let old = snapshot("mods/old.jar", "v1");
+        let choices = Choices::from([(
+            "mods/old.jar".into(),
+            Selection {
+                action: Choice::Disabled,
+                sha1: "v1".into(),
+                project: Some("modrinth:Example1".into()),
+                deferred: false,
+            },
+        )]);
+        for target in [
+            "config/new.cfg",
+            "saves/test/level.dat",
+            "resourcepacks/theme.zip",
+            "mods/index.json",
+        ] {
+            let files = snapshot(target, "v2");
+            let evidence = Identities::from([(target.into(), "modrinth:Example1".into())]);
+            assert!(
+                project_choices(&old, &old, &files, &evidence, &choices).is_err(),
+                "{target}"
+            );
         }
     }
 

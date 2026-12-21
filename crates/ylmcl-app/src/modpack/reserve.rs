@@ -158,7 +158,7 @@ pub(super) struct Reserve {
     update_from: Option<ylmcl_contract::PackUpdateBinding>,
     /// U is members; E is the last published/settled snapshot, not a fresh scan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    effective: Option<ylmcl_core::environment::EnvironmentSnapshot>,
+    pub(super) effective: Option<ylmcl_core::environment::EnvironmentSnapshot>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     choices: intent::Choices,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -468,12 +468,11 @@ pub(crate) fn sharing_release(
     if !instances::pack_candidate::visible(instance)? || value.update_from.is_some() {
         return Err(error("并排升级或尚未发布的候选不加入共享试点。"));
     }
-    let effective = value.effective();
     let files = value
         .members
         .iter()
-        .filter_map(|(path, member)| {
-            (eligible(path)
+        .filter(|(path, member)| {
+            eligible(path)
                 && (member.archive_entry.is_some()
                     || member
                         .public_url
@@ -481,11 +480,9 @@ pub(crate) fn sharing_release(
                         .is_some_and(crate::recipe::public_url)
                     || value.retained)
                 && !intent::suppresses(&value, path)
-                && effective.as_ref().is_none_or(|e| {
-                    e.files.get(path).and_then(Option::as_deref) == Some(member.sha1.as_str())
-                }))
-            .then_some((path.clone(), (member.sha1.clone(), member.size)))
+                && value.matches_member(path, &member.sha1)
         })
+        .map(|(path, member)| (path.clone(), (member.sha1.clone(), member.size)))
         .collect();
     Ok((value.source_sha1, files))
 }
@@ -505,9 +502,7 @@ pub(crate) fn sharing_member(
     let value = read_index(instance)?.ok_or_else(|| error("缺少发行材料收据"))?;
     if !instances::pack_candidate::visible(instance)?
         || intent::suppresses(&value, path)
-        || value
-            .effective()
-            .is_some_and(|e| e.files.get(path).and_then(Option::as_deref) != Some(sha))
+        || !value.matches_member(path, sha)
     {
         return Err(error("该实例的发行来源已改变"));
     }
@@ -623,6 +618,20 @@ pub(crate) fn recorded_public_mods(
         .collect())
 }
 
+/// Keep the existing serialized evidence byte for byte, without retaining
+/// a second copy of a large pack in a contiguous JSON buffer.
+pub(super) fn evidence_digest(value: &impl Serialize) -> Result<String, CommandError> {
+    use sha1::{Digest, Sha1};
+    use std::io::{BufWriter, Write};
+    let mut digest = Sha1::new();
+    {
+        let mut output = BufWriter::new(&mut digest);
+        serde_json::to_writer(&mut output, value).map_err(error)?;
+        output.flush().map_err(error)?;
+    }
+    Ok(hex::encode(digest.finalize()))
+}
+
 pub(super) fn as_baseline(index: &Reserve) -> Option<ylmcl_core::environment::EnvironmentSnapshot> {
     index
         .base_components
@@ -639,8 +648,14 @@ pub(super) fn as_baseline(index: &Reserve) -> Option<ylmcl_core::environment::En
 }
 
 impl Reserve {
-    pub(super) fn effective(&self) -> Option<ylmcl_core::environment::EnvironmentSnapshot> {
-        self.effective.clone().or_else(|| as_baseline(self))
+    // Callers also require the original member and its exact digest.
+    // When no effective snapshot was published, as_baseline would contain
+    // precisely the tracked members. Avoid building that map for one lookup.
+    fn matches_member(&self, path: &str, sha: &str) -> bool {
+        match &self.effective {
+            Some(e) => e.files.get(path).and_then(Option::as_deref) == Some(sha),
+            None => self.base_components.is_none() || super::upgrade::tracked(path),
+        }
     }
     pub(super) fn choices(&self) -> &intent::Choices {
         &self.choices
@@ -746,7 +761,7 @@ impl AppService {
                     let (target, overrides) = super::modrinth_contents(zip, &json)?;
                     result.game = Some(target.minecraft.clone());
                     if let Some(base) = index {
-                        if base.effective().is_some() {
+                        if base.effective.is_some() || base.base_components.is_some() {
                             let merged = (|| {
                                 let mut next = super::upgrade::candidate(
                                     zip,
@@ -951,4 +966,21 @@ pub(crate) fn pack_origin(
         return Err(error("来源记录的发行文件与这个实例的原包指纹不一致。"));
     }
     Ok(Some(origin))
+}
+
+#[cfg(test)]
+#[test]
+fn streamed_review_matches_the_original_json_across_buffer_boundaries() {
+    let data = (0..1000)
+        .map(|i| {
+            (
+                format!("config/配置/文件 {i}.json"),
+                (i, Some("x".repeat(49))),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        evidence_digest(&data).unwrap(),
+        ylmcl_storage::sha1_hex(&serde_json::to_vec(&data).unwrap())
+    );
 }

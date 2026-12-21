@@ -396,7 +396,14 @@ impl Transfers {
         }
     }
 
-    pub fn leave(&mut self) {
+    pub(crate) fn park(&mut self) {
+        self.leave();
+        // Rebuild from the current shelf on entry. No reason to keep a
+        // second copy of every game name while other pages are active.
+        self.game_labels = Default::default();
+    }
+
+    pub(crate) fn leave(&mut self) {
         if self.pending_game.take().is_some() {
             self.note = None;
         }
@@ -949,7 +956,9 @@ mod parked_tests {
                 cx.new(|_| Transfers::new(service, runtime.handle().clone(), Default::default()));
             view.update(cx, |s, cx| {
                 s.open(Some("fixture".into()), cx);
-                s.leave();
+                s.game_labels.insert("game".into(), "label".into());
+                s.park();
+                assert_eq!(s.game_labels.capacity(), 0);
                 s.release_page();
                 s.note = Some("操作失败".into());
                 s.resume(cx);

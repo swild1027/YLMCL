@@ -86,8 +86,3 @@ pub fn reduced_motion() -> bool {
     .is_err()
         || enabled == 0
 }
-
-pub fn is_minimized(raw_hwnd: isize) -> bool {
-    // The calling window owns this handle; IsIconic is a read-only state query.
-    unsafe { IsIconic(HWND(raw_hwnd as *mut _)).as_bool() }
-}

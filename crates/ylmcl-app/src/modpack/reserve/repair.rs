@@ -178,14 +178,15 @@ async fn plan_repair<'a>(
     let (_, addon_paths) = crate::addons::claims(&root)?;
     let mut writes = Vec::new();
     let mut unresolved = Vec::new();
-    let effective = index.effective();
+    let effective = index.effective.as_ref();
     for (relative, member) in &index.members {
-        if addon_paths.contains(&relative.to_lowercase())
+        if (!addon_paths.is_empty() && addon_paths.contains(&relative.to_lowercase()))
             || super::intent::suppresses(index, relative)
-            || (super::super::upgrade::tracked(relative)
-                && effective.as_ref().is_some_and(|e| {
-                    e.files.get(relative).and_then(Option::as_deref) != Some(member.sha1.as_str())
-                }))
+            || effective.is_some_and(|e| {
+                super::super::upgrade::tracked(relative)
+                    && e.files.get(relative).and_then(Option::as_deref)
+                        != Some(member.sha1.as_str())
+            })
         {
             result.changed.push(relative.clone());
             continue;
@@ -193,16 +194,16 @@ async fn plan_repair<'a>(
         let observed = if !eligible(relative) {
             Observation::ReferenceOnly
         } else {
-            let path = checked(&root, relative)?;
-            match tokio::fs::symlink_metadata(&path).await {
-                Ok(meta) if meta.is_file() => {
+            let (path, metadata) = super::checked_observation(&root, relative)?;
+            match metadata {
+                Some(meta) if meta.is_file() => {
                     Observation::File(sha1_file(&path).await.map_err(error)?)
                 }
-                Ok(_) => Observation::Occupied,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    if checked(&root, &format!("{relative}.disabled"))?
-                        .try_exists()
-                        .map_err(error)?
+                Some(_) => Observation::Occupied,
+                None => {
+                    if super::checked_observation(&root, &format!("{relative}.disabled"))?
+                        .1
+                        .is_some()
                     {
                         Observation::Disabled
                     } else {
@@ -229,7 +230,6 @@ async fn plan_repair<'a>(
                         Observation::Missing(source)
                     }
                 }
-                Err(e) => return Err(error(e)),
             }
         };
         match decide(&member.sha1, observed) {
@@ -282,16 +282,14 @@ async fn plan_repair<'a>(
     let publication = ylmcl_storage::revision::read_head(&root, instance.id())
         .map_err(error)?
         .map(|h| h.publication);
-    let intent = serde_json::to_vec(&(
+    result.plan_token = super::evidence_digest(&(
         instance.id(),
         index,
         stamp,
         publication,
         supplied.is_some(),
         &result,
-    ))
-    .map_err(error)?;
-    result.plan_token = sha1_hex(&intent);
+    ))?;
     Ok(RepairPlan {
         view: result,
         writes,

@@ -125,7 +125,7 @@ pub(super) async fn identify(
         &pack.index.hash,
     )?;
     let index: Index = parse(&index_bytes)?;
-    let mut mapped = Vec::new();
+    let mut selected = BTreeMap::new();
     let mut files = Vec::new();
     let mut paths = HashSet::new();
     let mut references = Vec::new();
@@ -139,7 +139,7 @@ pub(super) async fn identify(
                 None => path.clone(),
             };
             checked_target(&target, &mut paths)?;
-            mapped.push((format!("{root}{path}"), target.clone()));
+            selected.insert(target.clone(), format!("{root}{path}"));
             files.push(PackFile {
                 path: target,
                 size: None,
@@ -231,10 +231,11 @@ pub(super) async fn identify(
         overrides: OverridesDir {
             pack_icon: None,
             dir: String::new(),
-            exclude: archive.names().map(str::to_owned).collect(),
+            // Packwiz is an allowlist. Do not clone and linearly exclude the whole ZIP.
+            exclude: Vec::new(),
             prism_patch: None,
-            mapped,
-            selected: None,
+            mapped: Vec::new(),
+            selected: Some(selected),
             memory_mb: None,
             archives: Vec::new(),
         },
