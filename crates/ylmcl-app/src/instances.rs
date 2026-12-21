@@ -702,41 +702,37 @@ pub(crate) fn instances_root(data_dir: &Path) -> PathBuf {
     data_dir.join(INSTANCES_DIR)
 }
 
-/// Undo one instance directory this process has just created and never handed
-/// to the player. It exists for a single case: the create/install dedupe record
-/// could not be persisted, so keeping the instance would let an identical
-/// retry create a second instance with the same name. The id must be one plain
-/// segment, so the removal can never escape the instances root, and a missing
-/// directory is already the desired state.
-pub(crate) fn remove_fresh(data_dir: &Path, instance_id: &str, game: &Path) -> std::io::Result<()> {
-    let plain = !instance_id.is_empty()
-        && instance_id.len() <= 64
-        && instance_id != "."
-        && instance_id != ".."
-        && instance_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
-    if !plain {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{instance_id:?} is not a plain instance id"),
-        ));
-    }
-    // Resolve only the registration returned by this creation, never a
-    // similarly named instance that became visible after a root changed.
-    let dir = game.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    let roots = crate::storage_center::roots(data_dir, crate::storage_center::Area::Instances)
-        .map_err(|e| std::io::Error::other(e.message))?;
-    if !roots.iter().any(|root| root.join(instance_id) == dir)
-        || dir.join(default_game_dir_name()) != game
+/// The request record failed after the new game became visible. The original
+/// manifest is the only content we can claim. Use the same empty-tree veto
+/// and write lease as cancellation, even for a freshly generated instance ID.
+pub(crate) fn remove_fresh(
+    created: &LoadedInstance,
+    coordination: &crate::runtime::SharedCoordination,
+) -> Result<(), CommandError> {
+    use crate::runtime::{BusyOwner, GameWriteGuard, SessionScope};
+    let changed = || invalid_argument("新游戏已变化或已有玩家文件，已保留，请在游戏库中核对。");
+    let current = load(created.data_dir(), created.id())?;
+    if current.dir != created.dir || current.game_dir() != created.game_dir() || current.is_local()
     {
-        return Err(std::io::Error::other("创建路径已变化，保留原件"));
+        return Err(changed());
     }
-    match fs::remove_dir_all(dir) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+    let identity = ylmcl_storage::directory_identity(&created.dir)
+        .map_err(|_| changed())?
+        .ok_or_else(changed)?;
+    let manifest = ylmcl_storage::sha1_hex(
+        &serde_json::to_vec_pretty(&created.document).map_err(|_| changed())?,
+    );
+    let scope = SessionScope::for_instance(created);
+    let guard = GameWriteGuard::acquire(
+        coordination,
+        scope.clone(),
+        BusyOwner::Config("undo-unrecorded-creation".into()),
+    )?;
+    if !discard_empty_creation(created, &manifest, identity)? {
+        return Err(changed());
     }
+    drop(guard);
+    finish_managed_version_delete(&scope.lock_path, &created.dir)
 }
 
 fn launcher_file(data_dir: &Path) -> PathBuf {
@@ -1576,8 +1572,8 @@ fn create_inner(
         })
         .to_string();
     let game_dir = dir.join(default_game_dir_name());
-    if let Err(error) = fs::create_dir_all(&game_dir) {
-        let _ = fs::remove_dir_all(&dir);
+    if let Err(error) = fs::create_dir(&game_dir) {
+        let _ = fs::remove_dir(&dir);
         return Err(storage_error(&game_dir, "create", error));
     }
 
@@ -1650,7 +1646,8 @@ fn create_inner(
         )
     })?;
     if let Err(error) = write_atomic_blocking(&file, &bytes) {
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir(&game_dir);
+        let _ = fs::remove_dir(&dir);
         return Err(storage_error(&file, "write", error));
     }
     if let Some((_, _, binding)) = candidate {

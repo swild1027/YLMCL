@@ -9,6 +9,10 @@ async fn tool(service: &AppService, req: Value) -> Value {
     serde_json::to_value(service.player_tool(req).await.unwrap()).unwrap()["value"].clone()
 }
 fn setup() -> (TempDir, AppService, String, std::path::PathBuf) {
+    setup_with_memory(None)
+}
+
+fn setup_with_memory(memory_mb: Option<i32>) -> (TempDir, AppService, String, std::path::PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let hook = if cfg!(windows) {
         LaunchTestHook {
@@ -31,9 +35,9 @@ fn setup() -> (TempDir, AppService, String, std::path::PathBuf) {
         ..Default::default()
     })
     .unwrap();
-    let i = service
-        .create_instance(CreateInstanceRequest::new("原始游戏", "1.20.1"))
-        .unwrap();
+    let mut request = CreateInstanceRequest::new("原始游戏", "1.20.1");
+    request.memory_mb = memory_mb;
+    let i = service.create_instance(request).unwrap();
     let dir = i.game_dir.join("versions/1.20.1");
     fs::create_dir_all(&dir).unwrap();
     fs::write(
@@ -92,7 +96,9 @@ fn chest(root: &Path, count: u8) {
 }
 #[tokio::test]
 async fn trial_card_and_minimal_report_never_write_through_to_original() {
-    let (temp, service, id, game) = setup();
+    // This compares Mod behavior. An auto-sized heap can legitimately
+    // change between launches when other test jobs are using memory.
+    let (temp, service, id, game) = setup_with_memory(Some(2048));
     let world = game.join("saves/old");
     chest(&world, 7);
     let point = json!({"dimension":"minecraft:overworld","x":-1,"y":70,"z":1});
@@ -207,6 +213,41 @@ async fn trial_card_and_minimal_report_never_write_through_to_original() {
     )
     .await;
     assert!(drift["conclusion"].as_str().unwrap().contains("漂移"));
+}
+
+#[tokio::test]
+async fn undo_must_not_delete_a_new_games_identical_shader_preferences() {
+    let (_temp, service, id, game) = setup();
+    let cfg = game.join("optionsshaders.txt");
+    let request = |op: &str| json!({"op":op,"id":"shader-owner","instance_id":id});
+    let mut begin = request("begin_environment_edit");
+    begin["target"] = json!("optifine_selection");
+    tool(&service, begin).await;
+    fs::write(&cfg, b"shaderPack=aurora").unwrap();
+    tool(&service, request("seal_environment_edit")).await;
+    let original = game.with_file_name("original-tree");
+    fs::rename(&game, &original).unwrap();
+    fs::create_dir_all(game.join("mods")).unwrap();
+    fs::copy(
+        original.join("mods/suspect.jar"),
+        game.join("mods/suspect.jar"),
+    )
+    .unwrap();
+    fs::write(&cfg, b"shaderPack=aurora").unwrap();
+    let mut undo = request("undo_environment_edit");
+    undo["apply"] = json!(true);
+    let result = service
+        .player_tool(serde_json::from_value(undo.clone()).unwrap())
+        .await;
+    assert_eq!(
+        fs::read(&cfg).ok().as_deref(),
+        Some(b"shaderPack=aurora".as_slice())
+    );
+    assert!(result.is_err());
+    fs::rename(&game, game.with_file_name("replacement")).unwrap();
+    fs::rename(&original, &game).unwrap();
+    assert_eq!(tool(&service, undo).await["state"], "undone");
+    assert!(!cfg.exists());
 }
 
 #[tokio::test]

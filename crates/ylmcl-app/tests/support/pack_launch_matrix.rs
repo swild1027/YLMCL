@@ -143,10 +143,10 @@ async fn all_distribution_adapters_start_a_real_jvm() {
         };
         for (format, ext, bytes) in cases(&profile, &jar, &server, with_icon) {
             let path = temp.path().join(format!("{format}.{ext}"));
-            fs::write(&path, bytes).unwrap();
+            fs::write(&path, &bytes).unwrap();
             let imported = app
                 .import_modpack(ImportModpackRequest {
-                    path,
+                    path: path.clone(),
                     name: Some(format!("{format}-{with_icon}-{redirected}")),
                     java: Some(tool("java")),
                     keep_repair_materials: None,
@@ -169,6 +169,33 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 "selected adapter: {format}"
             );
             let id = imported.instance.id;
+            // The library can be visible before installing the game files.
+            // A player may already have added a world or changed preferences.
+            let writable = app.instance_directories(&id).unwrap().writable_dir;
+            let protected = [
+                "saves/测试岛/level.dat",
+                "saves/测试岛/region/r.0.0.mca",
+                "saves/测试岛/serverconfig/player.toml",
+                "config/player-owned.toml",
+                "options.txt",
+            ];
+            let marker = format!("user data for {id}");
+            for name in protected {
+                let target = writable.join(name);
+                fs::create_dir_all(target.parent().unwrap()).unwrap();
+                std::fs::File::create_new(&target).unwrap();
+                fs::write(target, marker.as_bytes()).unwrap();
+            }
+            let check_assets = || {
+                assert_eq!(fs::read(&path).unwrap(), bytes, "{format} original pack");
+                for name in protected {
+                    assert_eq!(
+                        fs::read(writable.join(name)).unwrap(),
+                        marker.as_bytes(),
+                        "{format} {name}"
+                    );
+                }
+            };
             let job = app
                 .start_install(StartInstallRequest::for_instance(&id))
                 .unwrap();
@@ -177,6 +204,16 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 matches!(outcome, JobOutcome::Succeeded { .. }),
                 "{format} install: {outcome:?}"
             );
+            check_assets();
+            if let Some(review) = app.pack_repair_preview(&id).await.unwrap() {
+                assert!(review.missing.is_empty(), "{format} unexpected repairs");
+                let count = app
+                    .repair_pack_members(&id, &review.plan_token, "asset-matrix")
+                    .await
+                    .unwrap();
+                assert_eq!(count, 0, "{format} clean pack");
+                check_assets();
+            }
             let cover = app.version_cover(&id).unwrap();
             if with_icon {
                 assert_eq!(
@@ -339,6 +376,7 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 }
                 println!("loopback launch override and the unchanged ordinary endpoint verified by a real JVM");
             }
+            check_assets();
             println!("{format} (icon={with_icon}, redirected={redirected}): cover, import, install, JVM arguments, asset index, working directory and natural exit verified");
         }
     }

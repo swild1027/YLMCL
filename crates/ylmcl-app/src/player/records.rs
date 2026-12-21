@@ -31,6 +31,8 @@ enum Captured {
 struct Edit {
     id: String,
     target: EnvironmentTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<ylmcl_storage::deployment::Identity>,
     before: Captured,
     after: Option<Captured>,
     mods_before: BTreeMap<String, String>,
@@ -38,6 +40,31 @@ struct Edit {
     changed_mods: bool,
     undone: bool,
 }
+fn file_owner(
+    dirs: &crate::resource_install::ResourceDirs,
+    target: &EnvironmentTarget,
+) -> Result<Option<ylmcl_storage::deployment::Identity>> {
+    if *target == EnvironmentTarget::RuntimeSettings {
+        return Ok(None);
+    }
+    crate::resource_install::ensure_writable(dirs)?;
+    let owner = ylmcl_storage::directory_identity(&dirs.writable)
+        .map_err(error)?
+        .ok_or_else(|| invalid("无法确认游戏目录，请核对游戏位置。"))?;
+    Ok(Some(owner))
+}
+
+impl Edit {
+    fn check_directory(&self, dirs: &crate::resource_install::ResourceDirs) -> Result<()> {
+        if self.directory != file_owner(dirs, &self.target)? {
+            return Err(invalid(
+                "无法确认这是记录改动时的游戏目录，未修改文件。请核对游戏位置和版本隔离设置。",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn runtime_prefs(s: &VersionSettingsOverrides) -> Result<BTreeMap<String, Value>> {
     let json = serde_json::to_value(s).map_err(error)?;
     Ok(PREFS
@@ -62,19 +89,12 @@ fn capture(
         return Ok(Captured::Runtime(runtime_prefs(&i.document.settings)?));
     }
     if let EnvironmentTarget::ModEnabled { row_id } = target {
-        let row = crate::mods::collect_rows(i.data_dir(), i.id())?
-            .rows
-            .into_iter()
-            .find(|r| r.row_id == *row_id)
-            .ok_or_else(|| invalid("所选 Mod 已不存在。"))?;
-        let p = checked_under(
-            writable,
-            row.disk_path.strip_prefix(writable).map_err(error)?,
-        )?;
+        let (file, path, enabled) = crate::mods::toggle_slot(&i.game_dir(), writable, row_id)?;
+        let p = checked_under(writable, path.strip_prefix(writable).map_err(error)?)?;
         return Ok(Captured::Mod {
-            file: row.file_name,
+            file,
             sha1: ylmcl_storage::sha1_file_blocking(&p).map_err(error)?,
-            enabled: row.enabled,
+            enabled,
         });
     }
     let p = visual_path(writable, target)?;
@@ -229,14 +249,13 @@ impl AppService {
         let _settings = crate::version_settings::lock(data, instance)?;
         let i = instances::load(data, instance)?;
         let dirs = crate::resource_install::resource_root(data, instance)?;
-        if target != EnvironmentTarget::RuntimeSettings {
-            crate::resource_install::ensure_writable(&dirs)?;
-        }
+        let directory = file_owner(&dirs, &target)?;
         let before = capture(&i, &dirs.writable, &target)?;
         let world_before = matches!(target, EnvironmentTarget::ModEnabled { .. })
             .then(|| saved_worlds(&dirs.writable))
             .transpose()?;
         let edit = Edit {
+            directory,
             id: id.into(),
             mods_before: mods(&dirs.writable, &before)?,
             world_before,
@@ -269,6 +288,10 @@ impl AppService {
         let i = instances::load(data, instance)?;
         let _guard = self.stopped(&i)?;
         let dirs = crate::resource_install::resource_root(data, instance)?;
+        if edit.id != id {
+            return Err(invalid("环境记录与选中的改动不一致。"));
+        }
+        edit.check_directory(&dirs)?;
         let current = capture(&i, &dirs.writable, &edit.target)?;
         let current_mods = mods(&dirs.writable, &edit.before)?;
         let world_drift = if let Some(stamp) = &edit.world_before {
@@ -276,6 +299,7 @@ impl AppService {
         } else {
             false
         };
+        edit.check_directory(&dirs)?;
         if seal && edit.after.is_none() {
             edit.after = Some(current.clone());
             edit.changed_mods = current_mods != edit.mods_before;
@@ -385,7 +409,9 @@ impl AppService {
                         if capture(&i, &dirs.writable, &edit.target)? != *after {
                             return Err(invalid("光影设置在预览之后改变了。"));
                         }
-                        let p = visual_path(&dirs.writable, &edit.target)?;
+                        let current_dirs = crate::resource_install::resource_root(data, instance)?;
+                        edit.check_directory(&current_dirs)?;
+                        let p = visual_path(&current_dirs.writable, &edit.target)?;
                         if let Some(bytes) = bytes {
                             ylmcl_storage::write_atomic_blocking(&p, bytes).map_err(error)?;
                         } else {

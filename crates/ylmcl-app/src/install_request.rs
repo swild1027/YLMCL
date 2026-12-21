@@ -1,14 +1,14 @@
 //! DOWNLOAD-PACK M1: the one-confirmation create + install use case.
 //!
 //! ARCH-BOUNDARY(app): the app owns the stable dedupe key, the persisted
-//! request record, instance creation and the install job reference. React
-//! keeps only a draft; CLI/GPUI call the same [`AppService`] method. Terminal
+//! request record, instance creation and the install job reference.
+//! CLI/GPUI call the same [`AppService`] method. Terminal
 //! truth stays in the existing job (`status`/`JobStatusSnapshot`/events), so
 //! this module deliberately introduces no second business state machine.
 //!
 //! The creation record is persisted before the install job starts; failed jobs
-//! and normal restarts reuse that identity. A record-write error removes the
-//! fresh instance. No generic arbitrary-crash transaction layer is implied.
+//! and normal restarts reuse that identity. A record-write error only removes an
+//! unchanged empty instance. No generic arbitrary-crash transaction layer is implied.
 //! The same key/request is idempotent; a different request is refused.
 
 use std::path::{Path, PathBuf};
@@ -171,32 +171,31 @@ impl AppService {
 
         let (record, created_now) = match existing {
             None => {
-                let created = self.create_instance(request.instance.clone())?;
+                let created = instances::create(&data_dir, request.instance.clone())?;
                 let record = InstallRequestRecord {
                     dedupe_key: request.dedupe_key.clone(),
                     fingerprint: request_fingerprint.clone(),
-                    instance_id: created.id.clone(),
+                    instance_id: created.id().to_owned(),
                     job_id: None,
                     created_unix_ms: now_ms(),
                 };
                 // Persist creation before any install work: a failure here or
                 // a crash later must not produce a second instance.
                 if let Err(error) = write_record(&path, &record) {
-                    // Without a record the identical retry would create a
-                    // second same-named instance, which is exactly what this
-                    // use case must prevent. The instance was created by this
-                    // call and holds no player data yet, so undo it and keep
-                    // the failure as the answer.
-                    return Err(match instances::remove_fresh(&data_dir, &created.id,&created.game_dir) {
-                        Ok(()) => error,
-                        Err(rollback) => CommandError::new(
-                            ErrorCode::InstallFailed,
-                            format!(
-                                "{}; instance {} could not be removed either ({rollback}), so delete it before retrying",
-                                error.message, created.id
+                    return Err(
+                        match instances::remove_fresh(&created, &self.coordination) {
+                            Ok(()) => error,
+                            Err(rollback) => CommandError::new(
+                                ErrorCode::InstallFailed,
+                                format!(
+                                    "{}。无法撤回新游戏 {}，请先核对游戏库。{}",
+                                    error.message,
+                                    created.id(),
+                                    rollback.message
+                                ),
                             ),
-                        ),
-                    });
+                        },
+                    );
                 }
                 (record, true)
             }
@@ -412,6 +411,45 @@ mod tests {
             dedupe_key: "dedupe:new-game-1-20-1".into(),
             instance: CreateInstanceRequest::new(name, "1.20.1"),
             source_mode: None,
+        }
+    }
+
+    #[test]
+    fn rollback_checks_original_manifest_and_only_withdraws_empty_games() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = crate::runtime::new_coordination();
+        let empty = instances::create(tmp.path(), request("空游戏").instance).unwrap();
+        instances::remove_fresh(&empty, &c).unwrap();
+        assert!(!empty.dir.exists());
+        let fresh = instances::create(tmp.path(), request("已改名").instance).unwrap();
+        let mut edited = fresh.document.clone();
+        edited.name = "保留这个名字".into();
+        let bytes = serde_json::to_vec_pretty(&edited).unwrap();
+        std::fs::write(fresh.instance_file(), &bytes).unwrap();
+        assert!(instances::remove_fresh(&fresh, &c).is_err());
+        assert_eq!(std::fs::read(fresh.instance_file()).unwrap(), bytes);
+    }
+
+    #[test]
+    fn late_files_veto_unrecorded_rollback() {
+        for path in [
+            "saves/island/level.dat",
+            "config/player.toml",
+            "options.txt",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let fresh = instances::create(tmp.path(), request("保留").instance).unwrap();
+            let player = fresh.game_dir().join(path);
+            std::fs::create_dir_all(player.parent().unwrap()).unwrap();
+            std::fs::write(&player, b"edited").unwrap();
+            let result = instances::remove_fresh(&fresh, &crate::runtime::new_coordination());
+            assert_eq!(
+                std::fs::read(&player).ok().as_deref(),
+                Some(b"edited".as_slice()),
+                "{path}"
+            );
+            assert!(result.is_err());
+            assert!(instances::load(tmp.path(), fresh.id()).is_ok());
         }
     }
 

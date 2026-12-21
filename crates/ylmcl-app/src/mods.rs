@@ -697,6 +697,23 @@ fn resolve_row(root: &Path, writable: &Path, wanted: &str) -> Result<ResolvedRow
     )))
 }
 
+/// Observing one toggle needs the actual path and slot, not metadata
+/// or dependency manifests for every JAR in the directory.
+pub(crate) fn toggle_slot(
+    root: &Path,
+    writable: &Path,
+    id: &str,
+) -> Result<(String, PathBuf, bool), CommandError> {
+    let row = resolve_row(root, writable, id)?;
+    let enabled = row.disk.active.is_some();
+    let path = row
+        .disk
+        .active
+        .or(row.disk.disabled)
+        .ok_or_else(|| invalid_argument("所选 Mod 已不存在。"))?;
+    Ok((row.base, path, enabled))
+}
+
 struct ModRemoval {
     preview: LocalModRemovePreview,
     relative_path: String,
