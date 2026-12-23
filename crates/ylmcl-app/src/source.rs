@@ -881,7 +881,7 @@ async fn fetch_installer_artifact(
             ylmcl_download::DownloadError::Cancelled { .. } => {
                 cancellation_error("while downloading installer jar")
             }
-            other => failure(other.to_string()),
+            other => crate::download_problem::download(failure(other.to_string()), &other),
         })?;
     }
     check_cancel(cancel, "before reading installer jar")?;

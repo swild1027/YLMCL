@@ -1028,6 +1028,42 @@ async fn a_reopened_launcher_checks_the_game_before_mutating_resources() {
 }
 
 #[tokio::test]
+async fn a_stale_resource_location_cannot_change_a_save_or_configuration() {
+    let fixture = ModUpdateFixture::new().await;
+    let record = &receipts(fixture.data.path())[0];
+    for target in [
+        "config/keys.json",
+        "saves/my-world/level.dat",
+        "versions/another/mods/a.jar",
+    ] {
+        let path = fixture.game_dir.join(target);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, OLD_MOD).unwrap();
+        let mut stale = fixture.receipt.clone();
+        stale.relative_path = target.into();
+        stale.file_name = path.file_name().unwrap().to_str().unwrap().into();
+        let bytes = serde_json::to_vec(&stale).unwrap();
+        std::fs::write(record, &bytes).unwrap();
+        let toggle = ResourceSetEnabledRequest {
+            instance_id: stale.instance_id.clone(),
+            receipt_id: stale.receipt_id.clone(),
+            enabled: false,
+        };
+        let remove = ResourceHandleRequest {
+            instance_id: stale.instance_id,
+            receipt_id: stale.receipt_id,
+        };
+        assert!(
+            fixture.app.set_resource_enabled(toggle).is_err(),
+            "{target}"
+        );
+        assert!(fixture.app.remove_resource(remove).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), OLD_MOD);
+        assert_eq!(std::fs::read(record).unwrap(), bytes);
+    }
+}
+
+#[tokio::test]
 async fn a_conflicting_disabled_copy_does_not_partially_remove_the_installed_resource() {
     let fixture = ModUpdateFixture::new().await;
     let active = fixture.game_dir.join(&fixture.receipt.relative_path);
@@ -1411,7 +1447,16 @@ async fn an_existing_unmanaged_file_is_never_overwritten() {
     let moved = instance.game_dir.join("mods-away");
     std::fs::rename(&mods, &moved).unwrap();
     assert!(folder().is_err());
+    std::fs::create_dir(&mods).unwrap();
+    std::fs::write(mods.join("example-mod.jar"), b"unrelated").unwrap();
+    assert!(
+        folder().is_err(),
+        "same path now belongs to a different folder"
+    );
+    std::fs::remove_file(mods.join("example-mod.jar")).unwrap();
+    std::fs::remove_dir(&mods).unwrap();
     std::fs::rename(&moved, &mods).unwrap();
+    assert_eq!(folder().unwrap(), mods);
     let retry = app.retry_download(&task.task_id).unwrap();
     assert_ne!(task.execution_id, retry.execution_id);
     app.wait_download(&task.task_id).await.unwrap();

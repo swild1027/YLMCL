@@ -1823,7 +1823,7 @@ pub(crate) fn validate_launch(
     // after independent exit. Ordinary instances do not open the optional pool.
     let working;
     let game = if let Some(local_instance) = instance.filter(|row| row.is_local()) {
-        working = crate::resource_install::ResourceDirs::for_instance(local_instance)?.writable;
+        working = crate::game_files::GameDirs::for_instance(local_instance)?.writable;
         working.as_path()
     } else {
         game

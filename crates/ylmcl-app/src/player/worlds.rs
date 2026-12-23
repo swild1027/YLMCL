@@ -28,7 +28,7 @@ impl AppService {
         let i = instances::load(self.require_data_dir()?, instance)?;
         let _guard = self.stopped(&i)?;
         let root = checked_under(
-            &crate::resource_install::resource_root(self.require_data_dir()?, instance)?.writable,
+            &crate::game_files::GameDirs::load(self.require_data_dir()?, instance)?.writable,
             &Path::new("saves").join(segment(&world)?),
         )?;
         if !root.is_dir() {
@@ -71,8 +71,7 @@ impl AppService {
         {
             return Err(invalid("验收卡与试验副本的来源不符。"));
         }
-        let root =
-            crate::resource_install::resource_root(self.require_data_dir()?, trial)?.writable;
+        let root = crate::game_files::GameDirs::load(self.require_data_dir()?, trial)?.writable;
         Ok((
             card.clone(),
             checked_under(&root, &Path::new("saves").join(segment(&card.world)?))?,

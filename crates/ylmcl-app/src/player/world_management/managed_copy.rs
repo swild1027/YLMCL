@@ -111,7 +111,7 @@ fn read_source(inst: &instances::LoadedInstance) -> Result<ReviewedGame> {
             "缺少版本说明或版本记录不完整，请先在原启动器补全游戏，再重新接入。",
         ));
     }
-    let dirs = resource_install::ResourceDirs::for_instance(inst)?;
+    let dirs = crate::game_files::GameDirs::for_instance(inst)?;
     normal(&dirs.root)?;
     let relative = dirs.writable.strip_prefix(&dirs.root).map_err(error)?;
     normal(&checked_under(&dirs.root, relative)?)?;

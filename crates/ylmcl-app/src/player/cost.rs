@@ -322,7 +322,7 @@ impl AppService {
             &instance.id,
             &instance.game_dir,
         );
-        let dirs = resource_install::resource_root(self.require_data_dir()?, &instance.id)?;
+        let dirs = crate::game_files::GameDirs::load(self.require_data_dir()?, &instance.id)?;
         let target = request.target.as_ref().map_or_else(
             || ylmcl_contract::ResourceInstallTarget::Mods {
                 instance_id: instance.id.clone(),

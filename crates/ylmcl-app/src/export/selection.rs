@@ -358,17 +358,17 @@ impl Evidence {
         })
     }
 }
-pub(crate) fn source_root(app: &AppService, id: &str) -> Result<resource_install::ResourceDirs> {
-    checked_dirs(resource_install::resource_root(
+pub(crate) fn source_root(app: &AppService, id: &str) -> Result<crate::game_files::GameDirs> {
+    checked_dirs(crate::game_files::GameDirs::load(
         app.require_data_dir()?,
         id,
     )?)
 }
 
 pub(crate) fn checked_dirs(
-    dirs: resource_install::ResourceDirs,
-) -> Result<resource_install::ResourceDirs> {
-    resource_install::ensure_writable(&dirs)?;
+    dirs: crate::game_files::GameDirs,
+) -> Result<crate::game_files::GameDirs> {
+    dirs.require_isolation()?;
     plain(&dirs.root)?;
     let rel = dirs.writable.strip_prefix(&dirs.root).map_err(bad)?;
     let mut dir = dirs.root.clone();
@@ -394,7 +394,7 @@ impl AppService {
     ) -> Result<Catalog> {
         let data = self.require_data_dir()?;
         let instance = instances::load(data, id)?;
-        let dirs = checked_dirs(resource_install::ResourceDirs::for_instance(&instance)?)?;
+        let dirs = checked_dirs(crate::game_files::GameDirs::for_instance(&instance)?)?;
         let mut c = Catalog {
             world: world.map(str::to_owned),
             root: dirs.writable.clone(),
@@ -419,7 +419,7 @@ impl AppService {
                 }
                 Err(_) => c.warnings.push("附加内容记录不可用。".into()),
             }
-            for receipt in resource_install::instance_receipts(data, id, &dirs.root) {
+            for receipt in crate::resource_install::instance_receipts(data, id, &dirs.root) {
                 if let Ok(p) = dirs
                     .root
                     .join(receipt.relative_path)

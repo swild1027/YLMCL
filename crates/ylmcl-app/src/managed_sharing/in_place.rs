@@ -28,7 +28,7 @@ pub(super) fn location(data: &Path, i: &LoadedInstance) -> Result<(PathBuf, Path
     if !i.is_local() {
         return visible_game(&local(data)?, i);
     }
-    let dirs = crate::resource_install::ResourceDirs::for_instance(i)?;
+    let dirs = crate::game_files::GameDirs::for_instance(i)?;
     let rel = dirs.writable.strip_prefix(&dirs.root).map_err(failure)?;
     let version = i.runtime_version()?;
     if !i.id().starts_with("local-")
@@ -65,7 +65,8 @@ pub(super) fn client() -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder();
     #[cfg(test)]
     let builder = builder.no_proxy();
-    builder.user_agent(concat!(
+    builder
+        .user_agent(concat!(
             "YLMCL/",
             env!("CARGO_PKG_VERSION"),
             " (managed storage)"

@@ -29,13 +29,12 @@ pub use server_creation::{
 mod tasks;
 mod versions;
 pub use tasks::{
-    PackRequirement,
     ActiveDownloads, CatalogPackDownloadRequest, CatalogPackRelease, DownloadAttempt,
-    DownloadExecutionDetails, DownloadOriginActivity, DownloadRecipe, DownloadStage,
+    DownloadExecutionDetails, DownloadKind, DownloadOriginActivity, DownloadRecipe, DownloadStage,
     DownloadStageState, DownloadTaskList, DownloadTaskPage, DownloadTaskSnapshot,
     DownloadTaskState, DownloadTaskSummary, LocalPackDownloadRequest, OnlinePackDownloadRequest,
-    PackDownloadResult, PrismCopyPreview, PrismCopyRequest, UrlDownloadRequest, UrlDownloadResult,
-    UrlVerification,
+    PackDownloadResult, PackRequirement, PrismCopyPreview, PrismCopyRequest, UrlDownloadRequest,
+    UrlDownloadResult, UrlVerification,
 };
 
 pub use acquisition::{
@@ -173,10 +172,30 @@ impl ErrorCode {
     }
 }
 
+/// Specific facts for the player UI. Legacy diagnostics have no problem field
+/// and never grant permission to open a path or change a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DownloadProblem {
+    ResourceConflict {
+        file_name: String,
+        location: String,
+    },
+    DisabledResource,
+    Integrity,
+    StorageFull,
+    AccessDenied,
+    Archive,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandError {
     pub code: ErrorCode,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Box<DownloadProblem>>,
 }
 
 impl CommandError {
@@ -184,7 +203,13 @@ impl CommandError {
         Self {
             code,
             message: message.into(),
+            problem: None,
         }
+    }
+
+    pub fn with_problem(mut self, problem: DownloadProblem) -> Self {
+        self.problem = Some(Box::new(problem));
+        self
     }
 
     pub fn invalid_argument(message: impl Into<String>) -> Self {
@@ -196,7 +221,7 @@ impl CommandError {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"code": self.code.as_str(), "message": self.message})
+        json!(self)
     }
 }
 

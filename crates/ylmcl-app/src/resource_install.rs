@@ -22,101 +22,88 @@ use ylmcl_contract::{
 use ylmcl_download::{DownloadOptions, DownloadSpec};
 use ylmcl_storage::sha1_hex;
 
-use crate::{instances, modpack, resource_source, runtime, AppService};
+use crate::{modpack, resource_source, runtime, AppService};
 
-const NAME_CONFLICT: &str =
-    " already exists and is not managed by this receipt or has changed; move it before installing this file";
+use crate::game_files::GameDirs;
+use ylmcl_contract::DownloadProblem;
 
 impl AppService {
-    /// Display only. Never hand a path from an error or history record to the OS.
+    /// Names are for display only. Never send an error string to the OS.
     pub fn resource_conflict_name(error: &CommandError) -> Option<&str> {
-        if error.code != ErrorCode::InstallFailed {
+        let DownloadProblem::ResourceConflict { file_name, .. } = error.problem.as_deref()? else {
             return None;
-        }
-        let file = Path::new(error.message.strip_suffix(NAME_CONFLICT)?)
-            .file_name()?
-            .to_str()?;
-        resource_source::checked_file_name(file).ok()
+        };
+        (error.code == ErrorCode::InstallFailed)
+            .then(|| resource_source::checked_file_name(file_name).ok())
+            .flatten()
+            .filter(|name| *name == file_name)
     }
 }
 
-/// Re-derive the folder from the current installation and the exact recipe.
-/// A moved instance or a changed isolation policy invalidates the old action.
+/// Include both the observed physical directory and the chosen location.
+/// A digest has no launch authority and avoids persisting an absolute path.
+fn location(dir: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let id = ylmcl_storage::directory_identity(dir).ok()??;
+    let bytes = serde_json::to_vec(&(dir, id)).ok()?;
+    Some(format!("{:x}", Sha256::digest(bytes)))
+}
+
 pub(crate) fn conflict_folder(
-    dirs: ResourceDirs,
+    dirs: GameDirs,
     target: &ResourceInstallTarget,
     error: &CommandError,
 ) -> Result<PathBuf, CommandError> {
     let changed = || CommandError::invalid_argument("资源位置已变化，请回到这份游戏核对安装目录。");
     target.validate()?;
-    ensure_writable(&dirs)?;
-    let child = dirs
-        .writable
-        .strip_prefix(&dirs.root)
-        .map_err(|_| changed())?
-        .join(target.relative_dir());
-    let dir = crate::player::checked_under(&dirs.root, &child).map_err(|_| changed())?;
+    dirs.require_isolation()?;
+    let dir = dirs.checked_path(Path::new(&target.relative_dir()))?;
     let file = AppService::resource_conflict_name(error).ok_or_else(changed)?;
-    let expected = dir.join(file);
-    if !dir.is_dir() || error.message.strip_suffix(NAME_CONFLICT) != expected.to_str() {
+    let Some(DownloadProblem::ResourceConflict {
+        location: expected, ..
+    }) = error.problem.as_deref()
+    else {
+        return Err(changed());
+    };
+    if location(&dir).as_ref() != Some(expected)
+        || observe_resource_slot(&dir.join(file), &dir.join(format!("{file}.disabled")))?
+            != Some(true)
+    {
         return Err(changed());
     }
     Ok(dir)
 }
 
-pub(crate) struct ResourceDirs {
-    pub root: PathBuf,
-    pub writable: PathBuf,
-    /// An external local version shares its game root with other versions.
-    /// Reading/locating is allowed; file writes need a version-owned directory.
-    pub shared: bool,
-}
-
-/// Resolve the writable directory once, using the persisted installation's
-/// isolation decision. Resource receipts stay relative to the root game tree.
-pub(crate) fn resource_root(
-    data_dir: &Path,
-    instance_id: &str,
-) -> Result<ResourceDirs, CommandError> {
-    ResourceDirs::for_instance(&instances::load(data_dir, instance_id)?)
-}
-
-impl ResourceDirs {
-    pub(crate) fn for_instance(instance: &instances::LoadedInstance) -> Result<Self, CommandError> {
-        let root = instance.game_dir();
-        let writable = instance
-            .writable_game_dir(&instance.runtime_version()?, instance.isolation_override()?);
-        Ok(Self {
-            shared: instance.is_local() && writable == root,
-            root,
-            writable,
-        })
+/// A historical receipt can identify content. Its path alone is not permission
+/// to edit the root, a different isolated version, a save, or a configuration.
+pub(crate) fn check_slot(dirs: &GameDirs, receipt: &ResourceReceipt) -> Result<(), CommandError> {
+    let changed = || CommandError::invalid_argument("资源位置与当前游戏不符，请重新读取游戏资料。");
+    dirs.require_isolation()?;
+    let prefix = dirs
+        .writable
+        .strip_prefix(&dirs.root)
+        .map_err(|_| changed())?;
+    let rel = Path::new(&receipt.relative_path)
+        .strip_prefix(prefix)
+        .map_err(|_| changed())?;
+    let name = &receipt.file_name;
+    if resource_source::checked_file_name(name)? != name || rel.file_name() != Some(name.as_ref()) {
+        return Err(changed());
     }
-}
-
-/// Reject a file write into a shared external game root. The player must pick
-/// an isolated copy; nothing is moved or merged automatically.
-pub(crate) fn ensure_writable(dirs: &ResourceDirs) -> Result<(), CommandError> {
-    if dirs.shared {
-        return Err(CommandError::invalid_argument(format!(
-            "{} is a shared external version directory; Mod/resource writes need a version-owned isolated directory",
-            dirs.writable.display()
-        )));
+    let directory = rel.parent().and_then(Path::to_str).ok_or_else(changed)?;
+    let parts: Vec<_> = directory.split(['/', '\\']).collect();
+    match parts.as_slice() {
+        ["mods" | "resourcepacks" | "shaderpacks"] => (),
+        ["saves", world, "datapacks"]
+            if resource_source::checked_file_name(world).ok() == Some(*world) =>
+        {
+            ()
+        }
+        _ => return Err(changed()),
     }
+    dirs.checked_path(rel)?;
+    dirs.checked_path(&rel.with_file_name(format!("{name}.disabled")))?;
     Ok(())
-}
-
-pub(crate) fn writable_resource_root(
-    data_dir: &Path,
-    instance_id: &str,
-    guard: &runtime::GameWriteGuard,
-) -> Result<ResourceDirs, CommandError> {
-    let dirs = resource_root(data_dir, instance_id)?;
-    if !guard.owns(&runtime::SessionScope::for_game_dir(&dirs.root)) {
-        return Err(CommandError::invalid_argument("目标实例的写入租约不匹配。"));
-    }
-    ensure_writable(&dirs)?;
-    Ok(dirs)
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -408,12 +395,14 @@ fn write_pending_install(data_dir: &Path, receipt: &ResourceReceipt) -> Result<(
 /// file. First record the intent; only the matching live file can settle it.
 pub(crate) fn publish_resource(
     data_dir: &Path,
-    game_dir: &Path,
+    dirs: &GameDirs,
     placement: Placement<'_>,
     next: &ResourceReceipt,
     staged: Option<tempfile::TempPath>,
 ) -> Result<(), CommandError> {
     next.validate()?;
+    check_slot(dirs, next)?;
+    let game_dir = &dirs.root;
     if !valid_receipt_key(&next.receipt_id) {
         return Err(CommandError::invalid_argument("无效的资源收据编号。"));
     }
@@ -497,13 +486,16 @@ fn file_sha1(path: &Path) -> Option<String> {
 
 fn download_error(error: ylmcl_download::DownloadError) -> CommandError {
     let text = error.to_string();
-    let reason = match error {
+    let reason = match &error {
         ylmcl_download::DownloadError::Storage(
             ylmcl_storage::StorageError::ChecksumMismatch { .. }
             | ylmcl_storage::StorageError::SizeMismatch { .. },
         ) => AcquisitionFailureReason::ChecksumMismatch,
         ylmcl_download::DownloadError::Storage(_) => {
-            return CommandError::new(ErrorCode::InstallFailed, text)
+            return crate::download_problem::download(
+                CommandError::new(ErrorCode::InstallFailed, text),
+                &error,
+            )
         }
         ylmcl_download::DownloadError::Cancelled { .. } => {
             return CommandError::new(ErrorCode::Cancelled, text)
@@ -513,7 +505,10 @@ fn download_error(error: ylmcl_download::DownloadError) -> CommandError {
         } => AcquisitionFailureReason::SourceRestricted,
         _ => AcquisitionFailureReason::CatalogUnavailable,
     };
-    ylmcl_contract::AcquisitionError::new(reason, text).to_command_error()
+    crate::download_problem::download(
+        ylmcl_contract::AcquisitionError::new(reason, text).to_command_error(),
+        &error,
+    )
 }
 
 impl AppService {
@@ -803,18 +798,14 @@ impl AppService {
             request.file_label.as_ref(),
             matches!(target, ResourceInstallTarget::DataPacks { .. }),
         )?;
-        let dirs = writable_resource_root(data_dir, &request.instance_id, guard)?;
+        let dirs = crate::game_files::GameDirs::for_write(data_dir, &request.instance_id, guard)?;
         let game_dir = dirs.root.as_path();
-        let writable = dirs.writable;
-        let relative_dir = writable
+        let dir = dirs.checked_path(Path::new(&target.relative_dir()))?;
+        let relative_dir = dir
             .strip_prefix(game_dir)
-            .expect("writable directory belongs to this instance")
-            .join(target.relative_dir())
+            .map_err(|_| CommandError::invalid_argument("游戏目录已变化。"))?
             .to_string_lossy()
             .replace('\\', "/");
-        let dir = relative_dir
-            .split('/')
-            .fold(game_dir.to_path_buf(), |path, part| path.join(part));
         if matches!(target, ResourceInstallTarget::DataPacks { .. }) {
             let world = dir.parent().map(Path::to_path_buf).unwrap_or_default();
             if !world.is_dir() {
@@ -825,11 +816,16 @@ impl AppService {
             }
         }
         std::fs::create_dir_all(&dir).map_err(|error| {
-            CommandError::new(
-                ErrorCode::InstallFailed,
-                format!("cannot prepare {}: {error}", dir.display()),
+            crate::download_problem::io_error(
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("cannot prepare {}: {error}", dir.display()),
+                ),
+                &error,
             )
         })?;
+        let before =
+            location(&dir).ok_or_else(|| CommandError::invalid_argument("无法核对资源目录。"))?;
         let source_id = request.source.id();
         let receipts = instance_receipts(data_dir, &request.instance_id, game_dir);
         let existing = receipts.iter().find(|receipt| {
@@ -838,6 +834,7 @@ impl AppService {
                 && Path::new(&receipt.relative_path).parent() == Some(Path::new(&relative_dir))
         });
         if let Some(receipt) = existing {
+            check_slot(&dirs, receipt)?;
             file_name.clone_from(&receipt.file_name);
         }
         let relative_path = format!("{relative_dir}/{file_name}");
@@ -886,13 +883,13 @@ impl AppService {
             Some(false) => {
                 return Err(CommandError::invalid_argument(
                     "this file name is already present as a disabled file; enable or remove it from installed content",
-                ));
+                ).with_problem(DownloadProblem::DisabledResource));
             }
             Some(true) => {
                 return Err(CommandError::new(
                     ErrorCode::InstallFailed,
-                    format!("{}{NAME_CONFLICT}", destination.display(),),
-                ));
+                    format!("{file_name} already exists and is not managed by this receipt or has changed"),
+                ).with_problem(DownloadProblem::ResourceConflict { file_name, location: before }));
             }
             None => {}
         }
@@ -928,9 +925,15 @@ impl AppService {
         };
         receipt.validate()?;
         job.admit_publication().await?;
+        let current = GameDirs::for_write(data_dir, &request.instance_id, guard)?;
+        if current.writable != dirs.writable || location(&dir).as_ref() != Some(&before) {
+            return Err(CommandError::invalid_argument(
+                "下载期间资源目录已变化，未安装。",
+            ));
+        }
         publish_resource(
             data_dir,
-            game_dir,
+            &current,
             Placement::New { previous },
             &receipt,
             Some(staging),
@@ -1258,7 +1261,7 @@ pub(crate) fn observe_resource_slot(
     disabled: &Path,
 ) -> Result<Option<bool>, CommandError> {
     let present = |path: &Path| match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(meta) if meta.is_file() && !crate::player::is_link(&meta) => Ok(true),
         Ok(_) => Err(CommandError::invalid_argument(format!(
             "{} 不是普通文件，未修改资源。",
             path.display()
@@ -1365,7 +1368,7 @@ fn ensure_not_required(
 impl AppService {
     /// Directory ids from this instance's actual saves folder, ready for the UI.
     pub fn list_resource_worlds(&self, instance_id: &str) -> Result<Vec<String>, CommandError> {
-        let dirs = resource_root(self.require_data_dir()?, instance_id)?;
+        let dirs = crate::game_files::GameDirs::load(self.require_data_dir()?, instance_id)?;
         let entries = match std::fs::read_dir(dirs.writable.join("saves")) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1491,7 +1494,7 @@ impl AppService {
     ) -> Result<Vec<String>, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?;
-        let dirs = writable_resource_root(data_dir, &request.instance_id, guard)?;
+        let dirs = crate::game_files::GameDirs::for_write(data_dir, &request.instance_id, guard)?;
         let path = receipt_path(data_dir, &request.receipt_id);
         let receipt = read_receipt(&path, &request.instance_id, &dirs.root).ok_or_else(|| {
             CommandError::invalid_argument(format!(
@@ -1499,6 +1502,7 @@ impl AppService {
                 request.receipt_id
             ))
         })?;
+        check_slot(&dirs, &receipt)?;
         let warnings = ensure_not_required(data_dir, &dirs.root, &receipt)?;
 
         let storage = |path: &Path, action: &str, error: std::io::Error| {
@@ -1588,7 +1592,7 @@ impl AppService {
     ) -> Result<ResourceToggleOutcome, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?.to_path_buf();
-        let dirs = writable_resource_root(&data_dir, &request.instance_id, guard)?;
+        let dirs = crate::game_files::GameDirs::for_write(&data_dir, &request.instance_id, guard)?;
         let game_dir = &dirs.root;
         let result = (|| -> Result<ResourceToggleOutcome, CommandError> {
             let path = receipt_path(&data_dir, &request.receipt_id);
@@ -1599,6 +1603,7 @@ impl AppService {
                         request.receipt_id
                     ))
                 })?;
+            check_slot(&dirs, &receipt)?;
             let active = active_path(game_dir, &receipt);
             let disabled = disabled_path(game_dir, &receipt);
             let observed = observe_resource_slot(&active, &disabled)?.ok_or_else(|| {

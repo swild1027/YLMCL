@@ -1,6 +1,6 @@
 //! Display only measured work. Bytes for one archive and counts for the
 //! subsequent game install deliberately have different denominators.
-use super::{Snapshot, State, bytes, stage_amount, stage_label, state, state_color};
+use super::{Kind, Snapshot, State, bytes, stage_amount, stage_label, state, state_color};
 use crate::ui;
 use gpui_kit::{
     assets::IconName, base::TestSupportExt as _, component::ActiveTheme,
@@ -50,7 +50,8 @@ fn is_file(id: &str) -> bool {
 }
 
 fn kind_label(task: &Snapshot, s: &Stage) -> &'static str {
-    if s.id == "downloading" && s.unit.as_deref() == Some("bytes") && task.kind == "pack" {
+    if s.id == "downloading" && s.unit.as_deref() == Some("bytes") && task.task_kind() == Kind::Pack
+    {
         return "下载整合包原包";
     }
     if s.id == "installing_loader" {
@@ -61,7 +62,7 @@ fn kind_label(task: &Snapshot, s: &Stage) -> &'static str {
             return "运行 Forge 安装程序";
         }
     }
-    stage_label(&task.kind, &s.id)
+    stage_label(task.task_kind(), &s.id)
 }
 
 fn current(task: &Snapshot) -> Option<&Stage> {
@@ -100,7 +101,7 @@ pub(super) fn headline(task: &Snapshot, cx: &App) -> Div {
     {
         let stage = current(task);
         let label = stage.map_or_else(
-            || stage_label(&task.kind, &task.phase),
+            || stage_label(task.task_kind(), &task.phase),
             |s| kind_label(task, s),
         );
         let mut amount = stage.and_then(stage_amount);
@@ -251,17 +252,14 @@ fn draw_row(task: &Snapshot, s: &Stage, cx: &App) -> impl IntoElement + use<> {
 
 pub(super) fn steps(task: &Snapshot, cx: &App) -> Option<Div> {
     let archive = task.stages.iter().any(|s| s.id == "gtnh_archive")
-        || (task.kind == "pack"
+        || (task.task_kind() == Kind::Pack
             && task.source_page.as_deref()
                 == Some("https://www.gtnewhorizons.com/version-history/"));
     let mut rows: Vec<_> = task.stages.iter().filter(|s| useful(s)).collect();
-    if task.kind == "url" {
+    if task.task_kind() == Kind::Url {
         return None;
     }
-    if !archive
-        && rows.len() < 2
-        && !matches!(task.kind.as_str(), "pack" | "install" | "pack_import")
-    {
+    if !archive && rows.len() < 2 && !task.task_kind().prepares_game() {
         return None;
     }
     // Keep live work above the fold on long installations. Limit reordering

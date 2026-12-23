@@ -35,8 +35,8 @@ mod atlauncher;
 mod client;
 mod ftb;
 mod hmcl;
-pub mod intake;
 pub(crate) mod independent;
+pub mod intake;
 mod lineage;
 mod overlap;
 mod packwiz;
@@ -56,7 +56,10 @@ pub(crate) use upgrade::review_only;
 
 enum PackFormat {
     Modrinth(Option<ylmcl_contract::PlatformPackOrigin>),
-    CurseForge(Option<ylmcl_contract::PlatformPackOrigin>, Vec<ylmcl_contract::PackRequirement>),
+    CurseForge(
+        Option<ylmcl_contract::PlatformPackOrigin>,
+        Vec<ylmcl_contract::PackRequirement>,
+    ),
     Prism,
     Hmcl,
     Mcbbs,
@@ -178,9 +181,11 @@ pub(crate) async fn import_local(
             Some(intake::Pack::Ftb) => (PackFormat::Ftb, ftb::parse(&bytes)?),
             Some(intake::Pack::AtLauncher) => (PackFormat::Atlauncher, atlauncher::parse(&bytes)?),
             Some(intake::Pack::Solder) => (PackFormat::Solder, solder::parse(&bytes)?),
-            _=>return Err(CommandError::invalid_argument(
-                "无法识别此分发清单，请选择具体版本的 FTB、Solder 或 ATLauncher 清单。",
-            )),
+            _ => {
+                return Err(CommandError::invalid_argument(
+                    "无法识别此分发清单，请选择具体版本的 FTB、Solder 或 ATLauncher 清单。",
+                ))
+            }
         };
         return import_plan(service, job, data_dir, request, None, pack, format).await;
     }
@@ -411,8 +416,18 @@ async fn import_curseforge_manifest<'a>(
     let mut overrides = checked_overrides_prefix(&prefix)?;
     overrides.memory_mb = recommended;
     if service.config.pack_inbox.is_none() && !needs.is_empty() {
-        let n=&needs[0];
-        return Err(ylmcl_contract::AcquisitionError::new(ylmcl_contract::AcquisitionFailureReason::SourceRestricted,format!("有 {} 个必需文件无法自动下载。{} · {}。{}",needs.len(),n.path,n.reason,n.page)).to_command_error());
+        let n = &needs[0];
+        return Err(ylmcl_contract::AcquisitionError::new(
+            ylmcl_contract::AcquisitionFailureReason::SourceRestricted,
+            format!(
+                "有 {} 个必需文件无法自动下载。{} · {}。{}",
+                needs.len(),
+                n.path,
+                n.reason,
+                n.page
+            ),
+        )
+        .to_command_error());
     }
     import_plan(
         service,
@@ -646,7 +661,7 @@ async fn import_plan(
             components: loader_component.clone().into_iter().collect(),
         },
     )?;
-    instance.document.pack_memory_mb=overrides.memory_mb.filter(|mb|(512..=65536).contains(mb));
+    instance.document.pack_memory_mb = overrides.memory_mb.filter(|mb| (512..=65536).contains(mb));
     let scope = crate::runtime::SessionScope::for_instance(&instance);
     job.reserve_scope(&service.coordination, scope)?;
     let game_dir = instance.game_dir();
@@ -996,7 +1011,10 @@ async fn populate(
         service.file_downloader(Some(job))?
     };
     let cache = service.configured_file_cache(Some(job))?.map(Arc::new);
-    let needs = match source { PackFormat::CurseForge(_, needs) => needs.as_slice(), _=>&[] };
+    let needs = match source {
+        PackFormat::CurseForge(_, needs) => needs.as_slice(),
+        _ => &[],
+    };
     let transfers = plan
         .files
         .iter()
@@ -1131,8 +1149,12 @@ async fn populate(
         Ok::<_, CommandError>(result)
     };
     let delivery = curseforge::supply::Delivery {
-        service,job,cancel:&token,cache:cache.as_deref().map(PathBuf::as_path),
-        game:pending.as_ref().map_or(game_dir, |d| d.path()),download:&download,
+        service,
+        job,
+        cancel: &token,
+        cache: cache.as_deref().map(PathBuf::as_path),
+        game: pending.as_ref().map_or(game_dir, |d| d.path()),
+        download: &download,
     };
     let bulk = async {
         let game_dir = delivery.game;
@@ -1228,9 +1250,12 @@ async fn populate(
                         DownloadError::Cancelled { .. } => {
                             cancellation_error("while downloading a pack file")
                         }
-                        other => CommandError::new(
-                            ErrorCode::InstallFailed,
-                            format!("cannot download pack file {}: {other}", target.display()),
+                        other => crate::download_problem::download(
+                            CommandError::new(
+                                ErrorCode::InstallFailed,
+                                format!("cannot download pack file {}: {other}", target.display()),
+                            ),
+                            &other,
                         ),
                     })
                 }
@@ -1245,7 +1270,12 @@ async fn populate(
                     if pending.is_none() || started.load(std::sync::atomic::Ordering::Relaxed) {
                         job.import_update(&PackImportUpdate::ProcessingFiles { completed, total });
                     } else {
-                        job.stage_count("processing_files", completed as u64, total as u64, "files");
+                        job.stage_count(
+                            "processing_files",
+                            completed as u64,
+                            total as u64,
+                            "files",
+                        );
                         interim.store(completed, std::sync::atomic::Ordering::Relaxed);
                     }
                     last_report = std::time::Instant::now();
@@ -1265,24 +1295,36 @@ async fn populate(
     };
 
     let files = async {
-        if needs.is_empty() { return Ok((bulk.await?,Vec::new())); }
-        overlap::join(Box::pin(bulk), Box::pin(delivery.automatic(needs.to_vec())), &token, || {}).await
+        if needs.is_empty() {
+            return Ok((bulk.await?, Vec::new()));
+        }
+        overlap::join(
+            Box::pin(bulk),
+            Box::pin(delivery.automatic(needs.to_vec())),
+            &token,
+            || {},
+        )
+        .await
     };
-    let ((overrides_count, extracted, prism_identities), (verified_files, remaining)) = if pending.is_some() {
-        overlap::join(Box::pin(extract), Box::pin(files), &token, || {
-            started.store(true, std::sync::atomic::Ordering::Relaxed);
-            job.import_update(&PackImportUpdate::ProcessingFiles {
-                completed: interim.load(std::sync::atomic::Ordering::Relaxed),
-                total,
-            });
-        })
-        .await?
-    } else {
-        (extract.await?, files.await?)
-    };
+    let ((overrides_count, extracted, prism_identities), (verified_files, remaining)) =
+        if pending.is_some() {
+            overlap::join(Box::pin(extract), Box::pin(files), &token, || {
+                started.store(true, std::sync::atomic::Ordering::Relaxed);
+                job.import_update(&PackImportUpdate::ProcessingFiles {
+                    completed: interim.load(std::sync::atomic::Ordering::Relaxed),
+                    total,
+                });
+            })
+            .await?
+        } else {
+            (extract.await?, files.await?)
+        };
     if !needs.is_empty() {
-        Box::pin(delivery.wait(remaining,total)).await?;
-        job.import_update(&PackImportUpdate::ProcessingFiles {completed:total,total});
+        Box::pin(delivery.wait(remaining, total)).await?;
+        job.import_update(&PackImportUpdate::ProcessingFiles {
+            completed: total,
+            total,
+        });
     }
     if let Some(pending) = pending {
         job.checkpoint().await?;
@@ -1678,6 +1720,7 @@ async fn open_pack(path: &Path) -> Result<PackArchive, CommandError> {
     tokio::task::spawn_blocking(move || {
         PackArchive::open_fingerprinted(&path).map_err(|error| {
             CommandError::invalid_argument(format!("无法打开整合包 {}：{error}", path.display()))
+                .with_problem(ylmcl_contract::DownloadProblem::Archive)
         })
     })
     .await
@@ -3872,8 +3915,12 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(imported.instance.memory_mb,None);
-        assert!(service.version_memory_preview(&imported.instance.id,None).unwrap().reason.contains("6144"));
+        assert_eq!(imported.instance.memory_mb, None);
+        assert!(service
+            .version_memory_preview(&imported.instance.id, None)
+            .unwrap()
+            .reason
+            .contains("6144"));
         assert_eq!(imported.loader.unwrap().version, "21.1.72");
         assert_eq!(
             std::fs::read(imported.instance.game_dir.join("kubejs/data/client.toml")).unwrap(),
@@ -4439,8 +4486,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.instance.name, "My CurseForge pack");
-        assert_eq!(response.instance.memory_mb,None);
-        assert!(service.version_memory_preview(&response.instance.id,None).unwrap().reason.contains("8196"));
+        assert_eq!(response.instance.memory_mb, None);
+        assert!(service
+            .version_memory_preview(&response.instance.id, None)
+            .unwrap()
+            .reason
+            .contains("8196"));
         assert!(crate::source::source_supports_install(
             &response.instance.source
         ));

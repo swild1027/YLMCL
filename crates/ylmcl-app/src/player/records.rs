@@ -41,13 +41,13 @@ struct Edit {
     undone: bool,
 }
 fn file_owner(
-    dirs: &crate::resource_install::ResourceDirs,
+    dirs: &crate::game_files::GameDirs,
     target: &EnvironmentTarget,
 ) -> Result<Option<ylmcl_storage::deployment::Identity>> {
     if *target == EnvironmentTarget::RuntimeSettings {
         return Ok(None);
     }
-    crate::resource_install::ensure_writable(dirs)?;
+    dirs.require_isolation()?;
     let owner = ylmcl_storage::directory_identity(&dirs.writable)
         .map_err(error)?
         .ok_or_else(|| invalid("无法确认游戏目录，请核对游戏位置。"))?;
@@ -55,7 +55,7 @@ fn file_owner(
 }
 
 impl Edit {
-    fn check_directory(&self, dirs: &crate::resource_install::ResourceDirs) -> Result<()> {
+    fn check_directory(&self, dirs: &crate::game_files::GameDirs) -> Result<()> {
         if self.directory != file_owner(dirs, &self.target)? {
             return Err(invalid(
                 "无法确认这是记录改动时的游戏目录，未修改文件。请核对游戏位置和版本隔离设置。",
@@ -248,7 +248,7 @@ impl AppService {
         let _guard = self.stopped(&i)?;
         let _settings = crate::version_settings::lock(data, instance)?;
         let i = instances::load(data, instance)?;
-        let dirs = crate::resource_install::resource_root(data, instance)?;
+        let dirs = crate::game_files::GameDirs::load(data, instance)?;
         let directory = file_owner(&dirs, &target)?;
         let before = capture(&i, &dirs.writable, &target)?;
         let world_before = matches!(target, EnvironmentTarget::ModEnabled { .. })
@@ -287,7 +287,7 @@ impl AppService {
         let mut edit: Edit = read_json(&path)?;
         let i = instances::load(data, instance)?;
         let _guard = self.stopped(&i)?;
-        let dirs = crate::resource_install::resource_root(data, instance)?;
+        let dirs = crate::game_files::GameDirs::load(data, instance)?;
         if edit.id != id {
             return Err(invalid("环境记录与选中的改动不一致。"));
         }
@@ -405,11 +405,11 @@ impl AppService {
                         )?;
                     }
                     (Captured::Visual(bytes), _) => {
-                        crate::resource_install::ensure_writable(&dirs)?;
+                        dirs.require_isolation()?;
                         if capture(&i, &dirs.writable, &edit.target)? != *after {
                             return Err(invalid("光影设置在预览之后改变了。"));
                         }
-                        let current_dirs = crate::resource_install::resource_root(data, instance)?;
+                        let current_dirs = crate::game_files::GameDirs::load(data, instance)?;
                         edit.check_directory(&current_dirs)?;
                         let p = visual_path(&current_dirs.writable, &edit.target)?;
                         if let Some(bytes) = bytes {

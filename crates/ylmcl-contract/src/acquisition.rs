@@ -1138,7 +1138,7 @@ impl ResourceReceipt {
         require_text(&self.file_id, "receipt file_id")?;
         require_text(&self.file_name, "receipt file_name")?;
         require_text(&self.relative_path, "receipt relative_path")?;
-        if self.sha1.len() != 40 {
+        if self.sha1.len() != 40 || !self.sha1.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(CommandError::invalid_argument(
                 "receipt sha1 must be 40 hexadecimal characters",
             ));
@@ -1148,7 +1148,8 @@ impl ResourceReceipt {
             || self
                 .relative_path
                 .split(['/', '\\'])
-                .any(|part| matches!(part, "." | ".."))
+                .any(|part| matches!(part, "" | "." | ".."))
+            || self.relative_path.rsplit(['/', '\\']).next() != Some(self.file_name.as_str())
         {
             return Err(CommandError::invalid_argument(
                 "receipt relative_path must stay inside the instance",

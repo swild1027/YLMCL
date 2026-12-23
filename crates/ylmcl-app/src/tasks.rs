@@ -12,9 +12,10 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use ylmcl_contract::{
-    CommandError, DownloadAttempt, DownloadExecutionDetails, DownloadRecipe, DownloadStage,
-    DownloadStageState as StageState, DownloadTaskSnapshot, DownloadTaskState as State,
-    DownloadTaskSummary, ErrorCode, PackImportUpdate, StartInstallRequest,
+    CommandError, DownloadAttempt, DownloadExecutionDetails, DownloadKind, DownloadRecipe,
+    DownloadStage, DownloadStageState as StageState, DownloadTaskSnapshot,
+    DownloadTaskState as State, DownloadTaskSummary, ErrorCode, PackImportUpdate,
+    StartInstallRequest,
 };
 use ylmcl_orchestrator::{InstallEvent, InstallState};
 
@@ -91,7 +92,9 @@ impl TaskFacts {
     fn into_snapshot(self) -> DownloadTaskSnapshot {
         // Older receipts also identify how the saved file was verified.
         // Never substitute bytes received (a cache hit may receive none).
-        let verified_bytes = if self.kind == "url" && self.state == State::Succeeded {
+        let verified_bytes = if DownloadKind::from_wire(&self.kind) == DownloadKind::Url
+            && self.state == State::Succeeded
+        {
             self.result.as_deref().and_then(|value| {
                 let result = ylmcl_contract::UrlDownloadResult::deserialize(value).ok()?;
                 use ylmcl_contract::UrlVerification::*;
@@ -257,7 +260,8 @@ impl TaskEntry {
                 .as_ref()
                 .is_some_and(matches),
             Self::Succeeded { summary, .. } => {
-                summary.kind == "install" && summary.instance_id.as_deref() == Some(instance)
+                summary.task_kind() == DownloadKind::Install
+                    && summary.instance_id.as_deref() == Some(instance)
             }
         }
     }
@@ -415,7 +419,7 @@ impl ActiveTasks {
             }
             state.successes.push_back((sequence, summary.clone()));
         }
-        if summary.kind == "java" && summary.state == State::Succeeded {
+        if summary.task_kind() == DownloadKind::Java && summary.state == State::Succeeded {
             state.java_revision += 1;
         }
         if job.was_discarded() {
@@ -895,11 +899,12 @@ impl Tasks {
         if job.task_record.lock().unwrap().is_some() {
             return Ok(());
         }
-        let (kind, _, instance_id) = recipe_identity(&recipe);
+        let kind = recipe.task_kind();
+        let instance_id = recipe.initial_instance().map(str::to_owned);
         let source_page = crate::url_download::public_source(&recipe);
         let title = job.activity().title;
         let record = TaskRecord {
-            pack_root: if matches!(kind.as_str(), "pack" | "pack_import") {
+            pack_root: if kind.is_pack() {
                 data_dir
                     .map(|data| crate::storage_center::bind_pack_root(data, None))
                     .transpose()?
@@ -913,7 +918,7 @@ impl Tasks {
                 task_id: job.id.clone(),
                 execution_id: crate::job::next_id(),
                 attempt: 1,
-                kind,
+                kind: kind.as_str().to_owned(),
                 title,
                 instance_id,
                 created_unix_ms: now_ms(),
@@ -1135,80 +1140,27 @@ impl Tasks {
     }
 }
 
-fn recipe_identity(recipe: &DownloadRecipe) -> (String, String, Option<String>) {
+fn recipe_title(recipe: &DownloadRecipe) -> String {
     match recipe {
-        DownloadRecipe::Install(request) => (
-            "install".into(),
-            match &request.target {
-                ylmcl_contract::InstallDestination::Instance { .. } => "Minecraft".into(),
-                ylmcl_contract::InstallDestination::Directory { version, .. } => {
-                    format!("Minecraft {version}")
-                }
-            },
-            request.instance_id().map(str::to_owned),
-        ),
-        DownloadRecipe::ImportPack(request) => (
-            "pack".into(),
-            request
-                .pack
-                .name
-                .clone()
-                .unwrap_or_else(|| "本地整合包".into()),
-            None,
-        ),
-        DownloadRecipe::OnlinePack(request) => (
-            "pack".into(),
-            request
-                .pack
-                .name
-                .clone()
-                .unwrap_or_else(|| "在线整合包".into()),
-            None,
-        ),
-        DownloadRecipe::CatalogPack(request) => (
-            "pack".into(),
-            request
-                .name
-                .clone()
-                .unwrap_or_else(|| "在线目录整合包".into()),
-            None,
-        ),
-        DownloadRecipe::PreparePrismCopy(request) => {
-            ("pack_import".into(), request.name.clone(), None)
+        DownloadRecipe::Install(request) => match &request.target {
+            ylmcl_contract::InstallDestination::Instance { .. } => "Minecraft".into(),
+            ylmcl_contract::InstallDestination::Directory { version, .. } => {
+                format!("Minecraft {version}")
+            }
+        },
+        DownloadRecipe::ImportPack(r) => r.pack.name.clone().unwrap_or_else(|| "本地整合包".into()),
+        DownloadRecipe::OnlinePack(r) => r.pack.name.clone().unwrap_or_else(|| "在线整合包".into()),
+        DownloadRecipe::CatalogPack(r) => r.name.clone().unwrap_or_else(|| "在线目录整合包".into()),
+        DownloadRecipe::PreparePrismCopy(r) => r.name.clone(),
+        DownloadRecipe::PreparePack(r) => r.name.clone().unwrap_or_else(|| "本地整合包导入".into()),
+        DownloadRecipe::PrepareOnlinePack(r) => {
+            r.name.clone().unwrap_or_else(|| "在线整合包导入".into())
         }
-        DownloadRecipe::PreparePack(request) => (
-            "pack_import".into(),
-            request
-                .name
-                .clone()
-                .unwrap_or_else(|| "本地整合包导入".into()),
-            None,
-        ),
-        DownloadRecipe::PrepareOnlinePack(request) => (
-            "pack_import".into(),
-            request
-                .name
-                .clone()
-                .unwrap_or_else(|| "在线整合包导入".into()),
-            None,
-        ),
-        DownloadRecipe::Resource(request) => (
-            "resource".into(),
-            "资源安装".into(),
-            Some(request.instance_id.clone()),
-        ),
-        DownloadRecipe::Url(request) => ("url".into(), crate::url_download::title(request), None),
-        DownloadRecipe::Java(request) => (
-            "java".into(),
-            format!("Java {}", request.release.major),
-            None,
-        ),
-        DownloadRecipe::JavaAuto { major } => ("java".into(), format!("Java {major}"), None),
-        DownloadRecipe::ModUpdate(request) => (
-            "mod_update".into(),
-            format!("更新 {}", request.file_name),
-            Some(request.instance_id.clone()),
-        ),
+        DownloadRecipe::Resource(_) => "资源安装".into(),
+        DownloadRecipe::Url(r) => crate::url_download::title(r),
+        DownloadRecipe::Java(r) => format!("Java {}", r.release.major),
+        DownloadRecipe::JavaAuto { major } => format!("Java {major}"),
+        DownloadRecipe::ModUpdate(r) => format!("更新 {}", r.file_name),
     }
 }
 
@@ -1255,7 +1207,7 @@ impl Job {
             }
             record.cache = request.cache.clone();
             record.facts.instance_id = request.instance_id().map(str::to_owned);
-            if record.facts.kind == "install" {
+            if DownloadKind::from_wire(&record.facts.kind) == DownloadKind::Install {
                 record.facts.title = title.into();
             }
             record.recipe = DownloadRecipe::Install(request);
@@ -1359,7 +1311,7 @@ impl Job {
     }
     pub(crate) fn note_prepared(&self, item: &crate::instances::LoadedInstance) {
         if let Some(record) = self.task_record.lock().unwrap().as_mut() {
-            if record.facts.kind == "pack" {
+            if DownloadKind::from_wire(&record.facts.kind) == DownloadKind::Pack {
                 record.prepared_withdrawal = crate::modpack::PreparedWithdrawal::capture(item);
             }
         }
@@ -1578,7 +1530,9 @@ impl Job {
                 // A saved basename distinguishes completions from the same host
                 // without reopening the payload on every history list or toast.
                 // Derive it from the published file, never from a query string.
-                if facts.kind == "url" && facts.state == State::Succeeded {
+                if DownloadKind::from_wire(&facts.kind) == DownloadKind::Url
+                    && facts.state == State::Succeeded
+                {
                     if let Some(name) = result
                         .get("path")
                         .and_then(Value::as_str)
@@ -2277,7 +2231,7 @@ impl AppService {
             (target, record.facts.error.clone().ok_or_else(changed)?)
         };
         let dirs =
-            crate::resource_install::resource_root(self.require_data_dir()?, target.instance_id())?;
+            crate::game_files::GameDirs::load(self.require_data_dir()?, target.instance_id())?;
         crate::resource_install::conflict_folder(dirs, &target, &error)
     }
 
@@ -2332,7 +2286,7 @@ impl AppService {
         if state.shutting_down {
             return Err(CommandError::invalid_argument("启动器正在退出。"));
         }
-        let (_, title, _) = recipe_identity(&recipe);
+        let title = recipe_title(&recipe);
         let job = Arc::new(Job::new(crate::job::next_id(), PathBuf::new(), title));
         self.tasks.register(
             &job,
@@ -2357,12 +2311,8 @@ impl AppService {
     fn dispatch_download(&self, job: Arc<Job>, recipe: DownloadRecipe) {
         let tasks = Arc::clone(&self.tasks);
         let service = self.clone();
-        let prepared_only = matches!(
-            &recipe,
-            DownloadRecipe::PreparePack(_)
-                | DownloadRecipe::PrepareOnlinePack(_)
-                | DownloadRecipe::PreparePrismCopy(_)
-        );
+        let kind = recipe.task_kind();
+        let prepared_only = kind == DownloadKind::PackImport;
         let sharing = self.clone();
         let maintenance = self.download_runtime.clone();
         let cleanup_config = self.config.clone();
@@ -2371,26 +2321,13 @@ impl AppService {
             let task_job = Arc::clone(&job);
             let pipeline = tokio::spawn(async move {
                 task_job.checkpoint().await?;
-                let ready = if matches!(
-                    &recipe,
-                    DownloadRecipe::ImportPack(_)
-                        | DownloadRecipe::OnlinePack(_)
-                        | DownloadRecipe::CatalogPack(_)
-                        | DownloadRecipe::PreparePack(_)
-                        | DownloadRecipe::PreparePrismCopy(_)
-                        | DownloadRecipe::PrepareOnlinePack(_)
-                ) {
+                let ready = if kind.is_pack() {
                     task_job.resume_prepared_pack(&service).await?
                 } else {
                     None
                 };
                 let imported = if let Some(imported) = ready {
-                    if matches!(
-                        &recipe,
-                        DownloadRecipe::PreparePack(_)
-                            | DownloadRecipe::PrepareOnlinePack(_)
-                            | DownloadRecipe::PreparePrismCopy(_)
-                    ) {
+                    if prepared_only {
                         return completed(imported);
                     }
                     imported

@@ -190,9 +190,10 @@ fn transfer_error(error: DownloadError) -> CommandError {
             format!("来源返回 HTTP {status}。"),
         ),
         DownloadError::Cancelled { .. } => crate::source::cancellation_error("链接下载已取消"),
-        DownloadError::Storage(error) => {
-            CommandError::new(ErrorCode::InstallFailed, error.to_string())
-        }
+        DownloadError::Storage(error) => crate::download_problem::storage(
+            CommandError::new(ErrorCode::InstallFailed, error.to_string()),
+            &error,
+        ),
         error if error.is_cooling() => {
             CommandError::new(ErrorCode::SourceCooling, "下载来源正在退避，请稍后重试。")
         }
@@ -472,8 +473,11 @@ impl AppService {
 }
 
 fn file_error(path: &Path, error: std::io::Error) -> CommandError {
-    CommandError::new(
-        ErrorCode::InstallFailed,
-        format!("无法保存到 {}：{error}", path.display()),
+    crate::download_problem::io_error(
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("无法保存到 {}：{error}", path.display()),
+        ),
+        &error,
     )
 }

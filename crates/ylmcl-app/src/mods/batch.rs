@@ -2,9 +2,10 @@
 //! of unrelated requests. Revalidate the touched names at the final write.
 use super::*;
 use crate::{
+    game_files::GameDirs,
     instances,
     modpack::pack_intent::{BatchChoices, Choice},
-    resource_install::{self as resources, DependencySubject, DependencyWarning, ResourceDirs},
+    resource_install::{self as resources, DependencySubject, DependencyWarning},
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use ylmcl_contract::DependencyKind;
@@ -207,7 +208,7 @@ impl Relations {
 struct Batch<'a> {
     data: &'a Path,
     instance: &'a instances::LoadedInstance,
-    dirs: ResourceDirs,
+    dirs: GameDirs,
     mods: PathBuf,
     canonical_mods: PathBuf,
     directory_identity: Identity,
@@ -607,8 +608,8 @@ impl AppService {
             runtime::BusyOwner::Config("mods-batch-toggle".into()),
         )?;
         let instance = instances::load(data, instance_id)?;
-        let dirs = ResourceDirs::for_instance(&instance)?;
-        resources::ensure_writable(&dirs)?;
+        let dirs = GameDirs::for_instance(&instance)?;
+        dirs.require_isolation()?;
         let mods = dirs.writable.join("mods");
         if !guard.owns(&runtime::SessionScope::for_game_dir(&dirs.root))
             || expected_mods_dir.is_some_and(|expected| expected != mods)

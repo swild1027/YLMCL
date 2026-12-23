@@ -23,8 +23,8 @@ use std::{sync::Arc, time::Duration};
 use tokio::runtime::Handle;
 use ylmcl_app::AppService;
 use ylmcl_contract::{
-    DownloadAction, DownloadTaskSnapshot as Snapshot, DownloadTaskState as State,
-    DownloadTaskSummary as Summary,
+    DownloadAction, DownloadKind as Kind, DownloadTaskSnapshot as Snapshot,
+    DownloadTaskState as State, DownloadTaskSummary as Summary,
 };
 #[derive(Clone)]
 pub enum TaskNav {
@@ -82,11 +82,11 @@ impl Badge {
                 badge.single_waiting = (badge.waiting == 1).then(|| t.task_id.clone());
             } else {
                 if badge.count == 0 {
-                    badge.phase = task_activity(t.state, &t.kind, &t.phase).to_owned();
+                    badge.phase = task_activity(t.state, t.task_kind(), &t.phase).to_owned();
                 }
                 badge.count += 1;
             }
-            if matches!(t.kind.as_str(), "install" | "pack" | "pack_import")
+            if t.task_kind().prepares_game()
                 && let Some(id) = &t.instance_id
             {
                 badge
@@ -168,11 +168,11 @@ pub(crate) fn observe_badge(
         }
     })
 }
-fn completion_title(kind: &str) -> &'static str {
+fn completion_title(kind: Kind) -> &'static str {
     match kind {
-        "install" | "pack" | "resource" | "mod_update" => "安装完成",
-        "pack_import" => "导入完成",
-        "java" => "Java 已准备好",
+        Kind::Install | Kind::Pack | Kind::Resource | Kind::ModUpdate => "安装完成",
+        Kind::PackImport => "导入完成",
+        Kind::Java => "Java 已准备好",
         _ => "下载完成",
     }
 }
@@ -246,7 +246,7 @@ fn show_download_completions(
                 })
                 .map(crate::player::Row::display_name);
             let title = if completed.len() == 1 {
-                completion_title(&newest.kind)
+                completion_title(newest.task_kind())
             } else {
                 "下载中心 · 任务完成"
             };
@@ -263,7 +263,7 @@ fn show_download_completions(
                 format!(
                     "{} 项任务完成 · {}：{}",
                     completed.len(),
-                    completion_title(&newest.kind),
+                    completion_title(newest.task_kind()),
                     label
                 )
             };
@@ -767,9 +767,13 @@ impl Transfers {
                 },
                 None => svc
                     .retry_download(&id)
-                    .map(|job| match job.kind.as_str() {
-                        "install" | "pack" | "pack_import" => Some(TaskNav::Observe(job.task_id)),
-                        "resource" => Some(TaskNav::ResourceRetry(job.task_id, job.execution_id)),
+                    .map(|job| match job.task_kind() {
+                        Kind::Install | Kind::Pack | Kind::PackImport => {
+                            Some(TaskNav::Observe(job.task_id))
+                        }
+                        Kind::Resource => {
+                            Some(TaskNav::ResourceRetry(job.task_id, job.execution_id))
+                        }
                         _ => None,
                     })
                     .map_err(|e| e.message),
@@ -792,7 +796,6 @@ impl Transfers {
         .detach();
         cx.notify()
     }
-
 }
 // Only the detail panel needs a navigation destination. A reserved ID
 // (or a missing stage after a restart) is not proof of publication.
@@ -800,7 +803,7 @@ impl Transfers {
 // on the blocking worker, never from render or the active badge.
 fn task_detail(service: &AppService, id: &str) -> Result<Snapshot, String> {
     let mut detail = service.download_status(id).map_err(|e| e.message)?;
-    if matches!(detail.kind.as_str(), "pack" | "pack_import")
+    if detail.task_kind().is_pack()
         && matches!(
             detail.state,
             State::RequiresResume | State::Failed | State::Cancelled
@@ -814,7 +817,7 @@ fn task_detail(service: &AppService, id: &str) -> Result<Snapshot, String> {
 }
 
 fn pack_recovery(
-    kind: &str,
+    kind: Kind,
     state: State,
     can_retry: bool,
     published: bool,
@@ -823,15 +826,15 @@ fn pack_recovery(
         return None;
     }
     match (kind, published) {
-        ("pack" | "pack_import", false) => Some("继续导入"),
-        ("pack" | "install", true) => Some("继续安装"),
+        (Kind::Pack | Kind::PackImport, false) => Some("继续导入"),
+        (Kind::Pack | Kind::Install, true) => Some("继续安装"),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod recovery_tests {
-    use super::{State, pack_recovery};
+    use super::{Kind, State, pack_recovery};
 
     #[test]
     fn only_progress_being_displayed_needs_a_timer() {
@@ -889,7 +892,7 @@ mod recovery_tests {
     #[test]
     fn publication_and_recovery_are_independent() {
         let interrupted = State::RequiresResume;
-        for kind in ["pack", "pack_import"] {
+        for kind in [Kind::Pack, Kind::PackImport] {
             assert_eq!(
                 pack_recovery(kind, interrupted, true, false),
                 Some("继续导入")
@@ -898,15 +901,15 @@ mod recovery_tests {
             assert_eq!(pack_recovery(kind, State::Failed, true, false), None);
         }
         assert_eq!(
-            pack_recovery("pack", interrupted, true, true),
+            pack_recovery(Kind::Pack, interrupted, true, true),
             Some("继续安装")
         );
         assert_eq!(
-            pack_recovery("install", interrupted, true, true),
+            pack_recovery(Kind::Install, interrupted, true, true),
             Some("继续安装")
         );
-        assert_eq!(pack_recovery("install", interrupted, false, true), None);
-        assert_eq!(pack_recovery("url", interrupted, true, false), None);
+        assert_eq!(pack_recovery(Kind::Install, interrupted, false, true), None);
+        assert_eq!(pack_recovery(Kind::Url, interrupted, true, false), None);
     }
 }
 
@@ -1009,12 +1012,12 @@ fn state_color(state: State, cx: &App) -> Hsla {
     }
 }
 
-fn kind_icon(kind: &str) -> Glyph {
+fn kind_icon(kind: Kind) -> Glyph {
     match kind {
-        "install" => Glyph::Gamepad2,
-        "pack" | "pack_import" => Glyph::Package,
-        "mod_update" | "resource" => Glyph::Puzzle,
-        "java" => Glyph::Coffee,
+        Kind::Install => Glyph::Gamepad2,
+        Kind::Pack | Kind::PackImport => Glyph::Package,
+        Kind::ModUpdate | Kind::Resource => Glyph::Puzzle,
+        Kind::Java => Glyph::Coffee,
         _ => Glyph::CloudDownload,
     }
 }
@@ -1063,7 +1066,7 @@ impl Render for Transfers {
                 Some(Err(e)) => return body.child(e.clone()),
                 Some(Ok(s)) => s,
             };
-            let file = if detail.kind == "url" && detail.state == State::Succeeded {
+            let file = if detail.task_kind() == Kind::Url && detail.state == State::Succeeded {
                 detail
                     .result
                     .as_ref()
@@ -1083,7 +1086,7 @@ impl Render for Transfers {
             let blurb = if pending {
                 "待补齐文件"
             } else if detail.state == State::Succeeded {
-                completion_title(&detail.kind)
+                completion_title(detail.task_kind())
             } else {
                 state(detail.state)
             };
@@ -1101,7 +1104,7 @@ impl Render for Transfers {
                             .justify_center()
                             .bg(ink.opacity(0.11))
                             .child(
-                                component::Icon::from(kind_icon(&detail.kind))
+                                component::Icon::from(kind_icon(detail.task_kind()))
                                     .size(px(25.))
                                     .text_color(ink),
                             ),
@@ -1140,9 +1143,9 @@ impl Render for Transfers {
             if self.waiting_pack().is_some() {
                 body = body.child(Self::supply_panel(detail, cx));
             }
-            let pack = matches!(detail.kind.as_str(), "pack" | "pack_import");
+            let pack = detail.task_kind().is_pack();
             let recovery = pack_recovery(
-                &detail.kind,
+                detail.task_kind(),
                 detail.state,
                 detail.can_retry,
                 detail.instance_id.is_some(),
@@ -1151,7 +1154,7 @@ impl Render for Transfers {
             let retry_label = recovery.unwrap_or("重试任务");
             let mut controls = ui::row().flex_wrap();
             if detail.state == State::Failed
-                && detail.kind == "resource"
+                && detail.task_kind() == Kind::Resource
                 && detail
                     .error
                     .as_ref()
@@ -1187,7 +1190,7 @@ impl Render for Transfers {
             if detail.state == State::Succeeded
                 && let Some(id) = detail.instance_id.clone()
             {
-                if matches!(detail.kind.as_str(), "install" | "pack") {
+                if detail.task_kind().installs_game() {
                     let launch = id.clone();
                     controls = controls.child(
                         Button::new("launch-completed-game")
@@ -1201,14 +1204,19 @@ impl Render for Transfers {
                             })),
                     )
                 }
-                if matches!(detail.kind.as_str(), "install" | "pack" | "pack_import") {
+                if detail.task_kind().prepares_game() {
                     let game = id.clone();
-                    controls = controls.child(Button::new("task-keys").outline()
-                        .label("继承快捷键…")
-                        .tooltip("从另一份游戏选择要继承的按键，不改变首页选择")
-                        .on_click(cx.listener(move |_,_,_,cx| cx.emit(TaskNav::Inherit(game.clone())))));
+                    controls = controls.child(
+                        Button::new("task-keys")
+                            .outline()
+                            .label("继承快捷键…")
+                            .tooltip("从另一份游戏选择要继承的按键，不改变首页选择")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TaskNav::Inherit(game.clone()))
+                            })),
+                    );
                 }
-                if detail.kind == "pack_import" {
+                if detail.task_kind() == Kind::PackImport {
                     let key = id.clone();
                     controls = controls.child(
                         Button::new("find-imported-game")
@@ -1217,10 +1225,12 @@ impl Render for Transfers {
                             .label("在游戏库查看")
                             .icon(ui::icon(Glyph::Gamepad2))
                             .tooltip("副本已保存在本机。可以在游戏库继续安装，不会自动启动。")
-                            .on_click(cx.listener(move |_,_,_,cx|cx.emit(TaskNav::Library(key.clone()))))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TaskNav::Library(key.clone()))
+                            })),
                     );
                 }
-                let mod_result = detail.kind == "mod_update"
+                let mod_result = detail.task_kind() == Kind::ModUpdate
                     || detail
                         .result
                         .as_ref()
@@ -1230,7 +1240,11 @@ impl Render for Transfers {
                 controls = controls.child(
                     Button::new("manage-completed")
                         .outline()
-                        .label(if mod_result { "管理模组" } else { "管理游戏" })
+                        .label(if mod_result {
+                            "管理模组"
+                        } else {
+                            "管理游戏"
+                        })
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(TaskNav::Manage(id.clone(), mod_result))
                         })),
@@ -1259,7 +1273,7 @@ impl Render for Transfers {
                     note
                 ));
             }
-            if detail.kind == "url"
+            if detail.task_kind() == Kind::Url
                 && detail.state == State::Succeeded
                 && let Some(result) = detail.result.as_ref().and_then(|v| {
                     serde_json::from_value::<ylmcl_contract::UrlDownloadResult>(v.clone()).ok()
@@ -1338,7 +1352,7 @@ impl Render for Transfers {
                 }
                 body = body.child(links)
             }
-            if detail.kind == "resource"
+            if detail.task_kind() == Kind::Resource
                 && let Some(r) = detail
                     .result
                     .as_ref()
@@ -1502,7 +1516,10 @@ impl Render for Transfers {
                         }),
                 );
             }
-            let diagnostic = detail.instance_id.clone().filter(|_|detail.state==State::Succeeded);
+            let diagnostic = detail
+                .instance_id
+                .clone()
+                .filter(|_| detail.state == State::Succeeded);
             if !detail.stages.is_empty() || diagnostic.is_some() {
                 body = body.child(
                     self.stage_fold
@@ -1513,13 +1530,19 @@ impl Render for Transfers {
                         })),
                 );
             }
-            if self.stage_fold.open() && let Some(id)=diagnostic {
-                body=body.child(div().child(
-                    Button::new("task-diagnostics")
-                        .ghost()
-                        .label("查看这份游戏的运行诊断")
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TaskNav::Diagnostics(id.clone()))))
-                ));
+            if self.stage_fold.open()
+                && let Some(id) = diagnostic
+            {
+                body = body.child(
+                    div().child(
+                        Button::new("task-diagnostics")
+                            .ghost()
+                            .label("查看这份游戏的运行诊断")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TaskNav::Diagnostics(id.clone()))
+                            })),
+                    ),
+                );
             }
             for stage in detail.stages.iter().filter(|_| self.stage_fold.open()) {
                 use ylmcl_contract::DownloadStageState::*;
@@ -1547,7 +1570,7 @@ impl Render for Transfers {
                     Incomplete => ("未完成", cx.theme().danger),
                 };
                 let progress = stage_amount(stage).unwrap_or_default();
-                let label = stage_label(&detail.kind, &stage.id);
+                let label = stage_label(detail.task_kind(), &stage.id);
                 body = body.child(
                     div()
                         .flex()
@@ -1646,7 +1669,7 @@ impl Render for Transfers {
                     } else {
                         (
                             state_color(task.state, cx),
-                            task_activity(task.state, &task.kind, &task.phase),
+                            task_activity(task.state, task.task_kind(), &task.phase),
                         )
                     };
                     body = body.child(
@@ -1677,7 +1700,7 @@ impl Render for Transfers {
                                             .justify_center()
                                             .bg(ink.opacity(0.095))
                                             .child(
-                                                component::Icon::from(kind_icon(&task.kind))
+                                                component::Icon::from(kind_icon(task.task_kind()))
                                                     .size(px(19.))
                                                     .text_color(ink),
                                             ),

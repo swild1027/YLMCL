@@ -17,7 +17,7 @@ use ylmcl_contract::{
     EXPORT_MANIFEST_ENTRY, EXPORT_TOTAL_LIMIT_BYTES,
 };
 
-use crate::{resource_install, AppService};
+use crate::AppService;
 
 pub(crate) mod migration;
 
@@ -229,10 +229,7 @@ impl StoredArchive {
 // Collection
 // ---------------------------------------------------------------------------
 
-fn manifest_for(
-    instance: &ylmcl_contract::InstanceSummary,
-    rows: &[LocalModRow],
-) -> Vec<u8> {
+fn manifest_for(instance: &ylmcl_contract::InstanceSummary, rows: &[LocalModRow]) -> Vec<u8> {
     let game_version = instance.game_version().unwrap_or_default();
     let mods: Vec<serde_json::Value> = rows
         .iter()
@@ -364,7 +361,7 @@ impl AppService {
         }
         let data_dir = self.require_data_dir()?;
         let instance = self.instance(&request.instance_id)?;
-        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
+        let dirs = crate::game_files::GameDirs::load(data_dir, &request.instance_id)?;
         let root = dirs.root;
         let writable = dirs.writable;
         let target = std::path::absolute(&request.target_path)

@@ -110,7 +110,7 @@ fn candidates(
                 if cancel.is_cancelled() {
                     return vec![];
                 }
-                let Ok(loc) = crate::resource_install::ResourceDirs::for_instance(&game) else {
+                let Ok(loc) = crate::game_files::GameDirs::for_instance(&game) else {
                     continue;
                 };
                 for kind in &kinds {

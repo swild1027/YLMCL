@@ -3,7 +3,7 @@
 mod logic;
 mod parse;
 mod store;
-use crate::{instances, player::checked_under, resource_install, runtime, AppService};
+use crate::{instances, player::checked_under, runtime, AppService};
 use parse::{Action, Slots};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -79,7 +79,7 @@ struct Owner {
 impl Owner {
     fn resolve(app: &AppService, id: &str, write: bool) -> Result<Self> {
         let game = instances::load(app.require_data_dir().map_err(err)?, id).map_err(err)?;
-        let dirs = resource_install::ResourceDirs::for_instance(&game).map_err(err)?;
+        let dirs = crate::game_files::GameDirs::for_instance(&game).map_err(err)?;
         if write && dirs.shared {
             return Err("这份游戏和其他版本共用设置。请先选择拥有独立目录的目标游戏。".into());
         }

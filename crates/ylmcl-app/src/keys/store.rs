@@ -139,7 +139,7 @@ impl AppService {
         )
         .map_err(|_| "游戏正在运行或更改文件，请先退出游戏并等待其他任务完成。")?;
         let _settings = crate::version_settings::lock(data, &owner.id).map_err(err)?;
-        resource_install::writable_resource_root(data, &owner.id, &guard).map_err(err)?;
+        crate::game_files::GameDirs::for_write(data, &owner.id, &guard).map_err(err)?;
         checked_under(&owner.root, Path::new(".ylmcl")).map_err(err)?;
         let rt = tokio::runtime::Handle::try_current().map_err(err)?;
         let _lease = rt

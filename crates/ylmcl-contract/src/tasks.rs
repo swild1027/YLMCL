@@ -23,6 +23,122 @@ pub enum DownloadRecipe {
     JavaAuto { major: i32 },
 }
 
+/// The user-visible purpose of a task survives the recipe changing from
+/// pack import to game installation. Unknown future records are display-only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DownloadKind {
+    Install,
+    Pack,
+    PackImport,
+    Resource,
+    ModUpdate,
+    Url,
+    Java,
+    Unknown,
+}
+
+impl DownloadKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Install => "install",
+            Self::Pack => "pack",
+            Self::PackImport => "pack_import",
+            Self::Resource => "resource",
+            Self::ModUpdate => "mod_update",
+            Self::Java => "java",
+            Self::Url => "url",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn from_wire(value: &str) -> Self {
+        match value {
+            "install" => Self::Install,
+            "pack" => Self::Pack,
+            "pack_import" => Self::PackImport,
+            "resource" => Self::Resource,
+            "mod_update" => Self::ModUpdate,
+            "java" => Self::Java,
+            "url" => Self::Url,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn is_pack(self) -> bool {
+        matches!(self, Self::Pack | Self::PackImport)
+    }
+
+    pub fn prepares_game(self) -> bool {
+        self.is_pack() || self == Self::Install
+    }
+
+    pub fn installs_game(self) -> bool {
+        matches!(self, Self::Pack | Self::Install)
+    }
+}
+
+impl DownloadRecipe {
+    pub fn task_kind(&self) -> DownloadKind {
+        match self {
+            Self::Install(_) => DownloadKind::Install,
+            Self::ImportPack(_) | Self::OnlinePack(_) | Self::CatalogPack(_) => DownloadKind::Pack,
+            Self::PreparePack(_) | Self::PrepareOnlinePack(_) | Self::PreparePrismCopy(_) => {
+                DownloadKind::PackImport
+            }
+            Self::Resource(_) => DownloadKind::Resource,
+            Self::ModUpdate(_) => DownloadKind::ModUpdate,
+            Self::Url(_) => DownloadKind::Url,
+            Self::Java(_) | Self::JavaAuto { .. } => DownloadKind::Java,
+        }
+    }
+
+    pub fn initial_instance(&self) -> Option<&str> {
+        match self {
+            Self::Install(req) => req.instance_id(),
+            Self::Resource(req) => Some(&req.instance_id),
+            Self::ModUpdate(req) => Some(&req.instance_id),
+            Self::ImportPack(_)
+            | Self::OnlinePack(_)
+            | Self::CatalogPack(_)
+            | Self::PreparePack(_)
+            | Self::PrepareOnlinePack(_)
+            | Self::PreparePrismCopy(_)
+            | Self::Url(_)
+            | Self::Java(_)
+            | Self::JavaAuto { .. } => None,
+        }
+    }
+}
+
+// Keep the serialized and public string fields intact for callers and historical rows.
+impl DownloadTaskSummary {
+    pub fn task_kind(&self) -> DownloadKind {
+        DownloadKind::from_wire(&self.kind)
+    }
+}
+impl DownloadTaskSnapshot {
+    pub fn task_kind(&self) -> DownloadKind {
+        DownloadKind::from_wire(&self.kind)
+    }
+}
+
+#[cfg(test)]
+mod task_kinds {
+    use super::DownloadKind::*;
+    #[test]
+    fn stable_names_and_game_actions() {
+        for k in [Install, Pack, PackImport, Resource, ModUpdate, Url, Java] {
+            assert_eq!(super::DownloadKind::from_wire(k.as_str()), k);
+        }
+        assert!(PackImport.prepares_game() && !PackImport.installs_game());
+        assert!(Pack.is_pack() && Pack.installs_game());
+        assert!(Install.installs_game() && !Install.is_pack());
+        let future = super::DownloadKind::from_wire("future");
+        assert_eq!(future, Unknown);
+        assert!(!future.prepares_game() && !future.installs_game());
+    }
+}
+
 /// A user-confirmed snapshot. Credentials, launch commands and file lists
 /// are never part of a durable task record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
-use super::{State, bytes, state};
+use super::{Kind, State, bytes, state};
 
-pub(super) fn task_activity(status: State, kind: &str, phase: &str) -> &'static str {
+pub(super) fn task_activity(status: State, kind: Kind, phase: &str) -> &'static str {
     if status == State::Running {
         stage_label(kind, phase)
     } else {
@@ -8,7 +8,7 @@ pub(super) fn task_activity(status: State, kind: &str, phase: &str) -> &'static 
     }
 }
 
-pub(super) fn stage_label(kind: &str, id: &str) -> &'static str {
+pub(super) fn stage_label(kind: Kind, id: &str) -> &'static str {
     match id {
         "preparing" => "准备任务",
         "version_index" => "获取 Minecraft 版本索引",
@@ -44,7 +44,7 @@ pub(super) fn stage_label(kind: &str, id: &str) -> &'static str {
         "reading_manifest" => "核对整合包",
         "resolving_dependencies" => "核对整合包依赖",
         "resolving_source" => "查找下载来源",
-        "downloading_archive" if matches!(kind, "pack_import" | "pack") => "下载整合包",
+        "downloading_archive" if kind.is_pack() => "下载整合包",
         "downloading_archive" => "下载资源文件",
         "extracting_overrides" => "解压实例文件",
         "awaiting_files" => "等待补齐文件",
@@ -85,7 +85,7 @@ pub(super) fn stage_amount(stage: &ylmcl_contract::DownloadStage) -> Option<Stri
 
 #[cfg(test)]
 mod progress_tests {
-    use super::{State, stage_amount, state, task_activity};
+    use super::{Kind, State, stage_amount, state, task_activity};
     use ylmcl_contract::{DownloadStage, DownloadStageState};
 
     #[test]
@@ -116,11 +116,11 @@ mod progress_tests {
     #[test]
     fn unknown_stages_stay_readable_and_do_not_override_actual_state() {
         assert_eq!(
-            task_activity(State::Running, "pack_import", "future_stage"),
+            task_activity(State::Running, Kind::PackImport, "future_stage"),
             "处理任务"
         );
         assert_eq!(
-            task_activity(State::Running, "pack_import", "reading_manifest"),
+            task_activity(State::Running, Kind::PackImport, "reading_manifest"),
             "核对整合包"
         );
         for status in [
@@ -132,7 +132,7 @@ mod progress_tests {
             State::RequiresResume,
         ] {
             assert_eq!(
-                task_activity(status, "pack_import", "reading_manifest"),
+                task_activity(status, Kind::PackImport, "reading_manifest"),
                 state(status)
             );
         }

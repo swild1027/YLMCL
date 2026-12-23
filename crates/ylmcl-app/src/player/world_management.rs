@@ -1,10 +1,7 @@
 //! Ordinary worlds and persistent playable copies. No trial receipts and no in-place merges.
 use super::experiments::{copy_if, copy_runtime, stamp, tree, world_lock, world_stamp};
 use super::*;
-use crate::{
-    export_selection::{self, Plan, Preset, Review},
-    resource_install,
-};
+use crate::export_selection::{self, Plan, Preset, Review};
 use std::collections::{BTreeMap, BTreeSet};
 use ylmcl_contract::InstanceSummary;
 use ylmcl_core::world::probe::{self, Level};
@@ -106,9 +103,8 @@ struct ReviewedGame {
 }
 impl ReviewedGame {
     fn read(instance: &instances::LoadedInstance) -> Result<Self> {
-        let dirs = export_selection::checked_dirs(resource_install::ResourceDirs::for_instance(
-            instance,
-        )?)?;
+        let dirs =
+            export_selection::checked_dirs(crate::game_files::GameDirs::for_instance(instance)?)?;
         Ok(Self {
             row: Box::new(instance.summary(false)),
             writable: dirs.writable,
@@ -311,7 +307,7 @@ impl AppService {
     }
 
     pub fn world_listing(&self, id: &str) -> Result<(Vec<World>, bool)> {
-        let dirs = resource_install::resource_root(self.require_data_dir()?, id)?;
+        let dirs = crate::game_files::GameDirs::load(self.require_data_dir()?, id)?;
         normal(&dirs.root)?;
         checked_under(
             &dirs.root,

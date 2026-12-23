@@ -438,7 +438,7 @@ fn remove_tomb(home: &Path, tomb: &Path) -> Result<(), CommandError> {
 fn download_error(e: ylmcl_download::DownloadError) -> CommandError {
     use ylmcl_download::DownloadError;
     use ylmcl_storage::StorageError;
-    CommandError::new(
+    let error = CommandError::new(
         match &e {
             DownloadError::Cancelled { .. } => ErrorCode::Cancelled,
             DownloadError::Storage(
@@ -460,7 +460,8 @@ fn download_error(e: ylmcl_download::DownloadError) -> CommandError {
             }
             detail
         },
-    )
+    );
+    crate::download_problem::download(error, &e)
 }
 fn find_executable(root: &Path) -> Result<PathBuf, CommandError> {
     let mut matches = Vec::new();

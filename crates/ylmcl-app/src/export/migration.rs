@@ -1,6 +1,6 @@
 //! Private move-out archive, distinct from the existing shareable version ZIP.
 use super::{invalid_argument, publish_export, storage_error, zip_name, StoredArchive};
-use crate::{instances, resource_install, runtime, AppService};
+use crate::{instances, runtime, AppService};
 use serde_json::json;
 use std::{
     collections::BTreeSet,
@@ -211,7 +211,7 @@ impl AppService {
         let mut requested = extra_directories(additional)?;
         let data = self.require_data_dir()?;
         let instance = instances::load(data, instance_id)?;
-        let dirs = resource_install::resource_root(data, instance_id)?;
+        let dirs = crate::game_files::GameDirs::load(data, instance_id)?;
         if dirs.shared {
             return Err(invalid_argument("此版本与其他版本共用游戏目录。请关闭游戏后按需手工复制共用目录中的存档和配置，迁出不会替你选择。"));
         }
@@ -260,7 +260,7 @@ impl AppService {
             scope,
             runtime::BusyOwner::Config("game-data-export".into()),
         )?;
-        let current = resource_install::resource_root(data, instance_id)?;
+        let current = crate::game_files::GameDirs::load(data, instance_id)?;
         if current.shared || current.root != dirs.root || current.writable != dirs.writable {
             return Err(invalid_argument("实例目录已经改变，请重新选择迁出。"));
         }

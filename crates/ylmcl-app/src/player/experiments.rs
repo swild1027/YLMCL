@@ -1,5 +1,5 @@
 use super::*;
-use crate::resource_install::{instance_receipts, resource_root};
+use crate::{game_files::GameDirs, resource_install::instance_receipts};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ fn play_dirs() -> impl Iterator<Item = &'static str> {
 // rehashed at planning time. Creation checks the copied bytes below.
 pub(crate) fn group_inputs(service: &AppService, id: &str) -> Result<String> {
     let data = service.require_data_dir()?;
-    let dirs = resource_root(data, id)?;
+    let dirs = GameDirs::load(data, id)?;
     let mut facts = BTreeMap::new();
     for name in play_dirs() {
         if name == "mods" {
@@ -399,7 +399,7 @@ impl AppService {
         let dst = temp.path().join("game");
         fs::create_dir(&dst).map_err(error)?;
         let src = environment.game_dir();
-        let dirs = resource_root(data, environment.id())?;
+        let dirs = GameDirs::load(data, environment.id())?;
         let mut facts = BTreeMap::new();
         let folder = copy_runtime(&environment, &dst, &mut facts)?;
         let java = match &spec.change {
@@ -466,7 +466,7 @@ impl AppService {
         let world_digest = if let Some(world) = &spec.world {
             segment(world)?;
             let rel = Path::new("saves").join(world);
-            let original = checked_under(&resource_root(data, source.id())?.writable, &rel)?;
+            let original = checked_under(&GameDirs::load(data, source.id())?.writable, &rel)?;
             if !original.is_dir() {
                 return Err(invalid("选择的世界已不存在。"));
             }

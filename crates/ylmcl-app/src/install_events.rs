@@ -813,7 +813,12 @@ pub(crate) fn install_error(error: OrchestratorError) -> CommandError {
         }
         _ => ErrorCode::InstallFailed,
     };
-    CommandError::new(code, error.to_string())
+    let reported = CommandError::new(code, error.to_string());
+    match error {
+        OrchestratorError::Storage(e) => crate::download_problem::storage(reported, &e),
+        OrchestratorError::Download(e) => crate::download_problem::download(reported, &e),
+        _ => reported,
+    }
 }
 
 #[cfg(test)]

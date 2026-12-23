@@ -564,7 +564,7 @@ pub(crate) fn collect_rows_with(
     use_index: bool,
     observed: Option<&[ResourceReceipt]>,
 ) -> Result<ListLocalModsResponse, CommandError> {
-    let dirs = resource_install::resource_root(data_dir, instance_id)?;
+    let dirs = crate::game_files::GameDirs::load(data_dir, instance_id)?;
     collect_in_dirs(data_dir, instance_id, use_index, observed, dirs)
 }
 
@@ -573,7 +573,7 @@ fn collect_in_dirs(
     instance_id: &str,
     use_index: bool,
     observed: Option<&[ResourceReceipt]>,
-    dirs: resource_install::ResourceDirs,
+    dirs: crate::game_files::GameDirs,
 ) -> Result<ListLocalModsResponse, CommandError> {
     let root = dirs.root;
     let writable = dirs.writable;
@@ -746,7 +746,7 @@ fn inspect_mod_removal(
     data: &Path,
     instance_id: &str,
     row_id: &str,
-    dirs: &resource_install::ResourceDirs,
+    dirs: &crate::game_files::GameDirs,
 ) -> Result<ModRemoval, CommandError> {
     let row = resolve_row(&dirs.root, &dirs.writable, row_id)?;
     let relative_path = relative_path(&dirs.root, &dirs.writable, &row.base);
@@ -829,7 +829,7 @@ fn current_row(
     instance_id: &str,
     relative_path: &str,
 ) -> Result<LocalModRow, CommandError> {
-    let dirs = resource_install::resource_root(data_dir, instance_id)?;
+    let dirs = crate::game_files::GameDirs::load(data_dir, instance_id)?;
     let found = resolve_row(&dirs.root, &dirs.writable, &row_id(relative_path))?;
     let receipt =
         mod_receipts(data_dir, instance_id, &dirs.root).remove(&relative_path.to_ascii_lowercase());
@@ -913,12 +913,12 @@ impl AppService {
     /// check because a player can change isolation while JARs are open.
     pub fn mod_inventory(&self, id: &str) -> Result<ModInventory, CommandError> {
         let data = self.require_data_dir()?;
-        let dirs = resource_install::resource_root(data, id)?;
+        let dirs = crate::game_files::GameDirs::load(data, id)?;
         let shared = dirs.shared;
         let listing = collect_in_dirs(data, id, true, None, dirs)?;
         let updates_allowed = match crate::instances::load(data, id) {
             Ok(instance) => {
-                let now = resource_install::ResourceDirs::for_instance(&instance)?;
+                let now = crate::game_files::GameDirs::for_instance(&instance)?;
                 if now.shared != shared || now.writable.join("mods") != listing.mods_dir {
                     return Err(invalid_argument(
                         "读取期间实例目录布局已变化，请刷新 Mod 列表。",
@@ -957,7 +957,7 @@ impl AppService {
         guard: &runtime::GameWriteGuard,
     ) -> Result<LocalModRow, CommandError> {
         let data_dir = self.require_data_dir()?;
-        let dirs = resource_install::writable_resource_root(data_dir, &request.instance_id, guard)?;
+        let dirs = crate::game_files::GameDirs::for_write(data_dir, &request.instance_id, guard)?;
         let root = dirs.root;
         let writable = dirs.writable;
         let resolved = resolve_row(&root, &writable, &request.row_id)?;
@@ -1051,8 +1051,8 @@ impl AppService {
         row_id: &str,
     ) -> Result<LocalModRemovePreview, CommandError> {
         let data = self.require_data_dir()?;
-        let dirs = resource_install::resource_root(data, instance_id)?;
-        resource_install::ensure_writable(&dirs)?;
+        let dirs = crate::game_files::GameDirs::load(data, instance_id)?;
+        dirs.require_isolation()?;
         Ok(inspect_mod_removal(data, instance_id, row_id, &dirs)?.preview)
     }
 
@@ -1068,7 +1068,7 @@ impl AppService {
             scope,
             runtime::BusyOwner::Config("mod-remove".into()),
         )?;
-        let dirs = resource_install::writable_resource_root(data, &request.instance_id, &guard)?;
+        let dirs = crate::game_files::GameDirs::for_write(data, &request.instance_id, &guard)?;
         let observed = inspect_mod_removal(data, &request.instance_id, &request.row_id, &dirs)?;
         if request.confirmation != observed.preview.confirmation {
             return Err(invalid_argument(
@@ -1143,24 +1143,20 @@ impl AppService {
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("mod-install".to_string());
         let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
-        let dirs =
-            resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
+        let dirs = crate::game_files::GameDirs::for_write(data_dir, &request.instance_id, &guard)?;
         let root = dirs.root;
         let writable = dirs.writable;
-        let mods_dir = writable.join("mods");
+        let mods_dir = crate::player::checked_under(&writable, Path::new("mods"))?;
         let enabled_destination = mods_dir.join(&file_name);
         let disabled_destination = mods_dir.join(format!("{file_name}.disabled"));
-        let enabled = enabled_destination.exists();
-        let disabled = disabled_destination.exists();
+        let observed =
+            resource_install::observe_resource_slot(&enabled_destination, &disabled_destination)?;
+        let enabled = observed == Some(true);
+        let disabled = observed == Some(false);
         if (enabled || disabled) && !request.overwrite {
             return Err(invalid_argument(format!(
                 "{file_name} already exists in the Mod directory; choose a different file or allow replacing it"
             )));
-        }
-        if enabled && disabled {
-            return Err(invalid_argument(
-                "resolve the duplicate enabled and disabled Mod files first",
-            ));
         }
         let destination = if disabled {
             disabled_destination
@@ -1221,7 +1217,7 @@ impl AppService {
     ) -> Result<CheckModUpdatesResponse, CommandError> {
         let data_dir = self.require_data_dir()?;
         ensure_mod_updates_allowed(data_dir, &request.instance_id)?;
-        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
+        let dirs = crate::game_files::GameDirs::load(data_dir, &request.instance_id)?;
         let (disk, _) = collect_disk_rows(&dirs.writable.join("mods"))?;
         let receipts = mod_receipts(data_dir, &request.instance_id, &dirs.root);
         let mut queries = BTreeMap::new();
@@ -1315,7 +1311,7 @@ impl AppService {
     ) -> Result<(), CommandError> {
         if request.confirmed_from.is_none() {
             let data = self.require_data_dir()?;
-            let dirs = resource_install::resource_root(data, &request.instance_id)?;
+            let dirs = crate::game_files::GameDirs::load(data, &request.instance_id)?;
             let row = resolve_row(&dirs.root, &dirs.writable, &request.row_id)?;
             let relative = relative_path(&dirs.root, &dirs.writable, &row.base);
             let receipt = mod_receipts(data, &request.instance_id, &dirs.root)
@@ -1338,8 +1334,7 @@ impl AppService {
         let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
         ensure_mod_updates_allowed(data_dir, &request.instance_id)?;
 
-        let dirs =
-            resource_install::writable_resource_root(data_dir, &request.instance_id, &guard)?;
+        let dirs = crate::game_files::GameDirs::for_write(data_dir, &request.instance_id, &guard)?;
         let row = resolve_row(&dirs.root, &dirs.writable, &request.row_id)?;
         let (installed, enabled) = match (row.disk.active, row.disk.disabled) {
             (Some(path), None) => (path, true),
@@ -1359,6 +1354,7 @@ impl AppService {
                 receipt.relative_path.eq_ignore_ascii_case(&relative) && is_mod_receipt(receipt)
             })
             .ok_or_else(|| invalid_argument("this Mod has no verified source receipt"))?;
+        resource_install::check_slot(&dirs, old)?;
         if old.source_id != request.source_id || old.project_id != request.project_id {
             return Err(invalid_argument(
                 "the selected Mod row no longer belongs to this source project",
@@ -1472,7 +1468,7 @@ impl AppService {
         ensure_managed_bytes(&installed, old).await?;
         resource_install::publish_resource(
             data_dir,
-            &dirs.root,
+            &dirs,
             resource_install::Placement::Replace(old),
             &next,
             staged,

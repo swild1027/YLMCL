@@ -34,8 +34,10 @@ pub mod catalog_provider;
 mod checklist;
 mod credentials;
 mod curseforge;
+mod download_problem;
 mod environment;
 mod export;
+mod game_files;
 pub mod storage_center;
 pub use export::migration::selection as export_selection;
 mod install;
@@ -47,9 +49,9 @@ mod instance_service;
 pub use instance_service::InstanceShelf;
 mod instances;
 mod java;
-pub mod keys;
 mod java_catalog;
 mod java_install;
+pub mod keys;
 use ylmcl_orchestrator::java_probe;
 #[cfg(windows)]
 mod java_process;
@@ -553,7 +555,9 @@ impl AppService {
 
     fn curseforge(&self) -> Result<curseforge::Api<'_>, CommandError> {
         #[cfg(any(test, feature = "pack-fixture"))]
-        if self.config.pack_fixture {return Ok(curseforge::Api::fixture(&self.curseforge_client));}
+        if self.config.pack_fixture {
+            return Ok(curseforge::Api::fixture(&self.curseforge_client));
+        }
         curseforge::Api::configured(&self.curseforge_client)
     }
 
