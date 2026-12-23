@@ -161,6 +161,7 @@ pub(crate) fn spawn_pre_launch_command(
                 game_dir.display()
             ),
         )
+        .with_problem(ylmcl_contract::CommandProblem::PreLaunch)
     };
     command
         .current_dir(game_dir)
@@ -360,13 +361,15 @@ pub(crate) fn plan(
                 ErrorCode::InstallFailed,
                 format!("cannot plan launch: {error}"),
             )
+            .with_problem(ylmcl_contract::CommandProblem::InvalidLaunchPlan)
         })?;
     plan.resolve_bootstrap_ignore_list();
     if !plan.client_jar.is_file() {
         return Err(CommandError::new(
             ErrorCode::InstallFailed,
             format!("client jar is missing: {}", plan.client_jar.display()),
-        ));
+        )
+        .with_problem(ylmcl_contract::CommandProblem::MissingGameFiles));
     }
 
     if config.launch_test_hook.is_none() && spec.settings.pre_launch_file_check != Some(false) {
@@ -377,7 +380,8 @@ pub(crate) fn plan(
                     "required library is missing: {}; run install/verify before launching",
                     missing.display()
                 ),
-            ));
+            )
+            .with_problem(ylmcl_contract::CommandProblem::MissingGameFiles));
         }
     }
     Ok(plan)

@@ -13,7 +13,7 @@ use gpui_kit::{
     *,
 };
 use std::collections::VecDeque;
-use ylmcl_contract::{SessionReport, SessionState};
+use ylmcl_contract::{CommandError, CommandProblem, ErrorCode, SessionReport, SessionState};
 
 #[derive(Default)]
 pub(super) struct Feedback {
@@ -27,14 +27,26 @@ pub(super) struct Problem {
     pub(super) summary: String,
     title: &'static str,
     detail: String,
+    cause: Option<CommandProblem>,
 }
 
 impl Problem {
     pub(super) fn startup(instance: String, message: String) -> Self {
-        let detail = filtered(&message);
+        Self::reported(
+            instance,
+            CommandError::new(ErrorCode::InstallFailed, message),
+        )
+    }
+
+    pub(super) fn reported(instance: String, error: CommandError) -> Self {
+        let detail = filtered(&error.message);
         let mut problem = Self {
             instance,
             session: None,
+            cause: match error.code {
+                ErrorCode::NeedsReauth => Some(CommandProblem::LoginRequired),
+                _ => error.problem.map(|p| *p),
+            },
             title: "游戏未能启动",
             detail,
             summary: String::new(),
@@ -58,6 +70,7 @@ impl Problem {
         Self {
             instance: report.instance_id.unwrap_or_default(),
             session: Some(report.session_id),
+            cause: None,
             title,
             summary: format!("{title} · {detail}"),
             detail,
@@ -66,31 +79,35 @@ impl Problem {
     fn explanation(&self) -> String {
         if self.session.is_some() {
             return match self.title {
-                "游戏未能启动" => {
-                    "还没检测到游戏窗口，游戏进程就退出了。"
-                }
+                "游戏未能启动" => "还没检测到游戏窗口，游戏进程就退出了。",
                 "无法确认游戏状态" => "启动器与游戏失去了联系。请先确认游戏是否仍在运行。",
                 _ => "游戏没有正常关闭。再次启动前，可以先复制这次运行的信息，方便排查原因。",
             }
             .into();
         }
         let msg = self.detail.as_str();
-        if msg.contains("required library is missing") || msg.contains("client jar is missing") {
-            "游戏缺少必要文件。请在游戏库中打开这份游戏，检查并修复文件。".into()
-        } else if msg.contains("pre-launch command") {
-            "启动前命令没有成功执行。请检查这份游戏的启动设置。".into()
-        } else if msg.contains("needs to be authorized again")
-            || msg.contains("online login")
-            || msg.contains("no stored account")
-        {
-            "请在账号菜单中重新登录，或为这份游戏选择可用的账号。".into()
-        } else if msg.contains("cannot plan launch") {
-            "无法读取这份游戏的启动配置。请检查版本文件与依赖是否完整。".into()
-        } else if msg.contains("already running") || msg.contains("still owned") {
-            "这份游戏可能仍在运行。请先检查已经打开的游戏窗口。".into()
-        } else if msg.contains("cannot start ") {
-            "系统未能启动 Java。请检查所选 Java 是否存在且可以运行。".into()
-        } else if msg.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        match self.cause.as_ref() {
+            Some(CommandProblem::MissingGameFiles) => {
+                return "游戏缺少必要文件。可在「版本资料与修复」中选择「补全游戏文件」，确认后再下载。".into();
+            }
+            Some(CommandProblem::PreLaunch) => {
+                return "启动前命令没有成功执行。请检查这份游戏的启动设置。".into();
+            }
+            Some(CommandProblem::LoginRequired) => {
+                return "请在账号菜单中重新登录，或为这份游戏选择可用的账号。".into();
+            }
+            Some(CommandProblem::InvalidLaunchPlan) => {
+                return "无法读取这份游戏的启动配置。请检查版本文件与依赖是否完整。".into();
+            }
+            Some(CommandProblem::GameBusy) => {
+                return "这份游戏可能仍在运行。请先检查已经打开的游戏窗口。".into();
+            }
+            Some(CommandProblem::JavaStart) => {
+                return "系统未能启动 Java。请检查所选 Java 是否存在且可以运行。".into();
+            }
+            _ => {}
+        }
+        if msg.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
             let mut text: String = msg.chars().take(116).collect();
             if text.len() < msg.len() {
                 text.push('…');
@@ -253,7 +270,9 @@ impl Desktop {
                     } else {
                         (Some(filtered(&header)), "仅复制这次启动的错误信息。")
                     };
+                    let desktop = cx.weak_entity();
                     let view = cx.new(|_| Prompt {
+                        desktop,
                         game,
                         problem,
                         copy,
@@ -447,6 +466,7 @@ fn hourglass(ink: Hsla, side: f32) -> impl IntoElement {
 }
 
 struct Prompt {
+    desktop: WeakEntity<Desktop>,
     game: Option<String>,
     problem: Problem,
     copy: Option<String>,
@@ -457,6 +477,18 @@ struct Prompt {
 impl Render for Prompt {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
+        let target = &self.problem.instance;
+        let can_open = self.problem.cause == Some(CommandProblem::MissingGameFiles)
+            && self.desktop.upgrade().is_some_and(|owner| {
+                let d = owner.read(cx);
+                d.shelf
+                    .as_ref()
+                    .is_some_and(|s| s.rows.iter().any(|r| &r.instance.id == target))
+                    && !(d.page == crate::Page::Manage
+                        && d.manager
+                            .as_ref()
+                            .is_some_and(|m| m.read(cx).instance_id() == target))
+            });
         let log = self.problem.session.is_some() && (self.has_log || self.copy.is_none());
         ui::column()
             .w_full()
@@ -497,7 +529,34 @@ impl Render for Prompt {
             .child(ui::note(self.state, cx))
             .child(
                 ui::row()
+                    .flex_wrap()
                     .justify_end()
+                    .when(can_open, |row| {
+                        row.child(
+                            Button::new("inspect-launch-game")
+                                .outline()
+                                .icon(ui::icon(IconName::Box))
+                                .label("查看这份游戏")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    let id = s.problem.instance.clone();
+                                    let Some(owner) = s.desktop.upgrade() else {
+                                        return;
+                                    };
+                                    let page = owner.read(cx).page;
+                                    w.close_dialog(cx);
+                                    // Re-resolve by stable id in the current shelf. A removed
+                                    // game can never fall back to the selected or first row.
+                                    crate::navigation::after_event(
+                                        s.desktop.clone(),
+                                        w.window_handle(),
+                                        page,
+                                        cx,
+                                        move |desktop, w, cx| desktop.inspect_missing_files(&id, w, cx),
+                                    );
+                                })),
+                        )
+                        .child(div().flex_1())
+                    })
                     .child(
                         Button::new("dismiss-launch-problem")
                             .outline()
@@ -566,9 +625,17 @@ java.lang.IllegalArgumentException: unexpected token on line 4
     }
     #[test]
     fn keep_technical_paths_out_of_the_home_summary() {
-        let p = Problem::startup(
+        let p = Problem::reported(
             "id".into(),
-            "required library is missing: C:/Users/test/x.jar".into(),
+            super::CommandError::new(
+                super::ErrorCode::InstallFailed,
+                "opaque C:/Users/test/x.jar",
+            )
+            .with_problem(super::CommandProblem::MissingGameFiles),
+        );
+        assert_eq!(
+            Problem::startup("id".into(), "client jar is missing: x".into()).cause,
+            None
         );
         assert!(
             p.summary.contains("缺少")

@@ -737,7 +737,7 @@ fn ensure_session_is_settled(
                 report.session_id,
                 report.owner_pid
             ),
-        )),
+        ).with_problem(ylmcl_contract::CommandProblem::GameBusy)),
         SessionState::Started => Err(CommandError::new(
             ErrorCode::InvalidArgument,
             format!(
@@ -745,7 +745,7 @@ fn ensure_session_is_settled(
                 scope.label(),
                 report.session_id
             ),
-        )),
+        ).with_problem(ylmcl_contract::CommandProblem::GameBusy)),
         SessionState::Lost => match report.process_alive {
             Some(false) => Ok(()),
             Some(true) => Err(CommandError::new(
@@ -756,7 +756,7 @@ fn ensure_session_is_settled(
                     report.session_id,
                     report.pid
                 ),
-            )),
+            ).with_problem(ylmcl_contract::CommandProblem::GameBusy)),
             None => Err(CommandError::new(
                 ErrorCode::InvalidArgument,
                 format!(
@@ -1622,6 +1622,7 @@ fn pre_launch_error(scope: &str, message: impl std::fmt::Display) -> CommandErro
         ErrorCode::InstallFailed,
         format!("{scope} pre-launch: {message}"),
     )
+    .with_problem(ylmcl_contract::CommandProblem::PreLaunch)
 }
 
 async fn wait_for_pre_launch(
@@ -1694,6 +1695,7 @@ async fn start_recorded_session(
                 Path::new(command.as_std().get_program()).display()
             ),
         )
+        .with_problem(ylmcl_contract::CommandProblem::JavaStart)
     })?;
     let record = SessionRecord {
         schema_version: SESSION_SCHEMA_VERSION,

@@ -103,7 +103,11 @@ pub(super) async fn run_game(
                     .collect(),
             })));
         }
-        Err(e) => return Err(e.message),
+        Err(e) => {
+            return Ok(Finish::Problem(Box::new(
+                launch_feedback::Problem::reported(intent.instance, e),
+            )));
+        }
     };
     if report.state != LaunchState::ProcessStarted {
         return launch_feedback::settled(finished.await, true);

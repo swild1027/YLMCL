@@ -36,6 +36,7 @@ pub(crate) struct Manage {
     runtime: Handle,
     files: crate::file_work::FileWork,
     tab: Section,
+    repair_first: bool,
     worlds: Option<Entity<worlds::Panel>>,
     archive: Option<Entity<super::archive::Panel>>,
     archives: Entity<super::archive::Archives>,
@@ -70,6 +71,21 @@ impl ManageBookmark {
 }
 
 impl Desktop {
+    /// Enter the existing overview with its file check in reach. This never
+    /// starts a repair, changes the selected game, or persists a layout.
+    pub(crate) fn inspect_missing_files(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.shelf.as_ref().is_some_and(|s| s.rows.iter().any(|r| r.instance.id == id)) {
+            return;
+        }
+        self.manage(id, false, w, cx);
+        if let Some(view) = &self.manager {
+            view.update(cx, |m, cx| {
+                m.repair_first = true;
+                cx.notify();
+            });
+        }
+    }
+
     pub(crate) fn manage(&mut self, id: &str, mods: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self
             .shelf
@@ -165,6 +181,7 @@ impl Desktop {
                 service,
                 runtime,
                 files,
+                repair_first: false,
                 tab: if open_mods {
                     Section::Mods
                 } else {
@@ -759,6 +776,7 @@ impl Render for Manage {
         } else if self.tab == Section::Overview {
             let name = row.instance.play_note.clone();
             body = body
+                .when(self.repair_first, |b| b.child(self.maintenance_actions(cx)))
                 .children(
                     self.description
                         .iter()
@@ -907,7 +925,7 @@ impl Render for Manage {
                             let _=s.owner.update(cx,|d,cx|d.inherit_keys(&s.row.instance.id,w,cx));
                         })))))
                 .child(self.presentation.clone())
-                .child(self.maintenance_actions(cx));
+                .when(!self.repair_first, |b| b.child(self.maintenance_actions(cx)));
         } else {
             body = body.children(self.mods.clone());
         }

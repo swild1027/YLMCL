@@ -58,9 +58,19 @@ for (const variant of ["launch-exit", "launch-invalid", "launch-ok"]) {
       assert.equal(copied.witness,variant==="launch-exit");
       assert.equal(copied.error,variant==="launch-invalid");
       await shot("copied");
-      await click(id("dismiss-launch-problem"));
-      await wait(id("copy-launch-problem"),true);
-      await wait(id("play"));
+      if (variant === "launch-invalid") {
+        await wait(id("inspect-launch-game"));
+        await click(id("inspect-launch-game"));
+        await wait(id("copy-launch-problem"), true);
+        await send("pause", {ms:350});
+        await wait(id("review-game-files"));
+        await shot("target");
+        assert.equal((await inspect()).managed, selection);
+      } else {
+        await click(id("dismiss-launch-problem"));
+        await wait(id("copy-launch-problem"),true);
+        await wait(id("play"));
+      }
     }
     if (variant==="launch-exit") {
       // The overview starts the same instance directly, without a second dialog.

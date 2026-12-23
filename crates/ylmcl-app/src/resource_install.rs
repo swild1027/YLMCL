@@ -24,12 +24,12 @@ use ylmcl_storage::sha1_hex;
 use crate::{modpack, resource_source, runtime, AppService};
 
 use crate::game_files::GameDirs;
-use ylmcl_contract::DownloadProblem;
+use ylmcl_contract::CommandProblem;
 
 impl AppService {
     /// Names are for display only. Never send an error string to the OS.
     pub fn resource_conflict_name(error: &CommandError) -> Option<&str> {
-        let DownloadProblem::ResourceConflict { file_name, .. } = error.problem.as_deref()? else {
+        let CommandProblem::ResourceConflict { file_name, .. } = error.problem.as_deref()? else {
             return None;
         };
         (error.code == ErrorCode::InstallFailed)
@@ -58,7 +58,7 @@ pub(crate) fn conflict_folder(
     dirs.require_isolation()?;
     let dir = dirs.checked_path(Path::new(&target.relative_dir()))?;
     let file = AppService::resource_conflict_name(error).ok_or_else(changed)?;
-    let Some(DownloadProblem::ResourceConflict {
+    let Some(CommandProblem::ResourceConflict {
         location: expected, ..
     }) = error.problem.as_deref()
     else {
@@ -872,13 +872,13 @@ impl AppService {
             Some(false) => {
                 return Err(CommandError::invalid_argument(
                     "this file name is already present as a disabled file; enable or remove it from installed content",
-                ).with_problem(DownloadProblem::DisabledResource));
+                ).with_problem(CommandProblem::DisabledResource));
             }
             Some(true) => {
                 return Err(CommandError::new(
                     ErrorCode::InstallFailed,
                     format!("{file_name} already exists and is not managed by this receipt or has changed"),
-                ).with_problem(DownloadProblem::ResourceConflict { file_name, location: before }));
+                ).with_problem(CommandProblem::ResourceConflict { file_name, location: before }));
             }
             None => {}
         }

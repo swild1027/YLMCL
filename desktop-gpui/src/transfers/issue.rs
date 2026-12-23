@@ -1,7 +1,7 @@
 //! Give the player a next step. Keep the original, per-attempt diagnostics
 //! available without turning every error into a log viewer.
 use super::*;
-use ylmcl_contract::{CommandError, DownloadProblem, ErrorCode};
+use ylmcl_contract::{CommandError, CommandProblem, ErrorCode};
 
 struct Explanation {
     title: &'static str,
@@ -26,31 +26,31 @@ fn explain(kind: Kind, error: &CommandError) -> Explanation {
     }
     let pack = kind.is_pack();
     match error.problem.as_deref() {
-        Some(DownloadProblem::DisabledResource) if kind == Kind::Resource => {
+        Some(CommandProblem::DisabledResource) if kind == Kind::Resource => {
             return issue(
                 "已经有一份停用的资源",
                 "请先在已安装内容中核对这份资源，再决定是否启用或移除。",
             );
         }
-        Some(DownloadProblem::Archive) if pack => {
+        Some(CommandProblem::Archive) if pack => {
             return issue(
                 "无法打开整合包",
                 "请检查压缩包是否完整、文件是否仍在原来的位置，并确认可以读取。",
             );
         }
-        Some(DownloadProblem::StorageFull) => {
+        Some(CommandProblem::StorageFull) => {
             return issue(
                 "磁盘空间不足",
                 "请检查下载位置和游戏所在磁盘的可用空间，腾出空间后再试。",
             );
         }
-        Some(DownloadProblem::AccessDenied) => {
+        Some(CommandProblem::AccessDenied) => {
             return issue(
                 "无法访问文件",
                 "请检查文件夹的访问权限，以及文件是否正被其他程序使用。",
             );
         }
-        Some(DownloadProblem::Integrity) => {
+        Some(CommandProblem::Integrity) => {
             return issue(
                 "文件校验未通过",
                 "收到的内容与来源提供的校验值不符。请确认文件版本和下载来源后再试。",
@@ -253,7 +253,7 @@ impl Transfers {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppService, CommandError, DownloadProblem, ErrorCode, Kind, explain};
+    use super::{AppService, CommandError, CommandProblem, ErrorCode, Kind, explain};
 
     #[test]
     fn path_and_raw_error_stay_in_details_but_short_guidance_survives() {
@@ -284,7 +284,7 @@ mod tests {
         let e = CommandError::new(ErrorCode::InstallFailed, "checksum mismatch");
         assert_ne!(explain(Kind::Url, &e).title, "文件校验未通过");
         let e = CommandError::new(ErrorCode::InstallFailed, "opaque")
-            .with_problem(DownloadProblem::Integrity);
+            .with_problem(CommandProblem::Integrity);
         assert_eq!(explain(Kind::Url, &e).title, "文件校验未通过");
     }
 }

@@ -1,16 +1,16 @@
 //! Translate typed causes before diagnostics are formatted. A translation or
 //! an upstream message change must never enable an action on the user's files.
 use std::io;
-use ylmcl_contract::{CommandError, DownloadProblem};
+use ylmcl_contract::{CommandError, CommandProblem};
 use ylmcl_download::DownloadError;
 use ylmcl_storage::StorageError;
 
 pub(crate) fn io_error(error: CommandError, source: &io::Error) -> CommandError {
     match source.kind() {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
-            error.with_problem(DownloadProblem::StorageFull)
+            error.with_problem(CommandProblem::StorageFull)
         }
-        io::ErrorKind::PermissionDenied => error.with_problem(DownloadProblem::AccessDenied),
+        io::ErrorKind::PermissionDenied => error.with_problem(CommandProblem::AccessDenied),
         _ => error,
     }
 }
@@ -18,7 +18,7 @@ pub(crate) fn io_error(error: CommandError, source: &io::Error) -> CommandError 
 pub(crate) fn storage(error: CommandError, source: &StorageError) -> CommandError {
     match source {
         StorageError::ChecksumMismatch { .. } | StorageError::SizeMismatch { .. } => {
-            error.with_problem(DownloadProblem::Integrity)
+            error.with_problem(CommandProblem::Integrity)
         }
         StorageError::Io { source, .. } | StorageError::AtomicReplace { source, .. } => {
             io_error(error, source)
@@ -43,10 +43,10 @@ mod tests {
     fn details_survive_history_without_matching_diagnostic_text() {
         let error = || CommandError::new(ErrorCode::InstallFailed, "opaque");
         for (kind, expected) in [
-            (io::ErrorKind::StorageFull, DownloadProblem::StorageFull),
+            (io::ErrorKind::StorageFull, CommandProblem::StorageFull),
             (
                 io::ErrorKind::PermissionDenied,
-                DownloadProblem::AccessDenied,
+                CommandProblem::AccessDenied,
             ),
         ] {
             let source = DownloadError::Storage(StorageError::Io {

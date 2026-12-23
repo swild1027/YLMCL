@@ -34,7 +34,9 @@ fn storage_error(e: impl std::fmt::Display) -> CommandError {
 
 fn record_error(error: &CommandError) -> CommandError {
     let message = crate::session_log::redact_for_display(error.message.as_bytes());
-    CommandError::new(error.code, message.chars().take(2048).collect::<String>())
+    let mut saved = CommandError::new(error.code, message.chars().take(2048).collect::<String>());
+    saved.problem.clone_from(&error.problem);
+    saved
 }
 
 fn push_stage(record: &mut LaunchAttempt, stage: ylmcl_contract::LaunchStage) {

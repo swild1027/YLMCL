@@ -1732,7 +1732,7 @@ async fn open_pack(path: &Path) -> Result<PackArchive, CommandError> {
     tokio::task::spawn_blocking(move || {
         PackArchive::open_fingerprinted(&path).map_err(|error| {
             CommandError::invalid_argument(format!("无法打开整合包 {}：{error}", path.display()))
-                .with_problem(ylmcl_contract::DownloadProblem::Archive)
+                .with_problem(ylmcl_contract::CommandProblem::Archive)
         })
     })
     .await

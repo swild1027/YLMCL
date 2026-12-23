@@ -560,6 +560,7 @@ impl OnlineAccounts {
                     CommandError::invalid_argument(
                         "this version requires online login; select an online account",
                     )
+                    .with_problem(ylmcl_contract::CommandProblem::LoginRequired)
                 })?;
                 Some(selected)
             }
@@ -576,6 +577,7 @@ impl OnlineAccounts {
                 ErrorCode::InvalidArgument,
                 format!("no stored account matches {account_id:?}; pick an account again"),
             )
+            .with_problem(ylmcl_contract::CommandProblem::LoginRequired)
         })?;
         if account_id.starts_with("offline-") {
             if matches!(version_login, Some(VersionLogin::Online { .. })) {

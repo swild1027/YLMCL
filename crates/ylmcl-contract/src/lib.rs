@@ -176,12 +176,18 @@ impl ErrorCode {
 /// and never grant permission to open a path or change a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum DownloadProblem {
+pub enum CommandProblem {
     ResourceConflict {
         file_name: String,
         location: String,
     },
     DisabledResource,
+    MissingGameFiles,
+    InvalidLaunchPlan,
+    PreLaunch,
+    JavaStart,
+    GameBusy,
+    LoginRequired,
     Integrity,
     StorageFull,
     AccessDenied,
@@ -195,7 +201,7 @@ pub struct CommandError {
     pub code: ErrorCode,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub problem: Option<Box<DownloadProblem>>,
+    pub problem: Option<Box<CommandProblem>>,
 }
 
 impl CommandError {
@@ -207,7 +213,7 @@ impl CommandError {
         }
     }
 
-    pub fn with_problem(mut self, problem: DownloadProblem) -> Self {
+    pub fn with_problem(mut self, problem: CommandProblem) -> Self {
         self.problem = Some(Box::new(problem));
         self
     }
