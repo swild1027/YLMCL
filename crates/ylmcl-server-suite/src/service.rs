@@ -13,6 +13,15 @@ use std::{
 };
 use ylmcl_storage::lease::FileLease;
 
+mod edit_preferences;
+mod policy;
+mod recorded;
+use policy::{Operation as Op, Root, Route, Work};
+
+fn stopped(status: &Value) -> bool {
+    matches!(status["state"].as_str(), Some("stopped" | "failed"))
+}
+
 #[cfg(test)]
 #[path = "client_join_tests.rs"]
 mod client_join_tests;
@@ -516,40 +525,17 @@ impl Service {
             let _disk = self.disk.try_acquire().map_err(|_| DISK_BUSY)?;
             return crate::worldpoints::forge_preview::ingest(&dir, &root, &req);
         }
-        // Published snapshots and receipts have atomic, immutable or replace-on-write contents.
-        // Reading these must not queue behind a world copy or the JVM restart wait.
-        let _disk = if matches!(
-            op,
-            "verifyBackup"
-                | "extensionEnvironment"
-                | "createOnlinePoint"
-                | "applyWorldPoint"
-                | "createWorldPoint"
-                | "restoreWorldPoint"
-                | "exportWorldHistory"
-                | "compactWorldPoints"
-                | "saveBackupFile"
-                | "saveWorldCard"
-                | "checkWorldCard"
-                | "restore"
-                | "clone"
-                | "exportMaterials"
-                | "saveMaterial"
-                | "backup"
-                | "maintain"
-                | "restoreScoped"
-        ) {
+
+        let op = Op::parse(op)?;
+        let policy = op.policy();
+        // Metadata and live status stay available during long world operations.
+        let _disk = if policy.work == Work::Bulk {
             Some(self.disk.try_acquire().map_err(|_| DISK_BUSY)?)
         } else {
             None
         };
-        if matches!(
-            op,
-            "exportWorldHistory"
-                | "worldHistoryRecoveryKeys"
-                | "addWorldHistoryRecoveryKey"
-                | "removeWorldHistoryRecoveryKey"
-        ) {
+
+        if policy.route == Route::History {
             // Never give this secret-bearing request to the durable receipt
             // mechanism, which serializes the entire incoming request.
             let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
@@ -557,11 +543,11 @@ impl Service {
                 .ok_or("这台服正在解除管理")?;
             self.routes.recheck(id, &root)?;
             match op {
-                "worldHistoryRecoveryKeys" => return crate::worldpoints::recovery_keys(&dir),
-                "addWorldHistoryRecoveryKey" => {
+                Op::WorldHistoryRecoveryKeys => return crate::worldpoints::recovery_keys(&dir),
+                Op::AddWorldHistoryRecoveryKey => {
                     return crate::worldpoints::add_recovery_key(&dir, field(&req, "password")?);
                 }
-                "removeWorldHistoryRecoveryKey" => {
+                Op::RemoveWorldHistoryRecoveryKey => {
                     return crate::worldpoints::remove_recovery_key(&dir, field(&req, "key")?);
                 }
                 _ => {}
@@ -572,7 +558,7 @@ impl Service {
             };
             return crate::worldpoints::export_history(&dir, &dest, field(&req, "password")?);
         }
-        if op == "setOnlinePoints" && req["enabled"].as_bool() == Some(false) {
+        if op == Op::SetOnlinePoints && req["enabled"].as_bool() == Some(false) {
             let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
                 .map_err(|e| e.to_string())?
                 .ok_or("这台服正在解除管理")?;
@@ -582,82 +568,72 @@ impl Service {
                 crate::worldpoints::online::configure(&dir, &root, false)
             });
         }
-        if matches!(
-            op,
-            "restore"
-                | "clone"
-                | "exportMaterials"
-                | "saveMaterial"
-                | "saveBackupFile"
-                | "restoreWorldPoint"
-                | "forgetWorldPoint"
-                | "compactWorldPoints"
-        ) {
+
+        if policy.route == Route::Archive {
             let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
                 .map_err(|e| e.to_string())?
                 .ok_or("这台服正在解除管理")?;
             self.routes.recheck(id, &root)?;
             return with_receipt(&dir, &req, || {
-                if op == "forgetWorldPoint" {
+                if op == Op::ForgetWorldPoint {
                     return crate::worldpoints::forget(&dir, &req);
                 }
-                if op == "compactWorldPoints" {
+                if op == Op::CompactWorldPoints {
                     return crate::worldpoints::compact(&dir);
                 }
-                if op == "saveMaterial" {
+                if op == Op::SaveMaterial {
                     return crate::inventory::add_material(&dir, &req);
                 }
                 let _registry = self.registry.lock().map_err(|e| e.to_string())?;
-                if op == "clone" {
+                if op == Op::Clone {
                     return self.trial(&dir, &req);
                 }
                 let dest = registry::new_destination(&self.data, &path(&req, "destination")?)?;
-                if op == "restoreWorldPoint" {
+                if op == Op::RestoreWorldPoint {
                     return crate::worldpoints::restore(&dir, &req, &dest);
                 }
-                if op == "saveBackupFile" {
+                if op == Op::SaveBackupFile {
                     return crate::inventory::save_file(&dir, &req, &dest);
                 }
-                if op == "exportMaterials" {
+                if op == Op::ExportMaterials {
                     crate::inventory::export(&dir, &req, &dest)
                 } else {
                     backup::restore(&vault, field(&req, "backupId")?, &dest, None)
                 }
             });
         }
-        match op {
-            "pointActivity" => return crate::worldpoints::activity::read(&dir),
-            "extensionEnvironment" => {
-                let _guard = registry::guard(&self.data, id, &root)?;
-                return crate::environment::observe(&root);
-            }
-            "extensionInventory" => {
-                let _guard = registry::guard(&self.data, id, &root)?;
-                return crate::extension_inventory::inventory(&root, Some(&dir.join("cache/jars")));
-            }
-            "worldPoints" => return crate::worldpoints::list(&dir),
-            "worldPointRestoreOptions" => {
-                let _guard = registry::guard(&self.data, id, &root)?;
-                return crate::worldpoints::restore_options(&dir, &root, &req);
-            }
-            "worldPointAssetSettings" => {
-                let _guard = registry::guard(&self.data, id, &root)?;
-                return crate::worldpoints::current_asset_settings(&root);
-            }
-            "backups" => return backup::list(&vault),
-            "latestBackup" => return backup::latest(&vault),
-            "pendingSummary" => {
-                return Ok(json!({"count":maintenance::pending(&draft)?.as_array().unwrap().len()}))
-            }
-            "maintenanceRecord" => return crate::duty::read_record(&dir, req["recordId"].as_str()),
-            "previewBackupFile" => return crate::inventory::preview_file(&dir, &req),
-            "backupInventory" => return crate::inventory::page(&dir, &req),
-            "verifyBackup" => return crate::inventory::verify(&dir, &req),
-            "worldCards" => return crate::player_checks::list(&dir),
-            "serverRequirements" => return crate::player_checks::requirements(&dir),
-            "notebook" => return crate::notebook::list(&dir, &req),
-            "bookmarkPhoto" => return crate::notebook::photo(&dir, &req),
-            _ => (),
+
+        if policy.route == Route::Query {
+            let _pin = (policy.root == Root::Pin)
+                .then(|| registry::guard(&self.data, id, &root))
+                .transpose()?;
+            return match op {
+                Op::PointActivity => crate::worldpoints::activity::read(&dir),
+                Op::ExtensionEnvironment => crate::environment::observe(&root),
+                Op::ExtensionInventory => {
+                    crate::extension_inventory::inventory(&root, Some(&dir.join("cache/jars")))
+                }
+                Op::WorldPoints => crate::worldpoints::list(&dir),
+                Op::WorldPointRestoreOptions => {
+                    crate::worldpoints::restore_options(&dir, &root, &req)
+                }
+                Op::WorldPointAssetSettings => crate::worldpoints::current_asset_settings(&root),
+                Op::Backups => backup::list(&vault),
+                Op::LatestBackup => backup::latest(&vault),
+                Op::PendingSummary => {
+                    Ok(json!({"count":maintenance::pending(&draft)?.as_array().unwrap().len()}))
+                }
+                Op::MaintenanceRecord => crate::duty::read_record(&dir, req["recordId"].as_str()),
+                Op::PreviewBackupFile => crate::inventory::preview_file(&dir, &req),
+                Op::BackupInventory => crate::inventory::page(&dir, &req),
+                Op::VerifyBackup => crate::inventory::verify(&dir, &req),
+                Op::WorldCards => crate::player_checks::list(&dir),
+                Op::ServerRequirements => crate::player_checks::requirements(&dir),
+                Op::Notebook => crate::notebook::list(&dir, &req),
+                Op::BookmarkPhoto => crate::notebook::photo(&dir, &req),
+
+                _ => Err("操作与查询类型不一致。".into()),
+            };
         }
         let server = self
             .servers
@@ -668,56 +644,45 @@ impl Service {
             .clone();
         let mut server = server.lock().map_err(|e| e.to_string())?;
         self.routes.recheck(id, &root)?;
-        let _directory = if matches!(
-            op,
-            "start"
-                | "setOnlinePoints"
-                | "discardOnlinePoint"
-                | "createOnlinePoint"
-                | "applyWorldPoint"
-                | "createWorldPoint"
-                | "maintain"
-                | "schedule"
-                | "backup"
-                | "restoreScoped"
-                | "promote"
-                | "config"
-                | "stageConfig"
-                | "toggleExtension"
-                | "stageLocalExtension"
-                | "stageCatalogFile"
-                | "stageHangarFile"
-                | "stage"
-                | "disable"
-                | "loadTemplate"
-                | "details"
-                | "plugins"
-                | "previewMaintenance"
-                | "permissions"
-                | "confirmWorldCheck"
-                | "clientJoinTarget"
-                | "clientReview"
-        ) {
+
+        let _directory = if policy.root != Root::None {
             Some(registry::guard(&self.data, id, &root)?)
         } else {
             None
         };
-        let cursor = (op == "status").then(|| req.get("logCursor")).flatten();
+
+        let cursor = (op == Op::Status).then(|| req.get("logCursor")).flatten();
         let status = server.runtime.observe(cursor);
-        let stopped = matches!(status["state"].as_str(), Some("stopped" | "failed"));
+        let stopped = stopped(&status);
         if stopped {
             server.runtime.remember_run(&dir);
             server.lease = None
         }
+
+        if policy.route == Route::Recorded {
+            return self.execute_recorded(
+                recorded::Target {
+                    id,
+                    root,
+                    dir,
+                    draft,
+                    vault,
+                },
+                &mut server,
+                op,
+                &req,
+                status,
+            );
+        }
         match op {
-            "createWorldPoint" => {
+            Op::CreateWorldPoint => {
                 if !stopped {
                     return Err("请先保存并停服，再创建世界回退点。".into());
                 }
                 let _registration = FileLease::try_acquire(&dir.join("registration.lease"), true)
                     .map_err(|e| e.to_string())?
                     .ok_or("这台服正在解除管理")?;
-                return with_receipt(&dir, &req, || {
+                with_receipt(&dir, &req, || {
                     let _lease = FileLease::try_acquire(&root.join(".ylmcl-server.lease"), false)
                         .map_err(|e| e.to_string())?
                         .ok_or("其他管理进程正在使用此服务端")?;
@@ -725,54 +690,51 @@ impl Service {
                     crate::rollback::recover(&root, &dir)?;
                     drop(server);
                     crate::worldpoints::capture(&dir, &root, &req)
-                });
+                })
             }
-            "onlinePointMode" => {
-                return crate::worldpoints::online::mode(
-                    &dir,
-                    &root,
-                    server.runtime.capture_generation,
-                    &status["state"],
-                )
-            }
-            "createOnlinePoint" => {
+            Op::OnlinePointMode => crate::worldpoints::online::mode(
+                &dir,
+                &root,
+                server.runtime.capture_generation,
+                &status["state"],
+            ),
+            Op::CreateOnlinePoint => {
                 let active = server.runtime.capture_generation;
                 let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
                     .map_err(|e| e.to_string())?
                     .ok_or("这台服正在解除管理")?;
                 drop(server);
-                return crate::worldpoints::online::take(
+                crate::worldpoints::online::take(
                     &dir,
                     &root,
                     &req,
                     active,
                     status["state"] == "running",
-                );
+                )
             }
-            "checkWorldCard" => {
+            Op::CheckWorldCard => {
                 if !stopped {
                     return Err("请先正常停下试恢复副本。".into());
                 }
-                let _directory = registry::guard(&self.data, id, &root)?;
                 let _lease = FileLease::try_acquire(&root.join(".ylmcl-server.lease"), false)
                     .map_err(|e| e.to_string())?
                     .ok_or("副本仍在运行")?;
                 let _worlds = world_locks(&root)?;
-                return crate::player_checks::compare(&self.data, &dir, &root, &req);
+                crate::player_checks::compare(&self.data, &dir, &root, &req)
             }
-            "previewMaintenance" => {
+            Op::PreviewMaintenance => {
                 let mut report = crate::duty::preview(&root, &dir, &req)?;
                 report["observedRun"] =
                     json!({"stopped":stopped,"generation":status["generation"]});
-                return Ok(report);
+                Ok(report)
             }
-            "permissions" => {
+            Op::Permissions => {
                 let probe = server.runtime.permission_query(&root, &req, &status)?;
                 drop(server);
-                return Ok(probe.finish(id));
+                Ok(probe.finish(id))
             }
-            "runEvidence" => return crate::duty::run_evidence(&dir),
-            "clientJoinTarget" | "clientReview" => {
+            Op::RunEvidence => crate::duty::run_evidence(&dir),
+            Op::ClientJoinTarget | Op::ClientReview => {
                 let client = field(&req, "client")?;
                 if !Preferences::load(&dir)?
                     .clients
@@ -781,7 +743,7 @@ impl Service {
                 {
                     return Err("此客户端已不再关联这台服务器。".into());
                 }
-                if op == "clientReview" {
+                if op == Op::ClientReview {
                     return Ok(crate::player_checks::client_review(id, &dir));
                 }
                 let generation = field(&req, "generation")?;
@@ -805,12 +767,12 @@ impl Service {
                 if req["review"] == true {
                     endpoint["review"] = crate::player_checks::client_review(id, &dir);
                 }
-                return Ok(endpoint);
+                Ok(endpoint)
             }
-            "trialCopies" => return crate::duty::copies(&self.data, id, field(&req, "backupId")?),
-            "linkedTarget" => return crate::notebook::target(&dir, &root, &req["target"]),
-            "scheduleInfo" => return read_optional(&dir.join("schedule.json")),
-            "schedule" | "cancelSchedule" => {
+            Op::TrialCopies => crate::duty::copies(&self.data, id, field(&req, "backupId")?),
+            Op::LinkedTarget => crate::notebook::target(&dir, &root, &req["target"]),
+            Op::ScheduleInfo => read_optional(&dir.join("schedule.json")),
+            Op::Schedule | Op::CancelSchedule => {
                 let save = || {
                     let executing = self.schedule.lock().map_err(|e| e.to_string())?;
                     if executing.contains(id) {
@@ -818,7 +780,7 @@ impl Service {
                     }
                     let file = dir.join("schedule.json");
                     let old = read_optional(&file)?;
-                    if op == "cancelSchedule" {
+                    if op == Op::CancelSchedule {
                         let request = crate::duty::key(field(&req, "scheduledRequest")?)?;
                         if old.is_null() {
                             return Err("没有可取消的预约，请刷新状态".into());
@@ -876,13 +838,13 @@ impl Service {
                     self.plan_changed.notify_one();
                     Ok(plan)
                 };
-                return if op == "schedule" {
+                if op == Op::Schedule {
                     with_receipt(&dir, &req, save)
                 } else {
                     save()
-                };
+                }
             }
-            "confirmWorldCheck" => {
+            Op::ConfirmWorldCheck => {
                 let generation = crate::duty::key(field(&req, "generation")?)?;
                 let record = crate::duty::run_evidence(&dir)?;
                 if !dir.join("clone.json").is_file()
@@ -906,22 +868,18 @@ impl Service {
                         .join(format!("{generation}-checked.json")),
                     &result,
                 )?;
-                return Ok(result);
+                Ok(result)
             }
-            "lineage" => return read_optional(&dir.join("clone.json")),
-            "templates" => {
-                return Ok(json!(maintenance::templates(&draft)?
-                    .as_object()
-                    .ok_or("模板记录损坏")?
-                    .keys()
-                    .collect::<Vec<_>>()))
-            }
-            "saveTemplate" => return maintenance::save_template(&draft, field(&req, "name")?),
-            "loadTemplate" => {
-                return maintenance::load_template(&root, &draft, field(&req, "name")?)
-            }
-            "diagnose" => return server.runtime.diagnose(&dir),
-            "handoff" | "previewHandoff" => {
+            Op::Lineage => read_optional(&dir.join("clone.json")),
+            Op::Templates => Ok(json!(maintenance::templates(&draft)?
+                .as_object()
+                .ok_or("模板记录损坏")?
+                .keys()
+                .collect::<Vec<_>>())),
+            Op::SaveTemplate => maintenance::save_template(&draft, field(&req, "name")?),
+            Op::LoadTemplate => maintenance::load_template(&root, &draft, field(&req, "name")?),
+            Op::Diagnose => server.runtime.diagnose(&dir),
+            Op::Handoff | Op::PreviewHandoff => {
                 let facts = inspect::inspect(&root)?;
                 let rows = plugins::list(&root)?;
                 let notes = read_history(&dir)?;
@@ -977,7 +935,7 @@ impl Service {
                         None => break,
                     }
                 }
-                if op == "previewHandoff" {
+                if op == Op::PreviewHandoff {
                     return Ok(json!(report));
                 }
                 let dest = registry::new_destination(&self.data, &path(&req, "destination")?)?;
@@ -991,9 +949,9 @@ impl Service {
                     .and_then(|_| out.as_file().sync_all())
                     .map_err(|e| e.to_string())?;
                 ylmcl_storage::atomic::publish_new_file(out, &dest).map_err(|e| e.to_string())?;
-                return Ok(json!({"path":dest}));
+                Ok(json!({"path":dest}))
             }
-            "detach" => {
+            Op::Detach => {
                 if !stopped || read_optional(&dir.join("schedule.json"))?["state"] == "waiting" {
                     return Err("请先停服并取消待执行计划".into());
                 }
@@ -1001,9 +959,9 @@ impl Service {
                 let _scope = FileLease::try_acquire(&dir.join("registration.lease"), false)
                     .map_err(|e| e.to_string())?
                     .ok_or("这台服正在准备副本或移交材料")?;
-                return registry::detach(&self.data, id);
+                registry::detach(&self.data, id)
             }
-            "status" => {
+            Op::Status => {
                 let mut status = status;
                 // Only the visible trial overview requests this projection. Keep
                 // evidence read errors independent of the process's actual state.
@@ -1018,9 +976,9 @@ impl Service {
                     });
                     status["trialEvidence"] = json!(evidence);
                 }
-                return Ok(status);
+                Ok(status)
             }
-            "preferences" => {
+            Op::Preferences => {
                 let mut prefs = Preferences::load(&dir)?;
                 prefs.apply_launch(modpacks::launch(&root)?);
                 // Editor-only projection: generic reads must round-trip the
@@ -1028,88 +986,11 @@ impl Service {
                 if req["jvmEditor"] == true {
                     prefs.jvm_args = Some(prefs.editor_args(&root));
                 }
-                return serde_json::to_value(prefs).map_err(|e| e.to_string());
+                serde_json::to_value(prefs).map_err(|e| e.to_string())
             }
-            "savePreferences" => {
-                if req["resetOverviewDisplay"] == true {
-                    let mut prefs = Preferences::load(&dir)?;
-                    prefs.reset_overview();
-                    prefs.save(&dir)?;
-                    return Ok(Value::Null);
-                }
-                if let Some(expected) = req.get("expectedCommands") {
-                    let expected: Vec<String> =
-                        serde_json::from_value(expected.clone()).map_err(|_| "快捷命令基线无效")?;
-                    let next: Vec<String> =
-                        serde_json::from_value(req["preferences"]["commands"].clone())
-                            .map_err(|_| "快捷命令清单无效")?;
-                    let mut prefs = Preferences::load(&dir)?;
-                    if prefs.commands != expected {
-                        return Err("快捷命令已在别处更改，请重新读取后再编辑。".into());
-                    }
-                    prefs.commands = next;
-                    prefs.save(&dir)?;
-                    return Ok(Value::Null);
-                }
-                if let Some(expected) = req.get("expectedClients") {
-                    let expected: Vec<String> = serde_json::from_value(expected.clone())
-                        .map_err(|_| "关联客户端基线无效")?;
-                    let next: Vec<String> =
-                        serde_json::from_value(req["preferences"]["clients"].clone())
-                            .map_err(|_| "关联客户端清单无效")?;
-                    let mut p = Preferences::load(&dir)?;
-                    if p.clients != expected {
-                        return Err("关联的客户端已在别处更改。请核对已保存内容后重新编辑。".into());
-                    }
-                    p.clients = next;
-                    p.save(&dir)?;
-                    return Ok(Value::Null);
-                }
-                if let Some(expected) = req.get("expectedJvmArgs") {
-                    let expected = expected.as_str().ok_or("JVM 基线格式无效")?;
-                    let next = req["preferences"]["jvmArgs"]
-                        .as_str()
-                        .ok_or("缺少 JVM 参数")?;
-                    // This branch runs under the registered server's dispatch
-                    // mutex. Check and change only the edited field.
-                    let mut p = Preferences::load(&dir)?;
-                    if let Some(policy) = req.get("expectedJvmPolicy") {
-                        if policy != &json!(p.jvm_policy) {
-                            return Err("启动策略已在别处更改，请重新读取。".into());
-                        }
-                        p.jvm_policy =
-                            serde_json::from_value(req["preferences"]["jvmPolicy"].clone())
-                                .map_err(|_| "启动策略格式无效")?;
-                    }
-                    let baseline = if req.get("expectedJvmPolicy").is_some() {
-                        p.editor_args(&root)
-                    } else {
-                        p.jvm_args.clone().unwrap_or_else(|| "-Xmx1024M".into())
-                    };
-                    if baseline != expected {
-                        return Err(
-                            "这台服务器的 JVM 参数已在别处保存；请重新读取后再修改。".into()
-                        );
-                    }
-                    if next != expected {
-                        p.explicit_heap = true;
-                        p.jvm_args = Some(next.into());
-                    }
-                    p.save(&dir)?;
-                    return Ok(Value::Null);
-                }
-                let mut p: Preferences = serde_json::from_value(req["preferences"].clone())
-                    .map_err(|e| e.to_string())?;
-                if modpacks::launch(&root)?.is_some() {
-                    if !p.jar.is_empty() && p.jar != modpacks::MANAGED_TARGET {
-                        return Err("受管整合包按安装记录启动，不能单独更换 JAR。".into());
-                    }
-                    p.jar = modpacks::MANAGED_TARGET.into();
-                }
-                p.save(&dir)?;
-                return Ok(Value::Null);
-            }
-            "details" if req["includeOverview"] == true => {
+
+            Op::SavePreferences => edit_preferences::save(&dir, &root, &req),
+            Op::Details if req["includeOverview"] == true => {
                 let (mut facts, launch) = inspect::inspect_with_launch(&root)?;
                 let mut prefs = Preferences::load(&dir)?;
                 prefs.apply_launch(launch);
@@ -1142,74 +1023,66 @@ impl Service {
                        "showMaintenance":prefs.show_maintenance,"clients":prefs.clients,"commands":prefs.commands},
                     "lineage":lineage,"latestBackup":backup,"pending":pending
                 });
-                return Ok(facts);
+                Ok(facts)
             }
-            "details" => return inspect::inspect(&root),
-            "logTail" => return server.runtime.tail(&req["cursor"]),
-            "logs" => return Ok(server.runtime.logs()),
-            "plugins" => return plugins::list(&root),
-            "stageLocalExtension" => {
-                return crate::mod_draft::stage_local(&root, &draft, &path(&req, "jar")?)
+            Op::Details => inspect::inspect(&root),
+            Op::LogTail => server.runtime.tail(&req["cursor"]),
+            Op::Logs => Ok(server.runtime.logs()),
+            Op::Plugins => plugins::list(&root),
+            Op::StageLocalExtension => {
+                crate::mod_draft::stage_local(&root, &draft, &path(&req, "jar")?)
             }
-            "toggleExtension" => {
-                return crate::extension_inventory::stage_toggle(&root, &draft, &req)
-            }
-            "previewRollback" => {
-                return crate::rollback::preview(
-                    &root,
-                    &vault,
-                    field(&req, "backupId")?,
-                    serde_json::from_value(req["scope"].clone()).map_err(|e| e.to_string())?,
-                )
-            }
-            "pending" => return maintenance::pending_plan(&draft),
-            "promotionDraft" => {
+            Op::ToggleExtension => crate::extension_inventory::stage_toggle(&root, &draft, &req),
+            Op::PreviewRollback => crate::rollback::preview(
+                &root,
+                &vault,
+                field(&req, "backupId")?,
+                serde_json::from_value(req["scope"].clone()).map_err(|e| e.to_string())?,
+            ),
+            Op::Pending => maintenance::pending_plan(&draft),
+            Op::PromotionDraft => {
                 // A distinct read lets a new client fail closed with older suites
                 // that accept promote but do not enforce draftRevision.
-                return Ok(json!({"revision": maintenance::pending_plan(&draft)?["revision"]}));
+                Ok(json!({"revision": maintenance::pending_plan(&draft)?["revision"]}))
             }
-            "config" => return maintenance::config(&root, field(&req, "target")?),
-            "stageConfig" => {
-                return maintenance::stage_config(
-                    &root,
-                    &draft,
-                    field(&req, "target")?,
-                    req["text"].as_str().ok_or("缺少配置内容")?,
-                    field(&req, "baseline")?,
-                )
-            }
-            "disable" => return maintenance::disable(&root, &draft, field(&req, "target")?),
-            "discard" => {
+            Op::Config => maintenance::config(&root, field(&req, "target")?),
+            Op::StageConfig => maintenance::stage_config(
+                &root,
+                &draft,
+                field(&req, "target")?,
+                req["text"].as_str().ok_or("缺少配置内容")?,
+                field(&req, "baseline")?,
+            ),
+            Op::Disable => maintenance::disable(&root, &draft, field(&req, "target")?),
+            Op::Discard => {
                 if req.get("revision").is_some()
                     && req["revision"] != maintenance::pending_plan(&draft)?["revision"]
                 {
                     return Err("清单已变化，请刷新后再撤回。".into());
                 }
-                return maintenance::discard(&draft, field(&req, "target")?);
+                maintenance::discard(&draft, field(&req, "target")?)
             }
-            "history" => return read_history(&dir),
-            "command" => return server.runtime.command(field(&req, "line")?),
-            "note" => {
+            Op::History => read_history(&dir),
+            Op::Command => server.runtime.command(field(&req, "line")?),
+            Op::Note => {
                 journal(
                     &dir,
                     &json!({"time":now(),"op":"note","text":field(&req,"text")?}),
                 )?;
-                return Ok(Value::Null);
+                Ok(Value::Null)
             }
-            "stageHangarFile" => {
+            Op::StageHangarFile => {
                 let choice: ylmcl_contract::HangarSavedExtension =
                     serde_json::from_value(req["choice"].clone()).map_err(|e| e.to_string())?;
-                return maintenance::stage_hangar_file(&root, &draft, &path(&req, "jar")?, &choice);
+                maintenance::stage_hangar_file(&root, &draft, &path(&req, "jar")?, &choice)
             }
-            "stageCatalogFile" => {
-                return crate::mod_draft::stage(
-                    &root,
-                    &draft,
-                    &path(&req, "jar")?,
-                    serde_json::from_value(req["choice"].clone()).map_err(|e| e.to_string())?,
-                )
-            }
-            "stage" => {
+            Op::StageCatalogFile => crate::mod_draft::stage(
+                &root,
+                &draft,
+                &path(&req, "jar")?,
+                serde_json::from_value(req["choice"].clone()).map_err(|e| e.to_string())?,
+            ),
+            Op::Stage => {
                 if let Some(review) = req.get("bridgeReview") {
                     let observed = inspect::inspect(&root)?;
                     if review["serverId"] != id
@@ -1221,232 +1094,11 @@ impl Service {
                         return Err("服务器或维护草稿已变化，请重新核对查询插件。".into());
                     }
                 }
-                return maintenance::stage(&root, &draft, &path(&req, "jar")?);
+                maintenance::stage(&root, &draft, &path(&req, "jar")?)
             }
-            "start"
-            | "stop"
-            | "setOnlinePoints"
-            | "discardOnlinePoint"
-            | "backup"
-            | "applyWorldPoint"
-            | "restoreScoped"
-            | "maintain"
-            | "promote"
-            | "saveBookmark"
-            | "saveTodo"
-            | "saveWorldCard"
-            | "saveServerRequirements" => (),
-            _ => return Err("未知管理操作".into()),
+
+            _ => Err("操作与运行状态类型不一致。".into()),
         }
-        let token = crate::duty::key(field(&req, "requestId")?)?;
-        with_receipt(&dir, &req, || {
-            if stopped
-                && matches!(
-                    op,
-                    "start"
-                        | "setOnlinePoints"
-                        | "discardOnlinePoint"
-                        | "stop"
-                        | "maintain"
-                        | "backup"
-                        | "restoreScoped"
-                        | "applyWorldPoint"
-                )
-            {
-                let lease = FileLease::try_acquire(&root.join(".ylmcl-server.lease"), false)
-                    .map_err(|e| e.to_string())?
-                    .ok_or("其他管理进程正在使用此服务端")?;
-                let _guards = world_locks(&root)?;
-                crate::rollback::recover(&root, &dir)?;
-                server.lease = Some(lease)
-            }
-            let result = (|| match op {
-                "discardOnlinePoint" if stopped => {
-                    let _guards = world_locks(&root)?;
-                    crate::worldpoints::online::discard(&dir, field(&req, "task")?)
-                }
-                "discardOnlinePoint" => {
-                    Err("请先正常停服，让游戏结束写入，再丢弃临时文件。".into())
-                }
-                "setOnlinePoints" if stopped => {
-                    let _guards = world_locks(&root)?;
-                    crate::worldpoints::online::configure(
-                        &dir,
-                        &root,
-                        req["enabled"].as_bool().ok_or("请指定是否启用")?,
-                    )
-                }
-                "setOnlinePoints" => Err("请先正常停服，再更改游戏侧组件。".into()),
-                "saveWorldCard" => crate::player_checks::save_card(id, &dir, &req),
-                "saveServerRequirements" => crate::player_checks::save_requirements(id, &dir, &req),
-                "saveBookmark" | "saveTodo" => crate::notebook::save(&dir, &root, &req),
-                "start" if stopped => {
-                    if dir.join("clone.json").is_file() && req["reviewedExternal"] != true {
-                        return Err("请确认测试副本的插件数据库和外部服务已隔离".into());
-                    }
-                    server.runtime.start(
-                        &root,
-                        &path(&req, "java")?,
-                        field(&req, "jar")?,
-                        &Preferences::load(&dir)?,
-                        &dir,
-                    )
-                }
-                "stop" if !stopped => server.runtime.stop(),
-                "applyWorldPoint" if stopped => {
-                    let _guards = world_locks(&root)?;
-                    crate::worldpoints::apply(&dir, &root, &req)
-                }
-                "applyWorldPoint" => Err("请保存并停服后再回退世界。".into()),
-                "backup" if stopped => {
-                    let _guards = world_locks(&root)?;
-                    backup::backup(&root, &vault)
-                }
-                "restoreScoped" if stopped => {
-                    let _guards = world_locks(&root)?;
-                    crate::rollback::apply(
-                        &root,
-                        &dir,
-                        &vault,
-                        field(&req, "backupId")?,
-                        serde_json::from_value(req["scope"].clone()).map_err(|e| e.to_string())?,
-                        field(&req, "planToken")?,
-                    )
-                }
-                "restoreScoped" => Err("请保存并停止服务器后再恢复".into()),
-                "promote" => {
-                    let clone = field(&req, "cloneId")?;
-                    if clone == id {
-                        return Err("请选择不同的测试副本和正式服。".into());
-                    }
-                    let src = self.routes.resolve(clone)?;
-                    let _source_guard = registry::guard(&self.data, clone, &src)?;
-                    let origin =
-                        read_optional(&self.data.join("servers").join(clone).join("clone.json"))?;
-                    if origin["source"] != id {
-                        return Err("请选择这台正式服创建的测试副本".into());
-                    }
-                    let reviewed = req.get("draftRevision").is_some();
-                    if reviewed
-                        && req["draftRevision"] != maintenance::pending_plan(&draft)?["revision"]
-                    {
-                        return Err("正式服维护草稿已变化，请重新核对后再加入。".into());
-                    }
-                    let _clone_idle = if reviewed {
-                        Some(
-                            FileLease::try_acquire(&src.join(".ylmcl-server.lease"), false)
-                                .map_err(|e| e.to_string())?
-                                .ok_or("请先保存并停止测试副本，再提交它的改动。")?,
-                        )
-                    } else {
-                        None
-                    };
-                    let target = field(&req, "target")?;
-                    let backup_id = field(&origin, "backupId")?;
-                    if !inspect::filename(backup_id) || !backup_id.starts_with("backup-") {
-                        return Err("试恢复副本的原备份编号无效。".into());
-                    }
-                    let base = vault.join(backup_id);
-                    inspect::plain(&base)?;
-                    let snapshot = base.join("files");
-                    inspect::plain(&snapshot)?;
-                    if target
-                        .strip_prefix("plugins/")
-                        .is_some_and(|n| inspect::filename(n) && n.to_lowercase().ends_with(".jar"))
-                    {
-                        inspect::plain(&src.join("plugins"))?;
-                        let jar = src.join(target);
-                        let snapshot_plugins = snapshot.join("plugins");
-                        if snapshot_plugins.try_exists().map_err(|e| e.to_string())? {
-                            inspect::plain(&snapshot_plugins)?;
-                        }
-                        maintenance::stage_trial_plugin(&root, &draft, &jar, &snapshot, reviewed)
-                    } else {
-                        if target == "server.properties" {
-                            return Err(
-                                "副本端口和绑定地址只用于本机，请在正式服编辑服务端配置".into()
-                            );
-                        }
-                        if reviewed
-                            && maintenance::pending(&draft)?
-                                .as_array()
-                                .is_some_and(|rows| {
-                                    rows.iter().any(|row| {
-                                        row["kind"] == "config"
-                                            && maintenance::same_field(row, "target", target)
-                                    })
-                                })
-                        {
-                            return Err(
-                                "正式服草稿已有该配置的改动。请先核对草稿，不会覆盖。".into()
-                            );
-                        }
-                        let baseline = maintenance::config(&snapshot, target)?;
-                        let updated = maintenance::config(&src, target)?;
-                        maintenance::stage_config(
-                            &root,
-                            &draft,
-                            target,
-                            field(&updated, "text")?,
-                            field(&baseline, "baseline")?,
-                        )
-                    }
-                }
-                "maintain" => {
-                    if req.get("observedRun").is_some_and(|expected| {
-                        expected != &json!({"stopped":stopped,"generation":status["generation"]})
-                    }) {
-                        return Err("服务器运行状态已改变，请重新预览后再维护。".into());
-                    }
-                    if dir.join("clone.json").is_file() && req["reviewedExternal"] != true {
-                        return Err("请确认测试副本外部依赖已隔离".into());
-                    }
-                    let java = path(&req, "java")?;
-                    let jar = field(&req, "jar")?;
-                    let revision = field(&req, "revision")?;
-                    let preview = crate::duty::preview(&root, &dir, &req)?;
-                    let settings = Preferences::load(&dir)?;
-                    if req.get("settingsToken").is_some()
-                        && req["settingsToken"] != preview["settingsToken"]
-                    {
-                        return Err("启动设置在预览后已改变，请重新核对".into());
-                    }
-                    let mut steps = crate::duty::Steps::begin(&dir, token, preview)?;
-                    if !stopped {
-                        server.runtime.command("say 服务端即将停服维护。")?;
-                        steps.done("notified", Value::Null)?;
-                        server.runtime.stop()?;
-                        server.runtime.remember_run(&dir);
-                    }
-                    steps.done("stopped", Value::Null)?;
-                    let guards = world_locks(&root)?;
-                    let snapshot = backup::snapshot(&root, &vault, "beforeMaintenance")?;
-                    steps.done("backup", snapshot["id"].clone())?;
-                    journal(
-                        &dir,
-                        &json!({"time":now(),"op":"backup","id":snapshot["id"]}),
-                    )?;
-                    maintenance::apply(&root, &draft, revision, |row| {
-                        steps.done("onDisk", row["target"].clone())
-                    })?;
-                    drop(guards);
-                    let launched = server.runtime.start(&root, &java, jar, &settings, &dir)?;
-                    steps.done("launched", launched["generation"].clone())?;
-                    let ready = server.runtime.await_ready()?;
-                    steps.done("ready", ready["generation"].clone())?;
-                    Ok(ready)
-                }
-                _ => Err("此操作与当前运行状态冲突，请在服务器停止后创建备份".into()),
-            })();
-            if matches!(
-                server.runtime.status()["state"].as_str(),
-                Some("stopped" | "failed")
-            ) {
-                server.runtime.remember_run(&dir);
-                server.lease = None
-            }
-            result
-        })
     }
 }
 
