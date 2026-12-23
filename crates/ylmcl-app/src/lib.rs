@@ -1255,3 +1255,11 @@ impl CancelHandle {
 fn unknown_job(job_id: &str) -> CommandError {
     CommandError::invalid_argument(format!("unknown job: {job_id}"))
 }
+
+/// Timestamps for persisted records. Scheduling uses monotonic Instant.
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}

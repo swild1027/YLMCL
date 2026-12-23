@@ -952,6 +952,18 @@ pub(crate) fn remove_import_under_guard(
     guard: crate::runtime::GameWriteGuard,
 ) -> Result<(), CommandError> {
     let scope = crate::runtime::SessionScope::for_instance(instance);
+    if !guard.owns(&scope) {
+        return Err(CommandError::invalid_argument(
+            "导入目录的写入范围已改变，未清理。",
+        ));
+    }
+    instances::pack_candidate::check_private(instance)?;
+    let state = ylmcl_storage::install::state_dir_for(&instance.dir);
+    if !ylmcl_storage::install::transaction_dirs(&state).is_empty() {
+        return Err(CommandError::invalid_argument(
+            "导入事务仍需恢复，已保留候选目录。",
+        ));
+    }
     instances::remove_managed_version_contents(instance, &instance.dir, &scope.lock_path)?;
     drop(guard);
     instances::finish_managed_version_delete(&scope.lock_path, &instance.dir)

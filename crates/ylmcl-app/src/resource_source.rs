@@ -582,21 +582,7 @@ pub(crate) fn safe_file_name(name: &str) -> Result<String, CommandError> {
 
 pub(crate) fn checked_file_name(name: &str) -> Result<&str, CommandError> {
     let name = name.trim();
-    let base = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_uppercase();
-    let device = matches!(
-        base.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || base
-        .strip_prefix("COM")
-        .or_else(|| base.strip_prefix("LPT"))
-        .is_some_and(|suffix| {
-            matches!(suffix.as_bytes(), [b'0'..=b'9']) || matches!(suffix, "¹" | "²" | "³")
-        });
+    let device = ylmcl_core::is_windows_reserved(name);
     if name.is_empty()
         || name.ends_with('.')
         || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])

@@ -7,7 +7,6 @@
 //! machine, and it never treats a listing answer as a download authorization.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use ylmcl_contract::{
@@ -95,22 +94,12 @@ pub(crate) fn check_slot(dirs: &GameDirs, receipt: &ResourceReceipt) -> Result<(
     match parts.as_slice() {
         ["mods" | "resourcepacks" | "shaderpacks"] => (),
         ["saves", world, "datapacks"]
-            if resource_source::checked_file_name(world).ok() == Some(*world) =>
-        {
-            ()
-        }
+            if resource_source::checked_file_name(world).ok() == Some(*world) => {}
         _ => return Err(changed()),
     }
     dirs.checked_path(rel)?;
     dirs.checked_path(&rel.with_file_name(format!("{name}.disabled")))?;
     Ok(())
-}
-
-pub(crate) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 fn receipts_dir(data_dir: &Path) -> PathBuf {
@@ -921,7 +910,7 @@ impl AppService {
             loader: request.loader,
             enabled: true,
             dependencies: resolved.dependencies,
-            installed_unix_ms: now_ms(),
+            installed_unix_ms: crate::unix_ms(),
         };
         receipt.validate()?;
         job.admit_publication().await?;

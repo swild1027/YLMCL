@@ -1460,7 +1460,7 @@ impl AppService {
             loader: candidate_request.loader,
             enabled,
             dependencies: file.dependencies,
-            installed_unix_ms: resource_install::now_ms(),
+            installed_unix_ms: crate::unix_ms(),
             ..old.clone()
         };
         next.validate()?;

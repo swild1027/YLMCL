@@ -42,7 +42,7 @@ fn push_stage(record: &mut LaunchAttempt, stage: ylmcl_contract::LaunchStage) {
     {
         record.observations.push(ylmcl_contract::LaunchObservation {
             stage,
-            at_unix_ms: crate::resource_install::now_ms(),
+            at_unix_ms: crate::unix_ms(),
         });
     }
 }

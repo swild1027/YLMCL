@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
@@ -738,10 +737,7 @@ pub(crate) fn outcome_to_dto(outcome: &JobOutcome) -> JobOutcomeDto {
 
 pub(crate) fn next_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis())
-        .unwrap_or(0);
+    let millis = crate::unix_ms();
     format!(
         "job-{millis}-{}-{}",
         std::process::id(),

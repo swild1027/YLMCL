@@ -1694,8 +1694,8 @@ fn validate_component(
         stem.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
     ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-        && stem.len() == 4
-        && stem.as_bytes()[3].is_ascii_digit());
+        && (matches!(stem.as_bytes().get(3..), Some([b'0'..=b'9']))
+            || matches!(stem.get(3..), Some("¹" | "²" | "³"))));
     if reserved {
         return Err(invalid("path component is a reserved Windows device name"));
     }

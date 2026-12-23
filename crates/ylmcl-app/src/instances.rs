@@ -10,6 +10,7 @@
 //! Greenfield: one current document format, with no launcher-history migration.
 //! Reading a registry never renames directories or rewrites documents.
 
+use crate::unix_ms as now_unix_ms;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -739,13 +740,6 @@ fn launcher_file(data_dir: &Path) -> PathBuf {
     data_dir.join(LAUNCHER_FILE)
 }
 
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 fn issue(path: impl Into<PathBuf>, message: impl Into<String>) -> InstanceIssue {
     InstanceIssue {
         path: path.into(),
@@ -782,32 +776,7 @@ pub(crate) fn valid_instance_id(id: &str) -> bool {
     {
         return false;
     }
-    let upper = id.to_ascii_uppercase();
-    !matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+    !ylmcl_core::is_windows_reserved(id)
 }
 
 pub(crate) fn new_instance_id(parent: &Path) -> String {
@@ -1634,7 +1603,8 @@ fn create_inner(
         install_revision: 0,
         last_install: None,
         pack_candidate: candidate
-            .map(|(_, task, _)| pack_candidate::State::Preparing { task: task.into() }),
+            .map(|(_, task, _)| pack_candidate::preparing(task, &dir))
+            .transpose()?,
         created_unix_ms: now,
         updated_unix_ms: now,
     };

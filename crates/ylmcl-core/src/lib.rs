@@ -40,4 +40,4 @@ pub use modrinth::{
     count_by_top_level, overrides_prefix, parse_index, ModpackError, ModpackPlan, PackFile,
     PackLoader, MODRINTH_INDEX_ENTRY, MODRINTH_OVERRIDES_DIR,
 };
-pub use values::{offline_uuid, safe_name};
+pub use values::{is_windows_reserved, offline_uuid, safe_name};

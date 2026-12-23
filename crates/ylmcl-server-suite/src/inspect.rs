@@ -22,20 +22,7 @@ pub(crate) fn ordinary(p: &Path, m: fs::Metadata) -> Result<fs::Metadata, String
     Ok(m)
 }
 pub fn filename(s: &str) -> bool {
-    let base = s.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = matches!(
-        base.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || base
-        .strip_prefix("COM")
-        .or_else(|| base.strip_prefix("LPT"))
-        .is_some_and(|n| {
-            matches!(
-                n,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        });
-    !reserved
+    !ylmcl_core::is_windows_reserved(s)
         && !s.is_empty()
         && s.len() < 256
         && !s.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])

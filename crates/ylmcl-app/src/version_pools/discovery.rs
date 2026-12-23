@@ -7,16 +7,16 @@ mod tests;
 mod walk;
 
 use super::{
-    CommandError, GameLocation, GameSearchRequest, ScanTask, VersionPoolIssue, VersionScanState,
-    fixed_drives, invalid_argument, read_document,
+    fixed_drives, invalid_argument, read_document, CommandError, GameLocation, GameSearchRequest,
+    ScanTask, VersionPoolIssue, VersionScanState,
 };
 use std::{
     collections::HashSet,
     fs,
     path::{Component, Path, PathBuf},
     sync::{
-        Mutex,
         atomic::{AtomicU64, Ordering::Relaxed},
+        Mutex,
     },
     time::Instant,
 };

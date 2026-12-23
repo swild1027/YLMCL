@@ -200,32 +200,49 @@ fn unsafe_path(value: &str, reason: &str) -> PlanError {
     }
 }
 
-fn is_windows_reserved(part: &str) -> bool {
+/// Reject device aliases in cross-platform file names before joining a path.
+/// Check a borrowed stem even on a non-Windows host (e.g. preparing an export).
+pub fn is_windows_reserved(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
-    let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .iter()
+        .any(|d| stem.eq_ignore_ascii_case(d))
+    {
+        return true;
+    }
+    let Some((prefix, n)) = stem.split_at_checked(3) else {
+        return false;
+    };
+    (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+        && (matches!(n.as_bytes(), [b'0'..=b'9']) || matches!(n, "¹" | "²" | "³"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_windows_reserved;
+    #[test]
+    fn devices_include_aliases_but_not_ordinary_file_names() {
+        for name in [
+            "aux",
+            "COM1.zip",
+            "lPt³.zip",
+            "conout$",
+            "com0",
+            "con .jar",
+            "NUL.txt",
+        ] {
+            assert!(is_windows_reserved(name));
+        }
+        for name in [
+            "a",
+            "中文世界",
+            "🎲",
+            "community",
+            "com10",
+            "aux1",
+            "normal.com1",
+        ] {
+            assert!(!is_windows_reserved(name));
+        }
+    }
 }

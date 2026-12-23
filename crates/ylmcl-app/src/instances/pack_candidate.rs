@@ -13,12 +13,85 @@ use ylmcl_storage::install::{self, CommitState, InstallTransaction};
 pub(super) enum State {
     Preparing {
         task: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<Box<PrivateLocation>>,
     },
     Prepared {
         task: String,
         transaction: String,
         receipt: Box<Receipt>,
     },
+}
+
+/// A private import can be rebuilt or discarded. A folder that later appears
+/// at its old path, even with a copied manifest, cannot inherit that authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PrivateLocation {
+    registration: ylmcl_storage::deployment::Identity,
+    game: ylmcl_storage::deployment::Identity,
+}
+
+impl PrivateLocation {
+    fn capture(dir: &Path) -> Result<Self, CommandError> {
+        let identity = |p: &Path| {
+            ylmcl_storage::directory_identity(p)
+                .map_err(error)?
+                .ok_or_else(|| invalid_argument("导入目录已变化，请核对原目录。"))
+        };
+        Ok(Self {
+            registration: identity(dir)?,
+            game: identity(&dir.join("game"))?,
+        })
+    }
+}
+
+pub(super) fn preparing(task: &str, dir: &Path) -> Result<State, CommandError> {
+    Ok(State::Preparing {
+        task: task.into(),
+        location: Some(Box::new(PrivateLocation::capture(dir)?)),
+    })
+}
+
+fn verify_location(instance: &LoadedInstance) -> Result<(), CommandError> {
+    let Some(State::Preparing { task, location }) = &instance.document.pack_candidate else {
+        return Err(invalid_argument("此实例已不是待导入的私有目录。"));
+    };
+    if instance.is_local()
+        || instance.document.install_revision != 0
+        || instance.id() != id(task)
+        || instance.game_dir() != instance.dir.join("game")
+        || location.as_deref() != Some(&PrivateLocation::capture(&instance.dir)?)
+    {
+        return Err(invalid_argument(
+            "无法确认导入目录仍属于此任务，已保留原文件。",
+        ));
+    }
+    Ok(())
+}
+
+/// Re-read the on-disk phase while holding the writer guard. An earlier
+/// in-memory Preparing snapshot is insufficient after a commit error.
+pub(crate) fn check_private(instance: &LoadedInstance) -> Result<String, CommandError> {
+    verify_location(instance)?;
+    let file = instance.instance_file();
+    let meta = fs::symlink_metadata(&file).map_err(error)?;
+    if !meta.is_file() || crate::player::is_link(&meta) || meta.len() > 4 * 1024 * 1024 {
+        return Err(invalid_argument("无法核对导入记录，已保留原文件。"));
+    }
+    let bytes = fs::read(&file).map_err(error)?;
+    let document: super::StoredInstance = serde_json::from_slice(&bytes).map_err(error)?;
+    let current = LoadedInstance {
+        profile: instance.profile.clone(),
+        dir: instance.dir.clone(),
+        document,
+    };
+    if current.id() != instance.id()
+        || current.document.created_unix_ms != instance.document.created_unix_ms
+    {
+        return Err(invalid_argument("导入记录已更换，已保留原文件。"));
+    }
+    verify_location(&current)?;
+    Ok(ylmcl_storage::sha1_hex(&bytes))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,7 +182,7 @@ fn error(value: impl std::fmt::Display) -> CommandError {
 
 pub(crate) fn owns(instance: &LoadedInstance, task: &str) -> bool {
     matches!(&instance.document.pack_candidate,
-        Some(State::Preparing { task: owner } | State::Prepared { task: owner, .. }) if owner == task)
+        Some(State::Preparing { task: owner, .. } | State::Prepared { task: owner, .. }) if owner == task)
 }
 
 pub(crate) fn is_preparing(instance: &LoadedInstance) -> bool {
@@ -131,6 +204,9 @@ pub(crate) async fn recover(
     }
     if !owns(&instance, task) {
         return Err(invalid_argument("任务不是此候选实例的所有者。"));
+    }
+    if is_preparing(&instance) {
+        verify_location(&instance)?;
     }
     let report = InstallTransaction::recover(install::state_dir_for(&instance.dir))
         .await
@@ -177,12 +253,15 @@ pub(crate) async fn publish(
     index: Option<&impl Serialize>,
     receipt: Receipt,
 ) -> Result<(), CommandError> {
-    if !matches!(&instance.document.pack_candidate, Some(State::Preparing {task}) if task == &job.id)
+    if !matches!(&instance.document.pack_candidate, Some(State::Preparing {task, ..}) if task == &job.id)
     {
         return Err(invalid_argument("只有准备任务能发布其私有候选。"));
     }
+    let expected_manifest = check_private(instance)?;
     let mut tx = InstallTransaction::begin(&instance.dir)
         .await
+        .map_err(error)?;
+    tx.require_current(Path::new(INSTANCE_FILE), Some(expected_manifest))
         .map_err(error)?;
     if let Some(index) = index {
         tx.stage_metadata(Path::new("pack-materials/index.json"), index)
@@ -206,4 +285,49 @@ pub(crate) async fn publish(
     }
     super::initialize_selection(instance.data_dir(), instance.id());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_and_publication_require_both_original_directories_and_a_private_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        let binding = crate::storage_center::bind_pack_root(data, None).unwrap();
+        let task = "task-1";
+        let game = create(
+            data,
+            task,
+            &id(task),
+            &binding,
+            CreateInstanceRequest::new("client", "1.20.1"),
+        )
+        .unwrap();
+        check_private(&game).unwrap();
+        let old = data.join("original");
+        let dir = game.game_dir();
+        fs::rename(&dir, &old).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("player.txt"), "kept").unwrap();
+        assert!(check_private(&game).is_err());
+        assert_eq!(fs::read(dir.join("player.txt")).unwrap(), b"kept");
+        fs::rename(&dir, data.join("replacement")).unwrap();
+        fs::rename(&old, &dir).unwrap();
+        check_private(&game).unwrap();
+
+        let manifest = fs::read(game.instance_file()).unwrap();
+        let mut visible = game.document.clone();
+        visible.pack_candidate = None;
+        fs::write(game.instance_file(), serde_json::to_vec(&visible).unwrap()).unwrap();
+        assert!(check_private(&game).is_err());
+        fs::write(game.instance_file(), &manifest).unwrap();
+
+        fs::rename(&game.dir, &old).unwrap();
+        fs::create_dir(&game.dir).unwrap();
+        fs::rename(old.join("game"), &dir).unwrap();
+        fs::write(game.instance_file(), &manifest).unwrap();
+        assert!(check_private(&game).is_err());
+    }
 }

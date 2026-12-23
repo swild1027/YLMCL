@@ -12,7 +12,6 @@
 //! The same key/request is idempotent; a different request is refused.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use ylmcl_contract::{
@@ -31,13 +30,6 @@ struct InstallRequestRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     job_id: Option<String>,
     created_unix_ms: u64,
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// A stable fingerprint of the whole request. The record refuses to be
@@ -177,7 +169,7 @@ impl AppService {
                     fingerprint: request_fingerprint.clone(),
                     instance_id: created.id().to_owned(),
                     job_id: None,
-                    created_unix_ms: now_ms(),
+                    created_unix_ms: crate::unix_ms(),
                 };
                 // Persist creation before any install work: a failure here or
                 // a crash later must not produce a second instance.

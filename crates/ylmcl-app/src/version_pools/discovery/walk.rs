@@ -1,6 +1,6 @@
 use super::{
-    Visit,
     probe::{self, Marks},
+    Visit,
 };
 use rayon::Scope;
 use std::{

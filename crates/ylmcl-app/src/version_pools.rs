@@ -9,12 +9,12 @@
 mod artwork;
 pub(crate) mod discovery;
 
+use crate::unix_ms as now_unix_ms;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,13 +62,6 @@ struct RegisteredRoot {
     added_unix_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_scan_unix_ms: Option<u64>,
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 fn storage_error(path: &Path, action: &str, error: impl std::fmt::Display) -> CommandError {

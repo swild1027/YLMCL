@@ -16,19 +16,17 @@ fn profile_version_walk() {
     let mut v = Visit::new(&task, vec![], 0);
     let started = Instant::now();
     let (first, elapsed) = thread::scope(|s| {
-        let monitor = s.spawn(|| {
-            loop {
-                {
-                    let p = task.progress.lock().unwrap();
-                    if !p.report.locations.is_empty() {
-                        return Some(started.elapsed().as_secs_f64() * 1000.);
-                    }
-                    if p.state.is_terminal() {
-                        return None;
-                    }
+        let monitor = s.spawn(|| loop {
+            {
+                let p = task.progress.lock().unwrap();
+                if !p.report.locations.is_empty() {
+                    return Some(started.elapsed().as_secs_f64() * 1000.);
                 }
-                thread::sleep(std::time::Duration::from_millis(1));
+                if p.state.is_terminal() {
+                    return None;
+                }
             }
+            thread::sleep(std::time::Duration::from_millis(1));
         });
         if std::env::var_os("YLMCL_BENCH_NO_QUICK").is_none() {
             quick::pass(&mut v, Some(&roots));
@@ -233,10 +231,9 @@ fn distinguishes_native_versions_foreign_profiles_and_content_without_registerin
     assert_eq!(fs::read(data.join("version-pools.json")).unwrap(), before);
     assert!(app.list_instances().unwrap().instances.is_empty());
     for target in [prism, root.join("excluded/a"), t.path().join("other disk")] {
-        assert!(
-            app.accept_game_search_result(&s.scan.scan_id, target)
-                .is_err()
-        );
+        assert!(app
+            .accept_game_search_result(&s.scan.scan_id, target)
+            .is_err());
     }
     let pool = app
         .accept_game_search_result(&s.scan.scan_id, deep.clone())
@@ -260,39 +257,32 @@ fn replacing_the_directory_or_its_version_store_invalidates_the_result() {
     let first = search_folder(&app, &parent);
     fs::rename(game.join("versions"), t.path().join("held-versions")).unwrap();
     standard(&game);
-    assert!(
-        app.accept_game_search_result(&first.scan.scan_id, game.clone())
-            .is_err()
-    );
+    assert!(app
+        .accept_game_search_result(&first.scan.scan_id, game.clone())
+        .is_err());
     let second = search_folder(&app, &parent);
-    assert!(
-        app.accept_game_search_result(&first.scan.scan_id, game.clone())
-            .is_err()
-    );
+    assert!(app
+        .accept_game_search_result(&first.scan.scan_id, game.clone())
+        .is_err());
     fs::rename(&game, t.path().join("held-game")).unwrap();
     standard(&game);
-    assert!(
-        app.accept_game_search_result(&second.scan.scan_id, game)
-            .is_err()
-    );
+    assert!(app
+        .accept_game_search_result(&second.scan.scan_id, game)
+        .is_err());
     assert!(app.list_version_pools().unwrap().pools.is_empty());
 }
 
 #[test]
 fn scopes_are_explicit_and_never_expand_an_empty_selection() {
     assert!(validate(GameSearchRequest::Disks { roots: vec![] }).is_err());
-    assert!(
-        validate(GameSearchRequest::Disks {
-            roots: vec![PathBuf::from("not-a-disk")]
-        })
-        .is_err()
-    );
-    assert!(
-        validate(GameSearchRequest::Folder {
-            root: "relative".into()
-        })
-        .is_err()
-    );
+    assert!(validate(GameSearchRequest::Disks {
+        roots: vec![PathBuf::from("not-a-disk")]
+    })
+    .is_err());
+    assert!(validate(GameSearchRequest::Folder {
+        root: "relative".into()
+    })
+    .is_err());
     let root = TempDir::new().unwrap();
     let a = root.path().join("a");
     let b = root.path().join("b");
@@ -350,12 +340,10 @@ fn child_and_version_links_do_not_escape_the_search() {
         GameLayout::IndirectVersions
     );
     assert_eq!(status.report.links_skipped, 3);
-    assert!(
-        validate(GameSearchRequest::Folder {
-            root: root.join("elsewhere")
-        })
-        .is_err()
-    );
+    assert!(validate(GameSearchRequest::Folder {
+        root: root.join("elsewhere")
+    })
+    .is_err());
 }
 
 #[test]

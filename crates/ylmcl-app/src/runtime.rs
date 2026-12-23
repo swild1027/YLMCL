@@ -11,6 +11,7 @@
 //! launcher process. A previous session whose process may still be
 //! running also blocks new work on the same instance.
 
+use crate::unix_ms as now_unix_ms;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -345,13 +346,6 @@ fn io_error(action: &str, path: &Path, detail: String) -> CommandError {
         ErrorCode::InstallFailed,
         format!("cannot {action} {}: {detail}", path.display()),
     )
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(windows)]

@@ -18,6 +18,7 @@ mod metrics;
 mod records;
 pub mod world_management;
 mod worlds;
+use crate::unix_ms as now;
 use crate::{instances, runtime, AppService};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
@@ -33,9 +34,6 @@ fn error(e: impl std::fmt::Display) -> CommandError {
 }
 fn invalid(e: impl Into<String>) -> CommandError {
     CommandError::invalid_argument(e.into())
-}
-fn now() -> u64 {
-    crate::resource_install::now_ms()
 }
 fn key(id: &str) -> Result<&str> {
     if id.is_empty()

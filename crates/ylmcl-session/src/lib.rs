@@ -1,6 +1,6 @@
 //! Minimal wire contract for handing a live session to the Windows supervisor.
-mod log;
 mod exit_notice;
+mod log;
 pub use exit_notice::ExitNotice;
 pub use log::{redact_for_display, SessionLog};
 #[cfg(windows)]

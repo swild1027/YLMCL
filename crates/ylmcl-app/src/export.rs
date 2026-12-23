@@ -5,10 +5,10 @@
 //! are never included. The archive is written uncompressed (stored) with a
 //! shared ZIP writer, then published by one rename in the chosen directory.
 
+use crate::unix_ms as now_unix_ms;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use ylmcl_contract::{
@@ -23,13 +23,6 @@ pub(crate) mod migration;
 
 const CONFIG_DIR: &str = "config";
 const CMD_LINE_LIMIT: usize = 8191;
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 fn storage_error(path: &Path, action: &str, error: impl std::fmt::Display) -> CommandError {
     CommandError::new(
