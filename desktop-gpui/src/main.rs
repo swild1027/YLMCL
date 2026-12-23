@@ -23,6 +23,7 @@ mod launch_java;
 mod launch_feedback;
 mod launch_flow;
 mod launch_runtime;
+mod log_copy;
 mod modules;
 mod navigation;
 mod notices;

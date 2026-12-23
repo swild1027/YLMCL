@@ -282,7 +282,7 @@ impl Render for Prompt {
                         .outline()
                         .label("复制启动信息")
                         .on_click(cx.listener(|s, _, w, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(crate::launch_feedback::filtered(&s.m.message)));
+                            cx.write_to_clipboard(ClipboardItem::new_string(crate::log_copy::filtered(&s.m.message)));
                             w.push_notification("已复制本次 Java 启动信息", cx);
                         })),
                 )

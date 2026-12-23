@@ -217,12 +217,7 @@ impl AuthFlow {
         }
         let user_code = text(&body, "user_code")?;
         let device_code = text(&body, "device_code")?;
-        let verification_uri = body
-            .get("verification_uri")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("https://microsoft.com/devicelogin")
-            .to_string();
+        let verification_uri = device_page(body.get("verification_uri").and_then(Value::as_str))?;
         let interval_seconds = body
             .get("interval")
             .and_then(Value::as_u64)
@@ -252,7 +247,9 @@ impl AuthFlow {
         cancelled: &AtomicBool,
         on_verifying: impl Fn(),
     ) -> Result<AuthOutcome, CommandError> {
-        let deadline = Instant::now() + Duration::from_secs(start.expires_in_seconds);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(start.expires_in_seconds))
+            .ok_or_else(|| network_failure("invalid device code lifetime"))?;
         let mut interval = Duration::from_secs(start.interval_seconds);
         loop {
             if cancelled.load(Ordering::SeqCst) {
@@ -264,7 +261,11 @@ impl AuthFlow {
                     "the device code expired before the account was authorized; start a new attempt",
                 ));
             }
-            tokio::time::sleep(interval).await;
+            tokio::time::sleep(interval.min(deadline.saturating_duration_since(Instant::now())))
+                .await;
+            if Instant::now() >= deadline {
+                continue;
+            }
             if cancelled.load(Ordering::SeqCst) {
                 return Err(cancelled_error());
             }
@@ -315,7 +316,7 @@ impl AuthFlow {
             match error {
                 "authorization_pending" => continue,
                 "slow_down" => {
-                    interval += Duration::from_secs(5);
+                    interval = interval.saturating_add(Duration::from_secs(5));
                     continue;
                 }
                 "expired_token" => {
@@ -688,6 +689,33 @@ fn xsts_failure(status: u16, xerr: Option<u64>) -> CommandError {
     )
 }
 
+// Only the device authorization browser handoff may use this URL. Never
+// hand an arbitrary OS protocol or credentials in a URL to the shell.
+fn device_page(value: Option<&str>) -> Result<String, CommandError> {
+    let text = value
+        .filter(|v| !v.is_empty())
+        .unwrap_or("https://microsoft.com/devicelogin");
+    let invalid = || network_failure("微软授权页面地址无效，请重新发起登录。");
+    let url = reqwest::Url::parse(text).map_err(|_| invalid())?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !matches!(
+            url.host_str(),
+            Some(
+                "microsoft.com"
+                    | "www.microsoft.com"
+                    | "login.microsoftonline.com"
+                    | "login.live.com"
+            )
+        )
+    {
+        return Err(invalid());
+    }
+    Ok(url.to_string())
+}
+
 fn network_failure(message: impl std::fmt::Display) -> CommandError {
     CommandError::new(ErrorCode::NetworkFailed, message.to_string())
 }
@@ -753,6 +781,24 @@ async fn read_json_response(mut response: reqwest::Response) -> Result<Value, Co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_pages_only_open_known_https_sign_in_sites() {
+        assert_eq!(
+            device_page(None).unwrap(),
+            "https://microsoft.com/devicelogin"
+        );
+        assert!(device_page(Some("https://www.microsoft.com/link")).is_ok());
+        for uri in [
+            "file:///tmp/example",
+            "https://example.invalid",
+            "http://microsoft.com",
+            "https://user@microsoft.com/",
+            "https://microsoft.com:4040/",
+        ] {
+            assert!(device_page(Some(uri)).is_err());
+        }
+    }
 
     #[test]
     fn account_ids_are_derived_from_the_java_uuid() {

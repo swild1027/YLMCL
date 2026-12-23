@@ -539,8 +539,8 @@ impl Render for Diagnostics {
                             .disabled(text.is_empty())
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if let Some(t) = &s.log_text {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(t.clone()));
-                                    s.notice = Some("已复制当前日志。".into());
+                                    cx.write_to_clipboard(ClipboardItem::new_string(crate::log_copy::filtered(t)));
+                                    s.notice = Some("已复制日志，已过滤常见凭据。分享前请检查隐私。".into());
                                     cx.notify()
                                 }
                             })),

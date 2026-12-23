@@ -64,9 +64,6 @@ struct AttemptState {
     id: String,
     snapshot: Mutex<AuthAttemptSnapshot>,
     cancel: AtomicBool,
-    /// Set when the attempt reaches a terminal state, so a late response from a
-    /// cancelled attempt cannot overwrite it.
-    terminal: AtomicBool,
 }
 
 struct CachedToken {
@@ -74,8 +71,47 @@ struct CachedToken {
     identity: LaunchIdentity,
 }
 
+// The ticket is reserved *before* the first await. Only the latest request
+// may install a poller, expose a profile chooser or publish credentials.
+// Never hold the gate over a network wait.
+struct SignIn<T> {
+    latest: Option<String>,
+    current: Option<T>,
+    closed: bool,
+}
+
+impl<T> Default for SignIn<T> {
+    fn default() -> Self {
+        Self {
+            latest: None,
+            current: None,
+            closed: false,
+        }
+    }
+}
+impl<T> SignIn<T> {
+    fn begin(&mut self) -> Result<String, CommandError> {
+        if self.closed {
+            return Err(CommandError::new(ErrorCode::Cancelled, "启动器正在退出。"));
+        }
+        let id = next_attempt_id();
+        self.latest = Some(id.clone());
+        Ok(id)
+    }
+
+    fn check(&self, id: &str) -> Result<(), CommandError> {
+        if self.closed || self.latest.as_deref() != Some(id) {
+            Err(CommandError::new(
+                ErrorCode::Cancelled,
+                "这次登录已取消或已被新的登录替代。",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 struct ProfileChoice {
-    id: String,
     generation: u64,
     expires_at: std::time::Instant,
     login: crate::littleskin::Login,
@@ -89,8 +125,8 @@ pub(crate) struct OnlineAccounts {
     credentials: CredentialStore,
     skin_data_dir: Option<PathBuf>,
     littleskin: LittleSkin,
-    profile_choice: Mutex<Option<ProfileChoice>>,
-    attempt: Mutex<Option<Arc<AttemptState>>>,
+    profile_choice: Mutex<SignIn<ProfileChoice>>,
+    attempt: Mutex<SignIn<Arc<AttemptState>>>,
     cache: Mutex<HashMap<String, CachedToken>>,
     /// One async gate per account: a concurrent launch waits for the refresh
     /// that is already running and then reuses its rotated token instead of
@@ -116,8 +152,8 @@ impl OnlineAccounts {
             credentials: CredentialStore::new(auth_dir),
             skin_data_dir,
             littleskin: LittleSkin::new(strict_client, auth_dir),
-            profile_choice: Mutex::new(None),
-            attempt: Mutex::new(None),
+            profile_choice: Mutex::default(),
+            attempt: Mutex::default(),
             cache: Mutex::new(HashMap::new()),
             refreshes: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
@@ -150,24 +186,16 @@ impl OnlineAccounts {
         self.ensure_reconciled()?;
         let account_generation = self.accounts.generation()?;
         let client_id = self.settings.resolve_client_id(explicit_client_id)?;
-        let previous = { self.attempt.lock().unwrap().clone() };
-        if let Some(previous) = previous {
-            previous.cancel.store(true, Ordering::SeqCst);
-            // Force the old attempt to a terminal state even if its task is
-            // still sleeping between polls.
-            Self::settle(
-                &previous,
-                AuthState::Cancelled,
-                None,
-                Some(CommandError::new(
-                    ErrorCode::Cancelled,
-                    "the previous authorization attempt was replaced",
-                )),
-            );
-        }
-
+        let attempt_id = {
+            let mut gate = self.attempt.lock().unwrap();
+            let id = gate.begin()?;
+            if let Some(previous) = &gate.current {
+                Self::abort(previous, "the previous authorization attempt was replaced");
+            }
+            id
+        };
+        let generation = self.generation.load(Ordering::SeqCst);
         let start = self.flow.start_device_code(&client_id).await?;
-        let attempt_id = next_attempt_id();
         let snapshot = AuthAttemptSnapshot {
             attempt_id: attempt_id.clone(),
             state: AuthState::WaitingForUser,
@@ -182,19 +210,20 @@ impl OnlineAccounts {
             id: attempt_id,
             snapshot: Mutex::new(snapshot.clone()),
             cancel: AtomicBool::new(false),
-            terminal: AtomicBool::new(false),
         });
-        *self.attempt.lock().unwrap() = Some(Arc::clone(&state));
-
+        {
+            let mut gate = self.attempt.lock().unwrap();
+            gate.check(&state.id)?;
+            gate.current = Some(Arc::clone(&state));
+        }
         let this = Arc::clone(self);
-        let attempt_state = Arc::clone(&state);
-        let generation = self.generation.load(Ordering::SeqCst);
+        let attempt_state = state;
         tokio::spawn(async move {
             let verifying = {
                 let attempt_state = Arc::clone(&attempt_state);
                 move || {
-                    if !attempt_state.terminal.load(Ordering::SeqCst) {
-                        let mut snapshot = attempt_state.snapshot.lock().unwrap();
+                    let mut snapshot = attempt_state.snapshot.lock().unwrap();
+                    if !snapshot.state.is_terminal() {
                         snapshot.state = AuthState::Verifying;
                     }
                 }
@@ -205,7 +234,11 @@ impl OnlineAccounts {
                 .await;
             match result {
                 Ok(outcome) => {
-                    if attempt_state.cancel.load(Ordering::SeqCst)
+                    // Cancellation and publication are serialized until the account and
+                    // its protected credential have one durable outcome.
+                    let gate = this.attempt.lock().unwrap();
+                    if gate.check(&attempt_state.id).is_err()
+                        || attempt_state.cancel.load(Ordering::SeqCst)
                         || this.generation.load(Ordering::SeqCst) != generation
                     {
                         Self::settle(
@@ -243,8 +276,14 @@ impl OnlineAccounts {
                             identity: LaunchIdentity::from_outcome(&identity),
                         },
                     );
+                    Self::settle(
+                        &attempt_state,
+                        AuthState::Succeeded,
+                        Some(summary.clone()),
+                        None,
+                    );
+                    drop(gate);
                     crate::appearance::warm_equipped_skin(this.skin_data_dir.as_deref(), &summary);
-                    Self::settle(&attempt_state, AuthState::Succeeded, Some(summary), None);
                 }
                 Err(error) => {
                     let state = match error.code {
@@ -269,46 +308,44 @@ impl OnlineAccounts {
         account: Option<AccountSummary>,
         error: Option<CommandError>,
     ) {
-        if state.terminal.swap(true, Ordering::SeqCst) {
+        let mut snapshot = state.snapshot.lock().unwrap();
+        if snapshot.state.is_terminal() {
             return;
         }
-        let mut snapshot = state.snapshot.lock().unwrap();
         snapshot.state = status;
         snapshot.account = account;
         snapshot.error = error;
     }
 
+    fn abort(attempt: &Arc<AttemptState>, message: &str) {
+        attempt.cancel.store(true, Ordering::SeqCst);
+        Self::settle(
+            attempt,
+            AuthState::Cancelled,
+            None,
+            Some(CommandError::new(ErrorCode::Cancelled, message)),
+        );
+    }
+
     pub(crate) fn status(&self, attempt_id: &str) -> Result<AuthAttemptSnapshot, CommandError> {
-        let attempt = self.attempt.lock().unwrap().clone();
-        let Some(attempt) = attempt else {
-            return Err(unknown_attempt(attempt_id));
-        };
-        if attempt.id != attempt_id {
-            return Err(unknown_attempt(attempt_id));
-        }
+        let gate = self.attempt.lock().unwrap();
+        let attempt = gate
+            .current
+            .as_ref()
+            .filter(|a| a.id == attempt_id)
+            .ok_or_else(|| unknown_attempt(attempt_id))?;
         let snapshot = attempt.snapshot.lock().unwrap().clone();
         Ok(snapshot)
     }
 
-    /// Cancel one attempt. Returns the snapshot after the cancellation.
     pub(crate) fn cancel(&self, attempt_id: &str) -> Result<AuthAttemptSnapshot, CommandError> {
-        let attempt = {
-            let attempt = self.attempt.lock().unwrap().clone();
-            match attempt {
-                Some(attempt) if attempt.id == attempt_id => attempt,
-                _ => return Err(unknown_attempt(attempt_id)),
-            }
-        };
-        attempt.cancel.store(true, Ordering::SeqCst);
-        Self::settle(
-            &attempt,
-            AuthState::Cancelled,
-            None,
-            Some(CommandError::new(
-                ErrorCode::Cancelled,
-                "the authorization attempt was cancelled",
-            )),
-        );
+        let gate = self.attempt.lock().unwrap();
+        let attempt = gate
+            .current
+            .as_ref()
+            .filter(|a| a.id == attempt_id)
+            .ok_or_else(|| unknown_attempt(attempt_id))?;
+        Self::abort(attempt, "the authorization attempt was cancelled");
         let snapshot = attempt.snapshot.lock().unwrap().clone();
         Ok(snapshot)
     }
@@ -331,10 +368,16 @@ impl OnlineAccounts {
     ) -> Result<LittleSkinLogin, CommandError> {
         self.ensure_reconciled()?;
         let generation = self.accounts.generation()?;
-        self.profile_choice.lock().unwrap().take();
+        let attempt_id = {
+            let mut gate = self.profile_choice.lock().unwrap();
+            let id = gate.begin()?;
+            gate.current.take();
+            id
+        };
         let login = self.littleskin.authenticate(request).await?;
+        self.profile_choice.lock().unwrap().check(&attempt_id)?;
         if let Some(profile) = login.selected_profile {
-            return self.save_littleskin(generation, profile, &login.session);
+            return self.complete_littleskin(&attempt_id, generation, profile, &login.session);
         }
         match login.available_profiles.as_slice() {
             [] => Err(CommandError::new(
@@ -343,16 +386,21 @@ impl OnlineAccounts {
             )),
             [profile] => {
                 let bound = self.littleskin.bind(&login.session, profile).await?;
-                self.save_littleskin(generation, bound_profile(&bound, profile)?, &bound.session)
+                self.complete_littleskin(
+                    &attempt_id,
+                    generation,
+                    bound_profile(&bound, profile)?,
+                    &bound.session,
+                )
             }
             profiles => {
-                let attempt_id = next_attempt_id();
                 let result = LittleSkinLogin::ChooseProfile {
                     attempt_id: attempt_id.clone(),
                     profiles: profiles.to_vec(),
                 };
-                *self.profile_choice.lock().unwrap() = Some(ProfileChoice {
-                    id: attempt_id,
+                let mut gate = self.profile_choice.lock().unwrap();
+                gate.check(&attempt_id)?;
+                gate.current = Some(ProfileChoice {
                     generation,
                     expires_at: std::time::Instant::now() + std::time::Duration::from_secs(300),
                     login,
@@ -366,8 +414,9 @@ impl OnlineAccounts {
     /// An old chooser cannot clear a newer pending authentication.
     pub(crate) fn abandon_littleskin_profile(&self, attempt_id: &str) {
         let mut pending = self.profile_choice.lock().unwrap();
-        if pending.as_ref().is_some_and(|p| p.id == attempt_id) {
-            pending.take();
+        if pending.latest.as_deref() == Some(attempt_id) {
+            pending.latest = None;
+            pending.current.take();
         }
     }
 
@@ -377,13 +426,11 @@ impl OnlineAccounts {
     ) -> Result<LittleSkinLogin, CommandError> {
         let choice = {
             let mut pending = self.profile_choice.lock().unwrap();
-            if pending
-                .as_ref()
-                .is_none_or(|choice| choice.id != request.attempt_id)
-            {
-                return Err(unknown_attempt(&request.attempt_id));
-            }
-            pending.take().unwrap()
+            pending.check(&request.attempt_id)?;
+            pending
+                .current
+                .take()
+                .ok_or_else(|| unknown_attempt(&request.attempt_id))?
         };
         if std::time::Instant::now() >= choice.expires_at {
             return Err(CommandError::new(
@@ -398,11 +445,24 @@ impl OnlineAccounts {
             .find(|profile| profile.id == request.profile_id)
             .ok_or_else(|| CommandError::invalid_argument("请选择 LittleSkin 返回的角色。"))?;
         let bound = self.littleskin.bind(&choice.login.session, profile).await?;
-        self.save_littleskin(
+        self.complete_littleskin(
+            &request.attempt_id,
             choice.generation,
             bound_profile(&bound, profile)?,
             &bound.session,
         )
+    }
+
+    fn complete_littleskin(
+        &self,
+        attempt_id: &str,
+        generation: u64,
+        profile: LittleSkinProfile,
+        session: &Session,
+    ) -> Result<LittleSkinLogin, CommandError> {
+        let gate = self.profile_choice.lock().unwrap();
+        gate.check(attempt_id)?;
+        self.save_littleskin(generation, profile, session)
     }
 
     fn save_littleskin(
@@ -481,18 +541,17 @@ impl OnlineAccounts {
     }
 
     pub(crate) fn shutdown(&self) {
-        self.profile_choice.lock().unwrap().take();
-        let attempt = self.attempt.lock().unwrap().clone();
-        if let Some(attempt) = attempt {
-            attempt.cancel.store(true, Ordering::SeqCst);
-            Self::settle(
-                &attempt,
-                AuthState::Cancelled,
-                None,
-                Some(CommandError::new(
-                    ErrorCode::Cancelled,
-                    "launcher shutdown cancelled the authorization attempt",
-                )),
+        {
+            let mut gate = self.profile_choice.lock().unwrap();
+            gate.closed = true;
+            gate.current.take();
+        }
+        let mut gate = self.attempt.lock().unwrap();
+        gate.closed = true;
+        if let Some(attempt) = &gate.current {
+            Self::abort(
+                attempt,
+                "launcher shutdown cancelled the authorization attempt",
             );
         }
     }
@@ -749,6 +808,48 @@ fn next_attempt_id() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("auth-{nanos}-{counter}")
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::*;
+
+    #[test]
+    fn old_or_closed_profile_choosers_cannot_publish_a_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = OnlineAccounts::new(
+            reqwest::Client::new(),
+            dir.path(),
+            AuthSettings::default(),
+            None,
+        );
+        let start = || svc.profile_choice.lock().unwrap().begin().unwrap();
+        let finish = |id: &str| {
+            svc.complete_littleskin(
+                id,
+                0,
+                LittleSkinProfile {
+                    id: "069a79f444e94726a5befca90e38aaf5".into(),
+                    name: "Example".into(),
+                },
+                &Session {
+                    access_token: "synthetic".into(),
+                    client_token: "synthetic".into(),
+                },
+            )
+        };
+        let old = start();
+        let latest = start();
+        svc.abandon_littleskin_profile(&old);
+        assert!(svc.profile_choice.lock().unwrap().check(&latest).is_ok());
+        assert_eq!(finish(&old).unwrap_err().code, ErrorCode::Cancelled);
+        svc.abandon_littleskin_profile(&latest);
+        assert_eq!(finish(&latest).unwrap_err().code, ErrorCode::Cancelled);
+        let last = start();
+        svc.shutdown();
+        assert_eq!(finish(&last).unwrap_err().code, ErrorCode::Cancelled);
+        assert!(svc.list().unwrap().accounts.is_empty());
+    }
 }
 
 fn unknown_attempt(attempt_id: &str) -> CommandError {

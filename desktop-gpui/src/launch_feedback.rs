@@ -1,5 +1,6 @@
 //! Only the final receipt for this session may drive an unexpected-exit prompt.
 //! Keep clipboard content out of the durable UI and never fall back to "latest".
+use crate::log_copy::filtered;
 use crate::{Desktop, Event, launch_java::Finish, ui};
 use gpui_kit::{
     assets::IconName,
@@ -135,73 +136,6 @@ pub(super) fn settled(
         ));
     }
     Ok(Finish::Problem(Box::new(Problem::exit(report, early))))
-}
-
-// Remove whole credential-bearing lines. Redacting only the first word after
-// Authorization, for example, leaves the actual bearer value in the clipboard.
-pub(super) fn filtered(input: &str) -> String {
-    let mut out = String::new();
-    let mut masked = false;
-    for raw in input.lines() {
-        let lower = raw.to_ascii_lowercase();
-        if [
-            "accesstoken",
-            "access_token",
-            "refreshtoken",
-            "refresh_token",
-            "--token",
-            "token=",
-            "token:",
-            "token\"",
-            "authorization",
-            "bearer ",
-            "--auth_session",
-            "--password",
-            "password=",
-            "password\"",
-            "password ",
-            "passwd",
-            "secret=",
-            "xboxlive=",
-            "api_key",
-            "apikey",
-            "password:",
-            "x-api-key",
-            "client_secret",
-            "set-cookie",
-            "cookie:",
-            "--username",
-            "--uuid",
-            "--xuid",
-            "userproperties",
-            "launching with arguments",
-            "session id is",
-            "--clientid",
-            "--userproperties",
-            "--proxypass",
-            "--proxyuser",
-            "private key",
-            "--session ",
-            "-dhttp.proxy",
-            "-dhttps.proxy",
-        ]
-        .iter()
-        .any(|k| lower.contains(k))
-        {
-            if !masked {
-                out.push_str("[已隐藏敏感参数]\n");
-            }
-            masked = true;
-            continue;
-        }
-        masked = false;
-        out.push_str(raw);
-        out.push('\n');
-        if out.len() >= 65536 {
-            break;
-        }
-    }
-    out.trim_end().to_owned()
 }
 
 impl Desktop {
@@ -551,7 +485,9 @@ impl Render for Prompt {
                                         w.window_handle(),
                                         page,
                                         cx,
-                                        move |desktop, w, cx| desktop.inspect_missing_files(&id, w, cx),
+                                        move |desktop, w, cx| {
+                                            desktop.inspect_missing_files(&id, w, cx)
+                                        },
                                     );
                                 })),
                         )
@@ -610,19 +546,7 @@ impl Global for TestClipboard {}
 
 #[cfg(test)]
 mod tests {
-    use super::{Problem, filtered};
-    #[test]
-    fn export_hides_credential_lines_and_keeps_the_cause() {
-        let input = "--accessToken bad1
-Authorization: Bearer bad2
-password=bad3
-{\"refresh_token\":\"bad4\"}
-java.lang.IllegalArgumentException: unexpected token on line 4
-\tat mod.Main";
-        let copied = filtered(input);
-        assert!(!copied.contains("bad"));
-        assert!(copied.contains("unexpected token") && copied.contains("mod.Main"));
-    }
+    use super::Problem;
     #[test]
     fn keep_technical_paths_out_of_the_home_summary() {
         let p = Problem::reported(

@@ -799,3 +799,73 @@ async fn shutdown_cancels_authorization_and_a_late_response_adds_nothing() {
     assert!(service.accounts().expect("accounts").accounts.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn a_late_device_code_cannot_replace_a_newer_login_or_survive_shutdown() {
+    for shutdown in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = config(data.path(), &server);
+        cfg.auth.device_code_url = format!("http://{}/device", listener.local_addr().unwrap());
+        let service = AppService::new(cfg).unwrap();
+        let first = service.clone();
+        let early = tokio::spawn(async move { first.start_auth(Default::default()).await });
+        let receive = || async {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(4), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut bytes = Vec::new();
+            let mut one = [0; 1024];
+            loop {
+                let n = stream.read(&mut one).await.unwrap();
+                assert_ne!(n, 0);
+                bytes.extend_from_slice(&one[..n]);
+                if let Some(end) = find_head_end(&bytes) {
+                    let h = String::from_utf8_lossy(&bytes[..end]);
+                    let len: usize = header_value(&h, "content-length").unwrap().parse().unwrap();
+                    if bytes.len() >= end + 4 + len {
+                        return stream;
+                    }
+                }
+            }
+        };
+        let reply = |mut stream: TcpStream| async move {
+            let payload =
+                r#"{"user_code":"TEST","device_code":"test","expires_in":900,"interval":60}"#;
+            let bytes=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",payload.len());
+            let _ = stream.write_all(bytes.as_bytes()).await;
+        };
+        let delayed = receive().await;
+        let current = if shutdown {
+            service.shutdown().await;
+            None
+        } else {
+            let next = service.clone();
+            let second = tokio::spawn(async move { next.start_auth(Default::default()).await });
+            reply(receive().await).await;
+            Some(second.await.unwrap().unwrap())
+        };
+        reply(delayed).await;
+        let observed = early.await.unwrap();
+        assert!(
+            matches!(observed,Err(ref e) if e.code==ylmcl_contract::ErrorCode::Cancelled)
+                || matches!(observed,Ok(ref r) if r.state==AuthState::Cancelled)
+        );
+        if let Some(snapshot) = current {
+            let req = AuthAttemptTargetRequest {
+                attempt_id: snapshot.attempt_id,
+            };
+            assert_eq!(
+                service.auth_status(&req).unwrap().state,
+                AuthState::WaitingForUser
+            );
+            assert_eq!(
+                service.cancel_auth(&req).unwrap().state,
+                AuthState::Cancelled
+            );
+        }
+        assert!(service.accounts().unwrap().accounts.is_empty());
+    }
+}
