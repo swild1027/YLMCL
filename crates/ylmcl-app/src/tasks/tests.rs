@@ -673,7 +673,7 @@ async fn checkpoint_failure_rejects_work_before_dispatch() {
         )))
         .is_err());
     assert!(service.list_downloads().tasks.is_empty());
-    assert!(service.inner.lock().unwrap().current.is_none());
+    assert!(service.lifecycle.admit().unwrap().busy_install().is_none());
 }
 
 #[test]
@@ -748,4 +748,26 @@ fn unreadable_history_keeps_instances_available_and_preserves_the_evidence() {
     assert_eq!(service.list_downloads().issues.len(), 1);
     assert!(service.list_instances().unwrap().instances.is_empty());
     assert_eq!(std::fs::read(broken).unwrap(), b"{broken task");
+}
+
+#[tokio::test]
+async fn releasing_a_handoff_cannot_reopen_a_shut_down_launcher() {
+    let app = AppService::new(Default::default()).unwrap();
+    let reversible = app.wait_for_idle_exit().await.unwrap();
+    assert!(app.wait_for_idle_exit().await.is_err());
+    drop(reversible);
+    let pending = app.wait_for_idle_exit().await.unwrap();
+    app.shutdown().await;
+    drop(pending);
+    assert!(
+        app.wait_for_idle_exit().await.is_err(),
+        "terminal shutdown must win"
+    );
+}
+
+#[tokio::test]
+async fn committed_handoff_keeps_new_admission_closed() {
+    let app = AppService::new(Default::default()).unwrap();
+    app.wait_for_idle_exit().await.unwrap().commit();
+    assert!(app.wait_for_idle_exit().await.is_err());
 }

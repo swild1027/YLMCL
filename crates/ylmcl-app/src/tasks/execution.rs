@@ -81,10 +81,7 @@ impl AppService {
         if let DownloadRecipe::Url(request) = &mut recipe {
             crate::url_download::validate_request(request)?;
         }
-        let state = self.inner.lock().unwrap();
-        if state.shutting_down {
-            return Err(CommandError::invalid_argument("启动器正在退出。"));
-        }
+        let _admission = self.lifecycle.admit()?;
         let title = recipe_title(&recipe);
         let job = Arc::new(Job::new(crate::job::next_id(), PathBuf::new(), title));
         self.tasks.register(
@@ -98,10 +95,7 @@ impl AppService {
         Ok(snapshot)
     }
     pub fn retry_download(&self, id: &str) -> Result<DownloadTaskSnapshot, CommandError> {
-        let state = self.inner.lock().unwrap();
-        if state.shutting_down {
-            return Err(CommandError::invalid_argument("启动器正在退出。"));
-        }
+        let _admission = self.lifecycle.admit()?;
         let (job, recipe) = self.tasks.retry(id)?;
         let snapshot = job.task_snapshot();
         self.dispatch_download(job, recipe);
