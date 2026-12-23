@@ -32,6 +32,12 @@ fn explain(kind: Kind, error: &CommandError) -> Explanation {
                 "请先在已安装内容中核对这份资源，再决定是否启用或移除。",
             );
         }
+        Some(CommandProblem::InvalidArchive) if pack => {
+            return issue(
+                "整合包可能不完整",
+                "无法读取压缩包。请检查下载是否完成，或重新获取完整的整合包后再导入。",
+            );
+        }
         Some(CommandProblem::Archive) if pack => {
             return issue(
                 "无法打开整合包",

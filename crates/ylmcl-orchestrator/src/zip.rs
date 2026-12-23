@@ -6,7 +6,7 @@ use zip::ZipArchive;
 
 mod pack;
 pub use pack::{
-    ExtractedMember, MemberInspector, MemberReader, PackArchive, VerifiedPackSource,
+    ExtractedMember, MemberInspector, MemberReader, PackArchive, PackReadError, VerifiedPackSource,
     MAX_UNPACKED_BYTES,
 };
 

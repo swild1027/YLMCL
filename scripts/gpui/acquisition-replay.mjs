@@ -50,10 +50,19 @@ try {
   await wait("task-instance", "absent");
   await wait("manage-completed");
   await frame("installed");
+  // Removal is deliberately below stage details on a short window.
+  const scroll = async dy => {
+    await call("move",{target:{by:"point",x:0.72,y:0.65}});
+    await call("scroll",{dx:0,dy});
+    await pause(330);
+  };
+  await scroll(-1800);
+  await wait("remove-record");
   await click("remove-record");
   await wait("keep-task");
   await click("keep-task");
   await wait("confirm-remove-task","absent");
+  await scroll(1800);
   await wait("launch-completed-game");
   await click("player");
   await wait("play");

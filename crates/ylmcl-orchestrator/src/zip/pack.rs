@@ -168,6 +168,16 @@ impl VerifiedPackSource {
         PackArchive::from_file(self.0)
     }
 }
+/// Keep the source handle for both fingerprint and parse. An inaccessible file
+/// and an unreadable archive require different advice in the launcher.
+#[derive(Debug, thiserror::Error)]
+pub enum PackReadError {
+    #[error("{0}")]
+    Source(String),
+    #[error("{0}")]
+    Archive(String),
+}
+
 impl PackArchive {
     pub fn open(path: &Path) -> Result<Self, String> {
         Self::from_file(open_source(path)?)
@@ -176,16 +186,26 @@ impl PackArchive {
     /// Bind preview and publication to the same opened source, not a
     /// second lookup of a filename which can be rebound.
     pub fn open_fingerprinted(path: &Path) -> Result<Self, String> {
-        Self::from_snapshot(open_source(path)?)
+        Self::open_for_import(path).map_err(|e| e.to_string())
+    }
+
+    pub fn open_for_import(path: &Path) -> Result<Self, PackReadError> {
+        Self::read_snapshot(open_source(path).map_err(PackReadError::Source)?)
     }
 
     /// Import a local snapshot without publishing a named temporary archive.
     /// The same private handle is hashed and subsequently read by ZipArchive.
-    pub fn from_snapshot(mut file: File) -> Result<Self, String> {
+    pub fn from_snapshot(file: File) -> Result<Self, String> {
+        Self::read_snapshot(file).map_err(|e| e.to_string())
+    }
+
+    fn read_snapshot(mut file: File) -> Result<Self, PackReadError> {
         use std::io::Seek;
-        file.rewind().map_err(|error| error.to_string())?;
-        let (source, sha1) = VerifiedPackSource::fingerprint_file(file)?;
-        let mut archive = source.into_archive()?;
+        file.rewind()
+            .map_err(|e| PackReadError::Source(e.to_string()))?;
+        let (source, sha1) =
+            VerifiedPackSource::fingerprint_file(file).map_err(PackReadError::Source)?;
+        let mut archive = source.into_archive().map_err(PackReadError::Archive)?;
         archive.source_sha1 = Some(sha1);
         Ok(archive)
     }

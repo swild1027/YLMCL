@@ -148,7 +148,8 @@ await exercise("installed", async ({send,wait,click,pause,state,size,capture,rea
   const target=id("library-play:"+second);
   await wait(target);
   await click(target);
-  await wait(id("remove-record"));
+  await wait(id("launch-completed-game"));
+  await wait(id("manage-completed"));
   await pause(650);
   assert.equal((await state()).page,"transfers");
   await capture("second-installed");

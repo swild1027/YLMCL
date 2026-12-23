@@ -192,6 +192,7 @@ pub enum CommandProblem {
     StorageFull,
     AccessDenied,
     Archive,
+    InvalidArchive,
     #[serde(other)]
     Unknown,
 }

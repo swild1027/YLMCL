@@ -1730,9 +1730,15 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
 async fn open_pack(path: &Path) -> Result<PackArchive, CommandError> {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        PackArchive::open_fingerprinted(&path).map_err(|error| {
+        PackArchive::open_for_import(&path).map_err(|error| {
+            use ylmcl_contract::CommandProblem;
+            use ylmcl_orchestrator::zip::PackReadError;
+            let kind = match error {
+                PackReadError::Source(_) => CommandProblem::Archive,
+                PackReadError::Archive(_) => CommandProblem::InvalidArchive,
+            };
             CommandError::invalid_argument(format!("无法打开整合包 {}：{error}", path.display()))
-                .with_problem(ylmcl_contract::CommandProblem::Archive)
+                .with_problem(kind)
         })
     })
     .await
