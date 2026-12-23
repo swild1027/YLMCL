@@ -5,6 +5,7 @@ mod landscape;
 mod maintenance;
 mod media;
 mod portable;
+mod thanks;
 use crate::preferences::{self, BIOMES, Change, ColorMode, Preferences};
 use crate::{file_work::FileWork, ui};
 use gpui_kit::component::WindowExt as _;
@@ -661,15 +662,16 @@ impl Render for Workspace {
                             .line_height(px(36.))
                             .child(self.tab.title()),
                     )
-                    .child(
-                        Button::new("find-setting")
+                    .child(ui::row().flex_wrap()
+                        .when(self.tab == Tab::Maintenance, |d| d.child(thanks::button()))
+                        .child(Button::new("find-setting")
                             .ghost()
                             .icon(ui::icon(Glyph::Search))
                             .label("快速前往")
                             .tooltip("通过关键词查找功能 · Ctrl+K")
                             .on_click(cx.listener(|_, _, w, cx| {
                                 w.dispatch_action(Box::new(crate::navigation::QuickGo), cx)
-                            })),
+                            }))),
                     ),
             );
         let content = match self.tab {

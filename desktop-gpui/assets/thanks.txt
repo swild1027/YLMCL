@@ -1,0 +1,30 @@
+谢谢每一位愿意分享代码和想法的人。希望 YLMCL 也能给下一个爱折腾的人一点灵感。
+
+画出窗口、人物和方块
+GPUI · Zed  https://github.com/zed-industries/zed
+GPUI Kit  https://github.com/longbridge/gpui-kit
+wgpu  https://github.com/gfx-rs/wgpu
+image  https://github.com/image-rs/image
+
+把游戏下到电脑上
+Tokio  https://github.com/tokio-rs/tokio
+reqwest  https://github.com/seanmonstar/reqwest
+rustls  https://github.com/rustls/rustls
+Rayon  https://github.com/rayon-rs/rayon
+zip  https://github.com/zip-rs/zip2
+
+读懂世界，留住存档
+fastnbt  https://github.com/owengage/fastnbt
+rustic_core  https://github.com/rustic-rs/rustic_core
+restic  https://github.com/restic/restic
+Serde  https://github.com/serde-rs/serde
+
+播放音乐，编辑配置
+Rodio  https://github.com/RustAudio/rodio
+Symphonia  https://github.com/pdeljanov/Symphonia
+Tree-sitter  https://github.com/tree-sitter/tree-sitter
+
+也感谢这些项目带来的启发
+Arke · 文件搜索  https://github.com/Koimsurai/Arke
+Prism Launcher · 实例  https://github.com/PrismLauncher/PrismLauncher
+PCL · 交互  https://github.com/Hex-Dragon/PCL2

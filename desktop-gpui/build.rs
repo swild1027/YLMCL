@@ -1,9 +1,43 @@
 #[path = "build/biome_art.rs"]
 mod biome_art;
 #[cfg(windows)]
+#[path = "src/brand.rs"]
+mod brand;
+#[cfg(windows)]
 #[path = "build/command_core.rs"]
 mod command_core;
+#[cfg(windows)]
+#[path = "build/icon.rs"]
+mod icon;
+#[cfg(windows)]
+#[path = "../scripts/release/windows_resources.rs"]
+mod windows_resources;
 fn main() {
+    println!("cargo:rerun-if-env-changed=YLMCL_CLOSED_BETA");
+    println!("cargo:rustc-check-cfg=cfg(ylmcl_closed_beta)");
+    if std::env::var_os("YLMCL_CLOSED_BETA").is_some() {
+        for var in [
+            "YLMCL_QA_RELEASE_PORT",
+            "YLMCL_RELEASE_PUBLIC_KEY",
+            "YLMCL_SUITE_PUBLIC_KEY",
+            "YLMCL_BETA_SUPERVISOR_SHA256",
+        ] {
+            println!("cargo:rerun-if-env-changed={var}");
+        }
+        assert!(
+            std::env::var("YLMCL_CLOSED_BETA").as_deref() == Ok("1")
+                && std::env::var_os("YLMCL_QA_RELEASE_PORT").is_none()
+                && std::env::var_os("YLMCL_RELEASE_PUBLIC_KEY").is_none()
+                && std::env::var_os("CARGO_FEATURE_UI_REPLAY").is_none()
+                && std::env::var_os("CARGO_FEATURE_HEADLESS_UI").is_none()
+                && std::env::var("YLMCL_BETA_SUPERVISOR_SHA256")
+                    .is_ok_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                && std::env::var("YLMCL_SUITE_PUBLIC_KEY")
+                    .is_ok_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())),
+            "Closed beta requires a supervisor digest and local suite key, with online releases and replay disabled"
+        );
+        println!("cargo:rustc-cfg=ylmcl_closed_beta");
+    }
     // Unoptimized GPUI startup needs more room than MSVC's default main-thread
     // stack reserve. Replay already runs on a 16 MiB thread, so its success does
     // not exercise this requirement of the normal Windows entry point.
@@ -21,6 +55,12 @@ fn main() {
     println!("cargo:rerun-if-changed={PATH}");
     let sprite = std::fs::read_to_string(PATH).expect("shared inventory artwork");
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    #[cfg(windows)]
+    {
+        println!("cargo:rerun-if-changed=src/brand.rs");
+        icon::write(&output);
+        windows_resources::link(&output, "ylmcl-gpui", "YLMCL", true);
+    }
     theme_tokens(&output);
     biome_art::generate(&output);
     // The built-in skies share a 3:1 aspect ratio. An uncompressed

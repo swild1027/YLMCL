@@ -59,6 +59,7 @@ assets::icon_assets!(
         Ellipsis,
         Pencil,
         Bell,
+        Heart,
         Waypoints,
         Folder,
         RotateCcw

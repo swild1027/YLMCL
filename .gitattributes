@@ -1,5 +1,7 @@
 * text=auto
 *.rs text eol=lf
+desktop-gpui/assets/thanks.txt text eol=lf
+scripts/release/playtest.txt text eol=lf
 *.ts text eol=lf
 *.tsx text eol=lf
 *.md text eol=lf

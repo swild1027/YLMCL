@@ -1,0 +1,98 @@
+//! The same short thank-you and repository addresses also travel with the ZIP.
+//! Only links compiled into this binary can open the browser.
+use super::*;
+use gpui_kit::component::dialog::DialogEntrance;
+
+const THANKS: &str = include_str!("../../assets/thanks.txt");
+
+fn projects() -> impl Iterator<Item = (&'static str, &'static str)> {
+    THANKS
+        .trim()
+        .split("\n\n")
+        .skip(1)
+        .filter_map(|section| section.split_once('\n'))
+}
+
+fn project(link: &'static str) -> Option<(&'static str, &'static str)> {
+    let (name, url) = link.split_once("  ")?;
+    let path = url.strip_prefix("https://github.com/")?;
+    let (org, repo) = path.split_once('/')?;
+    let slug = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    };
+    (slug(org) && slug(repo)).then_some((name, url))
+}
+
+fn contents(cx: &App) -> Div {
+    let mut list = ui::column()
+        .gap_4()
+        .child(ui::note(THANKS.lines().next().unwrap_or_default(), cx));
+    for (title, links) in projects() {
+        let mut row = ui::row().flex_wrap();
+        for (name, url) in links.lines().filter_map(project) {
+            row = row.child(
+                Button::new(SharedString::from(format!("thanks-{name}")))
+                    .outline()
+                    .label(name)
+                    .tooltip(url)
+                    .accessibility_label(format!("打开 {name} 的仓库 {url}"))
+                    .child(ui::icon(Glyph::ArrowUpRight).text_color(cx.theme().primary))
+                    .on_click(move |_, _, cx| cx.open_url(url)),
+            );
+        }
+        list = list.child(
+            ui::column()
+                .gap_2()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(row),
+        );
+    }
+    list
+}
+
+pub(super) fn button() -> Button {
+    Button::new("open-thanks")
+        .outline()
+        .icon(ui::icon(Glyph::Heart))
+        .label("开源致谢")
+        .tooltip("看看我们用到了哪些开源项目")
+        .on_click(|_, w, cx| {
+            if w.has_active_dialog(cx) {
+                return;
+            }
+            w.open_dialog(cx, |dlg, w, cx| {
+                dlg.centered()
+                    .title("开源致谢")
+                    .entrance(DialogEntrance::FadeSlide)
+                    .w((w.viewport_size().width - px(40.)).min(px(650.)))
+                    .child(
+                        div()
+                            .id("thanks-list")
+                            .overflow_y_scroll()
+                            .max_h((w.viewport_size().height - px(154.)).max(px(175.)))
+                            .px_1()
+                            .pb_1()
+                            .child(contents(cx)),
+                    )
+            });
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{project, projects};
+    #[test]
+    fn all_thanks_have_a_unique_repository() {
+        let mut links = std::collections::BTreeSet::new();
+        for (_, section) in projects() {
+            for item in section.lines() {
+                let (name, url) = project(item).expect("project and repository URL");
+                assert!(!name.is_empty() && links.insert(url));
+            }
+        }
+        assert!(links.contains("https://github.com/zed-industries/zed"));
+        assert!(links.contains("https://github.com/Koimsurai/Arke"));
+    }
+}

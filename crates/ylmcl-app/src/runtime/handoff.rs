@@ -247,8 +247,53 @@ mod windows {
         }
     }
 
+    // Keep the verified file open until CreateProcess returns. A closed beta
+    // has no signed update envelope, so pin the exact paired binary at build time.
+    fn verify_companion(path: &std::path::Path, expected: &str) -> io::Result<std::fs::File> {
+        use sha2::{Digest, Sha256};
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        let changed = || io::Error::other("游戏监控程序与本次内测版本不匹配，请重新完整解压。");
+        if !metadata.is_file() || crate::player::is_link(&metadata) {
+            return Err(changed());
+        }
+        let mut sha = Sha256::new();
+        io::copy(&mut file, &mut sha)?;
+        if !format!("{:x}", sha.finalize()).eq_ignore_ascii_case(expected) {
+            return Err(changed());
+        }
+        Ok(file)
+    }
+
+    #[test]
+    fn a_different_helper_cannot_receive_the_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("companion");
+        std::fs::write(&path, b"abc").unwrap();
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let held = verify_companion(&path, hash).unwrap();
+        assert!(std::fs::write(&path, b"abc").is_err());
+        drop(held);
+        std::fs::write(&path, b"xyz").unwrap();
+        assert!(verify_companion(&path, hash).is_err());
+    }
+
     pub(super) fn prepare(transfer: Transfer) -> io::Result<Prepared> {
-        let helper = std::env::current_exe()?.with_file_name("ylmcl-session-supervisor.exe");
+        let helper = ylmcl_session::supervisor_path(&std::env::current_exe()?);
+        let _verified = if option_env!("YLMCL_CLOSED_BETA") == Some("1") {
+            Some(verify_companion(
+                &helper,
+                option_env!("YLMCL_BETA_SUPERVISOR_SHA256")
+                    .ok_or_else(|| io::Error::other("内测组件缺少校验信息"))?,
+            )?)
+        } else {
+            None
+        };
         let mut child = Command::new(helper)
             .creation_flags(0x08000000)
             .stdin(Stdio::piped())

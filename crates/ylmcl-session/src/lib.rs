@@ -10,6 +10,17 @@ use std::path::PathBuf;
 #[cfg(windows)]
 pub use wake::{ProfileWake, WakeListener};
 
+/// A closed beta is distributed as a standalone desktop folder. The ordinary
+/// two-file layout remains the wire format for signed online releases.
+pub fn supervisor_path(launcher: &std::path::Path) -> PathBuf {
+    let name = "ylmcl-session-supervisor.exe";
+    if option_env!("YLMCL_CLOSED_BETA") == Some("1") {
+        launcher.with_file_name("runtime").join(name)
+    } else {
+        launcher.with_file_name(name)
+    }
+}
+
 pub const VERSION: u32 = 1;
 pub const READY: u8 = b'R';
 pub const COMMIT: u8 = b'C';

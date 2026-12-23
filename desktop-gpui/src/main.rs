@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod accounts;
 mod art;
+mod brand;
 mod catalog;
 mod command_core;
 mod catalog_art;
@@ -1167,6 +1168,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ui-replay")) {
         replay::run(std::env::args_os().skip(2))?;
         return Ok(());
+    }
+    #[cfg(all(windows, ylmcl_closed_beta))]
+    if std::env::args_os().len() == 1 {
+        entry::check_beta_folder(&std::env::current_exe()?)?;
     }
     // A marked preview can only open the isolated directory beside its exe.
     // Nothing falls back to the user's existing launcher profile.

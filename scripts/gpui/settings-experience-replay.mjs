@@ -69,6 +69,11 @@ try{
   await wait("effects-guide");
   await shot("appearance");
   await click("通知与维护");
+  await click("open-thanks");
+  await wait("thanks-GPUI Kit");
+  await shot("thanks");
+  await op("press",{key:"escape"});
+  await wait("thanks-GPUI Kit",true);
   await wait("notices-releases");
   assert(!await control("notices-check"));
   assert(!await control("notices-format"));

@@ -64,7 +64,7 @@ impl Panel {
             message: String::new(),
             startup_note: None,
         };
-        if target == Target::Launcher {
+        if target == Target::Launcher && distribution::configured() {
             panel.busy = true;
             let file = panel.settings();
             let data = panel.root.clone();
@@ -263,12 +263,12 @@ impl Render for Panel {
             body = body.child(div().text_sm().child(note.clone()));
         }
         if !distribution::configured() {
-            body = body.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("此构建未配置发行公钥，在线更新不可用。"),
-            );
+            let note = if cfg!(ylmcl_closed_beta) {
+                "封闭内测 · 手动更新。请将新版完整解压到新文件夹，游戏资料会保留。"
+            } else {
+                "这个版本不使用在线更新。"
+            };
+            return body.child(div().text_sm().text_color(cx.theme().muted_foreground).child(note));
         }
         if launcher {
             body = body.child(

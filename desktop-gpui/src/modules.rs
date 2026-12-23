@@ -391,7 +391,7 @@ impl Render for Modules {
             body=body.child(crate::ui::message("此构建未配置套件验证公钥，无法载入本地签名包或在线安装。请使用支持服主套件的构建。",false,cx));
         } else if !online {
             body = body.child(crate::ui::note(
-                "可直接将签名套件 ZIP 拖到此处。当前构建未配置在线安装。",
+                if cfg!(ylmcl_closed_beta) { "将内测包「开服」文件夹里的服主套件 ZIP 拖到这里即可，套件无需解压。" } else { "将签名的服主套件 ZIP 拖到此处即可载入。" },
                 cx,
             ));
         }

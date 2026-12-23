@@ -42,16 +42,7 @@ fn brand_glyph(ink: Hsla) -> impl IntoElement {
             // Exact horizontal spans of the original 30 × 32 mark. Sharing
             // boundaries keeps adjacent rows aligned at fractional DPI and
             // removes the title bar's dependency on a path-tile mask.
-            for (x1, y1, x2, y2) in [
-                (2., 4., 9., 12.),
-                (22., 4., 29., 12.),
-                (2., 12., 14., 16.),
-                (17., 12., 29., 16.),
-                (5., 16., 14., 18.),
-                (17., 16., 23., 18.),
-                (5., 18., 23., 22.),
-                (10., 22., 18., 31.),
-            ] {
+            for (x1, y1, x2, y2) in crate::brand::SPANS {
                 window.paint_quad(fill(Bounds::from_corners(xy(x1, y1), xy(x2, y2)), ink));
             }
         },

@@ -233,7 +233,9 @@ impl Desktop {
             })
             .child(
                 tool("extensions", "服主套件", Glyph::Server, cx)
-                    .tooltip(if installed {
+                    .tooltip(if installed && !ylmcl_desktop_host::distribution::configured() {
+                        "管理服主套件或载入本地包"
+                    } else if installed {
                         "管理服主套件、检查更新或载入本地包"
                     } else {
                         "想和朋友一起玩？添加服主套件，即可在这里开服。"
