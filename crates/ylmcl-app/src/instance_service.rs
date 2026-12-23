@@ -318,10 +318,10 @@ impl AppService {
     ) -> Result<String, CommandError> {
         use std::io::{Read, Seek, SeekFrom};
         let reports = self.list_instance_sessions(instance_id)?;
-        let logs = reports
-            .sessions
-            .iter()
-            .filter(|session| session_id.is_none_or(|id| session.session_id == id));
+        let logs = reports.sessions.iter().filter(|session| {
+            session.instance_id.as_deref() == Some(instance_id)
+                && session_id.is_none_or(|id| session.session_id == id)
+        });
         let Some(latest) = logs.max_by_key(|s| s.started_unix_ms) else {
             if session_id.is_some() {
                 return Err(CommandError::invalid_argument(
@@ -331,51 +331,34 @@ impl AppService {
             return Ok(String::new());
         };
         let instance = self.instance(instance_id)?;
-        let log_root = instance
+        let root = instance
             .game_dir
-            .join(".ylmcl")
-            .join("logs")
             .canonicalize()
             .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
-        let log_path = latest
-            .log_path
-            .canonicalize()
-            .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
-        if !log_path.starts_with(&log_root) {
-            return Err(CommandError::invalid_argument(
-                "session log is outside this instance",
-            ));
+        let expected = crate::player::checked_under(
+            &root,
+            &Path::new(".ylmcl/logs").join(format!("{}.log", latest.session_id)),
+        )?;
+        if (strict && latest.state == ylmcl_contract::SessionState::Started)
+            || latest.log_path.canonicalize().ok().as_ref() != Some(&expected)
+        {
+            return Err(CommandError::invalid_argument("无法确认本次日志的来源。"));
         }
         let mut file = if strict {
-            let root = instance
-                .game_dir
-                .canonicalize()
-                .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
-            if latest.instance_id.as_deref() != Some(instance_id)
-                || latest.state == ylmcl_contract::SessionState::Started
-                || log_path
-                    != root
-                        .join(".ylmcl")
-                        .join("logs")
-                        .join(format!("{}.log", latest.session_id))
-            {
-                return Err(CommandError::invalid_argument("无法确认本次日志的来源。"));
-            }
-            let mut f = ylmcl_storage::deployment::open_independent_source(&log_path)
-                .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
-            let header = format!(
-                "session: {}\ninstance: {}\n",
-                latest.session_id, instance_id
-            );
-            let mut bytes = vec![0u8; header.len()];
-            if f.read_exact(&mut bytes).is_err() || bytes != header.as_bytes() {
-                return Err(CommandError::invalid_argument("日志与本次运行不匹配。"));
-            }
-            f
+            ylmcl_storage::deployment::open_independent_source(&expected)
         } else {
-            std::fs::File::open(&log_path)
-                .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?
-        };
+            // A running game may still have its output file open for append.
+            std::fs::File::open(&expected)
+        }
+        .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
+        let header = format!(
+            "session: {}\ninstance: {}\n",
+            latest.session_id, instance_id
+        );
+        let mut observed = vec![0u8; header.len()];
+        if file.read_exact(&mut observed).is_err() || observed != header.as_bytes() {
+            return Err(CommandError::invalid_argument("日志与本次运行不匹配。"));
+        }
         let len = file
             .metadata()
             .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?

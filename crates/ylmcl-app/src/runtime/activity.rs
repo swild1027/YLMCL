@@ -145,4 +145,50 @@ mod tests {
         assert_eq!(stale.running, None);
         assert!(stale.follow.contains("missing"));
     }
+
+    #[test]
+    fn shared_root_coordinates_writes_but_never_mixes_version_logs() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("root");
+        let app = AppService::new(AppConfig {
+            data_dir: Some(temp.path().join("data")),
+            ..Default::default()
+        })
+        .unwrap();
+        let register = |name: &str| {
+            fs::create_dir_all(game.join("versions").join(name)).unwrap();
+            app.register_local_version(&game, name, vec![]).unwrap().id
+        };
+        let a = register("A");
+        let b = register("B");
+        let sessions = game.join(".ylmcl/runtime/sessions");
+        let logs = game.join(".ylmcl/logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(&sessions).unwrap();
+        let record = |game: &str, id: &str, time: u64, log: &str| {
+            let value = serde_json::json!({"schema_version":1,"session_id":id,"instance_id":game,
+                "pid":1,"owner_pid":1,"started_unix_ms":time,"state":"exited",
+                "log_path":format!("logs/{log}.log")});
+            fs::write(sessions.join(format!("{id}.json")), value.to_string()).unwrap();
+        };
+        for (id, owner, time) in [("one", &a, 1), ("two", &b, 2)] {
+            record(owner, id, time, id);
+            fs::write(
+                logs.join(format!("{id}.log")),
+                format!("session: {id}\ninstance: {owner}\n{id}-session"),
+            )
+            .unwrap();
+        }
+        assert_eq!(app.list_game_sessions(&game).unwrap().sessions.len(), 2);
+        assert_eq!(app.list_instance_sessions(&a).unwrap().sessions.len(), 1);
+        assert!(app.instance_log_tail(&a).unwrap().contains("one-session"));
+        assert!(app.session_log_tail(&a, Some("two")).is_err());
+        assert!(app.failed_session_log(&a, "two").is_err());
+        record(&a, "one", 1, "two");
+        assert!(app.session_log_tail(&a, Some("one")).is_err());
+        record(&a, "one", 1, "one");
+        fs::copy(logs.join("two.log"), logs.join("one.log")).unwrap();
+        assert!(app.session_log_tail(&a, Some("one")).is_err());
+        assert!(app.failed_session_log(&a, "one").is_err());
+    }
 }

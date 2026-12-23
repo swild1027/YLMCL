@@ -104,14 +104,13 @@ pub(crate) struct OnlineAccounts {
 
 impl OnlineAccounts {
     pub(crate) fn new(
-        client: reqwest::Client,
         strict_client: reqwest::Client,
         auth_dir: &Path,
         settings: AuthSettings,
         skin_data_dir: Option<PathBuf>,
     ) -> Self {
         Self {
-            flow: AuthFlow::new(client, settings.clone()),
+            flow: AuthFlow::new(strict_client.clone(), settings.clone()),
             settings,
             accounts: AccountsStore::new(auth_dir),
             credentials: CredentialStore::new(auth_dir),
@@ -873,7 +872,6 @@ fn littleskin_role_is_saved_in_the_shared_index_with_only_encrypted_credentials(
     let dir = tempfile::tempdir().unwrap();
     let service = OnlineAccounts::new(
         reqwest::Client::new(),
-        reqwest::Client::new(),
         dir.path(),
         AuthSettings::default(),
         None,
@@ -905,7 +903,6 @@ fn littleskin_role_is_saved_in_the_shared_index_with_only_encrypted_credentials(
     assert!(encrypted.contains("dpapi:"));
     assert!(!encrypted.contains("synthetic-"));
     let reopened = OnlineAccounts::new(
-        reqwest::Client::new(),
         reqwest::Client::new(),
         dir.path(),
         AuthSettings::default(),

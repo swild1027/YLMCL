@@ -529,11 +529,15 @@ fn read_session_records(
             ))
         }
     };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("json"))
-        .collect();
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|e| io_error("inspect session entry", &scope.sessions_dir, e.to_string()))?
+            .path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            paths.push(path);
+        }
+    }
     paths.sort();
     for path in paths {
         let parsed = std::fs::read(&path)
@@ -654,10 +658,8 @@ fn session_report_with_probe(
     }
     SessionReport {
         session_id: record.session_id.clone(),
-        instance_id: record
-            .instance_id
-            .clone()
-            .or_else(|| scope.instance_id.clone()),
+        // An unassigned legacy or standalone receipt does not belong to the currently selected game.
+        instance_id: record.instance_id.clone(),
         pid: record.pid,
         owner_pid: record.owner_pid,
         state,
@@ -692,6 +694,11 @@ pub(crate) fn list_sessions(
     Ok(ListSessionsResponse {
         sessions: records
             .iter()
+            // This is a view, not the exclusion check. All versions sharing a
+            // physical game tree still coordinate through its complete ledger.
+            .filter(
+                |r| !matches!((&scope.instance_id, &r.instance_id), (Some(a),Some(b)) if a != b),
+            )
             .map(|record| derive_report(scope, record, &active))
             .collect(),
         issues,

@@ -12,7 +12,7 @@ use ylmcl_contract::{
     ResourceFilesResponse, ResourceProject, ResourceQuery, ResourceQueryResult, ResourceSource,
 };
 
-use crate::{credentials, metadata, resource_names, resource_source::ResolvedFile, AppConfig};
+use crate::{credentials, metadata, resource_names, resource_source::ResolvedFile};
 
 #[cfg(any(test, feature = "pack-fixture"))]
 mod fixture;
@@ -90,23 +90,6 @@ const KEY_ENV: &str = "YLMCL_CURSEFORGE_API_KEY";
 
 fn error(reason: Failure, message: impl Into<String>) -> CommandError {
     AcquisitionError::new(reason, message).to_command_error()
-}
-
-pub(crate) fn client(config: &AppConfig) -> Result<Client, CommandError> {
-    // x-api-key is a custom header: do not follow redirects with it.
-    let mut builder = Client::builder()
-        .use_rustls_tls()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(config.http_timeout);
-    if let Some(agent) = &config.user_agent {
-        builder = builder.user_agent(agent);
-    }
-    builder.build().map_err(|cause| {
-        CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("无法连接 CurseForge：{cause}"),
-        )
-    })
 }
 
 fn key_path() -> Option<PathBuf> {

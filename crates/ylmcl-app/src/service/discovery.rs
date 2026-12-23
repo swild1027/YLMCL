@@ -106,14 +106,14 @@ impl AppService {
     pub(crate) fn curseforge(&self) -> Result<curseforge::Api<'_>, CommandError> {
         #[cfg(any(test, feature = "pack-fixture"))]
         if self.config.pack_fixture {
-            return Ok(curseforge::Api::fixture(&self.curseforge_client));
+            return Ok(curseforge::Api::fixture(&self.credential_client));
         }
-        curseforge::Api::configured(&self.curseforge_client)
+        curseforge::Api::configured(&self.credential_client)
     }
 
     /// Validate and store a user-provided API key in Windows' user-scoped store.
     pub async fn configure_curseforge(&self, key: &str) -> Result<(), CommandError> {
-        curseforge::configure(&self.curseforge_client, key).await
+        curseforge::configure(&self.credential_client, key).await
     }
 
     /// The official game version catalog. The same manifest fetch and

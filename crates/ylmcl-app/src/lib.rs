@@ -105,6 +105,7 @@ mod service {
     pub(super) mod jobs;
     mod launch;
     pub(super) mod lifecycle;
+    pub(super) mod transport;
 }
 pub use service::{
     config::{AppConfig, LaunchTestHook},
@@ -135,7 +136,7 @@ pub use ylmcl_download::{
 #[derive(Clone)]
 pub struct AppService {
     client: reqwest::Client,
-    curseforge_client: reqwest::Client,
+    credential_client: reqwest::Client,
     download_runtime: ylmcl_download::DownloadRuntime,
     config: Arc<AppConfig>,
     events: broadcast::Sender<JobEvent>,
@@ -156,35 +157,12 @@ pub struct AppService {
 
 impl AppService {
     pub fn new(config: AppConfig) -> Result<Self, CommandError> {
-        let mut builder = reqwest::Client::builder()
-            .use_rustls_tls()
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 10
-                    || attempt
-                        .previous()
-                        .last()
-                        .is_none_or(|from| !ylmcl_download::secure_redirect(from, attempt.url()))
-                {
-                    return attempt.error("invalid redirect or HTTPS downgrade");
-                }
-                attempt.follow()
-            }))
-            .timeout(config.http_timeout);
-        if let Some(agent) = config.user_agent.as_deref() {
-            builder = builder.user_agent(agent);
-        }
-        let client = builder.build().map_err(|error| {
-            CommandError::new(
-                ErrorCode::NetworkFailed,
-                format!("cannot build http client: {error}"),
-            )
-        })?;
+        let (client, credential_client) = service::transport::clients(&config)?;
         let (events, _) = broadcast::channel(config.event_capacity.max(16));
         let auth_dir = config
             .auth_dir
             .clone()
             .or_else(|| config.data_dir.as_ref().map(|dir| dir.join("auth")));
-        let strict_client = curseforge::client(&config)?;
         let download_runtime =
             ylmcl_download::DownloadRuntime::new(&install::file_download_config(&config)?)
                 .map_err(|error| CommandError::new(ErrorCode::NetworkFailed, error.to_string()))?
@@ -199,8 +177,7 @@ impl AppService {
                 );
         let auth = auth_dir.map(|dir| {
             Arc::new(auth_service::OnlineAccounts::new(
-                client.clone(),
-                strict_client.clone(),
+                credential_client.clone(),
                 &dir,
                 config.auth.clone(),
                 config.data_dir.clone(),
@@ -209,7 +186,7 @@ impl AppService {
         let tasks = tasks::Tasks::deferred(config.data_dir.as_deref());
         Ok(Self {
             client,
-            curseforge_client: strict_client,
+            credential_client,
             download_runtime,
             config: Arc::new(config),
             events,
