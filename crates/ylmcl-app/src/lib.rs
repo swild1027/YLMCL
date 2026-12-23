@@ -47,6 +47,7 @@ mod instance_service;
 pub use instance_service::InstanceShelf;
 mod instances;
 mod java;
+pub mod keys;
 mod java_catalog;
 mod java_install;
 use ylmcl_orchestrator::java_probe;
