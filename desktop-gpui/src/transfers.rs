@@ -34,6 +34,7 @@ pub enum TaskNav {
     Retired(String),
     Library(String),
     Manage(String, bool),
+    Inherit(String),
     Launch(String),
     Diagnostics(String),
     Game,
@@ -628,7 +629,7 @@ impl Transfers {
             return;
         };
         let id = match &next {
-            TaskNav::Manage(id, _) | TaskNav::Library(id) => id,
+            TaskNav::Manage(id, _) | TaskNav::Library(id) | TaskNav::Inherit(id) => id,
             _ => return,
         };
         if shelf.is_some_and(|s| s.rows.iter().any(|row| &row.instance.id == id)) {
@@ -1199,6 +1200,13 @@ impl Render for Transfers {
                                 cx.emit(TaskNav::Launch(launch.clone()))
                             })),
                     )
+                }
+                if matches!(detail.kind.as_str(), "install" | "pack" | "pack_import") {
+                    let game = id.clone();
+                    controls = controls.child(Button::new("task-keys").outline()
+                        .label("继承快捷键…")
+                        .tooltip("从另一份游戏选择要继承的按键，不改变首页选择")
+                        .on_click(cx.listener(move |_,_,_,cx| cx.emit(TaskNav::Inherit(game.clone())))));
                 }
                 if detail.kind == "pack_import" {
                     let key = id.clone();

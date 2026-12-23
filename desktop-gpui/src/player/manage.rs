@@ -898,6 +898,14 @@ impl Render for Manage {
                             ),
                         ),
                 )
+                .child(ui::panel(cx).gap_2().child(ui::toolbar()
+                    .child(ui::column().gap_1()
+                        .child(ui::section("继承游戏设置"))
+                        .child(ui::note("从其他游戏带来快捷键，或撤销上一次继承。",cx)))
+                    .child(Button::new("instance-keys").outline().icon(ui::icon(assets::IconName::ArrowRight))
+                        .label("继承快捷键…").on_click(cx.listener(|s,_,w,cx|{
+                            let _=s.owner.update(cx,|d,cx|d.inherit_keys(&s.row.instance.id,w,cx));
+                        })))))
                 .child(self.presentation.clone())
                 .child(self.maintenance_actions(cx));
         } else {

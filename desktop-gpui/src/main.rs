@@ -792,7 +792,7 @@ impl Desktop {
                             {
                                 return;
                             }
-                            if let Library(id) | Manage(id, _) = &e
+                            if let Library(id) | Manage(id, _) | Inherit(id) = &e
                                 && !s.shelf.as_ref().is_some_and(|shelf| {
                                     shelf.rows.iter().any(|r| r.instance.id == *id)
                                 })
@@ -817,6 +817,7 @@ impl Desktop {
                                 Import(path) => s.open_import(path, w, cx),
                                 Manage(id, mods) => s.manage(&id, mods, w, cx),
                                 Diagnostics(id) => s.open_diagnostics(Some(id), w, cx),
+                                Inherit(id) => s.inherit_keys(&id, w, cx),
                                 Launch(id) => s.launch_from_task(id, w, cx),
                             }
                             cx.notify()

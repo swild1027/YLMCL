@@ -4,6 +4,7 @@ pub(crate) mod history;
 mod home;
 pub mod import;
 pub(crate) mod library;
+mod keys;
 pub mod manage;
 mod mods;
 mod moments;
