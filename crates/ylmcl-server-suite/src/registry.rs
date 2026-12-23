@@ -1,3 +1,5 @@
+mod preview;
+pub(crate) use preview::inspect_for_registration;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -185,8 +187,22 @@ pub(crate) fn guard(data: &Path, id: &str, root: &Path) -> Result<fs::File, Stri
     Ok(file)
 }
 pub fn register(data: &Path, root: &Path) -> Result<Value, String> {
+    register_reviewed(data, root, None)
+}
+
+pub(crate) fn register_reviewed(
+    data: &Path,
+    root: &Path,
+    expected: Option<&str>,
+) -> Result<Value, String> {
     let (_guard, identity) = directory(root)?;
-    let facts = super::inspect::inspect(root)?;
+    let facts = preview::details(root, &identity)?;
+    if expected.is_some_and(|value| Some(value) != facts["registrationProof"].as_str()) {
+        return Err("服务端目录或识别结果已变化，请重新识别后再接入。".into());
+    }
+    if facts["mcdr"] == true {
+        return Err("这是 MCDR 管理目录。请在外层配置中确认实际服务端目录，再单独选择它。".into());
+    }
     if facts["managed"] != true
         && facts["hasProperties"] != true
         && ["jars", "scripts", "worlds"]

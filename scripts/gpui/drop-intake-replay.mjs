@@ -264,6 +264,12 @@ async function createSamples() {
   await write("林地实例/instance.cfg", "name=Cloud\n");
   await write("林地实例/mmc-pack.json", prism);
   await write("林地实例/.minecraft/config/example.toml", "test=true\n");
+  await mkdir(join(files, "MCDR/server"), {recursive:true});
+  await mkdir(join(files, "MCDR/mcdr"));
+  await write("MCDR/permission.yml","level: 0\n");
+  await write("MCDR/config.yml","working_directory: server\nstart_command: unused\nhandler: vanilla_handler\n");
+  await write("MCDR/server/server.properties","server-port=25566\n");
+  await write("MCDR/server/fabric-server-launcher.properties","serverJar=server.jar\n");
   await mkdir(join(files, "服务器/config"), { recursive: true });
   await write("服务器/config/paper-global.yml", "_version: 27\n");
   await write(
@@ -498,6 +504,17 @@ async function suites() {
   assert.equal(current.page, "operator");
   assert(current.intake.suite);
   await capture("14-operator");
+  if (profile === "operator") {
+    await drop("MCDR");
+    await wait("inspect-mcdr-child");
+    assert(!(await all()).some(c => c.id === "register-server"));
+    await capture("mcdr-wrapper");
+    await click("inspect-mcdr-child");
+    await wait("register-server");
+    await wait("inspect-mcdr-child", true);
+    await capture("mcdr-working-dir");
+    assert.equal(await lstat(join(files,"MCDR/server/.ylmcl-server.lease")).then(()=>true,()=>false),false);
+  }
   await drop("服务器");
   await wait("register-server");
   await pause(460);

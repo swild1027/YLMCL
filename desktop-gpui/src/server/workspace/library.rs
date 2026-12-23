@@ -21,6 +21,29 @@ pub(in crate::server) struct Preview {
     pub launch_jar: Option<String>,
     #[serde(default)]
     pub managed: bool,
+    pub registration_proof: Option<String>,
+    #[serde(default)]
+    pub mcdr: bool,
+    pub mcdr_child: Option<String>,
+    #[serde(default)]
+    pub mcdr_parent: bool,
+    #[serde(default)]
+    pub fabric_layout: bool,
+}
+
+impl Preview {
+    // Never navigate to an arbitrary absolute or multi-component path sent
+    // across IPC, even when an older manager produced the preview.
+    pub(in crate::server) fn child_name(&self) -> Option<&str> {
+        let name = self.mcdr_child.as_deref()?;
+        (self.mcdr
+            && !name.contains(['/', '\\', ':'])
+            && matches!(
+                std::path::Path::new(name).components().next(),
+                Some(std::path::Component::Normal(_))
+            ))
+        .then_some(name)
+    }
 }
 
 impl Workspace {
@@ -108,22 +131,23 @@ impl Workspace {
     }
 
     pub(in crate::server) fn register_import(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.import.preview.as_ref().map(|(path, _)| path.clone()) else {
+        let Some((path, preview)) = self.import.preview.as_ref() else {
             return;
         };
-        if self.import.reading {
+        if self.import.reading || preview.mcdr || self.import.path.as_ref() != Some(path) {
             return;
+        }
+        let mut request_body = json!({"op":"register","root":path});
+        if let Some(proof) = &preview.registration_proof {
+            request_body["registrationProof"] = json!(proof);
         }
         if !self.begin_write(cx) {
             return;
         }
         let data = self.data.clone();
-        let scan = self.runtime.spawn_blocking(move || {
-            decode::<ServerRow>(
-                request(&data, json!({"op":"register","root":path}))?,
-                "register",
-            )
-        });
+        let scan = self
+            .runtime
+            .spawn_blocking(move || decode::<ServerRow>(request(&data, request_body)?, "register"));
         cx.spawn(async move |view, cx| {
             let result = scan.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = view.update(cx, |s, cx| {

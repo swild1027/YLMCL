@@ -234,14 +234,23 @@ impl Workspace {
                     .text_color(t.danger)
                     .child(e)
             }))
-            .children(import.preview.as_ref().map(|(_, v)| {
-                let list = |entries: &[String]| {
-                    if entries.is_empty() {
-                        "未识别到".into()
-                    } else {
-                        entries.join("、")
-                    }
-                };
+            .children(import.preview.as_ref().map(|(root, v)| {
+                if v.mcdr {
+                    return crate::ui::column().gap_2().pt_3().border_t_1().border_color(t.border)
+                        .child(crate::ui::section("这是 MCDR 管理目录"))
+                        .child(small("请选择实际运行 Minecraft 的文件夹。YLMCL 不会运行这里的启动脚本，也不会管理外层的 MCDR 插件和日志。",cx))
+                        .child(crate::ui::row().flex_wrap().min_w_0()
+                            .when_some(v.child_name(),|d, child| {
+                                let next = root.join(child);
+                                d.child(Button::new("inspect-mcdr-child").primary()
+                                    .icon(crate::ui::icon(Glyph::FolderSearch))
+                                    .label(format!("查看 {child} 目录"))
+                                    .disabled(locked)
+                                    .on_click(cx.listener(move |s,_,_,cx| s.drop_server(next.clone(),cx))))
+                            })
+                            .child(Button::new("browse-mcdr-child").outline().label("手动选择目录…")
+                                .disabled(locked).on_click(cx.listener(|s,_,_,cx|s.browse_import(cx)))));
+                }
                 div()
                     .flex()
                     .flex_col()
@@ -276,12 +285,16 @@ impl Workspace {
                                     .on_click(cx.listener(|s, _, _, cx| s.register_import(cx))),
                             ),
                     )
-                    .child(pair("世界",list(&v.worlds),cx))
-                    .child(pair("启动脚本",list(&v.scripts),cx))
-                    .child(pair("核心 JAR",list(&v.jars),cx))
+                    .when(v.mcdr_parent,|d| d.child(crate::ui::message("只管理这个子目录。请单独备份外层 MCDR，避免同时启动或改写同一份世界。",true,cx)))
                     .when(!v.managed && v.launch_jar.is_none(), |d| {
-                        d.child(small("可先接入查看资料，再指定启动入口。", cx))
+                        d.child(small(if v.fabric_layout {
+                            "找到 Fabric 配置，尚未识别可启动的核心。可以先备份和管理模组，开服前请补齐核心和依赖。"
+                        } else { "可先接入查看资料，再指定启动入口。" }, cx))
                     })
+                    .when(v.worlds.is_empty(), |d| d.child(small("目录中还没有识别到世界。",cx)))
+                    .when(!v.worlds.is_empty(), |d| d.child(pair("世界", v.worlds.join("、"), cx)))
+                    .when(!v.scripts.is_empty(), |d| d.child(pair("启动脚本", v.scripts.join("、"), cx)))
+                    .when(!v.jars.is_empty(), |d| d.child(pair("核心 JAR", v.jars.join("、"), cx)))
                     .child(crate::ui::message("接入只登记目录。开服时核心、插件和模组会得到你的文件访问权限，请先核对来源。",false,cx))
             }))
     }

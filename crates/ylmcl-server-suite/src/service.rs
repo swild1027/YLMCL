@@ -481,7 +481,7 @@ impl Service {
                     json!({"protocol":1,"version":env!("CARGO_PKG_VERSION"),"platform":"windows-x64"}),
                 )
             }
-            "inspect" => return inspect::inspect(&path(&req, "root")?),
+            "inspect" => return registry::inspect_for_registration(&path(&req, "root")?),
             "list" => {
                 let mut rows = registry::instances(&self.data)?;
                 rows.as_array_mut()
@@ -491,7 +491,11 @@ impl Service {
             }
             "register" => {
                 let _lock = self.registry.lock().map_err(|e| e.to_string())?;
-                return registry::register(&self.data, &path(&req, "root")?);
+                let expected = req
+                    .get("registrationProof")
+                    .map(|v| v.as_str().ok_or("请重新识别服务端目录。"))
+                    .transpose()?;
+                return registry::register_reviewed(&self.data, &path(&req, "root")?, expected);
             }
             _ => (),
         }

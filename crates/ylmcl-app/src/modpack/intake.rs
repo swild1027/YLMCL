@@ -224,7 +224,12 @@ fn directory(root: &Path) -> Kind {
     };
     if has("mmc-pack.json", false) && has("instance.cfg", false) {
         Kind::Instance
-    } else if has("server.properties", false) || has("eula.txt", false) && has("logs", true) {
+    } else if has("server.properties", false)
+        || has("eula.txt", false) && has("logs", true)
+        // Route a probable wrapper to read-only inspection. The suite itself
+        // must identify the actual working directory before registration.
+        || has("permission.yml", false) && has("config.yml", false) && (has("mcdr", true) || has("plugins", true))
+    {
         Kind::Server
     } else if has("level.dat", false) {
         Kind::World
