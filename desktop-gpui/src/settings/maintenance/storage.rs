@@ -834,7 +834,7 @@ impl Tools {
                             if !ids.is_empty() && s.seq == seq && s.screen == Some(false) {
                                 s.waiting_for_games = Some(cx.observe(&d, move |s, d, cx| {
                                     let desktop = d.read(cx);
-                                    if desktop.player_busy {
+                                    if desktop.home_selection.is_reading() {
                                         return;
                                     }
                                     s.waiting_for_games = None;

@@ -75,7 +75,7 @@ impl Desktop {
         let game = &row.instance;
         let id = &game.id;
         let t = cx.theme();
-        let busy = self.player_busy || self.launching;
+        let busy = self.home_selection.is_reading() || self.game_launch.active();
         let broken = row.category() == VersionCategory::Broken;
         let unsupported = record
             .issues

@@ -7,8 +7,16 @@ use tokio::sync::mpsc::UnboundedSender;
 use ylmcl_app::AppService;
 use ylmcl_contract::{GetVersionSettingsRequest, LaunchStage, VersionLogin};
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ReadStamp {
+    accounts: u64,
+    registry: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct Selection {
+    epoch: ReadStamp,
+    reading: bool,
     temporary: Option<String>,
     // Launch and process observation are serialized, card clicks are not.
     // A choice made since dispatch belongs to this open launcher window.
@@ -30,12 +38,21 @@ enum Next {
 }
 
 impl Selection {
+    pub(crate) fn accounts_changed(&mut self) {
+        self.epoch.accounts += 1;
+    }
+
+    pub(crate) fn is_reading(&self) -> bool {
+        self.reading
+    }
+
     pub(crate) fn launch_started(&mut self) {
         self.window_seen = false;
         self.picked_after_launch = false;
     }
 
     pub(crate) fn removed(&mut self, id: &str) {
+        self.epoch.registry += 1;
         if self.temporary.as_deref() == Some(id) {
             self.temporary = None;
         }
@@ -93,7 +110,7 @@ impl Desktop {
         self.refresh_player();
     }
     pub(crate) fn refresh_player(&mut self) {
-        if self.player_busy {
+        if self.home_selection.is_reading() {
             self.home_selection.reload = true;
             return;
         }
@@ -115,7 +132,7 @@ impl Desktop {
     pub(crate) fn note_window(&mut self, saved: Option<String>) {
         self.home_selection.window_seen = true;
         if let Some(id) = saved
-            && self.last_launch.as_ref() == Some(&id)
+            && self.game_launch.game() == Some(&id)
             && (!self.home_selection.picked_after_launch || self.home_selection.temporary.is_none())
         {
             self.focus_game(id, true);
@@ -124,8 +141,8 @@ impl Desktop {
 
     fn focus_game(&mut self, id: String, opened: bool) {
         self.home_selection
-            .request(id.clone(), opened, self.player_busy);
-        if self.player_busy {
+            .request(id.clone(), opened, self.home_selection.is_reading());
+        if self.home_selection.is_reading() {
             return;
         }
         let Some(shelf) = self.shelf.as_ref() else {
@@ -162,13 +179,12 @@ impl Desktop {
     /// When a newer choice arrived, reuse the rows from the completed read.
     pub(crate) fn finish_shelf_read(
         &mut self,
-        epoch: u64,
-        registry: u64,
+        stamp: ReadStamp,
         result: Result<Shelf, String>,
     ) -> Option<Result<Shelf, String>> {
-        self.player_busy = false;
-        let accounts_changed = self.accounts_epoch != epoch;
-        let stale = self.registry_epoch != registry || (accounts_changed && self.shelf.is_none());
+        self.home_selection.reading = false;
+        let accounts_changed = self.home_selection.epoch.accounts != stamp.accounts;
+        let stale = self.home_selection.epoch.registry != stamp.registry || (accounts_changed && self.shelf.is_none());
         let next = self.home_selection.finish(stale);
         if next == Next::Reload {
             self.refresh_player();
@@ -201,12 +217,11 @@ impl Desktop {
     }
 
     fn load_shelf(&mut self, task: impl Future<Output = Result<Shelf, String>> + Send + 'static) {
-        self.player_busy = true;
-        let epoch = self.accounts_epoch;
-        let registry_epoch = self.registry_epoch;
+        self.home_selection.reading = true;
+        let stamp = self.home_selection.epoch;
         let send = self.send.clone();
         self.runtime.spawn(async move {
-            let _ = send.send(Event::Shelf(epoch, registry_epoch, task.await));
+            let _ = send.send(Event::Shelf(stamp, task.await));
         });
     }
 }
@@ -297,10 +312,9 @@ async fn delayed_game_receipt_remembers_a_but_leaves_the_next_card_b_selected(
                 cx,
             );
             d.shelf = Some(shelf);
-            d.last_launch = Some(a.clone());
-            d.launching = true;
+            assert!(d.game_launch.begin(a.clone(), "fixture".into()));
             d.home_selection.launch_started();
-            d.launch_message = "游戏窗口已出现".into();
+            d.game_launch.status("游戏窗口已出现".into());
             d
         });
         handle = Some(view.clone());
@@ -335,7 +349,7 @@ async fn delayed_game_receipt_remembers_a_but_leaves_the_next_card_b_selected(
     cx.wait_for(window.into(), limit, |_, cx| {
         let d = view.read(cx);
         d.home_selection.window_seen
-            && !d.player_busy
+            && !d.home_selection.is_reading()
             && d.shelf
                 .as_ref()
                 .and_then(|s| s.current())
@@ -362,8 +376,8 @@ async fn delayed_game_receipt_remembers_a_but_leaves_the_next_card_b_selected(
     .unwrap();
     cx.wait_for(window.into(), limit, |w, cx| {
         let d = view.read(cx);
-        !d.launching
-            && !d.player_busy
+        !d.game_launch.active()
+            && !d.home_selection.is_reading()
             && w.try_find("play")
                 .is_some_and(|e| e.disabled() != Some(true))
     })

@@ -198,7 +198,7 @@ impl Desktop {
                             ),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        if !selected || s.player_busy {
+                        if !selected || s.home_selection.is_reading() {
                             s.preview_game(key.clone());
                             cx.notify();
                         }
@@ -364,10 +364,10 @@ impl Desktop {
         let id = item.id.clone();
         let installed = item.installed;
         let task = self.badge.installation(&id);
-        let locked = self.launching && task.is_none();
+        let locked = self.game_launch.active() && task.is_none();
         let label = if locked {
             match (
-                self.last_launch.as_ref() == Some(&id),
+                self.game_launch.game() == Some(&id),
                 self.home_selection.window_seen,
             ) {
                 (true, true) => "游戏已打开",
@@ -417,7 +417,7 @@ impl Desktop {
             .when(!locked && !installed && task.is_none(), |b| {
                 b.tooltip("先准备游戏文件。如有上次中断的安装，会先打开它供你确认。")
             })
-            .disabled(locked || self.player_busy || self.starting_install)
+            .disabled(locked || self.home_selection.is_reading() || self.starting_install)
             .on_click(cx.listener(move |s, _, w, cx| {
                 if let Some((task, _)) = &task {
                     s.browse_focus = w.focused(cx);
@@ -554,7 +554,7 @@ impl Desktop {
     }
 
     fn welcome(&self, artwork: bool, cx: &Context<Self>) -> Div {
-        let ready = !self.player_busy && self.player_note.is_empty();
+        let ready = !self.home_selection.is_reading() && self.player_note.is_empty();
         div()
             .flex_1()
             .min_w_0()
@@ -579,7 +579,7 @@ impl Desktop {
                     .font_weight(FontWeight::BOLD)
                     .child(if ready {
                         "从第一个世界开始"
-                    } else if self.player_busy {
+                    } else if self.home_selection.is_reading() {
                         "正在读取游戏…"
                     } else {
                         "暂时找不到你的游戏"
@@ -651,7 +651,7 @@ impl Desktop {
             294.
         } else if solo {
             (height - 60.).max(330.)
-        } else if active.is_none() && !self.player_busy && self.player_note.is_empty() {
+        } else if active.is_none() && !self.home_selection.is_reading() && self.player_note.is_empty() {
             (height - 229.).clamp(364., (width * 0.54).clamp(398., 810.))
         } else {
             // Keep the whole resource strip on a typical desktop. At
@@ -782,23 +782,23 @@ impl Desktop {
         let t = cx.theme();
         let layout = self.home_layout.read(cx).layout();
         let shelves = layout
-            .shelves(active.is_some(), !self.player_busy || shelf.is_some())
+            .shelves(active.is_some(), !self.home_selection.is_reading() || shelf.is_some())
             .collect::<Vec<_>>();
         let missing = self.home_scene.read(cx).missing_active_picture();
-        let same = active.is_some_and(|r| self.last_launch.as_ref() == Some(&r.instance.id));
-        let status = (self.launching != same) && !self.launch_message.is_empty();
-        let message = if self.launching && !same {
+        let same = active.is_some_and(|r| self.game_launch.game() == Some(&r.instance.id));
+        let status = (self.game_launch.active() != same) && !self.game_launch.message().is_empty();
+        let message = if self.game_launch.active() && !same {
             let launching = shelf
                 .and_then(|s| {
                     s.rows
                         .iter()
-                        .find(|r| Some(&r.instance.id) == self.last_launch.as_ref())
+                        .find(|r| Some(&r.instance.id) == self.game_launch.game())
                 })
                 .map(Row::display_name)
                 .unwrap_or_else(|| "上一次启动".into());
-            format!("{launching} · {}", self.launch_message)
+            format!("{launching} · {}", self.game_launch.message())
         } else {
-            self.launch_message.clone()
+            self.game_launch.message().to_owned()
         };
         let storage_attention = shelf.and_then(|s| s.storage_attention);
         let solo = shelves.is_empty()
@@ -815,7 +815,7 @@ impl Desktop {
             .pb(px(32.))
             .pt(px(16.))
             .when(status, |d| {
-                let id = self.last_launch.clone();
+                let id = self.game_launch.game().cloned();
                 d.child(
                     div()
                         .flex()
@@ -837,7 +837,7 @@ impl Desktop {
                                 .text_sm()
                                 .child(message),
                         )
-                        .when(self.missing_java.is_some(), |d| {
+                        .when(self.game_launch.missing().is_some(), |d| {
                             d.child(
                                 Button::new("prepare-launch-java")
                                     .outline()
@@ -897,7 +897,7 @@ impl Desktop {
                                 } else {
                                     "重新读取游戏"
                                 })
-                                .disabled(self.player_busy)
+                                .disabled(self.home_selection.is_reading())
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.refresh_player();
                                     cx.notify()

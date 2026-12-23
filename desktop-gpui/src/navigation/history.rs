@@ -152,7 +152,7 @@ impl Desktop {
             self.set_page(Page::Player, cx);
         }
         self.discovery.update(cx, |d, cx| d.bootstrap(cx));
-        if self.shelf.is_none() && !self.player_busy {
+        if self.shelf.is_none() && !self.home_selection.is_reading() {
             self.refresh_player();
         }
         cx.notify();

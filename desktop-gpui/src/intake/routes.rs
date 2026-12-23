@@ -370,7 +370,7 @@ impl Desktop {
         if self.shelf.is_none() {
             self.intake.awaiting_games = Some((kind, path));
             self.intake.checking = true;
-            if !self.player_busy {
+            if !self.home_selection.is_reading() {
                 self.refresh_player()
             }
             cx.notify();

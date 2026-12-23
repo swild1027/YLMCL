@@ -201,8 +201,7 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
         w.try_find("cancel-java-launch").is_some()
             && desktop
                 .read(cx)
-                .missing_java
-                .as_ref()
+                .game_launch.missing()
                 .is_some_and(|m| !m.may_resume_attempt)
     })
     .await;
@@ -218,7 +217,7 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
     let expected = java.canonicalize().unwrap();
     let option = cx
         .update_window(window.into(), |_, w, cx| {
-            let r = desktop.read(cx).missing_java.as_ref().unwrap();
+            let r = desktop.read(cx).game_launch.missing().unwrap();
             assert_eq!(r.intent.instance, target);
             let i = r
                 .runtimes
@@ -245,7 +244,7 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
     cx.update_window(window.into(), |_, w, cx| w.click("force-java", cx))
         .unwrap();
     cx.wait_for(window.into(), wait, |_, cx| {
-        target_dir.join("launch-proof").is_file() && !desktop.read(cx).launching
+        target_dir.join("launch-proof").is_file() && !desktop.read(cx).game_launch.active()
     })
     .await;
     let attempts = service.launch_attempts(&target).unwrap();
@@ -253,7 +252,7 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
     let success = attempts.iter().find(|a| a.session_id.is_some()).unwrap();
     cx.update_window(window.into(), |_, _, cx| {
         let d = desktop.read(cx);
-        assert_eq!(d.last_attempt.as_ref(), Some(&success.id));
+        assert_eq!(d.game_launch.attempt(), Some(&success.id));
         let panel = d.diagnostics.as_ref().unwrap().read(cx);
         assert_eq!(
             panel.location(),
@@ -318,7 +317,7 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
         });
     })
     .unwrap();
-    cx.wait_for(window.into(), wait, |_, cx| !desktop.read(cx).launching)
+    cx.wait_for(window.into(), wait, |_, cx| !desktop.read(cx).game_launch.active())
         .await;
     let expected = if with_window { &target } else { &other };
     let attempts = service.launch_attempts(&target).unwrap();
@@ -339,7 +338,7 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
     );
     cx.wait_for(window.into(), wait, |_, cx| {
         let d = desktop.read(cx);
-        !d.player_busy && d.shelf.as_ref().and_then(|s| s.selected.as_ref()) == Some(expected)
+        !d.home_selection.is_reading() && d.shelf.as_ref().and_then(|s| s.selected.as_ref()) == Some(expected)
     })
     .await;
     let actual = fs::read_to_string(target_dir.join("temporary-heap")).unwrap();
@@ -374,7 +373,7 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
         })
         .unwrap();
         cx.wait_for(window.into(), wait, |w, cx| {
-            !desktop.read(cx).launching
+            !desktop.read(cx).game_launch.active()
                 && w.try_find("copy-launch-problem")
                     .is_some_and(|b| b.disabled() != Some(true))
         })
@@ -395,7 +394,7 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
         );
         assert!(service.failed_session_log(&other, &session).is_err());
         cx.update_window(window.into(), |_, w, cx| {
-            assert!(desktop.read(cx).launch_message.contains("游戏异常退出"));
+            assert!(desktop.read(cx).game_launch.message().contains("游戏异常退出"));
             w.click("dismiss-launch-problem", cx);
         })
         .unwrap();

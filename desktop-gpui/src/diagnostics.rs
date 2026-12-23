@@ -125,9 +125,9 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         self.open_diagnostics(id.clone(), w, cx);
-        if id == self.last_launch
+        if id.as_ref() == self.game_launch.game()
             && let (Some(id), Some(attempt), Some(panel)) =
-                (id, self.last_attempt.clone(), &self.diagnostics)
+                (id, self.game_launch.attempt().cloned(), &self.diagnostics)
         {
             panel.update(cx, |s, cx| s.follow_attempt(&id, attempt, cx));
         }

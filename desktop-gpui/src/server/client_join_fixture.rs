@@ -358,8 +358,8 @@ async fn local_client_join_goes_through_the_real_workspace_and_launch_observer(
     .unwrap();
     cx.wait_for(window.into(), wait, |w, cx| {
         let d = desktop.read(cx);
-        !d.launching
-            && d.launch_message.contains("重新核对")
+        !d.game_launch.active()
+            && d.game_launch.message().contains("重新核对")
             && w.try_find("dismiss-launch-problem").is_some()
             && w.try_find("copy-launch-problem").is_some()
     })

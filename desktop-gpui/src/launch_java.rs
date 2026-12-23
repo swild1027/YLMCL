@@ -57,7 +57,7 @@ impl Desktop {
         if w.has_active_dialog(cx) {
             return;
         }
-        let Some(m) = self.missing_java.clone() else {
+        let Some(m) = self.game_launch.missing().cloned() else {
             return;
         };
         if self.page == Page::Operator && m.intent.join.is_none() {
@@ -102,12 +102,12 @@ impl Desktop {
                 .child(panel.clone())
         });
     }
-    pub(super) fn accept_missing(&mut self, m: Missing, cx: &mut Context<Self>) {
-        self.launching = false;
-        self.refresh_launch_controls(cx);
-        self.launch_message = m.message.clone();
+    pub(super) fn accept_missing(&mut self, m: Box<Missing>, cx: &mut Context<Self>) {
         let id = m.intent.instance.clone();
-        self.missing_java = Some(m);
+        if !self.game_launch.require_java(m) {
+            return;
+        }
+        self.refresh_launch_controls(cx);
         if let Some(diagnostics) = &self.diagnostics {
             diagnostics.update(cx, |d, cx| {
                 if d.has_target(&id) {
@@ -139,20 +139,16 @@ impl Desktop {
         cx.notify()
     }
     pub(super) fn start_intent(&mut self, intent: Intent, mode: Mode) {
-        self.launch_feedback.stage = None;
-        self.launch_feedback.waiting_secs = 0;
-        self.missing_java = None;
-        self.last_attempt = Some(intent.attempt.clone());
-        self.last_launch = Some(intent.instance.clone());
+        if !self.game_launch.begin(intent.instance.clone(), intent.attempt.clone()) {
+            return;
+        }
         self.home_selection.launch_started();
-        self.launching = true;
-        self.launch_message = "正在准备启动…".into();
         let svc = self.service.clone();
         let data = self.data.clone();
         let send = self.send.clone();
         self.runtime.spawn(async move {
             let instance = intent.instance.clone();
-            let e = match crate::run_game(svc, data, intent, mode, &send).await {
+            let e = match crate::launch_runtime::run_game(svc, data, intent, mode, &send).await {
                 Ok(Finish::Ended(text)) => crate::Event::GameDone(Ok(text)),
                 Ok(Finish::Quit) => crate::Event::ExitAfterLaunch,
                 Ok(Finish::Missing(m)) => crate::Event::MissingJava(m),
@@ -186,12 +182,10 @@ impl Prompt {
         w.close_dialog(cx);
         cx.defer(move |cx| {
             let _ = owner.update(cx, |d, cx| {
-                if !d.launching
-                    && d.missing_java
-                        .as_ref()
+                if !d.game_launch.active()
+                    && d.game_launch.missing()
                         .is_some_and(|p| p.intent.attempt == prior)
                 {
-                    d.launch_message = "正在准备 Java 并启动游戏…".into();
                     if intent.attempt != prior
                         && let Some(panel) = &d.diagnostics
                     {

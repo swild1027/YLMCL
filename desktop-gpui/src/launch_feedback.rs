@@ -17,8 +17,6 @@ use ylmcl_contract::{SessionReport, SessionState};
 
 #[derive(Default)]
 pub(super) struct Feedback {
-    pub(super) stage: Option<ylmcl_contract::LaunchStage>,
-    pub(super) waiting_secs: u64,
     pending: VecDeque<Problem>,
     presenting: bool,
 }
@@ -331,13 +329,13 @@ impl Desktop {
         hero: bool,
         cx: &App,
     ) -> Option<impl IntoElement + use<>> {
-        if !self.launching || self.last_launch.as_deref() != Some(id) {
+        if !self.game_launch.active() || self.game_launch.game().map(String::as_str) != Some(id) {
             return None;
         }
-        let text = self.launch_message.trim_end_matches('…').to_owned();
+        let text = self.game_launch.message().trim_end_matches('…').to_owned();
         let t = cx.theme();
         use ylmcl_contract::LaunchStage::*;
-        let (glyph, label) = match self.launch_feedback.stage {
+        let (glyph, label) = match self.game_launch.stage() {
             Some(CheckingIdentity) => (IconName::UserRound, "核对账号"),
             Some(ResolvingVersion) => (IconName::Box, "检查游戏版本"),
             Some(SelectingJava) => (IconName::Monitor, "选择 Java"),
@@ -380,7 +378,7 @@ impl Desktop {
                 .text_size(px(if hero { 18. } else { 14. }))
                 .child(
                     if matches!(
-                        self.launch_feedback.stage,
+                        self.game_launch.stage(),
                         Some(WaitingForWindow | WindowSlow)
                     ) {
                         hourglass(fg, if hero { 22. } else { 16. }).into_any_element()
@@ -393,13 +391,13 @@ impl Desktop {
                 )
                 .child(label)
                 .when(
-                    self.launch_feedback.waiting_secs > 0
+                    self.game_launch.waiting_secs() > 0
                         && matches!(
-                            self.launch_feedback.stage,
+                            self.game_launch.stage(),
                             Some(WaitingForWindow | WindowSlow)
                         ),
                     |d| {
-                        let seconds = self.launch_feedback.waiting_secs;
+                        let seconds = self.game_launch.waiting_secs();
                         d.child(
                             div()
                                 .text_size(px(13.))

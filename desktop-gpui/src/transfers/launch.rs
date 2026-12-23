@@ -158,12 +158,12 @@ impl LaunchPanel {
             Start::Refused("这个实例的安装已不可用。可在管理实例中查看或校验。".into())
         } else if let Ok(status) = self.desktop.update(cx, |d, cx| {
             if self.target.is_none()
-                && d.last_launch.as_deref() == Some(self.id.as_str())
-                && d.launching
+                && d.game_launch.game().map(String::as_str) == Some(self.id.as_str())
+                && d.game_launch.active()
             {
                 return Start::Watching;
             }
-            if d.launching || d.player_busy {
+            if d.game_launch.active() || d.home_selection.is_reading() {
                 return Start::Refused("启动器正在处理另一项操作。请稍后再试。".into());
             }
             let policy = cx.global::<Preferences>().launch_window;
@@ -179,7 +179,7 @@ impl LaunchPanel {
                 d.launch(self.id.clone(), policy, w);
             }
             cx.notify();
-            if d.launching {
+            if d.game_launch.active() {
                 Start::Watching
             } else {
                 Start::Refused(d.player_note.clone())
@@ -196,7 +196,7 @@ impl LaunchPanel {
 impl Render for LaunchPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let desktop = self.desktop.upgrade().map(|d| d.read(cx));
-        let launch = desktop.filter(|d| d.last_launch.as_deref() == Some(self.id.as_str()));
+        let launch = desktop.filter(|d| d.game_launch.game().map(String::as_str) == Some(self.id.as_str()));
         let status = match &self.state {
             Start::Checking if self.target.is_some() => "正在核对关联的实例与启动身份。",
             Start::Reviewed if self.target.as_ref().is_some_and(|t| t.check_only) => {
@@ -205,13 +205,13 @@ impl Render for LaunchPanel {
             Start::Reviewed => "请先查看差异。可以关闭处理，也可以仅本次继续尝试。",
             Start::Checking => "正在核对版本和启动设置。",
             Start::Watching => launch.map_or("此启动记录已不在当前窗口。", |d| {
-                d.launch_message.as_str()
+                d.game_launch.message()
             }),
             Start::Refused(e) => e,
         };
         let missing = matches!(self.state, Start::Watching)
             && launch
-                .and_then(|d| d.missing_java.as_ref())
+                .and_then(|d| d.game_launch.missing())
                 .is_some_and(|m| m.intent.instance == self.id);
         let t = cx.theme();
         div()
@@ -375,8 +375,7 @@ impl Render for LaunchPanel {
                                     w.close_dialog(cx);
                                     w.defer(cx, move |w, cx| {
                                         let _ = owner.update(cx, |d, cx| {
-                                            if d.missing_java
-                                                .as_ref()
+                                            if d.game_launch.missing()
                                                 .is_some_and(|m| m.intent.instance == id)
                                             {
                                                 d.show_java_problem(w, cx);

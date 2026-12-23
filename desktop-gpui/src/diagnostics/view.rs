@@ -44,9 +44,9 @@ impl Diagnostics {
         let installed = row.instance.installed;
         let owner = self.owner.upgrade();
         let desktop = owner.as_ref().map(|v| v.read(cx));
-        let working = desktop.is_none_or(|d| d.launching || d.player_busy || d.starting_install);
+        let working = desktop.is_none_or(|d| d.game_launch.active() || d.home_selection.is_reading() || d.starting_install);
         let task = desktop.and_then(|d| d.badge.installation(&id));
-        let starting = desktop.is_some_and(|d| d.launching && d.last_launch.as_ref() == Some(&id));
+        let starting = desktop.is_some_and(|d| d.game_launch.active() && d.game_launch.game() == Some(&id));
         let running = self.model.as_ref().is_some_and(|m| {
             m.sessions
                 .sessions
@@ -171,7 +171,7 @@ impl Diagnostics {
                                 .items_center()
                                 .gap_3()
                                 .child(small(time(o.at_unix_ms), cx))
-                                .child(crate::stage_label(o.stage))
+                                .child(crate::launch_flow::stage_label(o.stage))
                         })),
                 );
                 if r.error.is_some()
@@ -417,7 +417,7 @@ impl Render for Diagnostics {
         } else if self.record.is_some() {
             let starting = self.owner.upgrade().is_some_and(|owner| {
                 let desk = owner.read(cx);
-                desk.launching && desk.last_launch == self.target
+                desk.game_launch.active() && desk.game_launch.game() == self.target.as_ref()
             });
             d = d.child(if starting {
                 "正在记录新的启动尝试…"
@@ -502,16 +502,16 @@ impl Render for Diagnostics {
             );
         if let Some(owner) = self.owner.upgrade() {
             let desk = owner.read(cx);
-            if desk.last_launch == self.target
-                && desk.last_attempt.as_ref()
+            if desk.game_launch.game() == self.target.as_ref()
+                && desk.game_launch.attempt()
                     == self
                         .record
                         .as_ref()
                         .or_else(|| self.selected().map(|r| &r.id))
-                && !desk.launch_message.is_empty()
+                && !desk.game_launch.message().is_empty()
             {
-                d = d.child(small(desk.launch_message.clone(), cx));
-                if desk.missing_java.is_some() {
+                d = d.child(small(desk.game_launch.message().to_owned(), cx));
+                if desk.game_launch.missing().is_some() {
                     d = d.child(
                         action("diagnostic-prepare-java", "处理本次 Java 环境").on_click(
                             cx.listener(|s, _, w, cx| {

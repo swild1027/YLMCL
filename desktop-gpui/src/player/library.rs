@@ -48,8 +48,8 @@ impl Desktop {
         let render_item = cx.processor(|s, ix, w, cx| s.library_item(ix, w, cx));
         let status = if !self.player_note.is_empty() {
             Some(self.player_note.as_str())
-        } else if !self.launch_message.is_empty() {
-            Some(self.launch_message.as_str())
+        } else if !self.game_launch.message().is_empty() {
+            Some(self.game_launch.message())
         } else {
             None
         };

@@ -334,7 +334,7 @@ impl Driver {
 
     async fn player(&mut self, cx: &mut AsyncApp, task: &str) -> Result<()> {
         self.wait(cx, "player shelf", |d, _, cx| {
-            d.read(cx).shelf.is_some() && !d.read(cx).player_busy
+            d.read(cx).shelf.is_some() && !d.read(cx).home_selection.is_reading()
         })
         .await?;
         self.wait_for_home_art(cx).await?;
@@ -375,7 +375,7 @@ impl Driver {
         self.click(cx, "player")?;
         self.page(cx, Page::Player, "back at launcher home").await?;
         self.wait(cx, "settled player shelf", |d, _, cx| {
-            d.read(cx).shelf.is_some() && !d.read(cx).player_busy
+            d.read(cx).shelf.is_some() && !d.read(cx).home_selection.is_reading()
         })
         .await?;
         self.wait_for_home_art(cx).await?;
@@ -410,7 +410,7 @@ impl Driver {
         self.page(cx, Page::Player, "back at player workspace")
             .await?;
         self.wait(cx, "settled player shelf", |d, _, cx| {
-            d.read(cx).shelf.is_some() && !d.read(cx).player_busy
+            d.read(cx).shelf.is_some() && !d.read(cx).home_selection.is_reading()
         })
         .await?;
         self.checkpoint(cx, "05-player")

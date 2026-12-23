@@ -36,7 +36,7 @@ impl Desktop {
     ) {
         if self.page != Page::Library
             || self.starting_install
-            || self.launching
+            || self.game_launch.active()
             || w.has_active_dialog(cx)
         {
             return;
@@ -82,7 +82,6 @@ impl Desktop {
 
     fn deleted_library_row(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         let next = self.library_rows.neighbor(id);
-        self.registry_epoch += 1; // discard a read that began before deletion
         self.home_selection.removed(id);
         if let Some(shelf) = &mut self.shelf {
             std::sync::Arc::make_mut(&mut shelf.rows).retain(|r| r.instance.id != id);

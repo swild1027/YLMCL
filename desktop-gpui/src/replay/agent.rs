@@ -750,7 +750,7 @@ impl Driver {
                             if let Some(text)=&cx.global::<crate::launch_feedback::TestClipboard>().0 {
                                 value["launchCopy"]=json!({"witness":text.contains("YLMCL-WITNESS-EXIT"), "masked": !text.contains("FAKE-DO-NOT-COPY") && !text.contains("TEST-REDACTION-ONLY"), "error":text.contains("required library is missing")});
                             }
-                            value["busy"]=json!(desktop.player_busy || desktop.starting_install || desktop.launching);
+                            value["busy"]=json!(desktop.home_selection.is_reading() || desktop.starting_install || desktop.game_launch.active());
                             let prefs=cx.global::<crate::preferences::Preferences>();
                             value["effects"]=json!({"preference":prefs.effects,"rich":prefs.effects.rich(prefs.resources),"reduced":cx.reduce_motion(),"manual":prefs.reduce_motion,"color":prefs.color,"biome":prefs.biome,"classic":prefs.classic_valley,"resources":prefs.resources});
                             value["selected"]=json!(desktop.shelf.as_ref().and_then(|s|s.current()).map(|r| r.instance.id.clone()));

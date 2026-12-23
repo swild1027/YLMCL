@@ -924,9 +924,9 @@ impl Render for Manage {
         let active_owner = self.owner.upgrade();
         let loaded = active_owner.as_ref().map(|d| d.read(cx));
         let can_start = loaded.is_some_and(|s| {
-            !s.launching
+            !s.game_launch.active()
                 && !s.starting_install
-                && !s.player_busy
+                && !s.home_selection.is_reading()
                 && s.badge.installation(&row.instance.id).is_none()
                 && s.shelf.as_ref().is_some_and(|lib| {
                     lib.rows

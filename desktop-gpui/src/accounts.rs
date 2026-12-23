@@ -93,7 +93,7 @@ impl Desktop {
         accounts: Result<AccountsResponse, String>,
         cx: &mut Context<Self>,
     ) {
-        self.accounts_epoch += 1;
+        self.home_selection.accounts_changed();
         if let Some(m) = &self.manager {
             m.update(cx, |m, cx| {
                 m.accounts_changed(

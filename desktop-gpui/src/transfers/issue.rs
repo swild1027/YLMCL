@@ -14,15 +14,15 @@ fn explain(kind: Kind, error: &CommandError) -> Explanation {
         title,
         body: body.to_owned(),
     };
-    if kind == Kind::Resource {
-        if let Some(name) = AppService::resource_conflict_name(error) {
-            return Explanation {
-                title: "已有同名文件",
-                body: format!(
-                    "已保留原来的 {name}。请先打开文件夹核对。要安装这份资源，请将原文件移到别处再重试。"
-                ),
-            };
-        }
+    if kind == Kind::Resource
+        && let Some(name) = AppService::resource_conflict_name(error)
+    {
+        return Explanation {
+            title: "已有同名文件",
+            body: format!(
+                "已保留原来的 {name}。请先打开文件夹核对。要安装这份资源，请将原文件移到别处再重试。"
+            ),
+        };
     }
     let pack = kind.is_pack();
     match error.problem.as_deref() {
