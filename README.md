@@ -6,6 +6,14 @@ YLMCL 是 Windows 上的 **Minecraft: Java Edition 启动器**，面向普通玩
 
 正式包完整解压后双击 `ylmcl-gpui.exe`，资料默认保存在当前用户的 `%LOCALAPPDATA%\YLMCL`。服主套件按需安装，两端可跨版本使用。详见[首启与版本兼容](docs/RELEASE.md)。
 
+## 这轮内测怎么玩
+
+完整解压 `YLMCL-…-Windows-x64.zip` 后双击 **YLMCL.exe**，保留同目录的 `runtime`。可以直接拖入整合包，也可以从游戏库找回已有游戏。首页默认回到上次确认打开游戏窗口的实例。下载另一份游戏、查看详情或者临时换一张卡片都不会替换这条记录。
+
+需要开服时，把「开服」目录里的套件 ZIP 拖进启动器。使用 MCDR 时选择实际的 Minecraft 服务端目录。外层脚本、插件和日志仍由 MCDR 管理。想了解项目用了哪些开源工具，打开「设置 → 通知与维护 → 开源致谢」。
+
+本轮使用手动换包。内测套件的专用签名只供配套启动器验证，Windows 程序没有发布者签名。资料默认保存在 `%LOCALAPPDATA%\YLMCL`。换包前请先备份重要存档，服主另请正常停服并在旧版中停用套件。具体操作见[随包说明](scripts/release/playtest.txt)。
+
 ## 当前已有
 
 - **玩家端：**实例与版本管理、离线和在线账号入口、Java 发现与管理、游戏下载和整合包导入。游戏、加载器、Java 与整合包的兼容性以[验证矩阵](docs/COMPATIBILITY.md)为准，不以能启动 JVM 代替进入世界的证据。
@@ -22,7 +30,7 @@ YLMCL 是 Windows 上的 **Minecraft: Java Edition 启动器**，面向普通玩
 
 ## 开发与参与
 
-- [从干净检出构建和测试](docs/DEVELOPMENT.md)
+- [从干净检出构建和测试](docs/DEVELOPMENT.md) · [从一次点击追到文件写入](docs/INTERFACES.md) · [原生交互回放](docs/GPUI-UI-REPLAY.md)
 - [架构与关键工程取舍](docs/ARCHITECTURE.md) · [接口](docs/INTERFACES.md) · [第二阶段收官记录](docs/research/STAGE2-CLOSEOUT.md)
 - [参与开发](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [首次公开前检查与第三方来源](docs/PUBLICATION.md)
 

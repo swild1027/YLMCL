@@ -20,7 +20,6 @@ const allowed = {
   'server-suite': { normal: ['history', 'contract', 'core', 'download', 'orchestrator', 'storage', 'suite-ipc'] },
   'desktop-host': { normal: ['app', 'contract', 'storage', 'suite-ipc'] },
   cli: { normal: ['app', 'contract', 'core'], dev: ['orchestrator', 'storage'] },
-  desktop: { normal: ['app', 'contract', 'desktop-host', 'storage', 'suite-ipc'] },
   gpui: { normal: ['app', 'contract', 'desktop-host', 'session', 'storage'] },
 };
 const manifests = ['Cargo.toml', 'desktop-gpui/Cargo.toml'];
@@ -60,6 +59,47 @@ export function architectureErrors(packages, realpath = fs.realpathSync) {
   return [...errors].sort();
 }
 
+// Only check resolved feature sets when dependencies are present. The ordinary
+// metadata gate must still work directly after a clean checkout without a cache.
+export function productFeatureErrors(graph) {
+  const reserved = new Map([
+    ['ylmcl-app', ['pack-fixture', 'fault-lab']],
+    ['ylmcl-storage', ['fault-lab']],
+    ['ylmcl-server-suite', ['forge-capture-preview']],
+    ['ylmcl-gpui', ['ui-replay', 'headless-ui']],
+    ...['gpui-kit','gpui-component','gpui-pre','gpui-pre-windows']
+      .map(name => [name, ['test-support']]),
+  ]);
+  const errors = new Set();
+  for (const line of graph.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const pipe = line.lastIndexOf('|');
+    if (pipe < 1) throw Error('Unexpected cargo tree format');
+    const name = line.split(' ', 1)[0];
+    const features = line.slice(pipe + 1).replace(/\s+\(\*\)$/, '').split(',');
+    for (const feature of reserved.get(name) || []) {
+      if (features.includes(feature)) errors.add(name + '/' + feature + ' is for development only');
+    }
+  }
+  return [...errors].sort();
+}
+
+function checkProduct(root) {
+  const errors = [];
+  for (const manifest of manifests) {
+    const targets = manifest === 'Cargo.toml'
+      ? ['-p', 'ylmcl-server-suite', '-p', 'ylmcl-session'] : ['-p', 'ylmcl-gpui'];
+    const result = spawnSync('cargo', ['tree', '--frozen', '--target', 'x86_64-pc-windows-msvc',
+      '--prefix', 'none', '--edges', 'normal,build', '--format', '{p}|{f}',
+      '--manifest-path', manifest, ...targets], {cwd:root, encoding:'utf8', windowsHide:true,
+      maxBuffer:16 * 1024 ** 2});
+    if (result.error || result.status !== 0) throw Error(result.error?.message ?? result.stderr.trim());
+    if (!result.stdout.includes('ylmcl-')) throw Error('No product package in resolved build');
+    errors.push(...productFeatureErrors(result.stdout));
+  }
+  return errors;
+}
+
 export function loadPackages(root) {
   return manifests.flatMap(manifest => {
     const result = spawnSync('cargo', ['metadata', '--no-deps', '--locked', '--offline',
@@ -75,8 +115,10 @@ export function loadPackages(root) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const packages = loadPackages(path.resolve(path.dirname(process.argv[1]), '..'));
+    const root = path.resolve(path.dirname(process.argv[1]), '..');
+    const packages = loadPackages(root);
     const errors = architectureErrors(packages);
+    if (process.argv.includes('--product')) errors.push(...checkProduct(root));
     if (errors.length) {
       console.error(errors.join('\n'));
       process.exitCode = 1;

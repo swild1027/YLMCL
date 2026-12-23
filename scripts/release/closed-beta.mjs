@@ -68,7 +68,7 @@ env.CC_SHELL_ESCAPED_FLAGS = '1';
 for (const name of ['CFLAGS', 'CXXFLAGS']) {
   env[name + '_x86_64_pc_windows_msvc'] = ['/experimental:deterministic', ...mapNative].join(' ');
 }
-node('scripts/check-architecture.mjs');
+node('scripts/check-architecture.mjs', '--product');
 const stage = fs.mkdtempSync(path.join(parent, '.ylmcl-beta-'));
 const bridge = path.join(stage, 'YlmclPermissions.jar');
 const suite = path.join(stage, 'suite.zip');

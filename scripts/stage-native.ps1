@@ -1,4 +1,4 @@
-# Stage this project's current single-file native build for desktop acceptance.
+# Stage one executable for an integrity comparison. A product build uses the paired release scripts.
 # No ACL changes, elevation, overlay changes, dependency installs or execution.
 [CmdletBinding()]
 param(
@@ -27,7 +27,7 @@ $destination = Join-Path $destinationRootPath $hash
 $null = New-Item -ItemType Directory -Path $destination -Force
 $directoryRid = [Ylmcl.DevTools.WindowsIntegrity]::FileRid($destination)
 if ($null -ne $directoryRid -and $directoryRid -lt 8192) { throw 'Destination inherits Low integrity too. Select a normal user build directory; no labels were changed.' }
-$exe = Join-Path $destination 'ylmcl-desktop.exe'
+$exe = Join-Path $destination ([IO.Path]::GetFileName($source))
 if (-not (Test-Path -LiteralPath $exe)) {
     # Copy bytes, not the source workspace's security metadata. CreateNew never
     # replaces an existing artifact or a running application.

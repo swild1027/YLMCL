@@ -23,16 +23,20 @@ function Recent-DiagnosticFiles([string]$Directory, [int]$Limit) {
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First $Limit
 }
 
-$processes = @(Get-CimInstance Win32_Process -Filter "Name='YLMCL.exe' OR Name='ylmcl-desktop.exe'" | ForEach-Object {
+$processes = if ($DataDirectory.Count) { @() } else { @(Get-CimInstance Win32_Process -Filter "Name='YLMCL.exe' OR Name='ylmcl-gpui.exe'" | ForEach-Object {
     # Match the launcher's supported forms without retaining the command line.
     $match = [regex]::Match($_.CommandLine, '(?:^|\s)(?:"--data-dir=([^"]+)"|--data-dir="([^"]+)"|--data-dir\s+"([^"]+)"|--data-dir[=\s]+([^"\s]+))')
     $root = if ($match.Success) {
         ($match.Groups | Select-Object -Skip 1 | Where-Object Success | Select-Object -First 1).Value
     } else {
-        Join-Path $env:APPDATA 'YLMCL-rust'
+        $folder = Split-Path -Parent $_.ExecutablePath
+        if (Test-Path -LiteralPath (Join-Path $folder 'ylmcl-preview-profile.txt')) {
+            Join-Path $folder 'preview-data'
+        } else { Join-Path $env:LOCALAPPDATA 'YLMCL' }
     }
     [ordered]@{ pid = $_.ProcessId; executable = $_.ExecutablePath; data_directory = $root }
-})
+}) }
+$processes = @($processes | Where-Object { $_ })
 $paths = @($DataDirectory + @($processes | ForEach-Object { $_.data_directory }) |
     Where-Object { $_ } | ForEach-Object {
         (Resolve-Path -LiteralPath $_ -ErrorAction SilentlyContinue).Path

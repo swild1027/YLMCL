@@ -1,5 +1,7 @@
 # YLMCL 前端设计与验收记录
 
+> 本页保留早期界面实验。当前原生版本请先看[玩家体验](research/STAGE6.md)、[桌面验证](UI-VERIFICATION.md)和[当前接口](INTERFACES.md)。
+
 新架构下的客户端脑暴、现有操作卡点与可点样稿见[客户端体验与新玩法提案](CLIENT-EXPERIENCE.md)。下文保留已交付界面的设计记录。
 
 ## 双端环境工具的层次

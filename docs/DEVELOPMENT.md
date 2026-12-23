@@ -26,6 +26,19 @@ cargo test --locked --manifest-path desktop-gpui/Cargo.toml --features ui-replay
 
 Tauri 桌面线路已退役，不属于首发构建与测试基线。根测试使用 Nextest；`node scripts/prepare-test-fixtures.mjs` 会按锁定校验值取得未跟踪的上游测试包，并用 Python 3 标准库提取需要的 JSON（可用 `YLMCL_FIXTURE_PYTHON` 指定解释器）。不运行下载的 JAR。真实 JVM 矩阵还需外部 JDK；签名套件的真窗验收另有独立入口。
 
+## 封闭内测包
+
+在已准备锁定依赖、Windows SDK、JDK 21 和两份已知 API 的干净开发分支执行。打包器用已核验的本地输入，编译和校验全程可离线完成。输出目录应当尚不存在。普通开发仍可直接使用 Cargo。
+
+```powershell
+$env:RUSTUP_TOOLCHAIN = '1.100.0'
+node scripts/release/closed-beta.mjs $newOutput $jdk21 $spigotShaded $luckPermsApi
+```
+
+[打包入口](../scripts/release/closed-beta.mjs)在内存中生成本批次套件专用密钥，只把公钥交给启动器。重建会产生新的配对。向朋友发送 Windows ZIP 即可，保留自己这一批的 `build.json` 和校验值以便核对。更换内测套件前，先使用原版停止服务并停用旧套件。不要混用不同批次的组件。
+
+[配套文件检查](../scripts/release/beta_bundle.py)按白名单放入启动器、运行组件、可选开服包和简短说明。运行组件在交接前核对摘要。常规在线发行和开发回放各自保持原有入口。只复核内测实际依赖时，使用 `node scripts/check-architecture.mjs --product`。
+
 ## 选择检查
 
 `node scripts/check.mjs --scope <范围> --plan` 输出真实目录和命令；删除 `--plan` 执行。[CI 工作流](../.github/workflows/check.yml)是自动门禁的权威来源。`--scope all` 是本机组合，不代替真窗或实物验收。检查锁定依赖以及实际修改的入口；涉及 wire 时见[接口索引](INTERFACES.md)。
@@ -54,7 +67,7 @@ Tauri 桌面线路已退役，不属于首发构建与测试基线。根测试�
 
 ## Windows 原生验收
 
-源工作区在 Low 完整性标签下时，[暂存工具](../scripts/stage-native.ps1)能准备同字节的普通用户副本。分开验 devUrl 与内嵌前端；浏览器 IPC 桩不替代原生入口。见[原生验收分层](UI-VERIFICATION.md)。
+源工作区在 Low 完整性标签下时，[暂存工具](../scripts/stage-native.ps1)能准备同名、同字节的单文件对照副本。游戏交接与内测验收使用完整解压后的目录。见[原生验收分层](UI-VERIFICATION.md)。
 
 ## 构建服主套件的权限查询插件
 

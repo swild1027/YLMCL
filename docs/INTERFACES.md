@@ -8,6 +8,20 @@
 | 下载生命周期 | [任务配方](../crates/ylmcl-contract/src/tasks.rs) · [任务和恢复](../crates/ylmcl-app/src/tasks.rs) · [传输](../crates/ylmcl-download/src/lib.rs) |
 | 实例设置、启动与进程 | [实例契约](../crates/ylmcl-contract/src/instances.rs) · [版本服务](../crates/ylmcl-app/src/version_service.rs) · [进程所有者](../crates/ylmcl-app/src/runtime.rs) |
 
+## 按玩家操作定位代码
+
+| 玩家做了什么 | 决定行为的地方 | 应保留的验证 |
+| --- | --- | --- |
+| 点击启动，切回另一张卡片 | [启动与 Java](../crates/ylmcl-app/src/service/launch.rs) · [窗口观察](../desktop-gpui/src/launch_runtime.rs) · [选择](../desktop-gpui/src/player/selection.rs) | 启动失败不会换首页。晚到的成功记录不会抢走刚选的卡片 |
+| 退出后重开，复制出错日志 | [进程记录](../crates/ylmcl-app/src/runtime.rs) · [本次日志](../crates/ylmcl-app/src/instance_service.rs) · [复制过滤](../desktop-gpui/src/log_copy.rs) | 同一根目录两个版本、记录指错文件、文件名正确但内容来自另一次运行 |
+| 登录、中途取消、换账号 | [请求策略](../crates/ylmcl-app/src/service/transport.rs) · [账号入口](../crates/ylmcl-app/src/service/accounts.rs) · [账号写入](../crates/ylmcl-app/src/auth_service.rs) | 倒序返回、关停期间返回、旧角色选择、凭据写入失败。参考[本地身份服务](../crates/ylmcl-app/tests/auth_flow.rs) |
+| 找版本和资源，安装整合包 | [目录查询](../crates/ylmcl-app/src/service/discovery.rs) · [任务调度](../crates/ylmcl-app/src/tasks/execution.rs) · [安装](../crates/ylmcl-app/src/service/install.rs) | 查找、准备、发布、安装、启动分别验证。[十种格式的 JVM 测试](../crates/ylmcl-app/tests/support/pack_launch_matrix.rs)包含重定向位置 |
+| 取消、重试和恢复 | [控制](../crates/ylmcl-app/src/service/jobs.rs) · [归属](../crates/ylmcl-app/src/tasks/targets.rs) · [落盘与读取](../crates/ylmcl-app/src/tasks/journal.rs) · [提交核对](../crates/ylmcl-app/src/tasks/publication.rs) | 重试保留任务编号并更换执行编号。旧窗口不能移除新尝试。主动取消和异常中断分开测 |
+| 查看阶段和失败原因 | [进度](../crates/ylmcl-app/src/tasks/progress.rs) · [投影](../crates/ylmcl-app/src/tasks/projection.rs) · [错误分类](../crates/ylmcl-app/src/download_problem.rs) · [玩家提示](../desktop-gpui/src/transfers/issue.rs) | 任务用途沿用原始意图。报错可改字，操作权限只能从结构化证据取得 |
+| 启停资源、继承按键、复制世界 | [可写目录](../crates/ylmcl-app/src/game_files.rs) · [资源收据](../crates/ylmcl-app/src/resource_install.rs) · [按键比较](../crates/ylmcl-app/src/keys.rs) · [提交与撤销](../crates/ylmcl-app/src/keys/store.rs) · [世界操作](../crates/ylmcl-app/src/player/world_management.rs) | 预览后手改、目录被替换、正在游玩、同名世界。见[快捷键范围](research/STAGE6-6Z23.md)和[资产回归](research/STAGE6-6Z22.md) |
+| 切换存储方式 | [受管共享](../crates/ylmcl-app/src/managed_sharing.rs) · [存放策略](../crates/ylmcl-storage/src/deployment.rs) | 核对参与范围和退出后文件独立性。存档、配置与玩家手改仍归玩家 |
+| 接入本机服或 MCDR | [目录确认](../crates/ylmcl-server-suite/src/registry/preview.rs) · [文件权限](../crates/ylmcl-server-suite/src/service/policy.rs) · [确认后的操作](../crates/ylmcl-server-suite/src/service/recorded.rs) | 只提示安全的直接子目录。缺少可启动核心时保留备份入口，不把配置推断成启动证明 |
+
 导入任务持有实例 ID 时仍可能处在私有准备期。[下载详情](../desktop-gpui/src/transfers.rs)对中断记录沿实例库可见性判断提供查看入口。未发布时从原任务继续，放弃前告知将失去继续入口并清理私有候选。清理范围由后端按所有权和事务状态复核，已发布实例不受影响。参见[3G 边界验收](research/STAGE3-ACCEPTANCE.md)。
 
 ## 启动器工作台偏好
