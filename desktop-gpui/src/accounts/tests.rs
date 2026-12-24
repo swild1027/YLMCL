@@ -26,7 +26,8 @@ fn local_authorization() -> (String, std::thread::JoinHandle<()>) {
             ),
             (
                 "200 OK",
-                r#"{"user_code":"TEST-ONLY","device_code":"isolated-test","verification_uri":"http://127.0.0.1:9/no-browser","interval":30,"expires_in":180}"#,
+                // The local server simulates the response, never the browser target.
+                r#"{"user_code":"TEST-ONLY","device_code":"isolated-test","verification_uri":"https://microsoft.com/devicelogin","interval":30,"expires_in":180}"#,
             ),
         ] {
             let mut stream = loop {

@@ -689,31 +689,27 @@ fn xsts_failure(status: u16, xerr: Option<u64>) -> CommandError {
     )
 }
 
-// Only the device authorization browser handoff may use this URL. Never
-// hand an arbitrary OS protocol or credentials in a URL to the shell.
+/// Only these Microsoft device-login pages may reach a shell handoff.
+/// The endpoint serving the JSON and the page shown to a user are separate.
+pub fn is_microsoft_device_page(uri: &str) -> bool {
+    matches!(
+        uri,
+        "https://www.microsoft.com/link"
+            | "https://microsoft.com/link"
+            | "https://www.microsoft.com/devicelogin"
+            | "https://microsoft.com/devicelogin"
+    )
+}
+
 fn device_page(value: Option<&str>) -> Result<String, CommandError> {
     let text = value
         .filter(|v| !v.is_empty())
         .unwrap_or("https://microsoft.com/devicelogin");
-    let invalid = || network_failure("微软授权页面地址无效，请重新发起登录。");
-    let url = reqwest::Url::parse(text).map_err(|_| invalid())?;
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-        || !matches!(
-            url.host_str(),
-            Some(
-                "microsoft.com"
-                    | "www.microsoft.com"
-                    | "login.microsoftonline.com"
-                    | "login.live.com"
-            )
-        )
-    {
-        return Err(invalid());
+    if is_microsoft_device_page(text) {
+        Ok(text.to_owned())
+    } else {
+        Err(network_failure("微软授权页面地址无效，请重新发起登录。"))
     }
-    Ok(url.to_string())
 }
 
 fn network_failure(message: impl std::fmt::Display) -> CommandError {
@@ -795,6 +791,9 @@ mod tests {
             "http://microsoft.com",
             "https://user@microsoft.com/",
             "https://microsoft.com:4040/",
+            "https://www.microsoft.com/other",
+            "https://microsoft.com/link?target=other",
+            "http://127.0.0.1:9/no-browser",
         ] {
             assert!(device_page(Some(uri)).is_err());
         }

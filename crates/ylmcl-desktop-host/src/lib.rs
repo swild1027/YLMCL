@@ -15,16 +15,8 @@ pub mod suite;
 #[cfg(windows)]
 pub mod pointer;
 
-/// Device-login handoff is shell-owned but shares a single allowlist. Never
-/// dispatch an arbitrary URL supplied by an auth response to the OS.
-pub fn is_microsoft_device_page(uri: &str) -> bool {
-    matches!(
-        uri,
-        "https://www.microsoft.com/link"
-            | "https://microsoft.com/link"
-            | "https://www.microsoft.com/devicelogin"
-            | "https://microsoft.com/devicelogin"
-    )
-}
+// Keep the desktop entry point stable. The same policy guards the CLI output
+// and is rechecked before a native browser or clipboard handoff.
+pub use ylmcl_app::is_microsoft_device_page;
 #[cfg(windows)]
 pub mod device_clipboard;

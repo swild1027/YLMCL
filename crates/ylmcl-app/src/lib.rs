@@ -120,7 +120,7 @@ use std::{
 use tokio::sync::broadcast;
 use ylmcl_contract::{CommandError, ErrorCode};
 
-pub use auth::AuthSettings;
+pub use auth::{is_microsoft_device_page, AuthSettings};
 pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
 pub use resource_source::DEFAULT_MODRINTH_API_URL;

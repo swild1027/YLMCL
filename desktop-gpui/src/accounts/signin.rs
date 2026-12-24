@@ -43,7 +43,7 @@ impl Panel {
                                 cx.defer(move |cx| {
                                     let _ = w.update(cx, |_, w, cx| {
                                         view.update(cx, |s, cx| {
-                                            if !s.closed && s.epoch == epoch && w.is_window_active()
+                                            if !cfg!(test) && !s.closed && s.epoch == epoch && w.is_window_active()
                                             {
                                                 s.handoff(true, true, w, cx)
                                             }
