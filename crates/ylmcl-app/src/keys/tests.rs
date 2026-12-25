@@ -232,6 +232,103 @@ fn conflict_scope_unbinding_and_unknown_combos_are_not_silent() {
     );
 }
 #[test]
+fn empty_keys_preserve_target_held_semantics_and_can_be_undone() {
+    let p = Pair::new();
+    let file = "config/litematica.json";
+    let source = r#"{"Hotkeys":{"selectionNudgeModifier":{"keys":"","settings":{"allow_empty":false}},"openGuiSettings":{"keys":""},"openGuiMainMenu":{"keys":""}}}"#;
+    let target = r#"{"Hotkeys":{"selectionNudgeModifier":{"keys":"LEFT_ALT","settings":{"allow_empty":true}},"openGuiSettings":{"keys":"M,C","settings":{"allow_empty":false}},"openGuiMainMenu":{"keys":"M"}}}"#;
+    fs::write(p.a.join(file), source).unwrap();
+    fs::write(p.b.join(file), target).unwrap();
+    fs::write(
+        p.a.join("options.txt"),
+        "key_key.jump:key.keyboard.unknown\n",
+    )
+    .unwrap();
+    let r = p.preview();
+    let row = |name: &str| r.rows().iter().find(|a| a.action.2 == name).unwrap();
+    let modifier = row("selectionNudgeModifier");
+    assert_eq!(modifier.now, "空组合");
+    assert!(modifier.reason.unwrap().contains("无需按键"));
+    assert_eq!(row("openGuiSettings").now, "未绑定");
+    assert!(row("openGuiSettings").reason.unwrap().contains("目标规则"));
+    assert_eq!(row("openGuiMainMenu").now, "空组合");
+    assert_eq!(row("key_key.jump").now, "未绑定");
+    assert!(r.suggested().is_empty());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _enter = rt.enter();
+    let id = r
+        .rows()
+        .iter()
+        .position(|a| a.action.2 == "selectionNudgeModifier")
+        .unwrap();
+    let choice = BTreeSet::from([id]);
+    assert!(p.app.apply_keys(&r, &choice, false).is_err());
+    p.app.apply_keys(&r, &choice, true).unwrap();
+    assert_eq!(
+        fs::read_to_string(p.b.join(file)).unwrap(),
+        target.replace("LEFT_ALT", "")
+    );
+    p.app
+        .undo_keys(&p.app.key_undo(&p.to).unwrap().unwrap())
+        .unwrap();
+    assert_eq!(fs::read_to_string(p.b.join(file)).unwrap(), target);
+    assert_eq!(fs::read_to_string(p.a.join(file)).unwrap(), source);
+}
+
+#[test]
+fn key_suggestions_respect_target_order_activation_and_strict_prefixes() {
+    use serde_json::json;
+    let p = Pair::new();
+    let file = "config/litematica.json";
+    let rules = |ordered, extra, trigger: &str| {
+        json!({
+            "activate_on":trigger,"allow_extra_keys":extra,"order_sensitive":ordered,"context":"INGAME"
+        })
+    };
+    let strict = rules(true, false, "PRESS");
+    let any_order = rules(false, false, "PRESS");
+    let extra = rules(true, true, "PRESS");
+    let release = rules(true, false, "RELEASE");
+    let both = rules(true, false, "BOTH");
+    for (keys, a, other, b, conflict) in [
+        ("F7,F8", &any_order, "F8,F7", &strict, true),
+        ("F7,F8", &strict, "F8,F7", &any_order, true),
+        ("F7,F8", &strict, "F8,F7", &strict, false),
+        ("F7,F8", &strict, "F7,F8", &strict, true),
+        ("F7", &strict, "F7,F8", &strict, true),
+        ("F7", &strict, "F8,F7", &strict, false),
+        ("F7", &extra, "F8,F7", &strict, true),
+        ("F7", &strict, "F7", &release, false),
+        ("F7", &both, "F7", &release, true),
+        ("F7,F8", &extra, "F7,F9,F8", &strict, false),
+        ("F1", &extra, "F10,F2", &strict, false),
+    ] {
+        let doc = |chord: &str| {
+            json!({"Hotkeys":{
+                "openGuiMaterialList":{"keys":chord,"settings":a},
+                "other":{"keys":other,"settings":b}
+            }})
+            .to_string()
+        };
+        fs::write(p.a.join(file), doc(keys)).unwrap();
+        fs::write(p.b.join(file), doc("M,L")).unwrap();
+        let r = p.preview();
+        let ix = r
+            .rows()
+            .iter()
+            .position(|row| row.action.2 == "openGuiMaterialList")
+            .unwrap();
+        assert_eq!(
+            r.conflicts(&BTreeSet::from([ix])).contains_key(&ix),
+            conflict,
+            "{keys} {other} {a} {b}"
+        );
+        assert_eq!(r.suggested().contains(&ix), !conflict);
+        assert_eq!(r.rows()[ix].encoded, keys);
+    }
+}
+
+#[test]
 fn remember_only_selects_a_source_and_never_seeds_missing_files() {
     let p = Pair::new();
     fs::remove_file(p.b.join("options.txt")).unwrap();

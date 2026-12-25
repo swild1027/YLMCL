@@ -1,3 +1,4 @@
+use super::trigger::Trigger;
 use super::{Action, Change, File, Review, Slots};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -128,9 +129,14 @@ fn spelling(canonical: &str, modern: bool) -> String {
         .collect::<Vec<_>>()
         .join(",")
 }
-fn pretty(canonical: &str) -> String {
+fn pretty(canonical: &str, empty: Option<bool>) -> String {
     if canonical.is_empty() {
-        return "未绑定".into();
+        return if empty == Some(false) {
+            "未绑定"
+        } else {
+            "空组合"
+        }
+        .into();
     }
     canonical
         .split(',')
@@ -198,6 +204,7 @@ impl Action {
             "schematicPlacementRotation" => "旋转投影",
             "schematicPlacementMirror" => "镜像投影",
             "selectionModeCycle" => "切换选区模式",
+            "selectionNudgeModifier" => "微调选区的辅助键",
             "selectionGrow" => "扩大选区",
             "selectionShrink" => "缩小选区",
             "setAreaOrigin" => "设置选区原点",
@@ -319,14 +326,11 @@ impl Action {
 #[derive(Clone)]
 pub(super) struct Occupant {
     key: String,
-    context: String,
-    strict: bool,
+    rules: Trigger,
     name: String,
     index: Option<usize>,
 }
-fn subset(a: &str, b: &str) -> bool {
-    a.split(',').all(|key| b.split(',').any(|v| v == key))
-}
+
 impl Review {
     pub(super) fn compare(&mut self, source: &Slots, target: &Slots, modern: bool) {
         for (action, here) in target {
@@ -349,17 +353,7 @@ impl Review {
             };
             let mut occupant = Occupant {
                 key: old.clone(),
-                context: here
-                    .rules
-                    .as_ref()
-                    .and_then(|v| v["context"].as_str())
-                    .unwrap_or("")
-                    .into(),
-                strict: here
-                    .rules
-                    .as_ref()
-                    .and_then(|v| v["allow_extra_keys"].as_bool())
-                    == Some(false),
+                rules: Trigger::read(action.0, here.rules.as_ref()),
                 name: format!("{} / {}", action.0.name(), action.label()),
                 index: None,
             };
@@ -374,8 +368,14 @@ impl Review {
                             spelling(&key, modern)
                         };
                         let custom = action.reference(&self.target.version) != Some(old.as_str());
+                        let empty = occupant.rules.empty;
                         let reason = if key.is_empty() {
-                            Some("将取消绑定")
+                            Some(match empty {
+                                Some(true) => "按目标规则，无需按键就算按住",
+                                Some(false) if here.rules != prior.rules => "按目标规则取消绑定",
+                                Some(false) => "将取消绑定",
+                                None => "清空组合，仍按目标游戏的规则触发",
+                            })
                         } else if here.rules != prior.rules {
                             Some("保留目标触发规则")
                         } else if custom {
@@ -386,8 +386,8 @@ impl Review {
                         occupant.index = Some(self.rows.len());
                         self.rows.push(Change {
                             action: action.clone(),
-                            was: pretty(&old),
-                            now: pretty(&key),
+                            was: pretty(&old, empty),
+                            now: pretty(&key, empty),
                             encoded,
                             key,
                             reason,
@@ -457,21 +457,14 @@ impl Review {
                 .flatten()
                 .copied()
             {
-                if other.index == Some(idx)
-                    || matches!(
-                        (me.context.as_str(), other.context.as_str()),
-                        ("GUI", "INGAME") | ("INGAME", "GUI")
-                    )
-                {
+                if other.index == Some(idx) || me.rules.separate(other.rules) {
                     continue;
                 }
                 if key == value {
                     possible = Some(("同键", &other.name));
                     break;
                 }
-                if possible.is_none()
-                    && ((!me.strict && subset(key, value)) || (!other.strict && subset(value, key)))
-                {
+                if possible.is_none() && me.rules.overlaps(key, other.rules, value) {
                     possible = Some(("可能重叠", &other.name));
                 }
             }

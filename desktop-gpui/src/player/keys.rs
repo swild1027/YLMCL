@@ -383,7 +383,7 @@ impl Panel {
             })
             .test_support()
             .role(Role::Label)
-            .aria_label(format!("{}　{} → {}", row.identifier(), row.was, row.now))
+            .aria_label(format!("{}　{} → {}　{}", row.identifier(), row.was, row.now, detail.unwrap_or_default()))
             .tooltip({
                 let msg = format!(
                     "{}\n{} → {}{}",
@@ -497,7 +497,7 @@ impl Panel {
                                                 div()
                                                     .text_sm()
                                                     .text_color(crate::transfers::waiting_ink(cx))
-                                                    .child(format!("{conflicts} 项重叠")),
+                                                    .child(format!("{conflicts} 项可能重叠")),
                                             )
                                         })
                                         .child(ui::note(format!("{picked} / {len}"), cx))
@@ -752,7 +752,7 @@ impl Render for Panel {
                         div()
                             .text_sm()
                             .text_color(crate::transfers::waiting_ink(cx))
-                            .child(format!("{} 项按键重叠", self.risks.len())),
+                            .child(format!("{} 项可能重叠", self.risks.len())),
                     );
                 }
                 let selected = self.source.read(cx).selected();
@@ -843,7 +843,7 @@ impl Render for Panel {
                                 .bg(ink.opacity(0.08))
                                 .child(ui::icon(Glyph::TriangleAlert).text_color(ink))
                                 .child(div().flex_1().text_sm().text_color(ink).child(format!(
-                                    "{} 项按键与其他操作重叠。请核对下方标记，或返回调整选择。",
+                                    "{} 项按键可能也会触发其他操作。请核对下方标记，或返回调整选择。",
                                     self.risks.len()
                                 ))),
                         );

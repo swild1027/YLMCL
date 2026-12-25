@@ -81,6 +81,10 @@ try {
     ["itemscroller","Hotkeys",{moveItems:"A"},{moveItems:"LEFT_SHIFT,G"}],
     ["malilib","Generic",{openGuiConfigs:"A,C"},{openGuiConfigs:"LEFT_ALT,C"}],
   ];
+  if(mode==="rules"){
+    configs[0][2]={openGuiMainMenu:"M",openGuiMaterialList:"M,L",toggleSchematicRendering:"M,G",selectionNudgeModifier:"LEFT_ALT"};
+    configs[0][3]={openGuiMainMenu:"H",openGuiMaterialList:"F9,F10",toggleSchematicRendering:"U",selectionNudgeModifier:""};
+  }
   const originals=new Map();
   for(const game of [target,source]){
     await newFile(join(game,"options.txt"),game===target?options:copy);
@@ -89,6 +93,12 @@ try {
     for(const [mod,section,before,after] of configs){
       await newFile(join(game,"mods",mod+".jar"),zip({"fabric.mod.json":JSON.stringify({schemaVersion:1,id:mod,name:mod,version:"1"})}));
       const entries=Object.fromEntries(Object.entries(game===target?before:after).map(([k,keys])=>[k,{keys}]));
+      if(mode==="rules"&&mod==="litematica"){
+        const strict={activate_on:"PRESS",context:"INGAME",allow_extra_keys:false,order_sensitive:true};
+        entries.openGuiMaterialList.settings={...strict,order_sensitive:false};
+        entries.layerNext={keys:"F10,F9",settings:strict};
+        entries.selectionNudgeModifier.settings={allow_empty:game===target};
+      }
       const file=join(game,"config",mod+".json");
       const raw=JSON.stringify({[section]:entries,untouched:game===target?"target":"source"});
       await newFile(file,raw);
@@ -124,6 +134,11 @@ try {
   await click("keys-review");
   await wait("keys-apply");
   await shot("05-review");
+  if(mode==="rules"){
+    const labels=(await all()).map(e=>e.label||"");
+    assert(labels.some(l=>l.includes("selectionNudgeModifier")&&l.includes("无需按键")));
+    assert(labels.some(l=>l.includes("openGuiMaterialList")&&l.includes("可能重叠")));
+  }
   if(mode!=="partial")assert((await all()).some(e=>e.id==="keys-apply" && e.label.includes("已核对")));
   if(mode==="changed"){
     // Only replace the exact mock configuration that this script just wrote.
@@ -149,6 +164,11 @@ try {
   for(const [mod,section,original,values] of configs){
     const written=JSON.parse(await readFile(join(target,"config",mod+".json"),"utf8"));
     assert.equal(written.untouched,"target");
+    if(mode==="rules"&&mod==="litematica"){
+      assert.equal(written[section].selectionNudgeModifier.settings.allow_empty,true);
+      assert.equal(written[section].openGuiMaterialList.settings.order_sensitive,false);
+      assert.equal(written[section].layerNext.keys,"F10,F9");
+    }
     for(const [k,v] of Object.entries(values)){
       const keep = mode==="partial" && (mod!=="litematica" || k==="easyPlaceUseKey");
       assert.equal(written[section][k].keys,keep?original[k]:v);

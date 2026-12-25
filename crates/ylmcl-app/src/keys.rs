@@ -3,6 +3,7 @@
 mod logic;
 mod parse;
 mod store;
+mod trigger;
 use crate::{instances, player::checked_under, runtime, AppService};
 use parse::{Action, Slots};
 use serde::{Deserialize, Serialize};
