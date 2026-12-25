@@ -1,8 +1,10 @@
 //! Minimal wire contract for handing a live session to the Windows supervisor.
 mod exit_notice;
 mod log;
+mod receipt;
 pub use exit_notice::ExitNotice;
 pub use log::{redact_for_display, SessionLog};
+pub use receipt::{read_receipt, replace_receipt};
 #[cfg(windows)]
 mod wake;
 use serde::{Deserialize, Serialize};

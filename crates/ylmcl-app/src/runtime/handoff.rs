@@ -130,7 +130,7 @@ pub(super) async fn commit(
         published.owner_pid = 0;
         published.owner_created = None;
         published.handoff = Some(ReceiptOwner::Detached);
-        write_session(scope, &published).await?;
+        write_session(scope, record, &published).await?;
         *record = published;
         return Ok(true);
     }
@@ -186,9 +186,9 @@ pub(super) async fn commit(
         published.owner_pid = supervisor.identity.pid;
         published.owner_created = Some(supervisor.identity.created);
         published.handoff = Some(ReceiptOwner::Supervisor);
-        write_session(scope, &published).await?;
+        write_session(scope, record, &published).await?;
         if let Err(error) = supervisor.commit() {
-            write_session(scope, record).await?;
+            write_session(scope, &published, record).await?;
             return Err(failed(error));
         }
         *record = published;

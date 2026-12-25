@@ -28,7 +28,7 @@ use ylmcl_contract::{
     CommandError, ErrorCode, InstanceIssue, LaunchReport, LaunchRequest, LaunchState,
     ListSessionsResponse, SessionEndReason, SessionReport, SessionState,
 };
-use ylmcl_storage::{write_atomic, write_atomic_blocking, FileLease};
+use ylmcl_storage::{write_atomic_blocking, FileLease};
 
 use crate::auth_service::LaunchIdentity;
 use crate::instances::{self, LoadedInstance};
@@ -487,21 +487,20 @@ fn session_path(scope: &SessionScope, session_id: &str) -> PathBuf {
         .join(format!("{session_id}{SESSION_FILE_SUFFIX}"))
 }
 
-async fn write_session(scope: &SessionScope, record: &SessionRecord) -> Result<(), CommandError> {
-    tokio::fs::create_dir_all(&scope.sessions_dir)
-        .await
-        .map_err(|error| {
-            io_error(
-                "create the session directory",
-                &scope.sessions_dir,
-                error.to_string(),
-            )
-        })?;
-    let bytes = session_bytes(record)?;
-    let path = session_path(scope, &record.session_id);
-    write_atomic(&path, &bytes)
-        .await
-        .map_err(|error| io_error("write the session record", &path, error.to_string()))
+async fn write_session(
+    scope: &SessionScope,
+    previous: &SessionRecord,
+    next: &SessionRecord,
+) -> Result<(), CommandError> {
+    let observed = session_bytes(previous)?;
+    let updated = session_bytes(next)?;
+    let path = session_path(scope, &previous.session_id);
+    tokio::task::spawn_blocking(move || {
+        ylmcl_session::replace_receipt(&path, &observed, &updated)
+            .map_err(|error| io_error("write the session record", &path, error.to_string()))
+    })
+    .await
+    .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?
 }
 
 fn session_bytes(record: &SessionRecord) -> Result<Vec<u8>, CommandError> {
@@ -1885,11 +1884,12 @@ async fn monitor_session(
             )
         }
     };
+    let previous = record.clone();
     record.state = state;
     record.reason = reason;
     record.exit_code = exit_code;
     record.ended_unix_ms = Some(now_unix_ms());
-    if let Err(error) = write_session(scope, &record).await {
+    if let Err(error) = write_session(scope, &previous, &record).await {
         ylmcl_storage::diagnostic!(
             "session {} could not persist its terminal state: {error}",
             record.session_id

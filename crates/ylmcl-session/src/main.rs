@@ -191,7 +191,8 @@ mod supervisor {
         log: &mut SessionLog,
     ) -> io::Result<()> {
         maintain(log);
-        let mut receipt: serde_json::Value = serde_json::from_reader(File::open(&request.record)?)?;
+        let observed = ylmcl_session::read_receipt(&request.record)?;
+        let mut receipt: serde_json::Value = serde_json::from_slice(&observed)?;
         if receipt["owner_pid"].as_u64() != Some(u64::from(me.pid))
             || receipt["owner_created"].as_u64() != Some(me.created)
             || receipt["pid"].as_u64() != Some(u64::from(request.game.pid))
@@ -212,23 +213,8 @@ mod supervisor {
         receipt["reason"] = "natural_exit".into();
         receipt["ended_unix_ms"] = ended.into();
         receipt["exit_code"] = (code as i32).into();
-        let dir = request
-            .record
-            .parent()
-            .ok_or_else(|| invalid("invalid receipt path"))?;
-        // Keep the standalone supervisor small. tempfile passes both names
-        // straight to Windows, so extend their shared parent, never the leaf.
-        let dir = dir.canonicalize()?;
-        let record = dir.join(
-            request
-                .record
-                .file_name()
-                .ok_or_else(|| invalid("missing receipt name"))?,
-        );
-        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer_pretty(&mut temp, &receipt)?;
-        temp.as_file().sync_all()?;
-        temp.persist(record).map_err(|error| error.error)?;
+        let next = serde_json::to_vec_pretty(&receipt)?;
+        ylmcl_session::replace_receipt(&request.record, &observed, &next)?;
         // The durable process receipt stays authoritative. This hint lets
         // an already reopened workbench find the exact failed session.
         if code != 0 {
