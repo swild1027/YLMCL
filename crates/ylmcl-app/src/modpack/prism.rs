@@ -432,14 +432,18 @@ pub(super) fn identify(archive: &mut impl Input) -> Result<Option<LocalPack>, Co
         })?;
     let cfg_text = String::from_utf8_lossy(&cfg);
     let settings: std::collections::BTreeMap<_, _> = cfg_text
+        .trim_start_matches('\u{feff}')
         .lines()
         .filter_map(|line| line.trim().split_once('='))
         .map(|(key, value)| (key.trim(), value.trim()))
         .collect();
-    if settings
-        .get("OverrideCommands")
-        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-    {
+    let enabled = |key: &str| {
+        settings.get(key).is_some_and(|value| {
+            let value = value.trim_matches('"');
+            value.eq_ignore_ascii_case("true") || value == "1"
+        })
+    };
+    if enabled("OverrideCommands") {
         for key in ["PreLaunchCommand", "WrapperCommand", "PostExitCommand"] {
             if let Some(command) = settings
                 .get(key)
@@ -469,6 +473,19 @@ pub(super) fn identify(archive: &mut impl Input) -> Result<Option<LocalPack>, Co
         format!("{root}.minecraft")
     };
     let mut overrides = checked_overrides_prefix(&game_directory)?;
+    // MultiMC can use one switch for both Java overrides. Neither launcher
+    // makes the mere presence of a stale value evidence of a local choice.
+    let java = enabled("OverrideJava");
+    let memory = enabled("OverrideMemory");
+    let java_path = java || enabled("OverrideJavaLocation");
+    let jvm_args = java || enabled("OverrideJavaArgs");
+    if memory || java_path || jvm_args {
+        overrides.skipped_launch = Some(crate::instances::pack_candidate::SkippedLaunch {
+            memory,
+            java_path,
+            jvm_args,
+        });
+    }
     overrides.pack_icon = settings
         .get("iconKey")
         .filter(|key| validate_segment(key, "Prism iconKey").is_ok())

@@ -404,6 +404,9 @@ pub enum DownloadAction {
 pub struct ImportModpackResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_notice: Option<String>,
+    /// Only the categories of external settings that were deliberately left behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_notice: Option<String>,
     pub instance: InstanceSummary,
     pub managed_files: usize,
     pub overrides: usize,

@@ -742,6 +742,7 @@ async fn import_plan(
             .as_ref()
             .map(|m| reserve::recordable_entries(&m.archive_members, &plan))
             .unwrap_or_default();
+        let skipped_launch = overrides.skipped_launch;
         let mut stats = Box::pin(populate(
             service,
             job,
@@ -873,6 +874,7 @@ async fn import_plan(
                 input,
                 managed_files: stats.files,
                 overrides: stats.overrides,
+                skipped_launch,
             },
         )
         .await?;
@@ -919,6 +921,7 @@ pub(crate) fn pack_response(
     ImportModpackResponse {
         instance: instance.summary(false),
         manual_notice: None,
+        launch_notice: instances::pack_candidate::launch_notice(instance),
         managed_files: files,
         overrides,
         loader: instance
@@ -969,11 +972,13 @@ pub(crate) fn remove_import_under_guard(
     instances::finish_managed_version_delete(&scope.lock_path, &instance.dir)
 }
 
+#[derive(Default)]
 struct OverridesDir {
     pack_icon: Option<String>,
     dir: String,
     exclude: Vec<String>,
     prism_patch: Option<prism::LaunchPatch>,
+    skipped_launch: Option<instances::pack_candidate::SkippedLaunch>,
     mapped: Vec<(String, String)>,
     selected: Option<std::collections::BTreeMap<String, String>>,
     memory_mb: Option<i32>,
@@ -1716,14 +1721,8 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
         ));
     }
     Ok(OverridesDir {
-        pack_icon: None,
         dir: safe.to_string_lossy().into_owned(),
-        exclude: Vec::new(),
-        prism_patch: None,
-        mapped: Vec::new(),
-        selected: None,
-        memory_mb: None,
-        archives: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -4328,7 +4327,7 @@ mod tests {
                 ("Example/mmc-pack.json", index),
                 (
                     "Example/instance.cfg",
-                    b"name=Prism Fixture\niconKey=pack-icon",
+                    b"name=Prism Fixture\niconKey=pack-icon\nOverrideMemory=true\nMaxMemAlloc=6144\nOverrideJavaArgs=true\nJvmArgs=-Dprivate=must-stay-out\nOverrideJavaLocation=false\nJavaPath=ignored",
                 ),
                 ("Example/pack-icon.png", icon),
                 ("Example/patches/example.bootstrap.json", patch),
@@ -4357,6 +4356,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(imported.instance.name, "Prism Fixture");
+        let note = imported.launch_notice.as_deref().unwrap();
+        assert!(note.contains("内存、JVM 参数"));
+        assert!(!note.contains("Java 路径"));
+        assert!(!serde_json::to_string(&imported)
+            .unwrap()
+            .contains("must-stay-out"));
         let id = &imported.instance.id;
         if let Some(root) = root {
             assert!(imported.instance.game_dir.starts_with(&root));
@@ -4395,6 +4400,14 @@ mod tests {
         );
         let registry = instances::find(data.path(), &imported.instance.id).unwrap();
         let instance = registry.find(&imported.instance.id).unwrap();
+        assert!(instance.document.pack_memory_mb.is_none());
+        assert_eq!(
+            pack_response(instance, 0, 0).launch_notice,
+            imported.launch_notice
+        );
+        assert!(!serde_json::to_string(&instance.document)
+            .unwrap()
+            .contains("must-stay-out"));
         let mut resolved = crate::source::ResolvedSource {
             root_id: "1.20.1".into(),
             documents: vec![(
@@ -4413,7 +4426,10 @@ mod tests {
             .unwrap();
         let profile = &resolved.documents[0].1;
         assert_eq!(profile["mainClass"], "example.Main");
-        assert_eq!(profile["arguments"]["jvm"][0], "-Dfixture=yes");
+        assert_eq!(
+            profile["arguments"]["jvm"],
+            serde_json::json!(["-Dfixture=yes"])
+        );
         assert_eq!(
             profile["libraries"][0],
             serde_json::json!({"name":"example:bootstrap:1:client"})

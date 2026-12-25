@@ -88,6 +88,9 @@ async function exercise(blocked){
     await wait("find-imported-game");
     await capture("05-receipt");
     const receipt=await controls();
+    const notice=receipt.find(e=>e.id==="pack-launch-notice")?.label;
+    assert(notice?.includes("内存、JVM 参数"),notice);
+    assert(!/Java 路径|fixture\.private|do-not-show|ignored/.test(notice));
     assert(receipt.some(e=>e.id==="task-title"&&e.label==="苔原新旅程"));
     assert(!receipt.some(e=>e.id==="launch-completed-game"));
     await click("find-imported-game");

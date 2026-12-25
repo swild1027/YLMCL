@@ -61,7 +61,7 @@ fn cases(
     vec![
       ("mrpack","mrpack",bundle(&[("modrinth.index.json",json!({"formatVersion":1,"game":"minecraft","versionId":"1","name":"Fixture","files":[],"dependencies":{"minecraft":mc}}).to_string().as_bytes())],"modpack-icon.png")),
       ("curseforge","zip",bundle(&[("manifest.json",json!({"manifestType":"minecraftModpack","manifestVersion":1,"minecraft":{"version":mc,"recommendedRam":3072,"modLoaders":[]},"files":[],"overrides":"overrides"}).to_string().as_bytes())],"overrides/kubejs/config/packicon.png")),
-      ("prism","zip",bundle(&[("example/mmc-pack.json",json!({"formatVersion":1,"components":[{"uid":"net.minecraft","version":mc}]}).to_string().as_bytes()),("example/instance.cfg",if with_icon { b"name=Fixture\niconKey=author" } else { b"name=Fixture" })],"example/author.png")),
+      ("prism","zip",bundle(&[("example/mmc-pack.json",json!({"formatVersion":1,"components":[{"uid":"net.minecraft","version":mc}]}).to_string().as_bytes()),("example/instance.cfg",if with_icon { b"name=Fixture\niconKey=author\nOverrideJavaArgs=true\nJvmArgs=-Dylmcl.external.fixture=true\nOverrideMemory=true\nMaxMemAlloc=6144" } else { b"name=Fixture\nOverrideJavaArgs=false\nJvmArgs=-Dylmcl.external.fixture=true" })],"example/author.png")),
       ("hmcl","zip",bundle(&[("modpack.json",b"{}"),("minecraft/pack.json",json!({"jar":mc}).to_string().as_bytes())],"minecraft/kubejs/config/packicon.png")),
       ("mcbbs","zip",bundle(&[("mcbbs.packmeta",json!({"manifestType":"minecraftModpack","manifestVersion":2,"addons":[{"id":"game","version":mc}],"files":[]}).to_string().as_bytes())],"modpack-icon.png")),
       ("packwiz","zip",bundle(&[("pack.toml",pack.as_bytes()),("index.toml",index.as_bytes())],"modpack-icon.png")),
@@ -154,6 +154,10 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 })
                 .await
                 .unwrap_or_else(|e| panic!("{format} import: {e}"));
+            assert_eq!(
+                imported.launch_notice.is_some(),
+                format == "prism" && with_icon
+            );
             if let Some(root) = &root {
                 assert!(
                     imported.instance.game_dir.starts_with(root),

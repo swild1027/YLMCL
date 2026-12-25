@@ -467,6 +467,9 @@ pub(crate) fn preview(data: &Path, root: &Path, stop: &AtomicBool) -> Result<Pri
     }
     view.minecraft = Some(plan.plan.minecraft);
     view.loader = plan.plan.loader.map(|l| format!("{} {}", l.id, l.version));
+    if let Some(skipped) = plan.overrides.skipped_launch {
+        view.warnings.push(skipped.notice());
+    }
     if plan.overrides.prism_patch.is_some() {
         view.warnings
             .push("有本地启动补丁，副本会沿用兼容的组件定义。请在启动前核实来源。".into());

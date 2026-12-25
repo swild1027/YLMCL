@@ -106,6 +106,38 @@ pub(crate) struct Receipt {
     pub input: Input,
     pub managed_files: usize,
     pub overrides: usize,
+    // Preserve the warning across a resumed import without retaining paths,
+    // arguments, or a second copy of the source configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_launch: Option<SkippedLaunch>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct SkippedLaunch {
+    pub memory: bool,
+    pub java_path: bool,
+    pub jvm_args: bool,
+}
+impl SkippedLaunch {
+    pub fn notice(self) -> String {
+        let kinds = [
+            self.memory.then_some("内存"),
+            self.java_path.then_some("Java 路径"),
+            self.jvm_args.then_some("JVM 参数"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("、");
+        format!("未沿用原实例的{kinds}。首次启动前可在这份游戏的「启动设置」中核对。")
+    }
+}
+
+pub(crate) fn launch_notice(instance: &LoadedInstance) -> Option<String> {
+    let State::Prepared { receipt, .. } = instance.document.pack_candidate.as_ref()? else {
+        return None;
+    };
+    receipt.skipped_launch.map(SkippedLaunch::notice)
 }
 
 pub(crate) fn id(task: &str) -> String {

@@ -27,7 +27,7 @@ pub(super) fn example(player: bool) -> gpui_kit::Result<Option<tempfile::TempDir
     let config = if std::env::var("YLMCL_REPLAY_PRISM").as_deref() == Ok("command") {
         "name=苔原\nOverrideCommands=true\nWrapperCommand=nonexistent-fixture-only"
     } else {
-        "name=苔原"
+        "name=苔原\nOverrideMemory=true\nMaxMemAlloc=6144\nOverrideJavaArgs=true\nJvmArgs=-Dfixture.private=do-not-show\nOverrideJavaLocation=false\nJavaPath=ignored"
     };
     write("Prism/instances/苔原/instance.cfg", config)?;
     write(

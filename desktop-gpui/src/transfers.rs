@@ -1260,11 +1260,21 @@ impl Render for Transfers {
             {
                 body = body.child(controls);
             }
-            body = body.children(stages::steps(detail, cx));
-            if let Some(imported) = detail
+            let imported = detail
                 .result
                 .as_ref()
-                .map(|v| v.get("imported").unwrap_or(v))
+                .map(|v| v.get("imported").unwrap_or(v));
+            if let Some(note) = imported.and_then(|v| v["launch_notice"].as_str()) {
+                body = body.child(
+                    ui::note(note.to_owned(), cx)
+                        .id("pack-launch-notice")
+                        .test_support()
+                        .role(Role::Label)
+                        .aria_label(note.to_owned()),
+                );
+            }
+            body = body.children(stages::steps(detail, cx));
+            if let Some(imported) = imported
                 && let Some(note) = imported["manual_notice"].as_str()
             {
                 body = body.child(format!(

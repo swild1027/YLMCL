@@ -3,6 +3,9 @@ import java.util.List;
 
 public class LaunchWitness {
     public static void main(String[] args) throws Exception {
+        if (System.getProperty("ylmcl.external.fixture") != null) {
+            throw new IllegalStateException("External launcher arguments reached this JVM");
+        }
         List<String> argv = List.of(args);
         Path game = Path.of(value(argv, "--gameDir"));
         Path assets = Path.of(value(argv, "--assetsDir"));

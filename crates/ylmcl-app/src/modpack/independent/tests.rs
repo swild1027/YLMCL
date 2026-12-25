@@ -66,6 +66,45 @@ fn inspect(app: &AppService, root: &Path) -> PrismCopyPreview {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prism_preview_and_copy_report_only_enabled_setting_types() {
+    let temp = TempDir::new().unwrap();
+    let (app, root) = sample(temp.path(), "minecraft");
+    let cfg = root.join("instance.cfg");
+    let stale = "OverrideJavaArgs=false\nJvmArgs=-Dprivate=unused\nOverrideMemory=false\nMaxMemAlloc=6144\nOverrideJavaLocation=false\nJavaPath=not-a-java";
+    put(&cfg, stale);
+    assert!(inspect(&app, &root).warnings.is_empty());
+    for (flags, expected) in [
+        ("OverrideJava=true", "Java 路径、JVM 参数"),
+        ("OverrideJavaLocation=true", "Java 路径"),
+        ("OverrideJavaArgs=TRUE", "JVM 参数"),
+        ("OverrideMemory=true", "内存"),
+    ] {
+        let source = format!("{stale}\n{flags}\n");
+        put(&cfg, &source);
+        let p = inspect(&app, &root);
+        assert_eq!(
+            p.warnings,
+            [format!(
+                "未沿用原实例的{expected}。首次启动前可在这份游戏的「启动设置」中核对。"
+            )]
+        );
+        let task = app
+            .start_download(DownloadRecipe::PreparePrismCopy(p.request.unwrap()))
+            .unwrap();
+        let reply = app
+            .download_result::<ImportModpackResponse>(&task.task_id)
+            .await
+            .unwrap();
+        assert_eq!(reply.launch_notice.as_ref(), p.warnings.first());
+        let result = serde_json::to_string(&app.download_status(&task.task_id).unwrap()).unwrap();
+        for private in ["not-a-java", "-Dprivate", "MaxMemAlloc"] {
+            assert!(!result.contains(private));
+        }
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), source);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prism_copy_is_reviewed_separate_and_exportable_without_either_launcher() {
     let temp = TempDir::new().unwrap();
     let (app, root) = sample(temp.path(), ".minecraft");

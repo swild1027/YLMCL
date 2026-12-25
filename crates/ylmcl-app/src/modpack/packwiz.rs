@@ -230,15 +230,9 @@ pub(super) async fn identify(
             files,
         },
         overrides: OverridesDir {
-            pack_icon: None,
-            dir: String::new(),
             // Packwiz is an allowlist. Do not clone and linearly exclude the whole ZIP.
-            exclude: Vec::new(),
-            prism_patch: None,
-            mapped: Vec::new(),
             selected: Some(selected),
-            memory_mb: None,
-            archives: Vec::new(),
+            ..Default::default()
         },
     }))
 }
