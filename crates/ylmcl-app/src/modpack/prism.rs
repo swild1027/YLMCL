@@ -11,7 +11,10 @@ use crate::source::{validate_segment, ResolvedSource, PRISM_PACK_ADAPTER};
 /// A folder preview exposes only the same normalized metadata reads as the
 /// final archive. Both paths share component, command and patch validation.
 pub(super) trait Input {
+    /// Normalized names in unspecified order. A failed format probe must
+    /// not build a sorted copy of the entire directory for the next adapter.
     fn names(&self) -> impl Iterator<Item = &str>;
+    fn contains(&self, name: &str) -> bool;
     fn read_optional(&mut self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String>;
     fn read(&mut self, name: &str, limit: usize) -> Result<Vec<u8>, String> {
         self.read_optional(name, limit)?
@@ -21,7 +24,10 @@ pub(super) trait Input {
 
 impl Input for PackArchive {
     fn names(&self) -> impl Iterator<Item = &str> {
-        PackArchive::names(self)
+        self.entry_names()
+    }
+    fn contains(&self, name: &str) -> bool {
+        self.member_size(name).is_some()
     }
     fn read_optional(&mut self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
         PackArchive::read_optional(self, name, limit)
@@ -225,14 +231,16 @@ fn map_local_library(
     let target = format!("libraries/{path}");
     let flat = format!("{root}libraries/{filename}");
     let nested = format!("{root}{target}");
-    let source = archive
-        .names()
-        .find(|name| *name == flat || *name == nested)
+    // Preserve the old lexical choice if both spellings happen to exist.
+    let source = [flat, nested]
+        .into_iter()
+        .filter(|name| archive.contains(name))
+        .min()
         .ok_or_else(|| {
             CommandError::invalid_argument(format!("Prism 整合包缺少本地库 {filename}。"))
         })?;
     if !mapped.iter().any(|(_, existing)| *existing == target) {
-        mapped.push((source.to_owned(), target));
+        mapped.push((source, target));
     }
     let document = library.as_object_mut().expect("local library has a name");
     document.remove("MMC-hint");

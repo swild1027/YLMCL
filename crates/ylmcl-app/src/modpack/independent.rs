@@ -306,6 +306,9 @@ impl prism::Input for Inventory {
     fn names(&self) -> impl Iterator<Item = &str> {
         self.files.keys().map(String::as_str)
     }
+    fn contains(&self, name: &str) -> bool {
+        self.files.contains_key(name)
+    }
     fn read_optional(
         &mut self,
         name: &str,

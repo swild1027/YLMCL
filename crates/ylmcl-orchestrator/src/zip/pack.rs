@@ -282,8 +282,17 @@ impl PackArchive {
             .map(String::as_str)
     }
 
+    // Canonical archives already own a name index. Only archives requiring
+    // normalization need the second map, which was validated at open time.
+    fn member_index(&self, name: &str) -> Option<usize> {
+        match self.names.get() {
+            Some(normalized) => normalized.get(name).copied(),
+            None => self.zip.index_for_name_raw(name.as_bytes()),
+        }
+    }
+
     pub fn member_size(&self, name: &str) -> Option<u64> {
-        let index = *sorted_names(&self.names, &self.zip).get(name)?;
+        let index = self.member_index(name)?;
         Some(self.zip.metadata().entry(index).ok()?.size())
     }
 
@@ -343,11 +352,7 @@ impl PackArchive {
     }
 
     pub fn read_optional(&mut self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
-        let index = match self.names.get() {
-            Some(normalized) => normalized.get(name).copied(),
-            None => self.zip.index_for_name_raw(name.as_bytes()),
-        };
-        let Some(index) = index else {
+        let Some(index) = self.member_index(name) else {
             return Ok(None);
         };
         let entry = self
@@ -454,18 +459,18 @@ impl PackArchive {
         checkpoint: &impl Fn() -> Result<(), String>,
         progress: &dyn Fn(usize, usize),
     ) -> Result<BTreeMap<String, ExtractedMember>, String> {
-        let names = sorted_names(&self.names, &self.zip);
+        // Destination order is already deterministic, including aliases.
         let mut receipts = BTreeMap::new();
         progress(0, destinations.len());
         for (i, (relative, source)) in destinations.iter().enumerate() {
             checkpoint()?;
-            let index = names
-                .get(source)
+            let index = self
+                .member_index(source)
                 .ok_or_else(|| format!("zip entry {source} not found"))?;
             let target = root.join(safe_entry_path(relative)?);
             if let Some(proof) = copy_entry(
                 &mut self.zip,
-                *index,
+                index,
                 source,
                 &target,
                 remaining,
@@ -816,6 +821,67 @@ mod tests {
                 input.names().map(String::from).collect::<BTreeSet<_>>(),
                 seen
             );
+        }
+    }
+
+    #[test]
+    fn sparse_selection_reuses_the_archive_index_and_respects_the_extraction_contract() {
+        use std::cell::RefCell;
+        for (entry, normalized) in [("c/a.cfg", false), (r"c\a.cfg", true)] {
+            let scratch = tempfile::tempdir().unwrap();
+            let path = scratch.path().join("sparse.zip");
+            let mut output = zip::ZipWriter::new(File::create(&path).unwrap());
+            for (name, data) in [("c/z.cfg", "z"), ("other", "ignore"), (entry, "abc")] {
+                output
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                output.write_all(data.as_bytes()).unwrap();
+            }
+            output.finish().unwrap();
+            let mut input = PackArchive::open(&path).unwrap();
+            assert_eq!(input.member_size("c/a.cfg"), Some(3));
+            assert_eq!(input.member_size("unknown"), None);
+            let selected = BTreeMap::from([
+                ("z.cfg".into(), "c/a.cfg".into()),
+                ("a.cfg".into(), "c/z.cfg".into()),
+            ]);
+            let wanted = BTreeSet::from(["c/a.cfg".into()]);
+            let root = scratch.path().join("extract");
+            let progress = RefCell::new(Vec::new());
+            let mut budget = 4;
+            let receipts = input
+                .extract_selected_measured(
+                    &selected,
+                    &root,
+                    &mut budget,
+                    &wanted,
+                    &|| Ok(()),
+                    &|n, total| progress.borrow_mut().push((n, total)),
+                )
+                .unwrap();
+            assert_eq!(budget, 0);
+            assert_eq!(progress.into_inner(), [(0, 2), (1, 2), (2, 2)]);
+            assert_eq!(fs::read(root.join("a.cfg")).unwrap(), b"z");
+            assert_eq!(fs::read(root.join("z.cfg")).unwrap(), b"abc");
+            assert!(!root.join("other").exists());
+            assert_eq!(receipts.len(), 1);
+            assert_eq!(receipts["c/a.cfg"].sha1, ylmcl_storage::sha1_hex(b"abc"));
+            let cancel = scratch.path().join("cancel");
+            let err = input
+                .extract_selected(&selected, &cancel, &mut budget, &wanted, &|| {
+                    Err("cancel".into())
+                })
+                .unwrap_err();
+            assert_eq!(err, "cancel");
+            assert!(!cancel.exists());
+            let small = scratch.path().join("small");
+            let mut budget = 1;
+            assert!(input
+                .extract_selected(&selected, &small, &mut budget, &wanted, &|| Ok(()))
+                .is_err());
+            assert_eq!(fs::read(small.join("a.cfg")).unwrap(), b"z");
+            assert!(!small.join("z.cfg").exists());
+            assert_eq!(input.names.get().is_some(), normalized);
         }
     }
 

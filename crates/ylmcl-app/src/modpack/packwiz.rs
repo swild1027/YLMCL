@@ -78,21 +78,22 @@ pub(super) async fn identify(
     service: &AppService,
     archive: &mut PackArchive,
 ) -> Result<Option<LocalPack>, CommandError> {
-    let manifests: Vec<_> = archive
-        .names()
-        .filter(|path| path.rsplit('/').next() == Some("pack.toml"))
-        .map(str::to_owned)
-        .collect();
-    let Some(manifest) = manifests.first() else {
-        return Ok(None);
+    let manifest = {
+        let mut manifests = archive
+            .entry_names()
+            .filter(|path| path.rsplit('/').next() == Some("pack.toml"));
+        let Some(manifest) = manifests.next() else {
+            return Ok(None);
+        };
+        if manifests.next().is_some() {
+            return Err(invalid("压缩包包含多个 pack.toml，请单独打包所需整合包。"));
+        }
+        manifest.to_owned()
     };
-    if manifests.len() != 1 {
-        return Err(invalid("压缩包包含多个 pack.toml，请单独打包所需整合包。"));
-    }
     let root = manifest
         .strip_suffix("pack.toml")
         .expect("matched manifest");
-    let pack: Pack = parse(&archive.read(manifest, MAX_INDEX_BYTES).map_err(invalid)?)?;
+    let pack: Pack = parse(&archive.read(&manifest, MAX_INDEX_BYTES).map_err(invalid)?)?;
     if let Some(format) = pack.pack_format.as_deref() {
         let version = format
             .strip_prefix("packwiz:")
