@@ -270,7 +270,8 @@ impl Status {
     pub fn label(&self) -> &str {
         match self.state.as_str() {
             "running" => "运行中",
-            "stopped" => "离线",
+            "stopped" if self.generation.is_none() => "未由此处启动",
+            "stopped" => "本次已停服",
             "starting" => "启动中",
             "stopping" => "停止中",
             "failed" => "异常退出",

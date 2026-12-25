@@ -425,6 +425,7 @@ pub(crate) fn apply(
     scope: Scope,
     token: &str,
 ) -> Result<Value, String> {
+    let mut guards = crate::world_locks::acquire(root)?;
     let plan = plan(vault, id, scope)?;
     validate_mods(root, &plan.source, &plan.units)?;
     if plan.token != token || plan.units.is_empty() {
@@ -461,7 +462,7 @@ pub(crate) fn apply(
             .collect::<Vec<_>>();
         backup::snapshot_config(root, vault, &previous)?
     } else {
-        backup::snapshot(root, vault, trigger)?
+        backup::snapshot(root, vault, trigger, &mut guards)?
     };
     let count = publish(root, data, stage, steps, &BTreeSet::new())?;
     Ok(json!({"backupId":id,"safetyBackupId":safety["id"],"count":count,"byScope":plan.by_scope}))

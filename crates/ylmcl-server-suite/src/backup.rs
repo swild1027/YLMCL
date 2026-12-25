@@ -70,11 +70,26 @@ fn copy_tree(
     Ok(())
 }
 pub fn backup(root: &Path, store: &Path) -> Result<Value, String> {
-    snapshot(root, store, "manual")
+    snapshot(
+        root,
+        store,
+        "manual",
+        &mut crate::world_locks::acquire(root)?,
+    )
 }
 
-pub(crate) fn snapshot(root: &Path, store: &Path, trigger: &str) -> Result<Value, String> {
-    capture_snapshot(root, store, trigger, None)
+enum Scope<'a> {
+    Full(&'a mut crate::world_locks::Worlds),
+    Config(&'a [std::path::PathBuf]),
+}
+
+pub(crate) fn snapshot(
+    root: &Path,
+    store: &Path,
+    trigger: &str,
+    guards: &mut crate::world_locks::Worlds,
+) -> Result<Value, String> {
+    capture_snapshot(root, store, trigger, Scope::Full(guards))
 }
 
 pub(crate) fn snapshot_config(
@@ -85,14 +100,14 @@ pub(crate) fn snapshot_config(
     if files.is_empty() {
         return Ok(Value::Null);
     }
-    capture_snapshot(root, store, "beforeConfigRollback", Some(files))
+    capture_snapshot(root, store, "beforeConfigRollback", Scope::Config(files))
 }
 
 fn capture_snapshot(
     root: &Path,
     store: &Path,
     trigger: &str,
-    config: Option<&[std::path::PathBuf]>,
+    mut scope: Scope<'_>,
 ) -> Result<Value, String> {
     fs::create_dir_all(store).map_err(|e| e.to_string())?;
     let root = root.canonicalize().map_err(|e| e.to_string())?;
@@ -106,22 +121,25 @@ fn capture_snapshot(
         .map_err(|e| e.to_string())?;
     let payload = temp.path().join("files");
     fs::create_dir(&payload).map_err(|e| e.to_string())?;
-    let (files, reused, cloned) = match config {
-        Some(paths) => super::snapshot_files::capture_files(&root, &payload, &store, paths)?,
-        None => super::snapshot_files::capture(&root, &payload, &store)?,
+    let config = matches!(scope, Scope::Config(_));
+    let (files, reused, cloned) = match &mut scope {
+        Scope::Config(paths) => {
+            super::snapshot_files::capture_files(&root, &payload, &store, paths)?
+        }
+        Scope::Full(guards) => super::snapshot_files::capture(&root, &payload, &store, guards)?,
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
     // The suffix keeps these scoped points out of the newest *full*
     // snapshot lookup and full-snapshot deduplication parent selection.
-    let suffix = if config.is_some() { "-config" } else { "" };
+    let suffix = if config { "-config" } else { "" };
     let id = format!("backup-{}{suffix}", now.as_nanos());
     let facts = crate::inspect::inspect(&root)?;
     let info = json!({"coreFile":facts["launchJar"],"id":id,"createdAt":now.as_secs(),"createdAtMs":now.as_millis(),
-        "trigger":trigger,"format":if config.is_some(){"config-v1"}else{"full-v1"},"hardlinkedFiles":reused,"clonedFiles":cloned,
+        "trigger":trigger,"format":if config{"config-v1"}else{"full-v1"},"hardlinkedFiles":reused,"clonedFiles":cloned,
         "count":files.values().filter(|v|v.as_str()!="directory").count(),
-        "scope":if config.is_some(){"仅包含本次配置恢复将替换的既有文件"}else{"服务端目录内的普通文件；外部数据库需单独备份"}});
+        "scope":if config{"仅包含本次配置恢复将替换的既有文件"}else{"服务端目录内的普通文件；外部数据库需单独备份"}});
     fs::write(
         temp.path().join("info.json"),
         serde_json::to_vec(&info).map_err(|e| e.to_string())?,
@@ -132,6 +150,10 @@ fn capture_snapshot(
         serde_json::to_vec(&json!({"info":info,"files":files})).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
+    if let Scope::Full(guards) = scope {
+        guards.validate(&root)?;
+        crate::registry::require_working_root(&root, &facts)?;
+    }
     fs::rename(temp.path(), store.join(id)).map_err(|e| e.to_string())?;
     Ok(info)
 }

@@ -1,5 +1,5 @@
 mod preview;
-pub(crate) use preview::inspect_for_registration;
+pub(crate) use preview::{inspect_for_registration, require_working_root};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -115,21 +115,37 @@ fn path_id(root: &Path) -> String {
         root.to_string_lossy().to_lowercase().as_bytes(),
     ))
 }
+pub(crate) fn directory(root: &Path) -> Result<(fs::File, String), String> {
+    if !super::inspect::plain(root)?.is_dir() {
+        return Err("请选择普通目录。".into());
+    }
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        };
+        // Deny deletion of the selected directory through the operation.
+        options
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(3)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(root).map_err(|e| e.to_string())?;
+    if !super::inspect::ordinary(root, file.metadata().map_err(|e| e.to_string())?)?.is_dir() {
+        return Err("所选目录已变更。".into());
+    }
+    let id = file_id(&file)?;
+    Ok((file, id))
+}
 #[cfg(windows)]
-fn directory(root: &Path) -> Result<(fs::File, String), String> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+pub(crate) fn file_id(file: &fs::File) -> Result<String, String> {
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     };
-    super::inspect::plain(root)?;
-    let file = fs::File::options()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(3)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(root)
-        .map_err(|e| e.to_string())?;
-    // Keeping this non-delete-sharing handle pins the directory through the operation.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(std::io::Error::last_os_error().to_string());
@@ -137,21 +153,16 @@ fn directory(root: &Path) -> Result<(fs::File, String), String> {
     if info.nFileIndexHigh == 0 && info.nFileIndexLow == 0 {
         return Err("此文件系统未提供可核对的目录编号".into());
     }
-    Ok((
-        file,
-        format!(
-            "{:08x}-{:08x}{:08x}",
-            info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
-        ),
+    Ok(format!(
+        "{:08x}-{:08x}{:08x}",
+        info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
     ))
 }
 #[cfg(unix)]
-fn directory(root: &Path) -> Result<(fs::File, String), String> {
+pub(crate) fn file_id(file: &fs::File) -> Result<String, String> {
     use std::os::unix::fs::MetadataExt;
-    super::inspect::plain(root)?;
-    let file = fs::File::open(root).map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
-    Ok((file, format!("{}-{}", meta.dev(), meta.ino())))
+    Ok(format!("{}-{}", meta.dev(), meta.ino()))
 }
 fn binding(data: &Path, id: &str) -> PathBuf {
     data.join("servers").join(id).join("directory-id.json")

@@ -226,7 +226,7 @@ impl Workspace {
                                     if filters {
                                         "没有符合筛选条件的输出"
                                     } else if self.status.as_ref().is_some_and(Status::stopped) {
-                                        "服务器离线。本次管理会话还没有输出。"
+                                        "这里还没有控制台输出。外部启动的服需在原管理器查看。"
                                     } else {
                                         "正在等待服务端输出…"
                                     },

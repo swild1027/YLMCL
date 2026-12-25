@@ -84,21 +84,15 @@ impl Service {
                     crate::worldpoints::apply(&dir, &root, req)
                 }
                 Op::ApplyWorldPoint => Err("请保存并停服后再回退世界。".into()),
-                Op::Backup if stopped => {
-                    let _guards = world_locks(&root)?;
-                    backup::backup(&root, &vault)
-                }
-                Op::RestoreScoped if stopped => {
-                    let _guards = world_locks(&root)?;
-                    crate::rollback::apply(
-                        &root,
-                        &dir,
-                        &vault,
-                        field(req, "backupId")?,
-                        serde_json::from_value(req["scope"].clone()).map_err(|e| e.to_string())?,
-                        field(req, "planToken")?,
-                    )
-                }
+                Op::Backup if stopped => backup::backup(&root, &vault),
+                Op::RestoreScoped if stopped => crate::rollback::apply(
+                    &root,
+                    &dir,
+                    &vault,
+                    field(req, "backupId")?,
+                    serde_json::from_value(req["scope"].clone()).map_err(|e| e.to_string())?,
+                    field(req, "planToken")?,
+                ),
                 Op::RestoreScoped => Err("请保存并停止服务器后再恢复".into()),
                 Op::Promote => {
                     let clone = field(req, "cloneId")?;
@@ -205,8 +199,9 @@ impl Service {
                         server.runtime.remember_run(&dir);
                     }
                     steps.done("stopped", Value::Null)?;
-                    let guards = world_locks(&root)?;
-                    let snapshot = backup::snapshot(&root, &vault, "beforeMaintenance")?;
+                    let mut guards = world_locks(&root)?;
+                    let snapshot =
+                        backup::snapshot(&root, &vault, "beforeMaintenance", &mut guards)?;
                     steps.done("backup", snapshot["id"].clone())?;
                     journal(
                         &dir,

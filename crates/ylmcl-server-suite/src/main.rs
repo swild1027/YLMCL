@@ -28,6 +28,7 @@ mod service;
 mod snapshot_files;
 #[cfg(windows)]
 mod transport;
+mod world_locks;
 mod worldpoints;
 
 use std::path::PathBuf;

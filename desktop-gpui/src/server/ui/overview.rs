@@ -180,7 +180,7 @@ impl Workspace {
                     "只启动当前选中的服务器。服务端报告就绪后才能从这里连接。"
                 }
             } else {
-                "请求当前进程保存并正常停服。请等到状态变为离线再进行维护。"
+                "请求当前进程保存并正常停服。等停服完成后再进行维护。"
             })
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.power(expected.as_deref(), offline, generation.as_deref(), cx)

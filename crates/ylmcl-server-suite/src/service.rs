@@ -1,5 +1,6 @@
 use crate::build_task::Build;
 use crate::preferences::Preferences;
+use crate::world_locks::acquire as world_locks;
 use crate::{
     backup, creation, inspect, maintenance, modpacks, plugins, registry, runtime::Runtime,
 };
@@ -110,39 +111,6 @@ fn read_history(dir: &Path) -> Result<Value, String> {
             .take(200)
             .collect(),
     ))
-}
-fn world_locks(root: &Path) -> Result<Vec<fs::File>, String> {
-    let mut guards = Vec::new();
-    let facts = inspect::inspect(root)?;
-    for world in facts["worlds"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        inspect::plain(&root.join(world))?;
-        let lock = root.join(world).join("session.lock");
-        if fs::symlink_metadata(&lock).is_ok() {
-            inspect::plain(&lock)?;
-        }
-        let existing_world = root.join(world).join("level.dat").is_file();
-        match fs::File::options()
-            .read(true)
-            .write(true)
-            .create(existing_world)
-            .truncate(false)
-            .open(lock)
-        {
-            Ok(f) => {
-                f.try_lock()
-                    .map_err(|_| format!("世界 {world} 正在使用中"))?;
-                guards.push(f);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Ok(guards)
 }
 impl Service {
     pub fn new(data: PathBuf) -> Self {

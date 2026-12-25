@@ -58,26 +58,54 @@ fn previous(store: &Path) -> Option<(PathBuf, Files)> {
     Some((payload, files))
 }
 
+fn names(path: &Path) -> Result<Vec<String>, String> {
+    fs::read_dir(path)
+        .map_err(|e| e.to_string())?
+        .map(|item| {
+            let name = item
+                .map_err(|e| e.to_string())?
+                .file_name()
+                .into_string()
+                .map_err(|_| "路径编码无法识别")?;
+            if !filename(&name) {
+                return Err(format!("无法归档文件名 {name}"));
+            }
+            Ok(name)
+        })
+        .collect()
+}
+
 fn enumerate(
     root: &Path,
     dest: &Path,
     rel: &Path,
     dirs: &mut Files,
     work: &mut Vec<PathBuf>,
+    guards: &mut crate::world_locks::Worlds,
 ) -> Result<(), String> {
-    for entry in fs::read_dir(root.join(rel)).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| "路径编码无法识别")?;
+    let dir = root.join(rel);
+    let mut members = names(&dir)?;
+    // Find worlds in the listing we need anyway. No per-directory probes
+    // for imaginary files, and no second walk of the whole server.
+    let is_level =
+        |n: &String| n == "level.dat" || (cfg!(windows) && n.eq_ignore_ascii_case("level.dat"));
+    let world = members.iter().any(is_level) && plain(&dir.join("level.dat"))?.is_file();
+    if world && !guards.covers(rel) {
+        guards.protect(root, rel, false)?;
+        // A JVM could have finished saving before we obtained the lock.
+        // Discard the speculative listing and admit only the locked one.
+        members = names(&dir)?;
+        if !members.iter().any(is_level) {
+            return Err("备份时世界目录已变化，请确认停服后重试。".into());
+        }
+    }
+    for name in members {
         if (rel.as_os_str().is_empty() && name == ".ylmcl-server.lease")
-            || (name == "session.lock" && root.join(rel).join("level.dat").is_file())
+            || (world
+                && (name == "session.lock"
+                    || (cfg!(windows) && name.eq_ignore_ascii_case("session.lock"))))
         {
             continue;
-        }
-        if !filename(&name) {
-            return Err(format!("无法归档文件名 {name}"));
         }
         let child = rel.join(name);
         let meta = plain(&root.join(&child))?;
@@ -86,7 +114,7 @@ fn enumerate(
         } else if meta.is_dir() {
             fs::create_dir(dest.join(&child)).map_err(|e| e.to_string())?;
             dirs.insert(child.to_string_lossy().into_owned(), "directory".into());
-            enumerate(root, dest, &child, dirs, work)?;
+            enumerate(root, dest, &child, dirs, work, guards)?;
         } else {
             return Err(format!("无法归档特殊文件 {}", child.display()));
         }
@@ -98,10 +126,11 @@ pub(crate) fn capture(
     root: &Path,
     dest: &Path,
     store: &Path,
+    guards: &mut crate::world_locks::Worlds,
 ) -> Result<(Files, usize, usize), String> {
     let mut entries = Files::new();
     let mut work = Vec::new();
-    enumerate(root, dest, Path::new(""), &mut entries, &mut work)?;
+    enumerate(root, dest, Path::new(""), &mut entries, &mut work, guards)?;
     capture_work(root, dest, store, entries, work)
 }
 
@@ -259,7 +288,8 @@ mod tests {
         fs::write(root.join("world.dat"), b"new").unwrap();
         fs::write(dest.join("world.dat"), b"original").unwrap();
 
-        assert!(capture(&root, &dest, temp.path()).is_err());
+        let mut guards = crate::world_locks::acquire(&root).unwrap();
+        assert!(capture(&root, &dest, temp.path(), &mut guards).is_err());
         assert_eq!(fs::read(dest.join("world.dat")).unwrap(), b"original");
     }
 }

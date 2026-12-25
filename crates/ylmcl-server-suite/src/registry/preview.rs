@@ -58,19 +58,32 @@ pub(crate) fn inspect_for_registration(root: &Path) -> Result<Value, String> {
     details(root, &id)
 }
 
+fn outer(root: &Path, facts: &Value) -> Option<Wrapper> {
+    // A server and MCDR may be deliberately installed side by side.
+    if facts["managed"] == true
+        || facts["hasProperties"] == true
+        || !facts["launchJar"].is_null()
+        || !facts["worlds"].as_array().is_some_and(Vec::is_empty)
+    {
+        return None;
+    }
+    mcdr(root)
+}
+pub(crate) fn require_working_root(root: &Path, facts: &Value) -> Result<(), String> {
+    if outer(root, facts).is_some() {
+        return Err(
+            "这里是 MCDR 管理目录。请保留已有备份，解除外层登记后再接入实际服务端目录。".into(),
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn details(root: &Path, id: &str) -> Result<Value, String> {
     let mut facts = crate::inspect::inspect(root)?;
     if facts["managed"] != true {
-        if let Some(wrapper) = mcdr(root) {
-            // A server and MCDR may be deliberately installed side by side.
-            // Don't hide a real server root just because it has a wrapper.
-            if facts["hasProperties"] != true
-                && facts["launchJar"].is_null()
-                && facts["worlds"].as_array().is_some_and(Vec::is_empty)
-            {
-                facts["mcdr"] = json!(true);
-                facts["mcdrChild"] = json!(child(root, &wrapper));
-            }
+        if let Some(wrapper) = outer(root, &facts) {
+            facts["mcdr"] = json!(true);
+            facts["mcdrChild"] = json!(child(root, &wrapper));
         }
         if let Some(parent) = root.parent() {
             if let Some(name) = mcdr(parent).and_then(|v| child(parent, &v)) {
