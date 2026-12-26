@@ -32,8 +32,9 @@ def check_binary(binary, version, launcher=False):
         check("请先完整解压".encode("utf-16le") in binary, "not the closed beta launcher")
 
 
-def assemble(version, revision, launcher, supervisor, suite, pair, product):
-    check(re.fullmatch(r"\d+\.\d+\.\d+-beta\.\d+", version), "invalid version")
+def assemble(edition, revision, launcher, supervisor, suite, pair, product):
+    check(re.fullmatch(r"\d+\.\d+\.\d+-beta\.\d+(-HF[1-9]\d*)?", edition), "invalid version")
+    version = edition.split("-HF")[0]
     check(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid revision")
     check_binary(launcher.read_bytes(), version, True)
     check_binary(supervisor.read_bytes(), version)
@@ -47,9 +48,11 @@ def assemble(version, revision, launcher, supervisor, suite, pair, product):
         for file in [launcher, supervisor]:
             z.write(file, file.name)
 
-    guide = Path("scripts/release/playtest.txt").read_text(encoding="utf-8").replace("@VERSION@", version)
+    guide = Path("scripts/release/playtest.txt").read_text(encoding="utf-8").replace("@VERSION@", edition)
+    if edition != version:
+        guide = guide.replace("资料和换版", f"资料和换版\n  这是 {version} 原批次的客户端修复版。同批次套件可继续使用，无需重新载入或解除配对。")
     guide = guide.replace("\n", "\r\n").encode("utf-8-sig")
-    prefix = f"YLMCL {version}/"
+    prefix = f"YLMCL {edition}/"
     files = {
         "YLMCL.exe": launcher,
         "runtime/ylmcl-session-supervisor.exe": supervisor,
@@ -66,7 +69,7 @@ def assemble(version, revision, launcher, supervisor, suite, pair, product):
             check(source.is_file() and not source.is_symlink(), "expected a regular file")
             z.write(source, prefix+name, compress_type=ZIP_STORED if source == suite else ZIP_DEFLATED)
         z.writestr(prefix+"开始使用.txt", guide)
-        z.writestr(prefix+"关于/版本.txt", f"YLMCL {version}\r\n{revision}\r\n".encode("utf-8-sig"))
+        z.writestr(prefix+"关于/版本.txt", f"YLMCL {edition}\r\n{revision}\r\n".encode("utf-8-sig"))
     with ZipFile(product) as z:
         check(len(z.infolist()) == len(files)+2 and z.testzip() is None, "unexpected playtest ZIP")
         for name, source in files.items():

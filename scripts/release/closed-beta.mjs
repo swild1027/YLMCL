@@ -2,16 +2,17 @@
 // persistent signing keys, credentials, uploads or public-release manifests.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, generateKeyPairSync, verify } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packServerSuite } from '../pack-server-suite.mjs';
 
-const [destination, jdk, spigot, luck] = process.argv.slice(2);
+const [destination, ...sources] = process.argv.slice(2);
+const clientFix = sources[0] === '--client-fix';
 assert(process.platform === 'win32' && process.arch === 'x64', 'Requires Windows x64');
-assert(destination && jdk && spigot && luck,
-  'node scripts/release/closed-beta.mjs <new directory> <JDK 21> <Spigot API> <LuckPerms API>');
+assert(destination && sources.length === 3 && sources.every(Boolean),
+  'closed-beta.mjs <output> <JDK 21> <Spigot API> <LuckPerms API> or <output> --client-fix <trusted build.json> <prior package directory>');
 const root = fs.realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
 const output = path.resolve(destination);
 const outside = dir => {
@@ -20,7 +21,7 @@ const outside = dir => {
 };
 const parent = fs.realpathSync(path.dirname(output));
 assert(outside(parent) && !fs.existsSync(output), 'Use a new output folder outside the source tree');
-const input = [jdk, spigot, luck].map(p => fs.realpathSync(p));
+const input = sources.slice(clientFix ? 1 : 0).map(p => fs.realpathSync(p));
 const env = { ...process.env };
 const run = (bin, args, capture = false) => execFileSync(bin, args, {
   cwd: root, windowsHide: true, env, encoding: 'utf8', maxBuffer: 16 * 1024 ** 2,
@@ -40,6 +41,23 @@ const release = version('desktop-gpui');
 assert(release && release === version('crates/ylmcl-session') &&
   release === version('crates/ylmcl-server-suite'), 'Closed beta components must be built together');
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+// Keep the existing trust relationship only for a fix to the same client.
+// The receipt must come from the developer's own earlier build.
+const prior = clientFix ? JSON.parse(fs.readFileSync(input[0], 'utf8')) : null;
+if (clientFix) {
+  assert(prior?.version === release && prior.onlineUpdates === false && prior.windowsSigned === false);
+  assert.match(prior.revision, /^[a-f0-9]{40}$/);
+  assert.match(prior.suitePublicKey, /^[a-f0-9]{64}$/);
+  git('merge-base', '--is-ancestor', prior.revision, revision);
+  assert.equal(git('diff', '--name-only', prior.revision, revision, '--',
+    'crates/ylmcl-session', 'crates/ylmcl-server-suite', 'crates/ylmcl-suite-ipc',
+    'crates/ylmcl-contract', 'crates/ylmcl-desktop-host', 'scripts/pack-server-suite.mjs'),
+    '', 'Session, suite or protocol changed. Build a new batch.');
+  assert.equal(sha(path.join(input[1], 'YLMCL.exe')), prior.components['ylmcl-gpui.exe'].sha256);
+}
+const hotfix = clientFix ? (prior.hotfix ?? 0) + 1 : 0;
+assert(Number.isSafeInteger(hotfix) && hotfix >= Number(clientFix));
+const edition = hotfix ? release + '-HF' + hotfix : release;
 const target = path.resolve(env.CARGO_TARGET_DIR || path.join(root, 'target', 'closed-beta'));
 const binary = name => path.join(target, 'release', name + '.exe');
 const cargo = (...args) => run('cargo', ['+1.100.0', 'build', '--release', '--frozen', '--target-dir', target, ...args]);
@@ -73,48 +91,69 @@ const stage = fs.mkdtempSync(path.join(parent, '.ylmcl-beta-'));
 const bridge = path.join(stage, 'YlmclPermissions.jar');
 const suite = path.join(stage, 'suite.zip');
 const scratchPair = path.join(stage, 'pair.zip');
-const zipName = 'YLMCL-' + release + '-Windows-x64.zip';
+const zipName = 'YLMCL-' + edition + '-Windows-x64.zip';
 const archive = path.join(stage, zipName);
-const supervisor = binary('ylmcl-session-supervisor');
+const supervisor = clientFix ? path.join(stage, 'ylmcl-session-supervisor.exe') : binary('ylmcl-session-supervisor');
 const launcher = binary('ylmcl-gpui');
 const manager = binary('ylmcl-server-suite');
 
-try {
+const scratch = [scratchPair, suite, clientFix ? supervisor : bridge];
+
+function prepareBatch() {
+  if (clientFix) {
+    fs.copyFileSync(path.join(input[1], 'runtime', path.basename(supervisor)), supervisor, fs.constants.COPYFILE_EXCL);
+    fs.copyFileSync(path.join(input[1], '开服', 'YLMCL-Server-' + release + '.zip'), suite, fs.constants.COPYFILE_EXCL);
+    assert.equal(sha(supervisor), prior.components[path.basename(supervisor)].sha256);
+    assert.equal(sha(suite), prior.suiteSha256);
+    return createPublicKey({format:'jwk', key:{kty:'OKP', crv:'Ed25519',
+      x:Buffer.from(prior.suitePublicKey, 'hex').toString('base64url')}});
+  }
   node('scripts/build-permission-bridge.mjs', ...input, bridge);
   cargo('-p', 'ylmcl-session', '-p', 'ylmcl-server-suite');
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const publicHex = Buffer.from(publicKey.export({format:'jwk'}).x, 'base64url').toString('hex');
-  env.YLMCL_SUITE_PUBLIC_KEY = publicHex;
-  env.YLMCL_BETA_SUPERVISOR_SHA256 = sha(supervisor);
   // packServerSuite verifies that the private key corresponds to the host key.
   packServerSuite(manager, privateKey, suite, bridge, publicHex, '0.0.0');
+  return publicKey;
+}
+
+try {
+  const publicKey = prepareBatch();
+  const publicHex = Buffer.from(publicKey.export({format:'jwk'}).x, 'base64url').toString('hex');
+  env.YLMCL_SUITE_PUBLIC_KEY = publicHex;
+  env.YLMCL_BETA_SUPERVISOR_SHA256 = sha(supervisor);
   cargo('--manifest-path', 'desktop-gpui/Cargo.toml', '--bin', 'ylmcl-gpui');
   assert.equal(sha(supervisor), env.YLMCL_BETA_SUPERVISOR_SHA256);
   const receipt = JSON.parse(run(python, ['scripts/release/beta_bundle.py',
-    'pack', release, revision, launcher, supervisor, suite, scratchPair, archive], true));
+    'pack', edition, revision, launcher, supervisor, suite, scratchPair, archive], true));
   const [pair, sidecar] = JSON.parse(run(python, ['scripts/release/inspect.py', scratchPair, suite], true));
   assert.equal(pair.min_suite, '0.0.0');
   assert.equal(sidecar.version, release);
   assert(verify(null, Buffer.from(sidecar.payload, 'base64'), publicKey, Buffer.from(sidecar.signature, 'hex')));
-  assert.equal(sidecar.inventory['ylmcl-server-suite.exe'].sha256, sha(manager));
-  assert.equal(sidecar.inventory['YlmclPermissions.jar'].sha256, sha(bridge));
+  for (const file of [manager, bridge]) {
+    const name = path.basename(file);
+    const expected = prior ? prior.components[name].sha256 : sha(file);
+    assert.equal(sidecar.inventory[name].sha256, expected);
+  }
+  if (prior) assert.equal(sidecar.sha256, prior.suiteSha256);
   assert.equal(pair.inventory['ylmcl-gpui.exe'].sha256, sha(launcher));
   assert.equal(pair.inventory['ylmcl-session-supervisor.exe'].sha256, sha(supervisor));
   assert.equal(receipt.sha256, sha(archive));
   checkSource();
   const proof = {version:release, revision, windowsSigned:false, onlineUpdates:false,
+    ...(prior && {hotfix, previousRevision:prior.revision}),
     suitePublicKey:publicHex, suiteSha256:sidecar.sha256, components:{...pair.inventory, ...sidecar.inventory},
     ...receipt};
   fs.writeFileSync(path.join(stage, 'build.json'), JSON.stringify(proof, null, 2) + '\n', {flag:'wx'});
   fs.writeFileSync(path.join(stage, 'SHA256SUMS.txt'), receipt.sha256 + '  ' + zipName + '\r\n', {flag:'wx'});
-  for (const f of [bridge, scratchPair, suite]) fs.unlinkSync(f);
+  for (const f of scratch) fs.unlinkSync(f);
   assert(!fs.existsSync(output));
   fs.renameSync(stage, output);
   console.log('Player package', path.join(output, zipName), receipt.sha256);
 } finally {
   // Do not recursively remove an unexpected file or a pre-existing directory.
   if (fs.existsSync(stage) && path.dirname(stage) === parent && fs.realpathSync(stage) === stage) {
-    for (const file of [bridge, scratchPair, suite, archive, path.join(stage, 'build.json'), path.join(stage,'SHA256SUMS.txt')]) {
+    for (const file of [...scratch, archive, path.join(stage, 'build.json'), path.join(stage,'SHA256SUMS.txt')]) {
       if (fs.existsSync(file) && fs.lstatSync(file).isFile()) fs.unlinkSync(file);
     }
     fs.rmdirSync(stage);

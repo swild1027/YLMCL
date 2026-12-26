@@ -39,6 +39,12 @@ node scripts/release/closed-beta.mjs $newOutput $jdk21 $spigotShaded $luckPermsA
 
 [配套文件检查](../scripts/release/beta_bundle.py)按白名单放入启动器、运行组件、可选开服包和简短说明。运行组件在交接前核对摘要。常规在线发行和开发回放各自保持原有入口。只复核内测实际依赖时，使用 `node scripts/check-architecture.mjs --product`。
 
+仅修复同批次的客户端时，可以使用自己保留的可信构建回执和对应的原包解压目录。先核对原包的 SHA-256。以下命令只重建客户端，将包名和关于页的版本记录标为 HF 序号。原运行组件和套件必须逐字节相同，套件仍用原公钥验签。不要使用玩家提供的回执作为信任来源。会话、服主套件或通信协议有变动时另建批次。
+
+```powershell
+node scripts/release/closed-beta.mjs $newOutput --client-fix $trustedBuildJson $previousFolder
+```
+
 ## 选择检查
 
 `node scripts/check.mjs --scope <范围> --plan` 输出真实目录和命令；删除 `--plan` 执行。[CI 工作流](../.github/workflows/check.yml)是自动门禁的权威来源。`--scope all` 是本机组合，不代替真窗或实物验收。检查锁定依赖以及实际修改的入口；涉及 wire 时见[接口索引](INTERFACES.md)。
