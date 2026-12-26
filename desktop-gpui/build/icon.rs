@@ -1,29 +1,42 @@
 //! Build the file/Alt-Tab icon from the exact title-bar mark, with a fixed
 //! opaque foreground, rounded corners and coverage at common Windows DPIs.
+use crate::brand::{BADGE, GRID, MARK, RADIUS, SPANS};
 use image::codecs::ico::{IcoEncoder, IcoFrame};
 use std::{fs::File, path::Path};
 
 pub(super) fn write(out: &Path) {
     let mut frames = vec![];
     for size in [16, 20, 24, 32, 40, 48, 64, 128, 256] {
+        // Snap the small shell icons to pixels, keeping both narrow joins
+        // at least one row tall. At 16 px they would otherwise disappear.
+        let edge = |p: f32| ((BADGE - MARK) / 2. + p * MARK / GRID) * size as f32 / BADGE;
+        let x = |p| if size <= 32 { edge(p).round() } else { edge(p) };
+        let y = |p| {
+            if size <= 32 && (p == 5. || p == 8.) {
+                x(p).min(x(p + 1.) - 1.)
+            } else {
+                x(p)
+            }
+        };
+        let spans = SPANS.map(|(l, t, r, b)| (x(l), y(t), x(r), y(b)));
         let mut pixels = Vec::with_capacity((size * size * 4) as usize);
         for row in 0..size {
             for column in 0..size {
                 let mut rgba = [0u32; 4];
                 for sy in 0..4 {
                     for sx in 0..4 {
-                        let sample =
-                            |p, s| (4 * p + s) as f32 * 9.0 / size as f32 + 4.5 / size as f32;
+                        let sample = |p, s| ((4 * p + s) as f32 + 0.5) / 4.;
                         let x = sample(column, sx);
                         let y = sample(row, sy);
-                        let dx = ((x - 18.0).abs() - 10.0).max(0.0);
-                        let dy = ((y - 18.0).abs() - 10.0).max(0.0);
-                        if dx * dx + dy * dy > 64.0 {
+                        let corner = |p: f32| {
+                            ((p * BADGE / size as f32 - BADGE / 2.).abs() - (BADGE / 2. - RADIUS))
+                                .max(0.)
+                        };
+                        let (dx, dy) = (corner(x), corner(y));
+                        if dx * dx + dy * dy > RADIUS * RADIUS {
                             continue;
                         }
-                        let x = (x - 7.5) * 30.0 / 21.0;
-                        let y = (y - 7.5) * 32.0 / 21.0;
-                        let ink = crate::brand::SPANS
+                        let ink = spans
                             .iter()
                             .any(|&(l, t, r, b)| x >= l && x < r && y >= t && y < b);
                         let rgb = if ink { [23, 49, 18] } else { [183, 237, 128] };

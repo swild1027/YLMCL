@@ -30,24 +30,23 @@ pub(crate) fn caption_commands() -> Div {
     div().flex().items_center().occlude()
 }
 fn brand_glyph(ink: Hsla) -> impl IntoElement {
+    use crate::brand::{GRID, MARK, SPANS};
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             let xy = |x: f32, y: f32| {
                 point(
-                    bounds.origin.x + bounds.size.width * x / 30.,
-                    bounds.origin.y + bounds.size.height * y / 32.,
+                    bounds.origin.x + bounds.size.width * x / GRID,
+                    bounds.origin.y + bounds.size.height * y / GRID,
                 )
             };
-            // Exact horizontal spans of the original 30 × 32 mark. Sharing
-            // boundaries keeps adjacent rows aligned at fractional DPI and
-            // removes the title bar's dependency on a path-tile mask.
-            for (x1, y1, x2, y2) in crate::brand::SPANS {
+            // Shared edges avoid seams at fractional DPI without a path mask.
+            for (x1, y1, x2, y2) in SPANS {
                 window.paint_quad(fill(Bounds::from_corners(xy(x1, y1), xy(x2, y2)), ink));
             }
         },
     )
-    .size(px(21.))
+    .size(px(MARK))
 }
 /// Keep the original left-hand Y mark at its designed proportions.
 pub(crate) fn brand(cx: &App) -> Div {
@@ -59,9 +58,9 @@ pub(crate) fn brand(cx: &App) -> Div {
         .gap(px(9.))
         .child(
             div()
-                .size(px(36.))
+                .size(px(crate::brand::BADGE))
                 .flex_shrink_0()
-                .rounded(px(8.))
+                .rounded(px(crate::brand::RADIUS))
                 .flex()
                 .items_center()
                 .justify_center()
