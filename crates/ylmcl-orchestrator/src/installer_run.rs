@@ -789,7 +789,13 @@ async fn run_command(
         std::fs::create_dir_all(parent)
             .map_err(|error| InstallerRunError::Io(error.to_string()))?;
     }
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    // A GUI parent has no console for java.exe to inherit. Redirecting the
+    // pipes alone would still allocate a visible console for each processor.
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = command
+        .kill_on_drop(true)
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -1242,6 +1248,63 @@ mod tests {
             recorded.get(&relative).map(String::as_str),
             Some(ylmcl_storage::sha1_hex(b"fresh").as_str())
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn processor_console_witness() {
+        if !Path::new(".ylmcl-console-witness").is_file() {
+            return;
+        }
+        // A headless console may still have CONOUT$. Observe visibility,
+        // not the presence of a handle or the redirection of the log pipes.
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetConsoleWindow() -> isize;
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn IsWindowVisible(window: isize) -> i32;
+        }
+        // SAFETY: only query our own console handle. No ownership transfer.
+        let window = unsafe { GetConsoleWindow() };
+        assert!(window == 0 || unsafe { IsWindowVisible(window) } == 0);
+        println!("processor-stdout");
+        eprintln!("processor-hidden");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn each_processor_is_hidden_and_keeps_both_log_streams() {
+        let root = data_dir();
+        std::fs::write(root.path().join(".ylmcl-console-witness"), []).unwrap();
+        let witness = std::env::current_exe().unwrap();
+        for n in 0..6 {
+            let log = root.path().join(format!("processor-{n}.log"));
+            run_command(
+                "console witness",
+                &witness,
+                &[
+                    "--exact".into(),
+                    "installer_run::tests::processor_console_witness".into(),
+                    "--nocapture".into(),
+                ],
+                root.path(),
+                &CommandLimit {
+                    timeout: Duration::from_secs(10),
+                    output_limit_bytes: 4096,
+                    log: &log,
+                },
+                &CancelToken::default(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{e}: {:?}", std::fs::read_to_string(&log)));
+            let text = std::fs::read_to_string(log).unwrap();
+            assert!(
+                text.contains("processor-hidden") && text.contains("processor-stdout"),
+                "{text}"
+            );
+        }
     }
 
     #[cfg(windows)]

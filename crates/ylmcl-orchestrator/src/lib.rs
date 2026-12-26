@@ -1563,6 +1563,19 @@ impl InstallOrchestrator {
             };
             if let Some(local) = prepared_file {
                 check_cancelled(options)?;
+                // Local processor products enter the same verified staging
+                // transaction as network files. Pair their ids before staging
+                // so progress can assign each completion to its actual role.
+                self.emit(
+                    options,
+                    InstallEvent::FileStarted {
+                        id: entry.id,
+                        role: entry.role,
+                        target: entry.target.clone(),
+                        total: entry.size,
+                        logical_name: view.logical_name(entry.id).map(str::to_owned),
+                    },
+                );
                 let mut file = tokio::fs::File::open(&local.path).await.map_err(|source| {
                     StorageError::Io {
                         op: "open_processor_output",
