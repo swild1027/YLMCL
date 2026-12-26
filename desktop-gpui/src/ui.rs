@@ -72,11 +72,7 @@ impl RenderOnce for RowBody {
         button.track_focus(&focus).focus_ring(false).when(
             keyboard && focus.is_focused(window),
             |button| {
-                let (width, ink) = if theme.focus_ring {
-                    (2., theme.ring.alpha(0.8))
-                } else {
-                    (1., theme.ring)
-                };
+                let ink = theme.ring.alpha(0.8);
                 button.child(
                     div()
                         .absolute()
@@ -85,7 +81,7 @@ impl RenderOnce for RowBody {
                         .top(px(1.))
                         .bottom(px(1.))
                         .rounded(px(7.))
-                        .border(px(width))
+                        .border(px(2.))
                         .border_color(ink),
                 )
             },
@@ -137,7 +133,11 @@ pub(crate) fn tab(
         .accessibility_label(label)
         .h(px(39.))
         .rounded(px(9.))
-        .px(px(15.))
+        .focus_ring(false)
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(|style| style.border_color(t.ring))
+        .px(px(14.))
         .when(active, |b| b.bg(t.accent))
         .child(
             row()

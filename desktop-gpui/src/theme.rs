@@ -104,6 +104,10 @@ pub(crate) fn install(page: Page, cx: &mut App) {
         })
         .into();
         t.accent_foreground = t.foreground;
+        // In scrolling panels the stock outer band is clipped along the
+        // top and leading edges. Keep the component's in-bounds focus line
+        // (and input border) for both workspaces.
+        t.focus_ring = false;
         t.ring = t.primary;
         t.danger = rgb(p.danger).into();
         t.button_primary = t.primary;
