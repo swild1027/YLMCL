@@ -70,3 +70,18 @@ gets one bounded retry before local fallback. See [motion measurements](../../..
 6Z9 checks for a pending paint after dispatching pointer movement when
 the window has not drawn or retried for 12 ms. UpdateWindow consumes
 an existing invalidation only. See [input backlog tests](../../../docs/research/STAGE6-6Z9.md).
+
+The launcher opts in to file dialogs in a transient copy of the same
+executable. Only IFileOpenDialog and IFileSaveDialog are isolated. The
+original owner guard, filters, selection and cancellation contracts remain.
+Both ends use private inherited pipes. Closing the window, losing a receiver
+or losing the parent cancels the dialog. One idle process can serve another
+request for up to 2.5 seconds unless the resource policy requests release.
+This bounds the lifetime of in-process Shell extensions after a file pick.
+See Microsoft's [Shell extension lifetime notes](https://learn.microsoft.com/en-us/windows/win32/shell/shell-and-managed-code).
+
+The command block can create immutable textures on its decode worker when
+the compositor device supports [concurrent resource creation](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_feature_data_threading).
+Skip single-threaded or resetting devices. No second device, swap chain,
+DXGI operations or immediate-context commands are added to the worker.
+The draw path checks device identity and handles replacement as before.

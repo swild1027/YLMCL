@@ -17,9 +17,9 @@ const PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/core.ps"));
 const _: () = assert!(size_of::<Pose>() == 96);
 pub(super) const MAX_EDGE: u32 = 832;
 
-pub(super) struct Maps {
-    base: image::RgbaImage,
-    energy: image::RgbaImage,
+struct Maps<T = image::RgbaImage> {
+    base: T,
+    energy: T,
 }
 // The three baked WebP bases are opaque. A 2592-square inspection
 // view would otherwise hold both a 19 MiB RGB and a 26 MiB RGBA buffer.
@@ -41,8 +41,12 @@ fn decode_base(input: &[u8], edge: u32) -> Result<image::RgbaImage> {
     Ok(image)
 }
 
-impl Maps {
-    pub(super) fn load(detail: bool, icon: bool) -> Result<Self> {
+impl<T> Maps<T> {
+    fn load_with(
+        detail: bool,
+        icon: bool,
+        stage: impl Fn(image::RgbaImage) -> Result<T>,
+    ) -> Result<Self> {
         // Only embedded, fixed-size, reviewed inputs. Decode on an existing
         // worker, never in layout, paint or the compositor's device thread.
         let (bytes, edge): (&[u8], u32) = if icon {
@@ -54,6 +58,9 @@ impl Maps {
         };
         let base = decode_base(bytes, edge)?;
         ensure!(base.dimensions() == (edge, edge));
+        // The concurrent path uploads and drops this allocation *before*
+        // allocating the light field. The inspection base alone is 25.6 MiB.
+        let base = stage(base)?;
         let (transfer, expected): (&[u8], _) = if icon {
             (
                 include_bytes!("../../assets/core-phosphors-icon.png"),
@@ -68,7 +75,10 @@ impl Maps {
         let energy =
             image::load_from_memory_with_format(transfer, image::ImageFormat::Png)?.into_rgba8();
         ensure!(energy.dimensions() == expected);
-        Ok(Self { base, energy })
+        Ok(Self {
+            base,
+            energy: stage(energy)?,
+        })
     }
 }
 
@@ -90,10 +100,35 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn new(tx: oneshot::Sender<Fault>, maps: Maps) -> Self {
+    pub(super) fn load(
+        tx: oneshot::Sender<Fault>,
+        detail: bool,
+        icon: bool,
+        device: Option<ID3D11Device>,
+    ) -> Result<Self> {
+        #[cfg(feature = "ui-replay")]
+        if std::env::var_os("YLMCL_CORE_FORCE_NATIVE_FAILURE").is_some() {
+            anyhow::bail!("injected command core failure")
+        }
+        // No device context access here. Devices without concurrent resource
+        // creation retain their previous upload-on-first-draw path.
+        if let Some(device) = device
+            && let Ok(gpu) = Maps::load_with(detail, icon, |pixels| upload(&device, &pixels))
+                .and_then(|maps| Gpu::new(&device, maps))
+        {
+            return Ok(Self::new(tx, icon, State::Resident(gpu)));
+        }
+        Ok(Self::new(
+            tx,
+            icon,
+            State::Upload(Maps::load_with(detail, icon, Ok)?),
+        ))
+    }
+
+    fn new(tx: oneshot::Sender<Fault>, compact: bool, state: State) -> Self {
         Self {
-            compact: maps.base.width() == 432,
-            state: Mutex::new(State::Upload(maps)),
+            compact,
+            state: Mutex::new(state),
             on_error: Mutex::new(Some(tx)),
             #[cfg(feature = "ui-replay")]
             draws: AtomicU64::new(0),
@@ -130,11 +165,11 @@ impl Frame {
             let State::Upload(maps) = std::mem::replace(&mut *state, State::Unavailable) else {
                 unreachable!()
             };
-            #[cfg(feature = "ui-replay")]
-            if std::env::var_os("YLMCL_CORE_FORCE_NATIVE_FAILURE").is_some() {
-                anyhow::bail!("injected command core failure")
-            }
-            *state = State::Resident(Gpu::new(device, &maps)?);
+            let textures = Maps {
+                base: upload(device, &maps.base)?,
+                energy: upload(device, &maps.energy)?,
+            };
+            *state = State::Resident(Gpu::new(device, textures)?);
             // The GPU now owns both textures. Drop all CPU pixels here.
         }
         let State::Resident(gpu) = &mut *state else {
@@ -260,7 +295,7 @@ struct Gpu {
     target: Option<Target>,
 }
 impl Gpu {
-    fn new(device: &ID3D11Device, maps: &Maps) -> Result<Self> {
+    fn new(device: &ID3D11Device, maps: Maps<ID3D11ShaderResourceView>) -> Result<Self> {
         let mut bilinear = None;
         let desc = D3D11_SAMPLER_DESC {
             Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
@@ -289,8 +324,8 @@ impl Gpu {
             )?;
         }
         Ok(Self {
-            base: upload(device, &maps.base)?,
-            energy: upload(device, &maps.energy)?,
+            base: maps.base,
+            energy: maps.energy,
             bilinear: bilinear.context("core bilinear sampler")?,
             device: device.clone(),
             vertex: vertex.context("core vertex shader")?,

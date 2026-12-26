@@ -239,7 +239,7 @@ impl Core {
         }
     }
     #[cfg(windows)]
-    fn prepare(&mut self, cx: &mut Context<Self>) {
+    fn prepare(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.loading.is_some()
             || self
                 .session
@@ -250,6 +250,8 @@ impl Core {
         }
         let detail = self.detail;
         let icon = self.icon;
+        let device = window.concurrent_d3d11_device();
+        let (tx, rx) = tokio::sync::oneshot::channel();
         let pool = cx.background_executor().clone();
         let task = cx.background_executor().spawn(async move {
             // Do not load the tiny title atlas just because the server
@@ -257,15 +259,14 @@ impl Core {
             if icon {
                 pool.timer(Duration::from_millis(180)).await;
             }
-            native::Maps::load(detail, icon)
+            native::Session::load(tx, detail, icon, device)
         });
         self.loading = Some(cx.spawn(async move |view, cx| {
-            let maps = task.await;
+            let prepared = task.await;
             let _ = view.update(cx, move |s, cx| {
                 s.loading = None;
-                if let Ok(maps) = maps {
-                    let (tx, rx) = tokio::sync::oneshot::channel();
-                    let session = Arc::new(native::Session::new(tx, maps));
+                if let Ok(ready) = prepared {
+                    let session = Arc::new(ready);
                     let original = Arc::downgrade(&session);
                     s.session = Some(session);
                     cx.spawn(async move |view, cx| {
@@ -408,7 +409,7 @@ impl Render for Core {
         {
             // Keep a hot atlas over quick page changes; after a longer
             // stay in a tool, replace it without blanking the current draw.
-            self.prepare(cx);
+            self.prepare(w, cx);
         }
         #[cfg(windows)]
         let session = match self.session.clone() {
@@ -416,7 +417,7 @@ impl Render for Core {
             None => {
                 self.pause();
                 if animate {
-                    self.prepare(cx);
+                    self.prepare(w, cx);
                 }
                 return surface.child(poster(self.icon));
             }

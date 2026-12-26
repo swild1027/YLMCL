@@ -7588,6 +7588,13 @@ impl Window {
         self.platform_window.gpu_specs()
     }
 
+    /// Borrow the compositor's device for off-thread resource creation.
+    /// The immediate context and swap chain stay on the draw thread.
+    #[cfg(windows)]
+    pub fn concurrent_d3d11_device(&self) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Device> {
+        self.platform_window.concurrent_d3d11_device()
+    }
+
     /// Perform titlebar double-click action.
     /// This is macOS specific.
     pub fn titlebar_double_click(&self) {

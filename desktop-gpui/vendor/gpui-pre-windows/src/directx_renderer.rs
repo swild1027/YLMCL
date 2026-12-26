@@ -219,6 +219,28 @@ impl DirectXRenderer {
         self.atlas.clone()
     }
 
+    pub(crate) fn concurrent_device(&self) -> Option<ID3D11Device> {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_CREATE_DEVICE_SINGLETHREADED, D3D11_FEATURE_DATA_THREADING, D3D11_FEATURE_THREADING,
+        };
+        if self.skip_draws {
+            return None;
+        }
+        let device = &self.devices.as_ref()?.device;
+        let mut threading = D3D11_FEATURE_DATA_THREADING::default();
+        unsafe {
+            if device.GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED.0 != 0 {
+                return None;
+            }
+            device.CheckFeatureSupport(
+                D3D11_FEATURE_THREADING,
+                (&raw mut threading).cast(),
+                std::mem::size_of_val(&threading) as u32,
+            ).ok()?;
+        }
+        threading.DriverConcurrentCreates.as_bool().then(|| device.clone())
+    }
+
     fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32) -> Result<()> {
         let resources = self.resources.as_ref().expect("resources missing");
         let device_context = &self

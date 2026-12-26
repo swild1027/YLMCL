@@ -2,7 +2,7 @@
 //! The output is deliberately a deterministic camera path, not desktop video.
 use super::{
     super::{Pose, motion::Motion},
-    Frame, Maps, Session,
+    Frame, Maps, Session, State,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -168,6 +168,59 @@ fn pose(edge: u32, m: &Motion) -> Pose {
 }
 
 #[test]
+#[ignore = "Needs a hardware D3D11 device"]
+fn prepared_and_deferred_core_have_identical_pixels() -> Result<()> {
+    let bench = Bench::new()?;
+    let mut threading = D3D11_FEATURE_DATA_THREADING::default();
+    unsafe {
+        bench.device.CheckFeatureSupport(
+            D3D11_FEATURE_THREADING,
+            (&raw mut threading).cast(),
+            std::mem::size_of_val(&threading) as u32,
+        )?;
+    }
+    ensure!(
+        threading.DriverConcurrentCreates.as_bool(),
+        "no concurrent creation"
+    );
+    for edge in [72, 320, 768] {
+        let device = bench.device.clone();
+        let load = move |device| {
+            let (tx, _) = oneshot::channel();
+            Session::load(tx, edge >= 600, edge < 140, device)
+        };
+        let background = std::thread::spawn(move || load(Some(device)));
+        let mut reference = Frame {
+            session: Arc::new(load(None)?),
+            pose: pose(edge, &Motion::default()),
+        };
+        let mut prepared = Frame {
+            session: Arc::new(background.join().expect("background upload")?),
+            pose: reference.pose,
+        };
+        ensure!(
+            matches!(*prepared.session.state.lock().unwrap(), State::Resident(_))
+                && matches!(*reference.session.state.lock().unwrap(), State::Upload(_)),
+            "both probes reached the same upload path"
+        );
+        let readback = bench.staging(edge)?;
+        for lamp in [None, Some(0), Some(7), Some(18)] {
+            if let Some(k) = lamp {
+                reference.pose.lamps[k] = 1.7;
+                reference.pose.yaw += 0.04;
+                reference.pose.pitch -= 0.02;
+                prepared.pose = reference.pose;
+            }
+            ensure!(
+                bench.read(&reference, &readback)? == bench.read(&prepared, &readback)?,
+                "different pixels for {edge} and {lamp:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "Dedicated D3D11 QA device and an empty output path in YLMCL_CORE_PROOF"]
 fn measure_command_block() -> Result<()> {
     let dir = PathBuf::from(std::env::var_os("YLMCL_CORE_PROOF").context("YLMCL_CORE_PROOF")?);
@@ -177,13 +230,13 @@ fn measure_command_block() -> Result<()> {
     let mut stats = Vec::new();
     for edge in [72, 132, 320, 768] {
         let before = Instant::now();
-        let maps = Maps::load(edge >= 600, edge < 140)?;
+        let maps = Maps::load_with(edge >= 600, edge < 140, Ok)?;
         let decode = before.elapsed().as_secs_f64() * 1000.;
         let bytes = maps.base.len() + maps.energy.len();
         let mut m = Motion::default();
         let (tx, _rx) = oneshot::channel();
         let mut frame = Frame {
-            session: Arc::new(Session::new(tx, maps)),
+            session: Arc::new(Session::new(tx, edge < 140, State::Upload(maps))),
             pose: pose(edge, &m),
         };
         let readback = bench.staging(edge)?;
