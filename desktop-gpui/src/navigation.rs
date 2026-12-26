@@ -1,5 +1,7 @@
 //! Shared player keyboard navigation. The popup highlights a destination but
 //! changes workspace only after confirmation, never while the user types.
+#[cfg(all(test, feature = "headless-ui"))]
+mod dialog_keys;
 pub(crate) mod history;
 use crate::{Desktop, Page};
 use gpui_kit::base::StyledExt as _;
@@ -43,6 +45,15 @@ pub(crate) fn after_event(
 }
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
+        // A Dialog-wide Confirm runs before GPUI can deliver the focused
+        // button's native Enter press. It can even accept an alert while
+        // Cancel is focused. Remove only that key binding. Explicit footer
+        // actions, Esc, and the deeper picker/input bindings remain intact.
+        KeyBinding::new(
+            "enter",
+            Unbind(gpui_kit::base::actions::Confirm::name_for_type().into()),
+            Some("Dialog"),
+        ),
         KeyBinding::new("alt-left", GoBack, Some("PlayerWorkspace")),
         KeyBinding::new("alt-right", GoForward, Some("PlayerWorkspace")),
         KeyBinding::new("ctrl-k", QuickGo, Some("PlayerWorkspace")),
@@ -156,8 +167,8 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         to: Destination::Worlds,
-        name: "世界历史",
-        keywords: "存档 世界 备份 还原 恢复 归档 独立副本",
+        name: "世界备份与恢复",
+        keywords: "存档 世界 备份 还原 恢复 归档 独立副本 世界历史 找回存档 存档管理",
         key: "",
         icon: Glyph::ArchiveRestore,
     },
