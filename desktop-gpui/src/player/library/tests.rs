@@ -57,6 +57,73 @@ fn root(
 }
 
 #[gpui_kit::test]
+fn cold_cover_budget_preserves_home_tail_and_counts_shared_pixels_once(cx: &mut TestAppContext) {
+    use gpui_kit::{Image, ImageFormat};
+    let temp = tempfile::tempdir().unwrap();
+    let service = AppService::new(AppConfig {
+        data_dir: Some(temp.path().into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut rows: Vec<_> = (0..8)
+        .map(|i| record(&service, format!("游戏 {i}")))
+        .collect();
+    for (i, row) in rows.iter_mut().enumerate() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([i as u8, 123, 52, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        row.art = Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner()));
+    }
+    rows[3].art = rows[2].art.clone();
+    let shelf = Shelf {
+        selected: Some(rows[7].instance.id.clone()),
+        rows: Arc::new(rows),
+        accounts: service.accounts().map_err(|e| e.message),
+        login: Ok(None),
+        issues: Arc::default(),
+        storage_attention: None,
+    };
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        for (i, row) in shelf.rows.iter().enumerate() {
+            if i != 6 {
+                row.art.prime_decode(cx);
+            }
+        }
+    });
+    cx.run_until_parked();
+    const COST: usize = 64 * 64 * 4;
+    cx.update(|cx| {
+        assert_eq!(shelf.rows[5].art.cached_still_bytes(cx), Some(COST));
+        shelf.trim_cover_cache(true, 2 * COST, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        for (i, row) in shelf.rows.iter().enumerate() {
+            let keep = matches!(i, 0..=4 | 7);
+            assert_eq!(
+                row.art.cached_still_bytes(cx),
+                keep.then_some(COST),
+                "game {i}"
+            );
+        }
+        shelf.trim_cover_cache(false, 0, cx);
+    });
+    cx.update(|cx| {
+        assert!(
+            shelf
+                .rows
+                .iter()
+                .all(|row| row.art.cached_still_bytes(cx).is_none())
+        );
+        shelf.rows[5].art.prime_decode(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(shelf.rows[5].art.cached_still_bytes(cx), Some(COST)));
+}
+
+#[gpui_kit::test]
 async fn virtual_library_keeps_the_tail_anchor_and_focus_through_the_real_details(
     cx: &mut TestAppContext,
 ) {

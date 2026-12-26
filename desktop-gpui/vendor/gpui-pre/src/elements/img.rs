@@ -650,6 +650,34 @@ impl Image {
         }))
     }
 
+    /// Logical BGRA bytes of a cached anonymous image. Reading dimensions
+    /// never reloads CPU pixels that were transferred to the atlas.
+    pub fn cached_still_bytes(self: &Arc<Self>, cx: &App) -> Option<usize> {
+        let frame = if self.can_animate() {
+            cx.cached_asset::<AssetLogger<ImageDecoder<true>>>(self)
+        } else {
+            cx.cached_asset::<AssetLogger<ImageDecoder>>(self)
+        }?
+        .ok()?;
+        let size = frame.size(0);
+        (size.width.0 as usize)
+            .checked_mul(size.height.0 as usize)?
+            .checked_mul(4)
+    }
+
+    /// Retire only the anonymous image slot. A named animation in another
+    /// view can keep playing even if it uses the same source.
+    pub fn evict_still(self: &Arc<Self>, cx: &mut App) {
+        let frame = if self.can_animate() {
+            cx.take_cached_asset::<AssetLogger<ImageDecoder<true>>>(self)
+        } else {
+            cx.take_cached_asset::<AssetLogger<ImageDecoder>>(self)
+        };
+        if let Some(Ok(frame)) = frame {
+            cx.drop_image(frame, None);
+        }
+    }
+
     /// Retire an encoded image's decoder entry and any uploaded frames.
     /// Call between frames, after the last user has stopped painting it.
     pub fn evict_decoded(self: &Arc<Self>, cx: &mut App) {

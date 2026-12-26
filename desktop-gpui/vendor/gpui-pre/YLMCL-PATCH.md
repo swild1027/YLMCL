@@ -42,6 +42,9 @@ entire animations for static game icons without changing the source file.
 The same 1 MiB and 2:1 transfer thresholds now cover PNGs, JPEGs and
 single-frame GIF/WebP previews too. An atlas miss reconstructs only that
 displayed frame, including EXIF orientation. Multi-frame playback is exempt.
+The launcher can budget inactive stills from cached dimensions, without
+starting a load or reconstructing pixels. Retiring a still does not evict
+its separate animation slot.
 
 On Windows a window can also supply a resource creation device for the
 native D3D11 surface path. There is no public access to the immediate

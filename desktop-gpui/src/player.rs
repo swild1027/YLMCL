@@ -99,6 +99,37 @@ pub struct Shelf {
 }
 
 impl Shelf {
+    // The list is virtualized, but GPUI also caches every texture the player
+    // scrolled past. Keep the active home cards and a bounded warm set.
+    // The source stays available even if the file is later moved offline.
+    pub(crate) fn trim_cover_cache(&self, home: bool, mut budget: usize, cx: &mut gpui_kit::App) {
+        let mut seen = std::collections::HashSet::new();
+        if home {
+            seen.extend(self.visible("", false).into_iter().map(|r| r.art.id()));
+        }
+        let mut retired = Vec::new();
+        for row in self.rows.iter() {
+            let art = &row.art;
+            if !seen.contains(&art.id())
+                && let Some(bytes) = art.cached_still_bytes(cx)
+            {
+                seen.insert(art.id());
+                if bytes <= budget {
+                    budget -= bytes;
+                } else {
+                    retired.push(art.clone());
+                }
+            }
+        }
+        if !retired.is_empty() {
+            cx.defer(move |cx| {
+                for art in retired {
+                    art.evict_still(cx);
+                }
+            });
+        }
+    }
+
     // GPUI's asset cache outlives a row. Reordering, switching instances or
     // deleting one of several identical covers must not evict the others.
     pub(crate) fn retire_old_art(&self, prior: &Self, cx: &mut gpui_kit::App) {

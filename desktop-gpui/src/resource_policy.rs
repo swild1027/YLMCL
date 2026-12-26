@@ -64,6 +64,8 @@ pub(super) struct Retention {
     pub(crate) capacity_reads: u64,
     timer: Option<Task<()>>,
     library: Option<Instant>,
+    cover_deadline: Option<Instant>,
+    cover_budget: Option<(bool, usize)>,
     transfers: Option<Instant>,
     diagnostics: Option<Instant>,
     console: Option<Instant>,
@@ -137,6 +139,36 @@ impl Desktop {
         gpui_windows::set_file_dialog_reuse(!grace.is_zero());
         let mut next = None;
         let hidden = |page| parked || self.page != page;
+        // A full list (including unbounded home search results) owns its
+        // visible tiles. Never guess which subset of a scrolling list is in
+        // view. Only sweep once after leaving, on the existing retirement timer.
+        let home = !hidden(Page::Player);
+        let full_list = !hidden(Page::Library)
+            || !hidden(Page::Manage)
+            || (home && !self.search.read(cx).value().trim().is_empty());
+        let limit = if parked || r.pressured {
+            0
+        } else {
+            mode.limits().1
+        };
+        if full_list {
+            r.cover_budget = None;
+        }
+        // A brief look at the server or another page should not cold-start
+        // the library again. Economy, pressure and a parked window skip the wait.
+        if expired(
+            &mut r.cover_deadline,
+            !full_list
+                && r.cover_budget != Some((home, limit))
+                && self.shelf.as_ref().is_some_and(|s| !s.rows.is_empty()),
+            now,
+            grace.min(Duration::from_secs(6)),
+            &mut next,
+        ) && let Some(shelf) = &self.shelf
+        {
+            shelf.trim_cover_cache(home, limit, cx);
+            r.cover_budget = Some((home, limit));
+        }
         if expired(
             &mut r.library,
             hidden(Page::Library) && self.library_rows.populated(),
