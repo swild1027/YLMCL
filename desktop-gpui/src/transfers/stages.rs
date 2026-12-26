@@ -76,6 +76,7 @@ fn current(task: &Snapshot) -> Option<&Stage> {
             matches!(
                 s.id.as_str(),
                 "installer_inputs"
+                    | "installer_client"
                     | "version_index"
                     | "version_profile"
                     | "fabric_profile"
@@ -106,6 +107,12 @@ pub(super) fn headline(task: &Snapshot, cx: &App) -> Div {
         );
         let mut amount = stage.and_then(stage_amount);
         let mut value = stage.and_then(ratio);
+        // A connection is not a zero-throughput download. Once the first
+        // bytes arrive the actual byte meter replaces the connection state.
+        if stage.is_some_and(|s| s.id == "installer_client" && s.completed == Some(0)) {
+            amount = Some("正在查找可用文件…".into());
+            value = None;
+        }
         // The engine's file counter covers only the install, never the ZIP.
         if matches!(
             task.phase.as_str(),
@@ -163,6 +170,7 @@ fn useful(s: &Stage) -> bool {
     !matches!(
         s.id.as_str(),
         "preparing"
+            | "preparing_loader"
             | "transaction_open"
             | "staging_marker"
             | "staging"
@@ -184,11 +192,24 @@ fn draw_row(task: &Snapshot, s: &Stage, cx: &App) -> impl IntoElement + use<> {
     let t = cx.theme();
     let label = kind_label(task, s);
     let (text, ink) = match s.state {
+        Status::Done if is_file(&s.id) => ("就绪", t.primary),
+        Status::Done if s.id.starts_with("prefetch_") => ("已缓存", t.primary),
         Status::Done => ("完成", t.primary),
+        Status::Incomplete
+            if s.id.starts_with("prefetch_")
+                && s.total.is_none()
+                && matches!(
+                    task.state,
+                    State::Succeeded | State::Running | State::Paused
+                ) =>
+        {
+            ("已交接", t.muted_foreground)
+        }
         Status::Active if super::needs_files(task.state, &task.phase) => {
             ("待补齐", super::waiting_ink(cx))
         }
         Status::Active if active => (state(task.state), state_color(task.state, cx)),
+        Status::Waiting if live && is_file(&s.id) => ("待核对", t.muted_foreground),
         Status::Waiting => (if live { "等待" } else { "未开始" }, t.muted_foreground),
         _ => (
             "未完成",
@@ -262,23 +283,40 @@ pub(super) fn steps(task: &Snapshot, cx: &App) -> Option<Div> {
     if !archive && rows.len() < 2 && !task.task_kind().prepares_game() {
         return None;
     }
-    // Keep live work above the fold on long installations. Limit reordering
-    // to the completed prefix so parallel groups keep their relative order.
-    if rows.len() > 6 && matches!(task.state, State::Running | State::Paused) {
-        let completed = rows.iter().take_while(|s| s.state == Status::Done).count();
-        if completed >= 4 && completed < rows.len() {
-            rows.rotate_left(completed);
-        }
+    // A long Forge step must not push concurrent transfers off the screen.
+    // Keep each group in start order and put completed work below live rows.
+    let multi = rows.iter().filter(|s| s.state == Status::Active).count() > 1;
+    let caching = rows.iter().any(|s| s.id.starts_with("prefetch_"));
+    if matches!(task.state, State::Running | State::Paused) {
+        rows.sort_by_key(|s| match s.state {
+            Status::Active => 0,
+            Status::Waiting => 1,
+            _ => 2,
+        });
     }
     let mut panel =
         ui::panel(cx)
             .gap_1()
             .child(ui::row().mb_2().child(ui::section("分阶段进度")).when(
-                rows.iter().filter(|s| s.state == Status::Active).count() > 1
-                    && task.state == State::Running
-                    && task.phase != "awaiting_files",
+                multi && task.state == State::Running && task.phase != "awaiting_files",
                 |d| d.child(ui::note("多项同时进行", cx)),
             ));
+    if caching {
+        panel = panel.child(
+            ui::note(
+                if rows
+                    .iter()
+                    .any(|s| s.total.is_none() && s.id.starts_with("prefetch_"))
+                {
+                    "预取只统计已核对的缓存。其余文件交给安装步骤处理，文件就绪时会再核对一次。"
+                } else {
+                    "安装期间先把能验证的文件存进缓存。后续核对游戏目录时会复用这些文件。"
+                },
+                cx,
+            )
+            .mb_1(),
+        );
+    }
     if archive {
         panel = panel.child(
             ui::note(

@@ -22,7 +22,7 @@ mod staging;
 pub use staging::TailTransfer;
 use staging::{ReadyCopies, TransferTail};
 mod revision;
-pub use prefetch::CachePreparation;
+pub use prefetch::{CachePreparation, LoaderCacheProgress};
 pub mod zip;
 pub use natives::materialize_launch_natives;
 pub use revision::{lock_client_root, LockedClientRoot};

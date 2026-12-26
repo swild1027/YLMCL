@@ -210,7 +210,14 @@ impl Job {
                     .into(),
                 )
             } else if active && !can_pause && snapshot.phase != "awaiting_files" {
-                Some("当前正在运行安装程序或提交结果，可离开此页，等待操作完成。".into())
+                Some(
+                    match snapshot.phase.as_str() {
+                        "preparing_loader" => "准备安装所需文件时可以离开此页，下载会继续。",
+                        "installing_loader" => "安装程序正在后台运行，可以离开此页。",
+                        _ => "正在处理安装文件，可以离开此页，等待操作完成。",
+                    }
+                    .into(),
+                )
             } else {
                 None
             }

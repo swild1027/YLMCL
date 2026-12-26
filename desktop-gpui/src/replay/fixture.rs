@@ -1,4 +1,5 @@
 //! Only loopback metadata and fresh local test records; never use a user profile.
+mod loader;
 use gpui_kit::Result;
 use serde_json::json;
 use std::{io, path::Path, sync::Arc, time::Duration};
@@ -27,28 +28,34 @@ impl Drop for Fixture {
 
 impl Fixture {
     pub fn start(runtime: &Runtime, data: &Path, agent: bool) -> Result<Self> {
-        let (endpoint, metadata) = runtime.block_on(async {
-            let listener = TcpListener::bind("127.0.0.1:0").await?;
-            let endpoint = format!("http://{}", listener.local_addr()?);
-            let task = tokio::spawn(async move {
-                while let Ok((stream, _)) = listener.accept().await {
-                    tokio::spawn(async move {
-                        // Each test request is local and bounded; no forwarding.
-                        let _ = tokio::time::timeout(Duration::from_secs(2), respond(stream)).await;
-                    });
-                }
-            });
-            Ok::<_, io::Error>((endpoint, task))
-        })?;
         let variant = if agent {
             std::env::var("YLMCL_REPLAY_LIBRARY").unwrap_or_default()
         } else {
             String::new()
         };
+        let (endpoint, metadata,installer_java_candidates) = runtime.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint = format!("http://{}", listener.local_addr()?);
+            let loader=if variant=="forge-flow"{
+                Some(Arc::new(loader::Server::new(data,&endpoint)?))
+            }else{None};
+            let java=loader.as_ref().map(|server|server.java()).into_iter().collect();
+            let task = tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let loader=loader.clone();
+                    tokio::spawn(async move {
+                        // Each test request is local and bounded; no forwarding.
+                        let _ = tokio::time::timeout(Duration::from_secs(4), respond(stream,loader.as_deref())).await;
+                    });
+                }
+            });
+            Ok::<_, io::Error>((endpoint, task,java))
+        })?;
         let pack_fixture = matches!(variant.as_str(), "pack-files" | "pack-pair");
         let service = Arc::new(
             AppService::new(AppConfig {
                 pack_fixture,
+                installer_java_candidates,
                 pack_inbox: Some(data.join("Downloads")),
                 manifest_url: format!("{endpoint}/manifest"),
                 java_api_url: endpoint.clone(),
@@ -139,7 +146,7 @@ impl Fixture {
             });
         }
         let games: &[(&str, &str)] = match variant.as_str() {
-            "empty" | "recovery" => &[],
+            "empty" | "recovery" | "forge-flow" => &[],
             "installed" | "worlds" => &[
                 ("云杉溪谷", "1.21.1"),
                 ("日落群岛", "1.20.1"),
@@ -224,7 +231,7 @@ impl Fixture {
         }
         if matches!(
             variant.as_str(),
-            "empty" | "recovery" | "installed" | "twins" | "one" | "storage" | "worlds"
+            "empty" | "recovery" | "installed" | "twins" | "one" | "storage" | "worlds" | "forge-flow"
         ) {
             return Ok(Self {
                 service,
@@ -272,7 +279,7 @@ impl Fixture {
 // and subsequent UI choice, never successful JVM startup or world entry.
 const CLIENT: &str = "YLMCL UI replay fixture, no executable content";
 const INDEX: &str = r#"{"objects":{}}"#;
-async fn respond(mut stream: TcpStream) -> io::Result<()> {
+async fn respond(mut stream: TcpStream,loader:Option<&loader::Server>) -> io::Result<()> {
     let mut request = Vec::new();
     let mut chunk = [0; 1024];
     while !request.windows(4).any(|pair| pair == b"\r\n\r\n") {
@@ -291,6 +298,9 @@ async fn respond(mut stream: TcpStream) -> io::Result<()> {
         })
         .and_then(|line| line.split_ascii_whitespace().next())
         .unwrap_or_default();
+    if let Some(server)=loader{
+        return server.respond(route,&mut stream).await;
+    }
     let endpoint = format!("http://{}", stream.local_addr()?);
     let fixture_page;
     // A minimal, non-executable ZIP with only a pack.mcmeta. Both metadata

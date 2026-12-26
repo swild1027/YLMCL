@@ -103,7 +103,61 @@ impl<R> TaskFacts<R> {
 }
 
 impl TaskFacts {
-    fn into_snapshot(self) -> DownloadTaskSnapshot {
+    /// Derive the status of local processor products only from a complete
+    /// install receipt. Some earlier receipts counted their FileStaged events
+    /// in the global total without identifying the client or library role.
+    fn reconcile_local_staging(&mut self) {
+        if self.state != State::Succeeded
+            || self.phase != "succeeded"
+            || self.error.is_some()
+            || !self.execution.failed_files.is_empty()
+            || self.execution.failed_files_dropped != 0
+            || !self
+                .stages
+                .iter()
+                .any(|s| s.id == "committing" && s.state == StageState::Done)
+            || !self
+                .stages
+                .iter()
+                .any(|s| s.id == "installing_loader" && s.state == StageState::Done)
+            || !self
+                .execution
+                .progress
+                .as_ref()
+                .is_some_and(|p| p.completed > 0 && p.total == Some(p.completed))
+        {
+            return;
+        }
+        let Some(activity) = self
+            .execution
+            .activity
+            .as_mut()
+            .filter(|a| a.files_in_progress == 0)
+        else {
+            return;
+        };
+        for group in &mut activity.file_groups {
+            if !matches!(group.role.as_str(), "client" | "library")
+                || group.in_progress != 0
+                || group.completed >= group.total
+            {
+                continue;
+            }
+            if let Some(s) = self.stages.iter_mut().find(|s| {
+                s.id == group.role
+                    && s.state == StageState::Waiting
+                    && s.completed == Some(group.completed as u64)
+                    && s.total == Some(group.total as u64)
+            }) {
+                group.completed = group.total;
+                s.completed = s.total;
+                s.state = StageState::Done;
+            }
+        }
+    }
+
+    fn into_snapshot(mut self) -> DownloadTaskSnapshot {
+        self.reconcile_local_staging();
         // Older receipts also identify how the saved file was verified.
         // Never substitute bytes received (a cache hit may receive none).
         let verified_bytes = if DownloadKind::from_wire(&self.kind) == DownloadKind::Url

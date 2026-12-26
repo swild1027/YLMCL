@@ -80,6 +80,40 @@ impl Job {
             StageState::Active
         };
     }
+    pub(crate) fn record_loader_cache(&self, update: ylmcl_orchestrator::LoaderCacheProgress) {
+        use ylmcl_core::FileRole;
+        let id = match update.role {
+            FileRole::AssetIndex => "prefetch_index",
+            FileRole::AssetObject => "prefetch_assets",
+            FileRole::Library => "prefetch_libraries",
+            _ => return,
+        };
+        let mut rows = self.stages.lock().unwrap();
+        let at = rows.iter().position(|s| s.id == id).unwrap_or_else(|| {
+            rows.push(DownloadStage {
+                id: id.into(),
+                state: StageState::Active,
+                completed: None,
+                total: None,
+                unit: Some("files".into()),
+            });
+            rows.len() - 1
+        });
+        let row = &mut rows[at];
+        row.completed = Some(update.available as u64);
+        row.total = Some(update.candidates as u64);
+        if update.settled {
+            if update.available == update.candidates {
+                row.state = StageState::Done;
+            } else {
+                // The inventory owns the remaining candidates, including local
+                // donors. Keep the measured subset, never claim they downloaded.
+                row.total = None;
+                row.state = StageState::Incomplete;
+            }
+        }
+    }
+
     pub(crate) fn record_stage_event(&self, event: &InstallEvent) {
         match event {
             InstallEvent::Committed {
@@ -117,6 +151,7 @@ impl Job {
                 match state {
                     InstallState::Recovering => {
                         self.finish_stage("preparing");
+                        self.finish_stage("preparing_loader");
                         self.finish_stage("installing_loader");
                     }
                     // Sequential planning phases end when their successor starts.

@@ -1,6 +1,7 @@
 //! A bounded set of known artifacts can fetch during asset-index resolution.
 //! The same futures are consumed by normal staging, so no file gains a second
 //! attempt budget. Workers only write the cache and always settle before commit.
+mod loader;
 use super::*;
 use tokio::{runtime::Handle, sync::oneshot};
 
@@ -20,6 +21,31 @@ struct ObjectWindow {
     shared: Discovery,
     limit: usize,
     wait_limit: Option<Duration>,
+}
+
+/// Measured cache work only. The install still has to validate and stage
+/// every destination, including files prepared by the processors.
+#[derive(Clone, Copy, Debug)]
+pub struct LoaderCacheProgress {
+    pub role: FileRole,
+    pub available: usize,
+    pub candidates: usize,
+    pub settled: bool,
+}
+#[derive(Clone)]
+struct LoaderWindow {
+    slots: Arc<tokio::sync::Semaphore>,
+    observer: Arc<dyn Fn(LoaderCacheProgress) + Send + Sync>,
+}
+impl LoaderWindow {
+    fn report(&self, role: FileRole, available: usize, candidates: usize, settled: bool) {
+        (self.observer)(LoaderCacheProgress {
+            role,
+            available,
+            candidates,
+            settled,
+        });
+    }
 }
 
 /// Stop admission and join workers without tying their lifetime to the waiter.
@@ -146,104 +172,6 @@ impl InstallOrchestrator {
             .min(capacity.saturating_sub(1))
     }
 
-    /// Start the same verified, bounded futures used by normal staging. No
-    /// processor output or game file is published during loader execution.
-    pub async fn prepare_during_loader(
-        &self,
-        plan: &InstallPlan,
-        cancel: &CancelToken,
-    ) -> Result<Option<CachePreparation>, OrchestratorError> {
-        let limit = self.preparation_window();
-        if limit == 0 {
-            return Ok(None);
-        }
-        let cache = self
-            .config
-            .download_cache
-            .clone()
-            .unwrap_or_else(|| plan.layout.root_game_dir.join(".ylmcl-download-cache"));
-        let cache = ylmcl_download::hold_cache_use(&cache, cancel).await?;
-        let options = InstallOptions {
-            cancel: cancel.clone(),
-            ..Default::default()
-        };
-        if let Some(index) = plan
-            .asset_index
-            .as_ref()
-            .filter(|i| !i.file.path(&plan.layout).is_file())
-        {
-            if let ChecksumRef::Sha1 { hex } = &index.file.checksum {
-                let spec = DownloadSpec::new(
-                    index.file.sources.iter().map(|s| s.url.clone()),
-                    hex.clone(),
-                    index.file.size,
-                );
-                let (tx, rx) = oneshot::channel();
-                let shared = Arc::new(std::sync::Mutex::new(Some(Pending::new())));
-                let stop = cancel.child();
-                let mut early = CachePreparation::new(stop.clone());
-                early.pending.insert(hex.to_ascii_lowercase(), rx);
-                early.discovery = Some(shared.clone());
-                let this = self.clone();
-                let mut plan = plan.clone();
-                early.work.tasks.spawn(async move {
-                    let result = this
-                        .early_fetch(&cache, &spec, &stop, EarlyKind::Metadata, None)
-                        .await;
-                    let blob = result.as_ref().ok().and_then(|r| match &r.input {
-                        StagingInput::Cache(blob) => Some(blob.clone()),
-                        StagingInput::Local(_) | StagingInput::Donor(_) => None,
-                    });
-                    let _ = tx.send(result);
-                    let Some(blob) = blob else {
-                        return;
-                    };
-                    if stop.is_cancelled() || shared.lock().unwrap().is_none() {
-                        return;
-                    }
-                    use tokio::io::AsyncReadExt;
-                    let Ok(file) = tokio::fs::File::open(blob.path()).await else {
-                        return;
-                    };
-                    let mut bytes = Vec::new();
-                    if file
-                        .take((16 << 20) + 1)
-                        .read_to_end(&mut bytes)
-                        .await
-                        .is_err()
-                        || bytes.len() > 16 << 20
-                        || !ylmcl_storage::sha1_hex(&bytes)
-                            .eq_ignore_ascii_case(&spec.checksum.value)
-                    {
-                        return;
-                    }
-                    if apply_asset_index_bytes(&mut plan, &bytes).is_err()
-                        || Self::validate_asset_paths(&plan).is_err()
-                    {
-                        return;
-                    }
-                    // The plan now owns its paths and digests; fetching objects
-                    // need not keep the verified JSON bytes alive across I/O.
-                    drop(bytes);
-                    this.fill_object_window(
-                        plan.assets.objects.into_iter(),
-                        |a| !plan.layout.assets_dir.join(a.relative_path()).is_file(),
-                        ObjectWindow {
-                            cache,
-                            stop,
-                            shared,
-                            limit,
-                            wait_limit: None,
-                        },
-                    )
-                    .await;
-                });
-                return Ok(Some(early));
-            }
-        }
-        Ok(self.start_cache_preparation(plan, &cache, &options, true))
-    }
-
     /// Overlap read-only verification with bounded, cache-only acquisitions.
     /// Handoff closes admissions without cancelling already-started transfers.
     pub(super) async fn during_verification<T: Send + 'static>(
@@ -280,6 +208,7 @@ impl InstallOrchestrator {
                             limit,
                             wait_limit,
                         },
+                        None,
                     )
                     .await;
             });
@@ -301,6 +230,44 @@ impl InstallOrchestrator {
         assets: impl Iterator<Item = ylmcl_core::AssetObject>,
         wanted: impl Fn(&ylmcl_core::AssetObject) -> bool,
         window: ObjectWindow,
+        loader: Option<(LoaderWindow, usize)>,
+    ) {
+        // A fully warm directory may skip every member. Check the gate even
+        // when this filter yields no downloads, so handoff never scans on.
+        let stop = window.stop.clone();
+        let gate = window.shared.clone();
+        let queue = assets
+            .take_while(|_| !stop.is_cancelled() && gate.lock().unwrap().is_some())
+            .filter_map(|asset| {
+                if !wanted(&asset) {
+                    return None;
+                }
+                let sha = asset.hash_hex();
+                if asset.size.is_some_and(|n| n >= 1024 * 1024)
+                    && self
+                        .config
+                        .asset_object_sources
+                        .hint(&sha, asset.size)
+                        .is_some()
+                {
+                    return None;
+                }
+                Some(DownloadSpec::new(
+                    [asset.download_url(self.config.asset_base_url.as_deref())],
+                    sha,
+                    asset.size,
+                ))
+            });
+        self.fill_window(queue, window, EarlyKind::Asset, loader)
+            .await;
+    }
+
+    async fn fill_window(
+        &self,
+        mut queue: impl Iterator<Item = DownloadSpec>,
+        window: ObjectWindow,
+        kind: EarlyKind,
+        loader: Option<(LoaderWindow, usize)>,
     ) {
         let ObjectWindow {
             cache,
@@ -309,53 +276,77 @@ impl InstallOrchestrator {
             limit,
             wait_limit,
         } = window;
+        let role = if matches!(kind, EarlyKind::Asset) {
+            FileRole::AssetObject
+        } else {
+            FileRole::Library
+        };
+        let mut ready = 0;
+        let report = |available: usize, settled: bool| {
+            if let Some((cohort, planned)) = &loader {
+                if *planned != 0 && !stop.is_cancelled() {
+                    cohort.report(role, available, *planned, settled);
+                }
+            }
+        };
         let mut workers = JoinSet::new();
-        for asset in assets {
+        let mut started = false;
+        loop {
             if stop.is_cancelled() || shared.lock().unwrap().is_none() {
                 break;
             }
-            if !wanted(&asset) {
-                continue;
-            }
-            let sha = asset.hash_hex();
-            if asset.size.is_some_and(|n| n >= 1024 * 1024)
-                && self
-                    .config
-                    .asset_object_sources
-                    .hint(&sha, asset.size)
-                    .is_some()
-            {
-                continue;
-            }
+            let Some(spec) = queue.next() else { break };
+            let slot = if let Some((cohort, _)) = &loader {
+                tokio::select! {
+                    biased;
+                    _=stop.wait()=>break,
+                    result=cohort.slots.clone().acquire_owned()=>result.ok(),
+                }
+            } else {
+                None
+            };
             let (tx, rx) = oneshot::channel();
             {
                 let mut guard = shared.lock().unwrap();
                 let Some(pending) = guard.as_mut() else { break };
-                let std::collections::hash_map::Entry::Vacant(slot) = pending.entry(sha.clone())
-                else {
+                let key = spec.checksum.value.to_ascii_lowercase();
+                let std::collections::hash_map::Entry::Vacant(entry) = pending.entry(key) else {
                     continue;
                 };
-                slot.insert(rx);
+                entry.insert(rx);
             }
-            let spec = DownloadSpec::new(
-                [asset.download_url(self.config.asset_base_url.as_deref())],
-                sha,
-                asset.size,
-            );
+            if !started {
+                started = true;
+                report(0, false);
+            }
             let (owner, cache, stop) = (self.clone(), cache.clone(), stop.clone());
             workers.spawn(async move {
+                let _slot = slot;
                 let result = owner
-                    .early_fetch(&cache, &spec, &stop, EarlyKind::Asset, wait_limit)
+                    .early_fetch(&cache, &spec, &stop, kind, wait_limit)
                     .await;
                 let ok = result.is_ok();
                 let _ = tx.send(result);
                 ok
             });
-            if workers.len() >= limit && !matches!(workers.join_next().await, Some(Ok(true))) {
-                break;
+            if workers.len() >= limit {
+                if !matches!(workers.join_next().await, Some(Ok(true))) {
+                    break;
+                }
+                ready += 1;
+                if ready <= 4 || ready % 16 == 0 {
+                    report(ready, false);
+                }
             }
         }
-        while workers.join_next().await.is_some() {}
+        while let Some(result) = workers.join_next().await {
+            if matches!(result, Ok(true)) {
+                ready += 1;
+            }
+        }
+        if started {
+            report(ready, true);
+        }
     }
 
     async fn early_fetch(

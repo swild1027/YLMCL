@@ -267,3 +267,105 @@ async fn interrupted_loader_joins_waiting_prefetch_without_opening_a_new_request
     assert_no_transaction_leftovers(&root);
     client.notify_one();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn rolling_loader_window_crosses_the_first_batch_without_consuming_owned_inputs() {
+    let (_guard, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let index = br#"{"objects":{}}"#;
+    let mut plan = indexed_plan(&root, &home, &server, index);
+    server.set_body("/index", index.as_slice());
+    let gate = server.gate("/index");
+    server.set_body("/client", b"client");
+    server.set_body("/lib", b"lib");
+    for n in 0..24 {
+        let name = format!("sq{n}");
+        let path = format!("/r{n}");
+        server.set_body(&path, name.as_bytes());
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("{n}.jar"),
+            &server.url(&path),
+            name.as_bytes(),
+        ));
+    }
+    let orch = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            prefetch_concurrency: 4,
+            asset_base_url: Some(server.base.clone()),
+            ..Default::default()
+        },
+    );
+    let counts = Arc::new(Mutex::new(Vec::new()));
+    let record = counts.clone();
+    let inputs = std::collections::HashSet::from([sha1_hex(b"client"), sha1_hex(b"lib")]);
+    let early = orch
+        .prepare_loader_observed(&plan, &Default::default(), &inputs, move |s| {
+            record.lock().unwrap().push(s)
+        })
+        .await
+        .unwrap();
+    wait_until(|| {
+        counts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.role == FileRole::Library && s.available == 24 && s.settled)
+    })
+    .await;
+    assert_eq!(server.hits("/index"), 1);
+    assert_eq!(server.hits("/lib"), 0);
+    assert_eq!(server.hits("/client"), 0);
+    assert!(!root.join("libraries/1.jar").exists());
+    gate.notify_one();
+    let result = orch
+        .install_prepared(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            Default::default(),
+            early,
+        )
+        .await
+        .unwrap();
+    assert!(result.marker.is_file());
+    for n in 0..24 {
+        assert_eq!(server.hits(&format!("/r{n}")), 1)
+    }
+    assert_eq!(server.hits("/client"), 1);
+    assert_eq!(server.hits("/lib"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn cancelling_a_rolling_window_stops_admission_and_releases_cache_leases() {
+    let (_guard, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let index = br#"{"objects":{}}"#;
+    let plan = indexed_plan(&root, &home, &server, index);
+    server.set_body("/index", index.as_slice());
+    server.set_body("/lib", b"lib");
+    let _gate = server.gate("/lib");
+    let cancel = ylmcl_download::CancelToken::default();
+    let orch = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig::default(),
+    );
+    let prep = orch
+        .prepare_during_loader(&plan, &cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    wait_until(|| server.hits("/lib") == 1).await;
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(4), prep.settle())
+        .await
+        .unwrap();
+    assert_eq!(server.hits("/lib"), 1);
+    assert!(!root.join("libraries/prepared.jar").exists());
+    assert!(!root.join("versions/test/test.json").exists());
+}

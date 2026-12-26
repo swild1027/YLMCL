@@ -120,6 +120,7 @@ fn allows_pause(phase: &str) -> bool {
             | "downloading"
             | "staging"
             | "retrying"
+            | "preparing_loader"
             | "waiting_for_install"
             | "resolving_source"
             | "reading_manifest"
@@ -461,6 +462,29 @@ impl Job {
     /// The same check-then-close transition is used by staged files and game
     /// installs. No progress observer grants permission to publish.
     pub(crate) async fn admit_publication(&self) -> Result<(), CommandError> {
+        self.when_running("transfer cancelled before publish", || {
+            self.control
+                .store(ControlMode::Publishing as u8, Ordering::Release);
+        })
+        .await
+    }
+
+    /// Accept a pause or admit the first processor under the same lock.
+    /// Once the loader owns the job it may still be cancelled, not paused.
+    pub(crate) async fn begin_processors(&self, steps: usize) -> Result<(), CommandError> {
+        self.when_running("transfer cancelled before running processors", || {
+            self.finish_stage("preparing_loader");
+            self.set_phase("installing_loader");
+            self.stage_count("installing_loader", 0, steps as u64, "steps");
+        })
+        .await
+    }
+
+    async fn when_running(
+        &self,
+        reason: &'static str,
+        transition: impl FnOnce(),
+    ) -> Result<(), CommandError> {
         loop {
             self.checkpoint().await?;
             let _delivery = self.delivery.lock().unwrap();
@@ -471,12 +495,9 @@ impl Job {
                 || self.control_mode() != ControlMode::Open
                 || self.cancel.is_cancelled()
             {
-                return Err(crate::source::cancellation_error(
-                    "transfer cancelled before publish",
-                ));
+                return Err(crate::source::cancellation_error(reason));
             }
-            self.control
-                .store(ControlMode::Publishing as u8, Ordering::Release);
+            transition();
             return Ok(());
         }
     }

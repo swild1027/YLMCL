@@ -771,3 +771,147 @@ async fn committed_handoff_keeps_new_admission_closed() {
     app.wait_for_idle_exit().await.unwrap().commit();
     assert!(app.wait_for_idle_exit().await.is_err());
 }
+
+#[test]
+fn loader_cache_transfer_and_install_receipts_remain_distinct() {
+    use ylmcl_core::FileRole;
+    use ylmcl_orchestrator::LoaderCacheProgress;
+    let task = Job::new("fixture".into(), PathBuf::new(), "install".into());
+    task.record_loader_cache(LoaderCacheProgress {
+        role: FileRole::AssetObject,
+        available: 3,
+        candidates: 7,
+        settled: false,
+    });
+    task.record_loader_cache(LoaderCacheProgress {
+        role: FileRole::Library,
+        available: 4,
+        candidates: 4,
+        settled: true,
+    });
+    {
+        let stages = task.stages.lock().unwrap();
+        assert_eq!(stages[0].state, StageState::Active);
+        assert_eq!((stages[0].completed, stages[0].total), (Some(3), Some(7)));
+        assert_eq!(stages[1].state, StageState::Done);
+    }
+    task.record_loader_cache(LoaderCacheProgress {
+        role: FileRole::AssetObject,
+        available: 5,
+        candidates: 7,
+        settled: true,
+    });
+    let stages = task.stages.lock().unwrap();
+    assert_eq!((stages[0].completed, stages[0].total), (Some(5), None));
+    assert_eq!(stages[0].state, StageState::Incomplete);
+    assert!(task.progress().is_none());
+    assert!(task.activity().file_groups.is_empty());
+}
+
+#[test]
+fn only_complete_install_evidence_can_reconcile_unpaired_processor_groups() {
+    use ylmcl_contract::{InstallFileGroup, JobProgress};
+    let dir = tempfile::tempdir().unwrap();
+    let job = register(dir.path(), &Tasks::default());
+    let mut facts = job
+        .task_record
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .facts
+        .clone();
+    facts.state = State::Succeeded;
+    facts.phase = "succeeded".into();
+    facts.execution.progress = Some(JobProgress {
+        completed: 115,
+        total: Some(115),
+    });
+    let mut view = job.activity();
+    for (role, total, completed) in [("client", 1, 0), ("library", 114, 69)] {
+        view.file_groups.push(InstallFileGroup {
+            role: role.into(),
+            total,
+            completed,
+            in_progress: 0,
+        });
+        facts.stages.push(DownloadStage {
+            id: role.into(),
+            total: Some(total as u64),
+            completed: Some(completed as u64),
+            unit: Some("files".into()),
+            state: StageState::Waiting,
+        });
+    }
+    facts.execution.activity = Some(view);
+    for id in ["installing_loader", "committing"] {
+        facts.stages.push(DownloadStage {
+            id: id.into(),
+            total: None,
+            completed: None,
+            unit: None,
+            state: StageState::Done,
+        });
+    }
+    let exact = facts.clone().into_snapshot();
+    let counts = |view: &DownloadTaskSnapshot| {
+        ["client", "library"].map(|id| view.stages.iter().find(|s| s.id == id).unwrap().completed)
+    };
+    assert_eq!(counts(&exact), [Some(1), Some(114)]);
+    assert!(exact
+        .execution
+        .activity
+        .unwrap()
+        .file_groups
+        .iter()
+        .all(|g| g.completed == g.total));
+    for problem in 0..5 {
+        let mut partial = facts.clone();
+        match problem {
+            0 => partial.state = State::Failed,
+            1 => partial.stages.last_mut().unwrap().state = StageState::Active,
+            2 => partial.execution.progress.as_mut().unwrap().completed = 114,
+            3 => {
+                partial
+                    .execution
+                    .activity
+                    .as_mut()
+                    .unwrap()
+                    .files_in_progress = 1
+            }
+            _ => partial.execution.failed_files_dropped = 1,
+        }
+        let status = partial.into_snapshot();
+        assert_eq!(counts(&status), [Some(0), Some(69)]);
+    }
+}
+
+#[tokio::test]
+async fn a_preparation_pause_holds_the_processor_gate_and_cancel_breaks_it() {
+    for cancelled in [false, true] {
+        let job = Job::new("loader".into(), PathBuf::new(), "Forge".into());
+        job.set_phase("preparing_loader");
+        assert!(job.activity().can_pause);
+        assert!(job.set_paused(true));
+        let entering = job.begin_processors(6);
+        tokio::pin!(entering);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), &mut entering)
+                .await
+                .is_err()
+        );
+        assert_eq!(job.phase(), "preparing_loader");
+        if cancelled {
+            job.cancel.cancel_by_user();
+            assert!(entering.await.is_err());
+            assert_ne!(job.phase(), "installing_loader");
+        } else {
+            assert!(job.set_paused(false));
+            entering.await.unwrap();
+            assert_eq!(job.phase(), "installing_loader");
+            assert!(!job.set_paused(true));
+            assert!(!job.activity().can_pause);
+            assert_eq!(job.control_mode(), crate::job::ControlMode::Open);
+        }
+    }
+}

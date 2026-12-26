@@ -964,15 +964,19 @@ pub(crate) async fn run(
     // processor products in the same transaction as every other material and the version marker.
     let mut early = None;
     let processor_workspace = if let Some(phase) = installer {
+        let supplied = crate::installer::supplied_inputs(&phase.material);
+        let observed = Arc::clone(&job);
         early = match orchestrator
-            .prepare_during_loader(&input.plan, &job.cancel)
+            .prepare_loader_observed(&input.plan, &job.cancel, &supplied, move |update| {
+                observed.record_loader_cache(update);
+            })
             .await
         {
             Ok(early) => early,
             Err(_) if job.cancel.is_cancelled() => return JobOutcome::Cancelled,
             Err(error) => return JobOutcome::Failed(install_error(error)),
         };
-        job.set_phase("installing_loader");
+        job.set_phase("preparing_loader");
         match run_installer_phase(&job, &events, &service, &settings, phase).await {
             Ok((scratch, files, products)) => {
                 if let Err(error) =

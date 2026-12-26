@@ -7,6 +7,7 @@
 //! commits the marker afterwards; until that commits, an old instance keeps
 //! working.
 
+mod inputs;
 pub(crate) mod owned;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -52,6 +53,42 @@ pub(crate) struct InstallerJob<'a> {
     pub(crate) job_id: &'a str,
     pub(crate) material: &'a InstallerMaterial,
     pub(crate) installer_java: Option<&'a Path>,
+}
+
+/// Hash-addressed inputs handled by the installer should never enter the
+/// speculative queue. The processor-free case owns only embedded libraries.
+pub(crate) fn supplied_inputs(material: &InstallerMaterial) -> std::collections::HashSet<String> {
+    let active = material
+        .install_profile
+        .get("processors")
+        .and_then(Value::as_array)
+        .is_some_and(|s| !s.is_empty());
+    let mut digests: std::collections::HashSet<_> = material
+        .install_profile
+        .get("libraries")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.pointer("/downloads/artifact"))
+        .filter(|item| {
+            active
+                || item
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+        })
+        .filter_map(|item| item.get("sha1")?.as_str().map(str::to_ascii_lowercase))
+        .collect();
+    if active {
+        if let Some(hash) = material
+            .base_document
+            .pointer("/downloads/client/sha1")
+            .and_then(Value::as_str)
+        {
+            digests.insert(hash.to_ascii_lowercase());
+        }
+    }
+    digests
 }
 
 /// Execute the installer for `material` and publish its generated files.
@@ -111,76 +148,24 @@ pub(crate) async fn run(
         config,
         installed,
     };
-    let inputs = tools
-        .iter()
-        .filter(|t| has_processors || t.url.as_deref().is_none_or(str::is_empty))
-        .count();
-    let mut ready = 0;
-    if let Some(j) = progress.filter(|_| inputs > 0) {
-        j.stage_count("installer_inputs", 0, inputs as u64, "files");
-    }
-    for tool in &tools {
-        let target = libraries.join(safe_relative(&tool.path)?);
-        let url = tool.url.as_deref().filter(|url| !url.is_empty());
-        if !has_processors && url.is_some() {
-            continue;
-        }
-        let Some(sha1) = tool.sha1.as_deref() else {
-            return Err(CommandError::new(
-                ErrorCode::InstallFailed,
-                format!(
-                    "installer tool library {} declares no SHA-1; refusing an unverified installer input",
-                    tool.path
-                ),
-            ));
-        };
-        if let Some(url) = url {
-            acquisition
-                .ensure_downloaded(url, sha1, tool.size, &target, cancel)
-                .await?;
-        } else {
-            let bytes = ylmcl_orchestrator::zip::read_zip_entry(
-                &material.bytes,
-                &format!("maven/{}", tool.path),
-                128 * 1024 * 1024,
-            )
-            .map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!(
-                        "cannot read embedded installer library {}: {error}",
-                        tool.path
-                    ),
-                )
-            })?;
-            let expected = ylmcl_storage::ExpectedSha1::new(sha1, tool.size)
-                .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
-            if ylmcl_storage::sha1_hex(&bytes) != expected.hex()
-                || expected
-                    .size()
-                    .is_some_and(|size| size != bytes.len() as u64)
-            {
-                return Err(CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!(
-                        "embedded installer library {} failed integrity verification",
-                        tool.path
-                    ),
-                ));
-            }
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    CommandError::new(ErrorCode::InstallFailed, error.to_string())
-                })?;
-            }
-            ylmcl_storage::write_atomic(&target, &bytes)
-                .await
-                .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
-        }
-        ready += 1;
-        if let Some(j) = progress {
-            j.stage_count("installer_inputs", ready, inputs as u64, "files");
-        }
+    let base = safe_name(&material.base_version);
+    let base_jar = game_dir
+        .join("versions")
+        .join(&base)
+        .join(format!("{base}.jar"));
+    acquisition
+        .prepare_inputs(
+            material,
+            &tools,
+            &libraries,
+            client.as_ref(),
+            &base_jar,
+            cancel,
+            progress,
+        )
+        .await?;
+    if let Some(job) = progress {
+        job.checkpoint().await?;
     }
     if !has_processors {
         return Ok(InstallerOutcome {
@@ -241,19 +226,6 @@ pub(crate) async fn run(
             "安装器 Java 的架构与当前平台不符。",
         ));
     }
-
-    // The installer reads the base client jar; it is also the client the
-    // later install plan expects, so a verified copy is not downloaded twice.
-    let base = safe_name(&material.base_version);
-    let base_jar = game_dir
-        .join("versions")
-        .join(&base)
-        .join(format!("{base}.jar"));
-    let (client_url, client_sha1, client_size) =
-        client.expect("only processors need the base client");
-    acquisition
-        .ensure_downloaded(&client_url, &client_sha1, client_size, &base_jar, cancel)
-        .await?;
 
     let cache = live_root
         .join(".ylmcl")
@@ -366,6 +338,10 @@ pub(crate) async fn run(
         previous_root: Some(live_root.to_path_buf()),
         recorded_products,
     };
+    if let Some(job) = progress {
+        job.begin_processors(profile.steps_for(InstallerSide::Client).len())
+            .await?;
+    }
     let report = run_profile_observed(&profile, &run_config, cancel, observe).await;
     if let Some(job) = fresh_logs {
         job.installer_files.lock().unwrap().logs(
@@ -528,6 +504,7 @@ impl InstallerAcquisition<'_> {
         size: Option<u64>,
         target: &Path,
         cancel: &CancelToken,
+        progress_observer: Option<ylmcl_download::DownloadProgressObserver>,
     ) -> Result<(), CommandError> {
         if target.is_file() {
             if let Ok(actual) = ylmcl_storage::sha1_file(target).await {
@@ -545,6 +522,7 @@ impl InstallerAcquisition<'_> {
                 DownloadOptions {
                     cancel: Some(cancel.clone()),
                     installed_artifacts: self.installed.clone(),
+                    progress_observer,
                     ..DownloadOptions::default()
                 },
                 self.config.cache_lock_timeout,
