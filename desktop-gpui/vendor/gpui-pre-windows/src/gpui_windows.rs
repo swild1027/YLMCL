@@ -11,6 +11,8 @@ mod directx_renderer;
 mod dispatcher;
 mod display;
 mod events;
+mod file_dialog;
+pub use file_dialog::{init_file_dialog_process, set_file_dialog_reuse};
 mod keyboard;
 mod platform;
 mod system_notifications;

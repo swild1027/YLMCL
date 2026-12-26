@@ -398,6 +398,17 @@ impl WindowsPlatform {
             .map(|hwnd| hwnd.as_raw())
     }
 
+    fn file_dialog_owner(&self) -> Option<Rc<crate::dialog::DialogOwner>> {
+        // After a modal dismissal GetActiveWindow can still be empty on the
+        // next dispatch. Keep the only window's serialization/teardown guard.
+        // Never guess which owner to disable when more than one is open.
+        let hwnd = self.find_current_active_window().or_else(|| {
+            let handles = self.raw_window_handles.read();
+            (handles.len() == 1).then(|| handles[0].as_raw())
+        })?;
+        self.window_from_hwnd(hwnd).map(|window| window.dialog_owner.clone())
+    }
+
     fn is_windowed(&self) -> bool {
         self.inner.state.directx_devices.borrow().is_some()
     }
@@ -830,12 +841,9 @@ impl Platform for WindowsPlatform {
         &self,
         options: PathPromptOptions,
     ) -> Receiver<Result<Option<Vec<PathBuf>>>> {
-        let owner = self
-            .find_current_active_window()
-            .and_then(|hwnd| self.window_from_hwnd(hwnd))
-            .map(|window| window.dialog_owner.clone());
-        crate::dialog::show_dialog(owner, &self.foreground_executor, move |window| {
-            file_open_dialog(options, Some(window))
+        let pool = self.background_executor();
+        crate::dialog::show_dialog(self.file_dialog_owner(), &self.foreground_executor, move |window| {
+            crate::file_dialog::open(window, options, &pool)
         })
     }
 
@@ -846,12 +854,9 @@ impl Platform for WindowsPlatform {
     ) -> Receiver<Result<Option<PathBuf>>> {
         let directory = directory.to_owned();
         let suggested_name = suggested_name.map(|s| s.to_owned());
-        let owner = self
-            .find_current_active_window()
-            .and_then(|hwnd| self.window_from_hwnd(hwnd))
-            .map(|window| window.dialog_owner.clone());
-        crate::dialog::show_dialog(owner, &self.foreground_executor, move |window| {
-            file_save_dialog(directory, suggested_name, Some(window))
+        let pool = self.background_executor();
+        crate::dialog::show_dialog(self.file_dialog_owner(), &self.foreground_executor, move |window| {
+            crate::file_dialog::save(window, directory, suggested_name, &pool)
         })
     }
 
@@ -1641,7 +1646,16 @@ fn open_target_in_explorer(target: &Path) -> Result<()> {
     })
 }
 
-fn file_open_dialog(
+fn shell_item_path(item: &IShellItem) -> Result<PathBuf> {
+    unsafe {
+        let path = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let string = path.to_string();
+        CoTaskMemFree(Some(path.0 as _));
+        Ok(PathBuf::from(string?))
+    }
+}
+
+pub(super) fn file_open_dialog(
     options: PathPromptOptions,
     window: Option<HWND>,
 ) -> Result<Option<Vec<PathBuf>>> {
@@ -1681,14 +1695,13 @@ fn file_open_dialog(
     let mut paths = Vec::with_capacity(file_count as usize);
     for i in 0..file_count {
         let item = unsafe { results.GetItemAt(i)? };
-        let path = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH)?.to_string()? };
-        paths.push(PathBuf::from(path));
+        paths.push(shell_item_path(&item)?);
     }
 
     Ok(Some(paths))
 }
 
-fn file_save_dialog(
+pub(super) fn file_save_dialog(
     directory: PathBuf,
     suggested_name: Option<String>,
     window: Option<HWND>,
@@ -1734,13 +1747,7 @@ fn file_save_dialog(
         }
     }
     let shell_item = unsafe { dialog.GetResult()? };
-    let file_path_string = unsafe {
-        let pwstr = shell_item.GetDisplayName(SIGDN_FILESYSPATH)?;
-        let string = pwstr.to_string()?;
-        CoTaskMemFree(Some(pwstr.0 as _));
-        string
-    };
-    Ok(Some(PathBuf::from(file_path_string)))
+    Ok(Some(shell_item_path(&shell_item)?))
 }
 
 fn load_icon() -> Result<HICON> {

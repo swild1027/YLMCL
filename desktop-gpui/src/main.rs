@@ -1164,6 +1164,12 @@ impl Workbench {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Serve a private Windows picker before GPUI, user data or any service
+    // is initialized. Ordinary launches just enable the platform adapter.
+    #[cfg(windows)]
+    if gpui_windows::init_file_dialog_process()? {
+        return Ok(());
+    }
     #[cfg(all(windows,debug_assertions,feature="ui-replay"))]
     if option_env!("YLMCL_QA_RELEASE_PORT").is_some() && std::env::args().nth(1).as_deref()==Some("--qa-release") {
         return release_qa::run().map_err(Into::into)

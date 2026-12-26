@@ -133,6 +133,8 @@ impl Desktop {
             Mode::selected(cx)
         };
         let grace = mode.grace();
+        #[cfg(windows)]
+        gpui_windows::set_file_dialog_reuse(!grace.is_zero());
         let mut next = None;
         let hidden = |page| parked || self.page != page;
         if expired(

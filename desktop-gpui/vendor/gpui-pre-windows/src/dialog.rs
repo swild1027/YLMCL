@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    process::ChildStdin,
     rc::Rc,
     sync::{
         Arc,
@@ -29,10 +30,15 @@ use windows::{
 
 use crate::SafeHwnd;
 
+// Only the active request holds the owner's serialization lock. Closing
+// this pipe tells its modal worker to cancel, including on parent exit.
+type FilePipe = Arc<parking_lot::Mutex<Option<ChildStdin>>>;
+
 pub(crate) struct DialogOwner {
     hwnd: HWND,
     closed: Arc<AtomicBool>,
     serialization: Mutex<()>,
+    file_pipe: FilePipe,
 }
 
 impl DialogOwner {
@@ -41,11 +47,13 @@ impl DialogOwner {
             hwnd,
             closed: Arc::new(AtomicBool::new(false)),
             serialization: Mutex::new(()),
+            file_pipe: FilePipe::default(),
         })
     }
 
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        self.file_pipe.lock().take();
     }
 
     pub(crate) async fn when_idle(&self) {
@@ -59,18 +67,24 @@ impl DialogOwner {
 struct Cancellation {
     requested: Arc<AtomicBool>,
     owner_closed: Option<Arc<AtomicBool>>,
+    file_pipe: FilePipe,
+    in_picker: bool,
 }
 
 impl Cancellation {
     fn new(owner: Option<&DialogOwner>) -> Self {
         Self {
             owner_closed: owner.map(|owner| owner.closed.clone()),
+            file_pipe: owner
+                .map(|owner| owner.file_pipe.clone())
+                .unwrap_or_default(),
             ..Self::default()
         }
     }
 
     fn is_requested(&self) -> bool {
         self.requested.load(Ordering::Acquire)
+            || (self.in_picker && !crate::file_dialog::parent_connected())
             || self
                 .owner_closed
                 .as_ref()
@@ -139,6 +153,7 @@ pub(crate) fn show_dialog<T: Send + 'static>(
                 Either::Left((result, _)) => result,
                 Either::Right(((), _)) => {
                     cancellation.requested.store(true, Ordering::Release);
+                    cancellation.file_pipe.lock().take();
                     result_receiver.await
                 }
             };
@@ -154,6 +169,34 @@ pub(crate) fn show_dialog<T: Send + 'static>(
 }
 
 struct Apartment;
+
+pub(super) fn wait_for_picker<T>(
+    input: ChildStdin,
+    wait: impl FnOnce() -> Result<T>,
+) -> Result<(T, ChildStdin)> {
+    let token = CANCELLATION
+        .with_borrow(|slot| slot.clone())
+        .context("missing dialog owner")?;
+    {
+        let mut pipe = token.file_pipe.lock();
+        // Closing the owner or dropping the receiver may race with spawn.
+        anyhow::ensure!(!token.is_requested(), "dialog cancelled");
+        *pipe = Some(input);
+    }
+    let result = wait();
+    let input = token.file_pipe.lock().take();
+    Ok((result?, input.context("dialog cancelled")?))
+}
+
+pub(super) fn run_picker<T>(show: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _apartment = Apartment::new()?;
+    let _timer = CancellationTimer::new(Cancellation {
+        in_picker: true,
+        ..Default::default()
+    })?;
+    anyhow::ensure!(!cancellation_requested(), "dialog cancelled");
+    show()
+}
 
 impl Apartment {
     fn new() -> Result<Self> {
