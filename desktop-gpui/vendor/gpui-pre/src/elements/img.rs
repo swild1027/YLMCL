@@ -680,7 +680,7 @@ impl<const POSTER: bool> Asset for ImageDecoder<POSTER> {
             let mut decoded = source
                 .decode_for_element(renderer, POSTER)
                 .map_err(ImageCacheError::from)?;
-            if !POSTER && let Some(image) = Arc::get_mut(&mut decoded) {
+            if let Some(image) = Arc::get_mut(&mut decoded) {
                 image.allow_atlas_transfer(source);
             }
             Ok(decoded)

@@ -39,3 +39,6 @@ animated WebPs these consumers decode the first composited frame in a
 separate asset slot. Named, animated elements and clipboard reads keep the
 full animation. Explicit eviction retires both slots. This avoids retaining
 entire animations for static game icons without changing the source file.
+The same 1 MiB and 2:1 transfer thresholds now cover PNGs, JPEGs and
+single-frame GIF/WebP previews too. An atlas miss reconstructs only that
+displayed frame, including EXIF orientation. Multi-frame playback is exempt.

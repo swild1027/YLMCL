@@ -39,8 +39,8 @@ pub struct RenderImageParams {
     pub frame_index: usize,
 }
 
-// A static WebP is already retained by the asset cache. Transfer its one
-// decoded frame to the atlas on the first upload, then keep just the
+// A compressed image is already retained by the asset cache. Transfer its
+// only displayed frame to the atlas on the first upload, then keep just the
 // encoded source. An atlas miss (new window/device) can recreate the exact
 // same BGRA bytes without a new asset id or a placeholder frame.
 struct Reloadable {
@@ -56,15 +56,15 @@ impl Reloadable {
         if let Some(first) = self.initial.lock().unwrap().take() {
             return Ok(first);
         }
-        let mut frames = crate::platform::decode_webp_image(&self.source.bytes)?;
+        let mut frames = self.source.decode_raster(true)?;
         let frame = frames
             .pop()
-            .ok_or_else(|| anyhow::anyhow!("WebP yielded no image"))?;
+            .ok_or_else(|| anyhow::anyhow!("Raster decoder yielded no image"))?;
         anyhow::ensure!(
             frames.is_empty()
                 && frame.buffer().dimensions()
                     == (self.size.width.0 as u32, self.size.height.0 as u32),
-            "inconsistent WebP frame"
+            "inconsistent image frame"
         );
         Ok(frame.into_buffer())
     }
@@ -102,8 +102,11 @@ impl RenderImage {
     }
 
     pub(crate) fn allow_atlas_transfer(&mut self, source: std::sync::Arc<crate::Image>) {
-        if !matches!(source.format, crate::ImageFormat::Webp)
-            || self.data.len() != 1
+        use crate::ImageFormat;
+        if !matches!(
+            source.format,
+            ImageFormat::Webp | ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif
+        ) || self.data.len() != 1
             || self.data[0].buffer().as_raw().len() < 1024 * 1024
             || source.bytes.len() > self.data[0].buffer().as_raw().len() / 2
         {
@@ -202,6 +205,75 @@ impl fmt::Debug for RenderImage {
             .field("id", &self.id)
             .field("size", &(self.frame_count() > 0).then(|| self.size(0)))
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod atlas_transfer_tests {
+    use super::*;
+    use crate::{Image, ImageFormat};
+    use std::io::Cursor;
+    use std::sync::Arc;
+
+    fn check_reload(source: Image) {
+        let mut image = RenderImage::new(source.decode_raster(true).unwrap());
+        let (size, delay) = (image.size(0), image.delay(0));
+        let expected = image.as_bytes(0).unwrap().to_vec();
+        image.allow_atlas_transfer(Arc::new(source));
+        assert!(image.data.is_empty());
+        assert_eq!(image.frame_count(), 1);
+        assert_eq!(image.size(0), size);
+        assert_eq!(image.delay(0), delay);
+        assert_eq!(&*image.upload_bytes(0).unwrap(), &expected);
+        assert!(
+            image
+                .reloadable
+                .as_ref()
+                .unwrap()
+                .initial
+                .lock()
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(&*image.upload_bytes(0).unwrap(), &expected);
+        assert_eq!(image.as_bytes(0).unwrap(), &expected);
+        assert!(matches!(image.upload_bytes(0).unwrap(), Cow::Borrowed(_)));
+        assert!(image.upload_bytes(1).is_err());
+    }
+
+    #[test]
+    fn large_cover_has_identical_pixels_after_upload_and_device_recovery() {
+        let rgb = image::RgbImage::from_pixel(512, 512, image::Rgb([15, 42, 79]));
+        for (format, encoder) in [
+            (ImageFormat::Png, image::ImageFormat::Png),
+            (ImageFormat::Jpeg, image::ImageFormat::Jpeg),
+            (ImageFormat::Webp, image::ImageFormat::WebP),
+        ] {
+            let mut out = Cursor::new(Vec::new());
+            rgb.write_to(&mut out, encoder).unwrap();
+            check_reload(Image::from_bytes(format, out.into_inner()));
+        }
+    }
+
+    #[test]
+    fn large_gif_recreates_only_the_poster_and_leaves_playback_intact() {
+        let mut bytes = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut bytes)
+            .encode_frames([0, 255].map(|r| {
+                Frame::new(image::RgbaImage::from_pixel(
+                    512,
+                    512,
+                    image::Rgba([r, 50, 70, 255]),
+                ))
+            }))
+            .unwrap();
+        let source = Image::from_bytes(ImageFormat::Gif, bytes);
+        let mut animated = RenderImage::new(source.decode_raster(false).unwrap());
+        check_reload(source.clone());
+        animated.allow_atlas_transfer(Arc::new(source));
+        assert!(animated.reloadable.is_none());
+        assert_eq!(animated.frame_count(), 2);
+        assert_ne!(animated.as_bytes(0), animated.as_bytes(1));
     }
 }
 

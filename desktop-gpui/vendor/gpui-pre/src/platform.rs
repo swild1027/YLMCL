@@ -3608,7 +3608,18 @@ impl Image {
         svg_renderer: SvgRenderer,
         first_only: bool,
     ) -> Result<Arc<RenderImage>> {
-        let frames = match self.format {
+        if matches!(self.format, ImageFormat::Svg) {
+            return svg_renderer
+                .render_single_frame(&self.bytes, 1.0)
+                .map_err(Into::into);
+        }
+        Ok(Arc::new(RenderImage::new(self.decode_raster(first_only)?)))
+    }
+
+    // The atlas can reconstruct a discarded frame on another device using
+    // exactly the same orientation, compositing and BGRA conversion.
+    pub(crate) fn decode_raster(&self, first_only: bool) -> Result<SmallVec<[Frame; 1]>> {
+        Ok(match self.format {
             ImageFormat::Gif => decode_gif_image(&self.bytes, first_only)?,
             ImageFormat::Png => decode_static_image(&self.bytes, image::ImageFormat::Png)?,
             ImageFormat::Jpeg => decode_static_image(&self.bytes, image::ImageFormat::Jpeg)?,
@@ -3616,15 +3627,9 @@ impl Image {
             ImageFormat::Bmp => decode_static_image(&self.bytes, image::ImageFormat::Bmp)?,
             ImageFormat::Tiff => decode_static_image(&self.bytes, image::ImageFormat::Tiff)?,
             ImageFormat::Ico => decode_static_image(&self.bytes, image::ImageFormat::Ico)?,
-            ImageFormat::Svg => {
-                return svg_renderer
-                    .render_single_frame(&self.bytes, 1.0)
-                    .map_err(Into::into);
-            }
+            ImageFormat::Svg => anyhow::bail!("SVG requires a renderer"),
             ImageFormat::Pnm => decode_static_image(&self.bytes, image::ImageFormat::Pnm)?,
-        };
-
-        Ok(Arc::new(RenderImage::new(frames)))
+        })
     }
 
     /// Get the format of the clipboard image
