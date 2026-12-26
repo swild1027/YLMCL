@@ -301,7 +301,8 @@ impl Element for Img {
                 |mut style, window, cx| {
                     let mut replacement_id = None;
 
-                    match self.source.use_data(
+                    match self.source.element_data(
+                        global_id.is_some(),
                         self.image_cache
                             .clone()
                             .or_else(|| window.image_cache_stack.last().cloned()),
@@ -473,7 +474,8 @@ impl Element for Img {
             window,
             cx,
             |style, window, cx| {
-                if let Some(Ok(data)) = source.use_data(
+                if let Some(Ok(data)) = source.element_data(
+                    global_id.is_some(),
                     self.image_cache
                         .clone()
                         .or_else(|| window.image_cache_stack.last().cloned()),
@@ -521,6 +523,24 @@ impl InteractiveElement for Img {
 impl StatefulInteractiveElement for Img {}
 
 impl ImageSource {
+    // Anonymous images have no ImgState, so they always paint frame zero.
+    // Decode only the first composited frame for that consumer. Key the two
+    // cases separately: the same file can also be playing in a named element.
+    fn element_data(
+        &self,
+        stateful: bool,
+        cache: Option<AnyImageCache>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        if !stateful
+            && let Self::Image(data) = self
+            && data.can_animate()
+        {
+            return window.use_asset::<AssetLogger<ImageDecoder<true>>>(data, cx);
+        }
+        self.use_data(cache, window, cx)
+    }
     pub(crate) fn use_data(
         &self,
         cache: Option<AnyImageCache>,
@@ -568,7 +588,12 @@ impl ImageSource {
                 cx.remove_asset::<ImgResourceLoader>(resource);
             }
             ImageSource::Custom(_) | ImageSource::Render(_) => {}
-            ImageSource::Image(data) => cx.remove_asset::<AssetLogger<ImageDecoder>>(data),
+            ImageSource::Image(data) => {
+                cx.remove_asset::<AssetLogger<ImageDecoder>>(data);
+                if data.can_animate() {
+                    cx.remove_asset::<AssetLogger<ImageDecoder<true>>>(data);
+                }
+            }
         }
     }
 
@@ -579,17 +604,36 @@ impl ImageSource {
         match self {
             ImageSource::Resource(resource) => cx.has_asset::<ImgResourceLoader>(resource),
             ImageSource::Custom(_) | ImageSource::Render(_) => false,
-            ImageSource::Image(data) => cx.has_asset::<AssetLogger<ImageDecoder>>(data),
+            ImageSource::Image(data) => {
+                cx.has_asset::<AssetLogger<ImageDecoder>>(data)
+                    || data.can_animate() && cx.has_asset::<AssetLogger<ImageDecoder<true>>>(data)
+            }
         }
     }
 }
 
 impl Image {
+    fn can_animate(&self) -> bool {
+        match self.format {
+            crate::ImageFormat::Gif => true,
+            // Only extended WebP streams can declare animation. Leave the
+            // static panorama sharing the usual reloadable atlas entry.
+            crate::ImageFormat::Webp => {
+                self.bytes.get(12..16) == Some(b"VP8X")
+                    && self.bytes.get(20).is_some_and(|flags| flags & 2 != 0)
+            }
+            _ => false,
+        }
+    }
+
     /// Prime exactly the cache entry used by img(), without blocking or
     /// subscribing. Useful when a visible view has picked an image just
     /// before layout. Eviction and view subscriptions remain unchanged.
     pub fn prime_decode(self: &Arc<Self>, cx: &mut App) -> bool {
-        matches!(cx.fetch_asset::<AssetLogger<ImageDecoder>>(self), Some(Ok(_)))
+        matches!(
+            cx.fetch_asset::<AssetLogger<ImageDecoder>>(self),
+            Some(Ok(_))
+        )
     }
 
     /// Use the normal decoder, completion notifications and cache. The
@@ -600,7 +644,8 @@ impl Image {
     ) -> ImageSource {
         let source = self.clone();
         ImageSource::Custom(Arc::new(move |window, cx| {
-            window.use_asset::<AssetLogger<ImageDecoder>>(&source, cx)
+            window
+                .use_asset::<AssetLogger<ImageDecoder>>(&source, cx)
                 .or_else(|| Some(Ok(preview())))
         }))
     }
@@ -611,13 +656,18 @@ impl Image {
         if let Some(Ok(frame)) = cx.take_cached_asset::<AssetLogger<ImageDecoder>>(self) {
             cx.drop_image(frame, None);
         }
+        if self.can_animate()
+            && let Some(Ok(frame)) = cx.take_cached_asset::<AssetLogger<ImageDecoder<true>>>(self)
+        {
+            cx.drop_image(frame, None);
+        }
     }
 }
 
 #[derive(Clone)]
-enum ImageDecoder {}
+enum ImageDecoder<const POSTER: bool = false> {}
 
-impl Asset for ImageDecoder {
+impl<const POSTER: bool> Asset for ImageDecoder<POSTER> {
     type Source = Arc<Image>;
     type Output = Result<Arc<RenderImage>, ImageCacheError>;
 
@@ -627,8 +677,10 @@ impl Asset for ImageDecoder {
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let renderer = cx.svg_renderer();
         async move {
-            let mut decoded = source.to_image_data(renderer).map_err(ImageCacheError::from)?;
-            if let Some(image)=Arc::get_mut(&mut decoded) {
+            let mut decoded = source
+                .decode_for_element(renderer, POSTER)
+                .map_err(ImageCacheError::from)?;
+            if !POSTER && let Some(image) = Arc::get_mut(&mut decoded) {
                 image.allow_atlas_transfer(source);
             }
             Ok(decoded)
@@ -692,7 +744,7 @@ impl Asset for ImageAssetLoader {
 
             if let Ok(format) = image::guess_format(&bytes) {
                 let data = match format {
-                    ImageFormat::Gif => decode_gif_image(&bytes)?,
+                    ImageFormat::Gif => decode_gif_image(&bytes, false)?,
                     ImageFormat::WebP => decode_webp_image(&bytes)?,
                     _ => decode_static_image(&bytes, format)?,
                 };

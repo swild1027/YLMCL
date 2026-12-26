@@ -464,6 +464,7 @@ impl Manage {
         }
         let _ = self.owner.update(cx, |desktop, cx| {
             let mut renamed = false;
+            let mut previous_art = None;
             if let Some(row) = desktop.shelf.as_mut().and_then(|shelf| {
                 Arc::make_mut(&mut shelf.rows)
                     .iter_mut()
@@ -489,12 +490,17 @@ impl Manage {
                         cx.notify();
                     }
                     presentation::Published::Art(art) => {
-                        // Share the same image identity; don't rescan other rows.
-                        row.art = art.clone();
+                        previous_art = Some(std::mem::replace(&mut row.art, art.clone()));
                         cx.notify();
                     }
                     _ => {}
                 }
+            }
+            if let Some(old) = previous_art
+                && let Some(shelf) = &desktop.shelf
+                && !shelf.rows.iter().any(|row| row.art.id() == old.id())
+            {
+                cx.defer(move |cx| old.evict_decoded(cx));
             }
             if renamed && let Some(shelf) = &mut desktop.shelf {
                 let all = Arc::make_mut(&mut shelf.rows);

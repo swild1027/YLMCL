@@ -218,6 +218,9 @@ impl Desktop {
                                         if let Some(t) = &this.transfers {
                                             t.update(cx, |t, cx| t.shelf_ready(Some(&shelf), cx));
                                         }
+                                        if rows_changed && let Some(prior) = &this.shelf {
+                                            shelf.retire_old_art(prior, cx);
+                                        }
                                         this.shelf = Some(shelf);
                                         this.library_rows.invalidate()
                                     }

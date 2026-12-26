@@ -3489,6 +3489,7 @@ pub(crate) fn decode_static_image_from_decoder(
 fn decode_animated_frames<'a>(
     decoder: impl image::AnimationDecoder<'a>,
     format_name: &str,
+    first_only: bool,
 ) -> Result<SmallVec<[Frame; 1]>> {
     let mut frames = SmallVec::new();
 
@@ -3500,6 +3501,9 @@ fn decode_animated_frames<'a>(
                     pixel.swap(0, 2);
                 }
                 frames.push(frame);
+                if first_only {
+                    break;
+                }
             }
             Err(err) => {
                 log::debug!("Skipping {format_name} frame due to decode error: {err}");
@@ -3514,17 +3518,21 @@ fn decode_animated_frames<'a>(
     Ok(frames)
 }
 
-pub(crate) fn decode_gif_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+pub(crate) fn decode_gif_image(bytes: &[u8], first_only: bool) -> Result<SmallVec<[Frame; 1]>> {
     let decoder = GifDecoder::new(Cursor::new(bytes))?;
-    decode_animated_frames(decoder, "GIF")
+    decode_animated_frames(decoder, "GIF", first_only)
 }
 
 pub(crate) fn decode_webp_image(bytes: &[u8]) -> Result<SmallVec<[Frame; 1]>> {
+    decode_webp_frames(bytes, false)
+}
+
+fn decode_webp_frames(bytes: &[u8], first_only: bool) -> Result<SmallVec<[Frame; 1]>> {
     let mut decoder = WebPDecoder::new(Cursor::new(bytes))?;
 
     if decoder.has_animation() {
         let _ = decoder.set_background_color(Rgba([0, 0, 0, 0]));
-        decode_animated_frames(decoder, "WebP")
+        decode_animated_frames(decoder, "WebP", first_only)
     } else {
         decode_static_image_from_decoder(decoder)
     }
@@ -3592,11 +3600,19 @@ impl Image {
 
     /// Convert the clipboard image to an `ImageData` object.
     pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
+        self.decode_for_element(svg_renderer, false)
+    }
+
+    pub(crate) fn decode_for_element(
+        &self,
+        svg_renderer: SvgRenderer,
+        first_only: bool,
+    ) -> Result<Arc<RenderImage>> {
         let frames = match self.format {
-            ImageFormat::Gif => decode_gif_image(&self.bytes)?,
+            ImageFormat::Gif => decode_gif_image(&self.bytes, first_only)?,
             ImageFormat::Png => decode_static_image(&self.bytes, image::ImageFormat::Png)?,
             ImageFormat::Jpeg => decode_static_image(&self.bytes, image::ImageFormat::Jpeg)?,
-            ImageFormat::Webp => decode_webp_image(&self.bytes)?,
+            ImageFormat::Webp => decode_webp_frames(&self.bytes, first_only)?,
             ImageFormat::Bmp => decode_static_image(&self.bytes, image::ImageFormat::Bmp)?,
             ImageFormat::Tiff => decode_static_image(&self.bytes, image::ImageFormat::Tiff)?,
             ImageFormat::Ico => decode_static_image(&self.bytes, image::ImageFormat::Ico)?,
@@ -3724,6 +3740,35 @@ mod image_tests {
         }
     }
 
+    fn check_poster(image: &Image, full: &RenderImage) {
+        let poster = image
+            .decode_for_element(SvgRenderer::new(Arc::new(())), true)
+            .unwrap();
+        assert_eq!(poster.frame_count(), 1);
+        assert_eq!(poster.size(0), full.size(0));
+        assert_eq!(poster.as_bytes(0), full.as_bytes(0));
+        assert_ne!(full.as_bytes(0), full.as_bytes(1));
+    }
+
+    #[test]
+    fn gif_preview_does_not_expand_the_animation() {
+        let mut bytes = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut bytes)
+            .encode_frames((0..64).map(|i| {
+                let color = if i % 2 == 0 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                };
+                Frame::new(image::RgbaImage::from_pixel(3, 2, Rgba(color)))
+            }))
+            .unwrap();
+        let image = Image::from_bytes(ImageFormat::Gif, bytes);
+        let full = image.to_image_data(SvgRenderer::new(Arc::new(()))).unwrap();
+        assert_eq!(full.frame_count(), 64);
+        check_poster(&image, &full);
+    }
+
     #[test]
     fn test_animated_webp_image_to_image_data_decodes_frames() {
         // 1x1 2-frame animated WebP (frame 0: red, frame 1: blue, 100ms delay each).
@@ -3743,6 +3788,7 @@ mod image_tests {
         let render_image = image.to_image_data(SvgRenderer::new(Arc::new(()))).unwrap();
 
         assert_eq!(render_image.frame_count(), 2);
+        check_poster(&image, &render_image);
         assert_eq!(render_image.size(0), size(1.into(), 1.into()));
         assert_eq!(
             Duration::from(render_image.delay(0)),

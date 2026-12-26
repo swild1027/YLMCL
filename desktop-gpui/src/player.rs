@@ -3,8 +3,8 @@ mod checklist;
 pub(crate) mod history;
 mod home;
 pub mod import;
-pub(crate) mod library;
 mod keys;
+pub(crate) mod library;
 pub mod manage;
 mod mods;
 mod moments;
@@ -96,6 +96,41 @@ pub struct Shelf {
     pub selected: Option<String>,
     pub issues: Arc<[String]>,
     pub storage_attention: Option<ylmcl_app::storage_center::Area>,
+}
+
+impl Shelf {
+    // GPUI's asset cache outlives a row. Reordering, switching instances or
+    // deleting one of several identical covers must not evict the others.
+    pub(crate) fn retire_old_art(&self, prior: &Self, cx: &mut gpui_kit::App) {
+        if self.rows.len() == prior.rows.len()
+            && self
+                .rows
+                .iter()
+                .zip(&*prior.rows)
+                .all(|(a, b)| Arc::ptr_eq(&a.art, &b.art))
+        {
+            return;
+        }
+        let old = retired_art(
+            prior.rows.iter().map(|r| &r.art),
+            self.rows.iter().map(|r| &r.art),
+        );
+        if !old.is_empty() {
+            cx.defer(move |cx| {
+                for art in old {
+                    art.evict_decoded(cx);
+                }
+            });
+        }
+    }
+}
+
+fn retired_art<'a>(
+    prior: impl Iterator<Item = &'a Arc<Image>>,
+    current: impl Iterator<Item = &'a Arc<Image>>,
+) -> Vec<Arc<Image>> {
+    let mut seen: std::collections::HashSet<_> = current.map(|art| art.id()).collect();
+    prior.filter(|art| seen.insert(art.id())).cloned().collect()
 }
 
 pub async fn shelf(
@@ -359,6 +394,19 @@ impl Shelf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retire_only_the_last_copy_of_an_unused_cover() {
+        let a = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1]));
+        let b = Arc::new(Image::from_bytes(ImageFormat::Png, vec![2]));
+        let c = Arc::new(Image::from_bytes(ImageFormat::Png, vec![3]));
+        let prior = [&a, &a, &b, &c];
+        assert!(retired_art(prior.into_iter(), [&b, &c, &a].into_iter()).is_empty());
+        let unused = retired_art(prior.into_iter(), [&c, &b].into_iter());
+        assert_eq!(unused.len(), 1);
+        assert!(Arc::ptr_eq(&unused[0], &a));
+        assert_eq!(retired_art(prior.into_iter(), std::iter::empty()).len(), 3);
+    }
 
     #[test]
     fn shared_covers_do_not_hide_content_changes_or_hash_collisions() {

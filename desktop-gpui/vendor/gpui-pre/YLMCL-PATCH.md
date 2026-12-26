@@ -33,3 +33,9 @@ CPU consumers that request a borrowed buffer retain stable storage. Frames
 constructed by the launcher, animations and smaller images keep the ordinary
 path. The background editor borrows the frame for filtering. No change to
 resolution, texture format, capacity tiers or the atlas eviction schedule.
+
+Anonymous in-memory image elements paint frame zero only. For GIFs and
+animated WebPs these consumers decode the first composited frame in a
+separate asset slot. Named, animated elements and clipboard reads keep the
+full animation. Explicit eviction retires both slots. This avoids retaining
+entire animations for static game icons without changing the source file.

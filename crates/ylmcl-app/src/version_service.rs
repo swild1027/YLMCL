@@ -557,9 +557,14 @@ impl AppService {
         if image != root.join(relative) {
             return Err(invalid());
         }
-        let mut bytes = Vec::new();
-        File::open(image)
-            .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        let file = File::open(image).map_err(|_| invalid())?;
+        let len = file.metadata().map_err(|_| invalid())?.len();
+        if len > MAX_BYTES {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
             .map_err(|_| invalid())?;
         if bytes.len() as u64 > MAX_BYTES || !version_pools::is_cover_image(&bytes) {
             return Err(invalid());
