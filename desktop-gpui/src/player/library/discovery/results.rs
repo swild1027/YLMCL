@@ -278,7 +278,6 @@ impl Discovery {
                 .test_support()
                 .bg(t.background.opacity(0.62))
                 .rounded(px(11.))
-                .px_3()
                 .child(list),
         )
     }
@@ -305,6 +304,8 @@ impl Discovery {
             .w_full()
             .min_w_0()
             .h(px(72.))
+            .px_3()
+            .rounded(px(10.))
             .border_b_1()
             .border_color(t.border.opacity(0.55))
             .hover(|d| d.bg(ui::row_hover(t.secondary, cx)))
