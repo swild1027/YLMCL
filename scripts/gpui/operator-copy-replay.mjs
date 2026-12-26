@@ -46,8 +46,11 @@ async function run(mode){
     await send("move",{target:{by:"point",x:0.62,y:0.09}});
     await pause(290);
   }
-  async function capture(name){
-    await settle();
+  async function capture(name, keyboard = false){
+    // Moving the pointer for a clean hover-free screenshot would dismiss
+    // the focus-visible indicator that the keyboard checks must capture.
+    if (keyboard) await pause(400);
+    else await settle();
     const current=await status();
     const file=await send("screenshot");
     await copyFile(file.path,join(output,name+".png"));
@@ -71,6 +74,15 @@ async function run(mode){
       await wait("create-backup");
       await settle();
       assert(!(await el("create-backup")).disabled);
+      await click("server-external-history");await wait("查找当前环境");
+      await capture("00-operator-backups");
+      // The first tab receives focus. Enter must activate it, not dismiss
+      // this dialog. Deeper controls and Escape still use their own handlers.
+      await send("press",{key:"enter"});await wait("history-existing");
+      await send("press",{key:"tab"});await capture("00-tab",true);
+      await send("press",{key:"shift-tab"});await capture("00-prev",true);
+      await send("press",{key:"escape"});await wait("自主历史库",true);
+      await settle();assert.equal((await status()).selected,initial.selected);
       await click("create-backup");
       await wait("restore-scoped");
       await capture("01-full");

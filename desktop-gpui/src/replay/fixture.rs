@@ -93,7 +93,15 @@ impl Fixture {
                 _storage: None,
             });
         }
-        let storage = if variant == "storage" {
+        let storage = if variant == "worlds" {
+            // A real encrypted store is created only by the test player's
+            // explicit confirm. Never delegate this replay to a system picker.
+            let root=tempfile::Builder::new().prefix("ylmcl-backup-").tempdir()?;
+            std::fs::write(root.path().join(".ylmcl-test-root"),"offline world backup fixture")?;
+            service.set_future_storage(ylmcl_app::storage_center::Area::History, Some(root.path()))
+                .map_err(|e|io::Error::other(e.message))?;
+            Some(root)
+        } else if variant == "storage" {
             use ylmcl_app::storage_center::Area;
             let root = tempfile::tempdir()?;
             let relocate = |area| {
@@ -132,7 +140,7 @@ impl Fixture {
         }
         let games: &[(&str, &str)] = match variant.as_str() {
             "empty" | "recovery" => &[],
-            "installed" => &[
+            "installed" | "worlds" => &[
                 ("云杉溪谷", "1.21.1"),
                 ("日落群岛", "1.20.1"),
                 ("极地列车", "1.21.1"),
@@ -157,7 +165,7 @@ impl Fixture {
                 .create_instance(CreateInstanceRequest::new(name, version))
                 .map_err(|e| io::Error::other(e.message))?;
             if selected.is_none()
-                && matches!(variant.as_str(), "installed" | "twins" | "one" | "storage")
+                && matches!(variant.as_str(), "installed" | "twins" | "one" | "storage" | "worlds")
             {
                 // Full installer and task registry, loopback files, no game classes.
                 let _runtime = runtime.enter();
@@ -216,7 +224,7 @@ impl Fixture {
         }
         if matches!(
             variant.as_str(),
-            "empty" | "recovery" | "installed" | "twins" | "one" | "storage"
+            "empty" | "recovery" | "installed" | "twins" | "one" | "storage" | "worlds"
         ) {
             return Ok(Self {
                 service,

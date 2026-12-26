@@ -140,7 +140,7 @@ fn size(dir: &Path) -> Result<u64> {
 fn unlock(path: &Path, password: &str) -> Result<Repository<OpenStatus>> {
     local_repository(path)?
         .open(&Credentials::password(password))
-        .map_err(|_| "无法打开历史仓库，请检查恢复口令和仓库完整性。".into())
+        .map_err(|_| "请检查口令和备份库文件是否完整。".into())
 }
 // rustic reads whole packs concurrently during check and copy. Keep this
 // budget local to the operation, never resize the launcher global pool.
@@ -250,7 +250,7 @@ impl Store {
             || !plain(&path.join(MARKER))?.is_file()
             || !plain(&path.join("config"))?.is_file()
         {
-            return Err("请选择玩家历史仓库".into());
+            return Err("请选择 YLMCL 备份库。".into());
         }
         let lock = FileLease::try_acquire(&path.join("ylmcl-history.lease"), false)
             .map_err(err)?
@@ -434,7 +434,7 @@ impl Store {
         verify: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         if path.join(".git").try_exists().map_err(err)? {
-            return Err("此世界含 Git 历史，请在外部来源中直接打开，避免重复归档。".into());
+            return Err("这个世界已用 Git 管理。请到「其他工具的备份」中选择 Git，直接查看已有记录。".into());
         }
         let mut opts = BackupOptions::default().as_path(PathBuf::from("world"));
         opts.parent_opts.force = true;

@@ -37,6 +37,7 @@ fn root(
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::navigation::init(cx);
+        crate::session_window::init(cx);
         cx.set_global(preferences);
         crate::view::install_theme(Page::Player, cx);
     });
@@ -531,6 +532,7 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
     let world = instance.game_dir.join("saves/Demo");
     std::fs::create_dir_all(&world).unwrap();
     std::fs::write(world.join("level.dat"), HISTORY_LEVEL).unwrap();
+    let world_record = service.world_listing(&instance.id).unwrap().0.remove(0);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -548,21 +550,55 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
             service,
             FileWork::Headless(cx.background_executor().clone()),
             desktop.downgrade(),
-            Some((instance.id.clone(), Some("Demo".into()), Some(instance))),
+            Some(crate::player::history::WorldContext {
+                game: instance,
+                source: Some(world_record),
+                icon: None,
+                landmark: 0,
+                shared: false,
+                intent: crate::player::history::Intent::Recover,
+            }),
             w,
             cx,
         );
     })
     .unwrap();
     let timeout = Duration::from_secs(180);
+    // Manual open is path-first. Cancelling the dialog must not request or
+    // persist a password. A retry shows the chosen path before unlocking.
+    for picked in [None, Some(vec![tmp.path().to_owned()])] {
+        cx.wait_for(window.into(), timeout, |w, _| {
+            w.try_find("history-existing")
+                .is_some_and(|b| b.disabled() != Some(true))
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| {
+            assert!(w.try_find("history-secret").is_none());
+            w.click("history-existing", cx);
+        })
+        .unwrap();
+        cx.simulate_path_prompt_response(|_| picked);
+        cx.run_until_parked();
+    }
+    for key in ["skip-archive", "history-return"] {
+        cx.wait_for(window.into(), timeout, |w, _| w.try_find(key).is_some())
+            .await;
+        cx.update_window(window.into(), |_, w, cx| {
+            assert!(w.try_find("history-secret").is_some());
+            w.click(key, cx);
+        })
+        .unwrap();
+    }
     for key in [
         "新建仓库…",
         "history-secret",
         "history-repeat",
         "history-confirm",
     ] {
-        cx.wait_for(window.into(), timeout, |w, _| w.try_find(key).is_some())
-            .await;
+        cx.wait_for(window.into(), timeout, |w, _| {
+            w.try_find(key).is_some_and(|b| b.disabled() != Some(true))
+        })
+        .await;
         cx.update_window(window.into(), |_, w, cx| {
             w.click(key, cx);
             if matches!(key, "history-secret" | "history-repeat") {
@@ -590,6 +626,7 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
     );
 
     for key in [
+        "history-tools",
         "history-management",
         "cycle-three",
         "cycle-back",
@@ -636,6 +673,116 @@ async fn history_dialog_creates_captures_and_recovers_without_overwrite(cx: &mut
 }
 
 use super::HISTORY_LEVEL;
+
+#[gpui_kit::test]
+async fn game_exit_updates_only_the_current_saves_and_never_resets_a_review(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("profile");
+    let app = Arc::new(
+        AppService::new(AppConfig {
+            data_dir: Some(dir.clone()),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let sample = record(&app, "游玩中".into());
+    let other = record(&app, "另一个游戏".into());
+    let other_id = other.instance.id.clone();
+    let game = sample.instance.clone();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let shelf = Shelf {
+        rows: Arc::new(vec![sample, other]),
+        selected: Some(game.id.clone()),
+        accounts: app.accounts().map_err(|e| e.message),
+        login: Ok(None),
+        issues: Arc::default(),
+        storage_attention: None,
+    };
+    let (window, desktop) = root(cx, app, dir, runtime.handle().clone(), shelf);
+    let choose = SharedString::from(format!("choose-{}", game.id));
+    for id in [choose, "instance-worlds".into()] {
+        cx.wait_for(window.into(), WAIT, |w, _| {
+            w.try_find(id.clone())
+                .is_some_and(|b| b.disabled() != Some(true))
+        })
+        .await;
+        cx.update_window(window.into(), |_, w, cx| w.click(id, cx))
+            .unwrap();
+    }
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find("world-import").is_some() && w.try_find("world-busy").is_none()
+    })
+    .await;
+    let new_world = game.game_dir.join("saves/Latest");
+    std::fs::create_dir_all(&new_world).unwrap();
+    std::fs::write(new_world.join("level.dat"), HISTORY_LEVEL).unwrap();
+    let finish = |id: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            desktop.update(cx, |d, _| {
+                assert!(d.game_launch.begin(id.into(), "fixture".into()));
+                d.send
+                    .send(crate::Event::GameDone(Ok("已退出游戏".into())))
+                    .unwrap()
+            })
+        });
+        cx.run_until_parked();
+    };
+    finish(&other_id, cx);
+    cx.update_window(window.into(), |_, w, cx| {
+        assert!(!desktop.read(cx).game_launch.active());
+        assert!(w.try_find("world-selected").is_none());
+    })
+    .unwrap();
+    finish(&game.id, cx);
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find("world-row:Latest").is_some()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| w.click("world-import", cx))
+        .unwrap();
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find("import-world-folder").is_some()
+    })
+    .await;
+    let incoming = tmp.path().join("another-world");
+    std::fs::create_dir(&incoming).unwrap();
+    std::fs::write(incoming.join("level.dat"), HISTORY_LEVEL).unwrap();
+    cx.update_window(window.into(), |_, w, cx| w.click("import-world-folder", cx))
+        .unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![incoming]));
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find("incoming-world-name").is_some()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| {
+        w.click("incoming-world-name", cx);
+        w.input("留着我的输入", cx);
+        w.click("accept-world-version", cx);
+    })
+    .unwrap();
+    finish(&game.id, cx);
+    cx.update_window(window.into(), |_, w, cx| {
+        assert!(!desktop.read(cx).game_launch.active());
+        assert!(w.try_find("world-busy").is_none());
+        assert_ne!(w.find("commit-world").disabled(), Some(true));
+        w.click("commit-world", cx);
+    })
+    .unwrap();
+    let copied = game.game_dir.join("saves/留着我的输入/level.dat");
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        copied.exists() && w.try_find("world-busy").is_none()
+    })
+    .await;
+    assert_eq!(std::fs::read(copied).unwrap(), HISTORY_LEVEL);
+    assert_eq!(
+        std::fs::read(new_world.join("level.dat")).unwrap(),
+        HISTORY_LEVEL
+    );
+}
 
 #[gpui_kit::test]
 async fn local_server_history_reads_archives_outside_the_live_tree(cx: &mut TestAppContext) {

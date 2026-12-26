@@ -109,7 +109,7 @@ impl Cycle {
             .map_err(err)?
             .starts_with(s.path.canonicalize().map_err(err)?)
         {
-            return Err("自动归档设置不能写入历史仓库".into());
+            return Err("自动归档设置不能写入备份库".into());
         }
         ylmcl_storage::atomic::write_json_atomic_blocking(&self.file, &p).map_err(err)?;
         self.policy = p;

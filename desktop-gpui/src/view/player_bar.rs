@@ -79,7 +79,7 @@ impl Desktop {
             .when(visible(Nav::Instances), |n| {
                 n.child(
                     destination("instance-library", "游戏库", library, wide, cx)
-                        .tooltip("切换游戏、管理实例或找回世界历史")
+                        .tooltip("切换游戏、管理存档或找回备份")
                         .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
                 )
             })

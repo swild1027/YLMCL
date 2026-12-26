@@ -25,6 +25,7 @@ impl Panel {
             return;
         };
         self.message = None;
+        self.top();
         match op {
             Operation::Back => {
                 if self.review.take().is_none() {
@@ -54,15 +55,20 @@ impl Panel {
                 files: false,
                 directories: true,
                 multiple: false,
-                prompt: Some("确认订阅此完整 ZIP 专用目录".into()),
+                prompt: Some("选择只存放完整备份 ZIP 的文件夹".into()),
             }))
         } else {
             None
         };
         let review = self.review.take();
-        let selected = self.current().cloned();
+        let selected = self.visible_point().cloned();
         let files = self.files.clone();
         self.busy = true;
+        self.progress = Some(match op {
+            Operation::Run | Operation::Subscribe(_) => "正在检查备份来源…",
+            Operation::Apply => "正在整理并重新检查备份库，请不要移动文件…",
+            _ => "正在保存备份库设置…",
+        });
         cx.spawn(async move |view, cx| {
             let job = async move {
                 let mut path = None;
@@ -113,23 +119,35 @@ impl Panel {
             .await;
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
+                s.progress = None;
                 match job {
                     Ok(Some((cycle, catalog, result))) => {
                         s.cycle = Some(cycle);
                         s.lineage.clear();
                         s.lineage_page = 0;
-                        if catalog
+                        if !catalog
                             .points
                             .iter()
                             .any(|p| Some(&p.record.event) == s.selected.as_ref())
                         {
-                            s.catalog = Some(catalog)
-                        } else {
-                            s.select(catalog)
+                            s.selected = None;
+                            s.scope = Scope::All;
                         }
-                        if let Err(e) = result {
-                            s.message = Some(Err(e))
-                        }
+                        s.catalog = Some(catalog);
+                        s.filter(cx);
+                        s.message = match result {
+                            Err(e) => Some(Err(e)),
+                            Ok(()) => match op {
+                                Operation::Forget(_) => {
+                                    Some(Ok("已移除来源，存入库里的备份全部保留。".into()))
+                                }
+                                Operation::Toggle(_) => {
+                                    Some(Ok("已更新这个文件夹的收录设置。".into()))
+                                }
+                                Operation::Pin => Some(Ok("已更新这份备份的保留设置。".into())),
+                                _ => None,
+                            },
+                        };
                     }
                     Ok(None) => {}
                     Err(e) => s.message = Some(Err(e)),
@@ -140,83 +158,194 @@ impl Panel {
         .detach();
         cx.notify()
     }
-    pub(super) fn lifecycle(&self, cycle: &Cycle, c: &Catalog, cx: &Context<Self>) -> Div {
-        use Operation::*;
-        let button = |id: &'static str, label: &'static str, op: Operation| {
-            Button::new(id)
-                .outline()
-                .label(label)
-                .disabled(self.busy)
-                .on_click(cx.listener(move |s, _, _, cx| s.manage(op, cx)))
-        };
-        let mut d = div().flex().flex_col().gap_2().child(button(
-            "cycle-back",
-            if self.review.is_some() {
-                "取消整理"
-            } else {
-                "返回历史"
-            },
-            Back,
-        ));
-        if let Some(r) = &self.review {
-            if let Some(n) = r.confirmed_count() {
-                d = d.child(format!(
-                    "本次按同一世界副本整理已勾选的 {n} 个点。未选点不参与计数或移除。"
-                ));
-            }
-            if r.points.is_empty() && !r.space_only() {
-                return d.child("没有符合条件的移除项。未确认关系的独立副本各自保留。");
-            }
-            d = d.child(format!(
-                "永久移除以下 {} 个自主库自动点，然后回收无引用数据。",
-                r.points.len()
-            ));
-            for p in &r.points {
-                d = d.child(muted(
-                    format!(
-                        "{} · {} · {} · {}",
-                        retention_date(p),
-                        p.record.origin.title,
-                        p.record.note,
-                        p.record.event
-                    ),
-                    cx,
-                ))
-            }
-            return d.child(muted("不会删除外部 ZIP。请先另存重要资料，并停止所有外部仓库读写。移除后无法撤销，即使空间回收中断也不会恢复已移除点。空列表只做空间整理。",cx))
-                .child(button("cycle-apply","确认移除所列记录并整理",Apply));
+    fn cycle_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        op: Operation,
+        cx: &Context<Self>,
+    ) -> Button {
+        Button::new(id)
+            .label(label)
+            .disabled(self.busy)
+            .on_click(cx.listener(move |s, _, _, cx| s.manage(op, cx)))
+    }
+    fn cleanup_preview(
+        &self,
+        mut d: Div,
+        cycle: &Cycle,
+        review: &Review,
+        cx: &Context<Self>,
+    ) -> Div {
+        if review.space_only() {
+            return d.child(ui::section("只清理闲置数据"))
+                .child(ui::note("保留所有备份，只清理库中已经没有备份会用到的数据。整理时请暂停其他工具对这个备份库的读写。",cx))
+                .child(row().child(self.cycle_button("cycle-apply","确认清理闲置数据",Operation::Apply,cx).primary()));
         }
-        d=d.child("自动接收已有完整 ZIP")
-            .child(muted("只选可信的完整备份专用目录，包含其中的私人资料。登记及每次解锁时轮询一个来源，最多检查 4 份。不会触发游戏保存。两次解锁之间已被轮换的文件无法补收。",cx))
-            .child(muted("索引模式要求 FTB 2/3 成功记录。普通模式无索引时需间隔两分钟两次观察不变，不能证明保存完成。禁止登记增量、差异或混合目录。",cx))
-            .child(row().child(button("cycle-index","订阅索引目录…",Subscribe(false))).child(button("cycle-generic","订阅普通完整包…",Subscribe(true))).child(button("cycle-run","接收下一批",Run)));
-        for (i, f) in cycle.feeds().iter().enumerate() {
+        if let Some(n) = review.confirmed_count() {
+            d = d.child(ui::note(
+                format!("把勾选的 {n} 份备份当作同一存档的进度。其余备份不参与整理。"),
+                cx,
+            ));
+        }
+        if review.points.is_empty() {
+            return d.child(ui::section("没有需要移除的备份")).child(ui::note(
+                "没有超过保留数量的备份，或无法确认它们来自同一份存档。什么都没有改动。",
+                cx,
+            ));
+        }
+        let count = review.points.len();
+        d = d.child(ui::section(format!(
+            "将永久移除以下 {count} 份自动收录的备份"
+        )));
+        for p in &review.points {
+            let source = cycle
+                .retention_feed(p)
+                .map(|f| crate::java::path_text(&f.folder))
+                .unwrap_or_default();
+            let id = p.record.event.clone();
             d = d.child(
-                row()
+                ui::panel(cx)
+                    .gap_1()
+                    .p_3()
                     .child(
-                        Button::new(SharedString::from(format!("forget-feed-{i}")))
+                        row()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(p.record.origin.title.clone()),
+                            )
+                            .child(ui::note(retention_date(p), cx)),
+                    )
+                    .child(ui::note(
+                        format!("{} · {}", p.record.note, bytes(p.record.logical)),
+                        cx,
+                    ))
+                    .child(
+                        ui::note(source, cx)
+                            .id(SharedString::from(format!("remove-{id}")))
+                            .tooltip(move |w, cx| {
+                                component::tooltip::Tooltip::new(format!("备份编号 {id}"))
+                                    .build(w, cx)
+                            }),
+                    ),
+            );
+        }
+        d.child(ui::message("移除后无法撤销，即使后续空间整理中断也无法恢复。请先另存重要进度，暂停其他工具对这个备份库的读写。外部 ZIP 不受影响。",true,cx))
+            .child(row().child(self.cycle_button("cycle-apply","永久移除以上备份并整理",Operation::Apply,cx).danger()))
+    }
+    fn feeds(&self, cycle: &Cycle, cx: &Context<Self>) -> Div {
+        use Operation::*;
+        let mut block = ui::panel(cx)
+            .gap_2()
+            .p_4()
+            .child(
+                row()
+                    .child(ui::section("自动收录"))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("toggle-history-sources")
                             .outline()
-                            .label("取消订阅并保留历史")
-                            .disabled(self.busy || f.enabled)
-                            .on_click(cx.listener(move |s, _, _, cx| s.manage(Forget(i), cx))),
+                            .label(if self.show_sources {
+                                "收起来源选项"
+                            } else {
+                                "添加备份来源"
+                            })
+                            .icon(ui::icon(if self.show_sources {
+                                Glyph::ChevronDown
+                            } else {
+                                Glyph::ChevronRight
+                            }))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.show_sources = !s.show_sources;
+                                cx.notify()
+                            })),
+                    ),
+            )
+            .child(ui::note(
+                "解锁备份库时，把其他工具保存好的完整 ZIP 收进来。不会替你在游戏里保存进度。",
+                cx,
+            ));
+        if self.show_sources {
+            block=block.child(ui::note("只选择可信的完整备份文件夹，里面的个人资料也会复制。不要选择增量、差异或混合备份。",cx))
+                .child(row().child(self.cycle_button("cycle-index","选择 FTB 备份文件夹…",Subscribe(false),cx).outline())
+                    .child(ui::note("只收录 FTB Backups 2 或 3 标记为成功的备份。",cx)))
+                .child(row().child(self.cycle_button("cycle-generic","选择普通 ZIP 文件夹…",Subscribe(true),cx).outline())
+                    .child(ui::note("没有索引时，需间隔至少两分钟检查两次。文件不变仍不能保证完整。",cx)))
+                .child(ui::note("添加来源或解锁时一次只检查一个来源，最多 4 份。原工具已删掉的文件无法补收。",cx));
+        }
+        for (i, f) in cycle.feeds().iter().enumerate() {
+            let kind = if f.generic { "完整 ZIP" } else { "FTB" };
+            let state = if f.enabled { "已启用" } else { "已暂停" };
+            let path = crate::java::path_text(&f.folder);
+            block = block.child(
+                ui::row()
+                    .gap_2()
+                    .child(
+                        ui::column()
+                            .min_w_0()
+                            .flex_1()
+                            .gap_0()
+                            .child(format!("{kind} · {state}"))
+                            .child(
+                                ui::note(ui::short_path(&path), cx)
+                                    .id(SharedString::from(format!("feed-folder-{i}")))
+                                    .truncate()
+                                    .tooltip(move |w, cx| {
+                                        component::tooltip::Tooltip::new(path.clone()).build(w, cx)
+                                    }),
+                            ),
                     )
                     .child(
                         Button::new(SharedString::from(format!("feed-{i}")))
                             .outline()
-                            .label(if f.enabled { "暂停" } else { "恢复接收" })
+                            .label(if f.enabled { "暂停" } else { "恢复收录" })
                             .disabled(self.busy)
                             .on_click(cx.listener(move |s, _, _, cx| s.manage(Toggle(i), cx))),
                     )
-                    .child(muted(
-                        format!(
-                            "{} · {}",
-                            if f.generic { "普通" } else { "索引" },
-                            f.folder.display()
-                        ),
-                        cx,
-                    )),
-            )
+                    .child(
+                        Button::new(SharedString::from(format!("forget-feed-{i}")))
+                            .outline()
+                            .label("移除来源")
+                            .tooltip("请先暂停收录。移除来源不会删除备份。")
+                            .disabled(self.busy || f.enabled)
+                            .on_click(cx.listener(move |s, _, _, cx| s.manage(Forget(i), cx))),
+                    ),
+            );
         }
+        if !cycle.feeds().is_empty() {
+            block = block.child(
+                row().child(
+                    self.cycle_button("cycle-run", "检查下一批备份", Run, cx)
+                        .outline()
+                        .disabled(self.busy || !cycle.feeds().iter().any(|f| f.enabled)),
+                ),
+            );
+        }
+        block
+    }
+    pub(super) fn lifecycle(&self, cycle: &Cycle, c: &Catalog, cx: &Context<Self>) -> Div {
+        use Operation::*;
+        let button = |id, label, op| self.cycle_button(id, label, op, cx).outline();
+        let mut d = ui::column().gap_3().child(
+            row().child(
+                button(
+                    "cycle-back",
+                    if self.review.is_some() {
+                        "取消整理"
+                    } else {
+                        "返回备份列表"
+                    },
+                    Back,
+                )
+                .icon(ui::icon(Glyph::ArrowLeft)),
+            ),
+        );
+        if let Some(review) = &self.review {
+            return self.cleanup_preview(d, cycle, review, cx);
+        }
+        d = d.child(self.feeds(cycle, cx));
         let mut total = 0u64;
         let mut count = 0;
         for p in &c.points {
@@ -227,23 +356,47 @@ impl Panel {
                 count += 1
             }
         }
-        d=d.child("保留与整理")
-            .child(muted(format!("{count} 个自动点对应原 ZIP 合计 {}，全库 {}。原件仍在时会额外占用仓库空间。来源与固定设置仅在本机当前库路径生效。",bytes(total),bytes(c.bytes)),cx));
-        if let Some(p) = self.current()
+        let mut retention = ui::panel(cx)
+            .gap_2()
+            .p_4()
+            .child(row().child(ui::section("整理备份库")).child(ui::tag(
+                format!("共占用 {}", bytes(c.bytes)),
+                cx.theme().muted_foreground,
+            )))
+            .child(ui::note(
+                if count == 0 {
+                    "还没有自动收录的备份。手动保存的进度不会被移除。".to_owned()
+                } else {
+                    format!(
+                        "自动收录了 {count} 份备份，原 ZIP 合计 {}。原件仍然占用空间。",
+                        bytes(total)
+                    )
+                },
+                cx,
+            ));
+        if let Some(p) = self.visible_point()
             && matches!(&p.record.evidence,history::Evidence::ArchiveV1(a) if a.automatic.is_some())
         {
-            d = d.child(
+            retention = retention.child(
                 row()
                     .child(button(
                         "cycle-pin",
                         if cycle.pinned(p) {
                             "取消固定"
                         } else {
-                            "固定所选点"
+                            "固定这份备份"
                         },
                         Pin,
                     ))
-                    .child(muted(format!("{} · {}", p.record.note, date(p)), cx)),
+                    .child(ui::note(
+                        format!(
+                            "{} · {} · {}",
+                            p.record.origin.title,
+                            p.record.note,
+                            date(p)
+                        ),
+                        cx,
+                    )),
             );
         }
         let eligible: Vec<_> = c
@@ -252,8 +405,8 @@ impl Panel {
             .filter_map(|pt| cycle.retention_feed(pt).map(|feed| (pt, feed)))
             .collect();
         if !eligible.is_empty() {
-            d=d.child(format!("本次共同整理 · 已选 {} 个点",self.lineage.len()))
-                .child(muted("默认仅同一订阅内世界和副本编号均相同的点共同计数。若能确认下列记录来自同一世界的同一副本，请逐项勾选。选择只用于本次整理，不关联后续备份。",cx));
+            retention=retention.child(div().font_weight(FontWeight::MEDIUM).child(format!("一起计算保留数量 · 已选 {} 份",self.lineage.len())))
+                .child(ui::note("只勾选你确认来自同一份存档、同一来源的备份。勾选后本次只整理这些备份。留空会按已确认的存档分别计算。",cx));
             const PER_PAGE: usize = 5;
             let pages = eligible.len().div_ceil(PER_PAGE);
             for (pt, feed) in eligible
@@ -273,7 +426,7 @@ impl Panel {
                     pt.record.note,
                     retention_date(pt)
                 );
-                d = d
+                retention = retention
                     .child(
                         Checkbox::new(SharedString::from(format!("retention-{event}")))
                             .label(label)
@@ -291,20 +444,19 @@ impl Panel {
                     )
                     .child(muted(
                         format!(
-                            "{} · {} · 事件 {}",
-                            feed.folder.display(),
-                            bytes(pt.record.logical),
-                            pt.record.event
+                            "{} · {}",
+                            crate::java::path_text(&feed.folder),
+                            bytes(pt.record.logical)
                         ),
                         cx,
                     ));
             }
             if pages > 1 {
-                d = d.child(
+                retention = retention.child(
                     row()
                         .child(
                             Button::new("lineage-prev")
-                                .ghost()
+                                .outline()
                                 .label("上一页")
                                 .disabled(self.busy || self.lineage_page == 0)
                                 .on_click(cx.listener(|s, _, _, cx| {
@@ -315,7 +467,7 @@ impl Panel {
                         .child(format!("{} / {pages}", self.lineage_page + 1))
                         .child(
                             Button::new("lineage-next")
-                                .ghost()
+                                .outline()
                                 .label("下一页")
                                 .disabled(self.busy || self.lineage_page + 1 >= pages)
                                 .on_click(cx.listener(|s, _, _, cx| {
@@ -326,8 +478,25 @@ impl Panel {
                 );
             }
         }
-        d.child(muted("勾选后只整理所选点。按来源时间保留，缺失时用收录时间。固定点、分支父点、手动点、多世界包和未登记来源不会移除。每次最多列出 12 个候选。",cx))
-         .child(row().child(button("cycle-three","预览保留最近 3 份",Preview(3))).child(button("cycle-ten","预览保留最近 10 份",Preview(10))).child(button("cycle-only","仅回收无引用空间",Preview(usize::MAX))))
+        if count > 0 {
+            retention=retention.child(ui::note("按来源时间保留，缺失时按收录时间。固定的备份、被后续进度引用的备份、手动备份、多世界包和未登记来源都会保留。每次最多列出 12 份，确认后才会移除。",cx));
+        }
+        retention = retention
+            .child(
+                row()
+                    .child(button("cycle-three", "预览保留最近 3 份", Preview(3)))
+                    .child(button("cycle-ten", "预览保留最近 10 份", Preview(10)))
+                    .child(button(
+                        "cycle-only",
+                        "预览清理闲置数据",
+                        Preview(usize::MAX),
+                    )),
+            )
+            .child(ui::note(
+                "收录来源和固定设置仅对本机这个备份库路径生效。",
+                cx,
+            ));
+        d.child(retention)
     }
 }
 

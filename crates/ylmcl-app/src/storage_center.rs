@@ -169,7 +169,7 @@ pub(crate) fn check_new_history(data: &Path, repo: &Path) -> Result<()> {
         for location in layout.registered(area) {
             let root = crate::java::literal_key(&location.path);
             if repo.starts_with(&root) || root.starts_with(&repo) {
-                return Err(err(format!("请在{}的存储位置之外新建历史库", area.label())));
+                return Err(err(format!("请在{}的存储位置之外新建备份库", area.label())));
             }
         }
     }
@@ -188,7 +188,7 @@ pub(crate) fn protect_history(data: &Path, directory: &Path) -> Result<()> {
         .into_iter()
         .flatten()
         .chain(layout.registered(History).map(|loc| &loc.path));
-    let message = "此目录内有历史库，请先将历史库独立迁出并核对，再删除实例。";
+    let message = "此目录内有备份库。请先把备份库移到游戏目录外并核对，再删除这份游戏。";
     for path in known {
         if crate::java::literal_key(path).starts_with(&root) && path.try_exists().map_err(err)? {
             return Err(err(message));
@@ -389,7 +389,7 @@ impl AppService {
                 .flatten()
                 .any(|p| base.starts_with(p))
             {
-                return Err(err("不能在历史库内建立其他存储区"));
+                return Err(err("不能在备份库内建立其他存储区"));
             }
             let profile = data.canonicalize().map_err(err)?;
             if base.starts_with(&profile)
@@ -408,7 +408,7 @@ impl AppService {
                         || dir.join("snapshots").is_dir() && dir.join("keys").is_dir()
                 })
             {
-                return Err(err("不能在游戏、世界、服务器或历史库内建立存储区"));
+                return Err(err("不能在游戏、世界、服务器或备份库内建立存储区"));
             }
             let dir = tempfile::Builder::new()
                 .prefix(&format!("YLMCL-{kind:?}-"))
@@ -725,7 +725,7 @@ impl AppService {
             (
                 "历史来源设置",
                 "history-sources",
-                "只含本机归档策略。历史仓库在世界历史中单独选择和管理。",
+                "只含本机的自动收录设置。可在游戏库的「世界备份」中选择和管理备份库。",
             ),
             (
                 "服主套件资料",

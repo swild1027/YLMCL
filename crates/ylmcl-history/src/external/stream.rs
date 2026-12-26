@@ -166,6 +166,6 @@ pub(super) fn capture(store: &Store, v: &Verified, record: Record) -> Result<()>
             v.export(&stage, "")?;
             store.capture(&stage, record, || Ok(()))
         }
-        _ => Err("已有历史仓库仅原位读取".into()),
+        _ => Err("已有备份库只能从原位置打开。".into()),
     }
 }

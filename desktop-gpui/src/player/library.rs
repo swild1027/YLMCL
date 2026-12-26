@@ -210,10 +210,10 @@ impl Desktop {
                     .on_click({let owner=cx.weak_entity();move|_,w,cx|super::manage::maintenance::open_selection(&owner,None,w,cx)})))
             .child(
                 Button::new("library-history")
-                    .ghost()
+                    .outline()
                     .icon(ui::icon(IconName::ArchiveRestore))
-                    .label("世界历史")
-                    .tooltip("查看备份和独立副本，即使原来的游戏已经移走")
+                    .label("世界备份")
+                    .tooltip("给单人世界做备份，也能在原游戏已移除后找回存档。")
                     .on_click(cx.listener(|s, _, w, cx| {
                         super::history::open(
                             s.service.clone(),

@@ -74,30 +74,7 @@ fn path_text(path: &Path) -> String {
     let text = path.to_string_lossy();
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
 }
-fn short_path(path: &str) -> String {
-    // Keep the drive and the nearest useful folder names. The original
-    // unabridged path and identity remain available in the detail view.
-    let chars = path.chars().count();
-    if let Some((drive, rest)) = path.split_once(":\\")
-        && drive.len() == 1
-        && drive.as_bytes()[0].is_ascii_alphabetic()
-    {
-        let mut folders = rest.rsplit('\\').take(4).collect::<Vec<_>>();
-        folders.reverse();
-        let tail = folders.join("\\");
-        if tail.len() < rest.len() && tail.chars().count() <= 54 {
-            return format!("{drive}:\\…\\{tail}");
-        }
-    }
-    if chars <= 62 {
-        return path.to_owned();
-    }
-    format!(
-        "{}…{}",
-        path.chars().take(7).collect::<String>(),
-        path.chars().skip(chars - 51).collect::<String>()
-    )
-}
+use crate::ui::short_path;
 
 fn subtitle(item: &GameLocation) -> String {
     let description = match item.layout {

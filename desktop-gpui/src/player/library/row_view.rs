@@ -311,7 +311,7 @@ impl Desktop {
             Button::new(SharedString::from(format!("library-more:{id}")))
                 .ghost()
                 .icon(ui::icon(IconName::Ellipsis))
-                .tooltip("游戏设置与删除")
+                .tooltip("世界存档、游戏设置和删除")
                 .accessibility_label(format!("{title} 的实例操作"))
                 .disabled(busy)
                 .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
@@ -320,7 +320,15 @@ impl Desktop {
                     let remove = owner.clone();
                     let remove_id = menu_id.clone();
                     let title = menu_title.clone();
-                    menu.item(PopupMenuItem::new("游戏设置").on_click(move |_, w, cx| {
+                    let saves = owner.clone();
+                    let game = menu_id.clone();
+                    menu.item(PopupMenuItem::new("世界存档与备份").on_click(move |_, w, cx| {
+                        let saves = saves.clone();
+                        let game = game.clone();
+                        w.defer(cx, move |w, cx| {
+                            let _ = saves.update(cx, |s, cx| s.manage_saves(&game, w, cx));
+                        });
+                    })).item(PopupMenuItem::new("游戏设置").on_click(move |_, w, cx| {
                         let settings = settings.clone();
                         let id = target.clone();
                         w.defer(cx, move |w, cx| {

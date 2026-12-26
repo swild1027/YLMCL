@@ -62,6 +62,11 @@ impl Browser {
         self.associate = false;
         self.page = 0;
     }
+    fn replace(&mut self, found: Discovery) {
+        self.reset();
+        self.index = 0;
+        self.found = found;
+    }
     fn item(&self) -> Option<&Reference> {
         self.found.items.get(self.index)
     }
@@ -81,7 +86,7 @@ enum Op {
 enum Reply {
     Found(Discovery),
     Verified(Arc<Verified>),
-    Saved(Catalog),
+    Saved(Catalog, String),
     Output(PathBuf),
     Cancel,
 }
@@ -124,6 +129,21 @@ pub(super) fn details(p: &Provenance) -> String {
     )
 }
 impl Panel {
+    fn show_external(&mut self, external: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.external.visible == external {
+            return;
+        }
+        // Native keyboard activation leaves focus on the tab itself. A
+        // pointer switch must instead release any hidden password input.
+        if !w.last_input_was_keyboard() {
+            self.focus.focus(w, cx);
+        }
+        self.external.visible = external;
+        self.reset_feedback();
+        self.external.confirmed = false;
+        self.external.associate = false;
+        cx.notify()
+    }
     pub(super) fn source_tabs(&self, cx: &Context<Self>) -> Div {
         let mut tabs = row();
         for (external, label) in [(false, "自主历史库"), (true, "外部来源")] {
@@ -131,9 +151,9 @@ impl Panel {
                 crate::ui::tab(
                     label,
                     if external {
-                        "外部来源"
+                        "其他工具的备份"
                     } else {
-                        "我的历史库"
+                        "YLMCL 备份"
                     },
                     if external {
                         assets::IconName::FolderOpen
@@ -144,22 +164,12 @@ impl Panel {
                     cx,
                 )
                 .tooltip(if external {
-                    "浏览第三方备份或只读来源，按需取回或收录"
+                    "从压缩包、文件夹、Git 或 Restic 取回世界"
                 } else {
-                    "打开自己的离线历史库，保存或恢复世界"
+                    "打开自己的加密备份库，查看和提取备份"
                 })
                 .disabled(self.busy)
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    if s.external.visible != external {
-                        s.focus.focus(w, cx);
-                    }
-                    s.external.visible = external;
-                    s.output = None;
-                    s.message = None;
-                    s.external.confirmed = false;
-                    s.external.associate = false;
-                    cx.notify()
-                })),
+                .on_click(cx.listener(move |s, _, w, cx| s.show_external(external, w, cx))),
             );
         }
         tabs
@@ -213,20 +223,27 @@ impl Panel {
             )
         });
         let server = self.external.server.clone();
-        let id = self.world.as_ref().map(|t| t.0.clone());
+        let id = self.world.as_ref().map(|t| t.game.id.clone());
         let service = self.svc.clone();
         let files = self.files.clone();
         let item = self.external.item().cloned();
         let verified = self.external.verified.clone();
         let repo = self.store.clone();
         let parent = if self.external.associate {
-            self.current().cloned()
+            self.visible_point().cloned()
         } else {
             None
         };
         let pw = self.external.password.read(cx).value().to_string();
         let approved = self.external.confirmed;
         self.busy = true;
+        self.progress = Some(match op {
+            Op::Scan | Op::Choose => "正在查找已经保存的备份…",
+            Op::File | Op::Folder | Op::Git | Op::Restic => "正在读取备份来源…",
+            Op::Inspect => "正在核对文件和世界信息…",
+            Op::Extract => "正在提取并检查备份…",
+            Op::Receive => "正在保存到备份库并核对内容…",
+        });
         self.message = None;
         self.output = None;
         if matches!(op, Op::Inspect) {
@@ -276,11 +293,14 @@ impl Panel {
                                 if !approved {
                                     return Err("请先确认归档范围".into());
                                 }
-                                let store = repo.ok_or("请先打开独立历史库")?;
+                                let store = repo.ok_or("请先打开 YLMCL 备份库")?;
                                 outside_server(&server, store.path())?;
                                 return store
-                                    .ingest(verified.as_deref().ok_or("请先核验")?, parent.as_ref())
-                                    .map(Reply::Saved);
+                                    .ingest_with_event(
+                                        verified.as_deref().ok_or("请先检查备份")?,
+                                        parent.as_ref(),
+                                    )
+                                    .map(|(catalog, event)| Reply::Saved(catalog, event));
                             }
                         };
                         Ok(Reply::Found(Discovery {
@@ -293,27 +313,44 @@ impl Panel {
             .await;
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
+                s.progress = None;
+                if !matches!(result, Ok(Reply::Cancel)) {
+                    s.top()
+                }
                 match result {
-                    Err(e) => s.message = Some(Err(e)),
+                    Err(e) => {
+                        if matches!(
+                            op,
+                            Op::Scan | Op::Choose | Op::File | Op::Folder | Op::Git | Op::Restic
+                        ) {
+                            // A failed replacement must not leave a previously verified
+                            // archive looking like the one the player just chose.
+                            s.external.replace(Discovery::default());
+                        }
+                        s.message = Some(Err(e))
+                    }
                     Ok(Reply::Found(d)) => {
-                        s.external.reset();
-                        s.external.index = 0;
-                        s.message = Some(Ok(format!(
-                            "发现 {} 条外部记录，未收录到本地仓库。",
-                            d.items.len()
-                        )));
-                        s.external.found = d;
+                        if d.items.is_empty() {
+                            s.message = Some(Ok(
+                                "这里没有找到可读取的备份。可以直接选择压缩包或备份文件夹。".into(),
+                            ));
+                        }
+                        s.external.replace(d);
                     }
                     Ok(Reply::Verified(v)) => s.external.verified = Some(v),
-                    Ok(Reply::Saved(c)) => {
-                        s.select(c);
+                    Ok(Reply::Saved(c, event)) => {
+                        s.select_saved(c, event, cx);
                         s.external.visible = false;
                         s.external.confirmed = false;
-                        s.message = Some(Ok("已独立收录并读回复核。原归档未改动。".into()));
+                        s.external.associate = false;
+                        s.message =
+                            Some(Ok("备份已存入 YLMCL 并核对。原来的文件仍留在原处。".into()));
                     }
                     Ok(Reply::Output(p)) => {
                         s.output = Some(p);
-                        s.message = Some(Ok("已独立提取并核对内容。".into()));
+                        s.message = Some(Ok(
+                            "已在新文件夹中提取并核对备份，原来的文件没有改动。".into()
+                        ));
                     }
                     Ok(Reply::Cancel) => {}
                 }
@@ -323,39 +360,92 @@ impl Panel {
         .detach();
         cx.notify();
     }
-    fn ext_button(&self, label: &'static str, op: Op, cx: &Context<Self>) -> Button {
-        Button::new(label)
-            .outline()
+    fn ext_button(&self, id: &'static str, op: Op, cx: &Context<Self>) -> Button {
+        let (label, icon) = match op {
+            Op::Scan if self.external.server.is_some() => ("在这个服务器中查找", Glyph::Search),
+            Op::Scan => ("在这份游戏中查找", Glyph::Search),
+            Op::Choose => ("搜索其他文件夹…", Glyph::FolderOpen),
+            Op::File => ("打开压缩包…", Glyph::Archive),
+            Op::Folder => ("打开单份备份文件夹…", Glyph::FolderInput),
+            Op::Git => ("Git / FastBack…", Glyph::FolderOpen),
+            Op::Restic => ("打开 Restic 库…", Glyph::FolderOpen),
+            Op::Inspect => ("检查这份备份", Glyph::ShieldCheck),
+            Op::Extract => ("提取到新文件夹…", Glyph::FolderInput),
+            Op::Receive => ("存入 YLMCL 备份库", Glyph::Archive),
+        };
+        Button::new(id)
             .label(label)
+            .icon(ui::icon(icon))
+            .when(
+                matches!(op, Op::Inspect) && self.external.verified.is_none()
+                    || matches!(op, Op::Extract),
+                |b| b.primary(),
+            )
+            .when(
+                !matches!(op, Op::Inspect | Op::Extract)
+                    || matches!(op, Op::Inspect) && self.external.verified.is_some(),
+                |b| b.outline(),
+            )
             .disabled(self.busy)
             .on_click(cx.listener(move |s, _, _, cx| s.external_op(op, cx)))
     }
-    pub(super) fn source_view(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let b = &self.external;
-        let mut actions = row();
-        if self.world.is_some() || b.server.is_some() {
-            actions = actions.child(self.ext_button("查找当前环境", Op::Scan, cx))
+    fn source_actions(&self, cx: &Context<Self>) -> Div {
+        let server = self.external.server.is_some();
+        let mut search = row();
+        if self.world.is_some() || server {
+            search = search.child(self.ext_button("查找当前环境", Op::Scan, cx));
         }
-        actions = actions
-            .child(self.ext_button("浏览备份集合…", Op::Choose, cx))
-            .child(self.ext_button("选择归档…", Op::File, cx))
-            .child(self.ext_button("选择备份目录…", Op::Folder, cx));
-        let selected_repository = self.incoming_repository.is_some();
-        let expanded = b.show_repositories || selected_repository;
-        let mut d = div().flex().flex_col().gap_2().child(actions).child(muted(
-            "只读查找，不会触发保存。请选已完成的备份，并先核对内容和来源。",
-            cx,
-        ));
-        if !selected_repository {
+        search = search.child(self.ext_button("浏览备份集合…", Op::Choose, cx));
+        let found = self.external.item().is_some();
+        let chosen = self.incoming_repository.is_some();
+        let expanded = self.external.show_repositories || chosen;
+        let mut d = ui::column().gap_2();
+        if !found && !chosen {
+            d = d.child(
+                ui::row()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        ui::panel(cx)
+                            .p_3()
+                            .flex_1()
+                            .gap_2()
+                            .child(ui::section("帮我找备份"))
+                            .child(ui::note("查找其他工具生成的备份，不改动文件。", cx))
+                            .child(search),
+                    )
+                    .child(
+                        ui::panel(cx)
+                            .p_3()
+                            .flex_1()
+                            .gap_2()
+                            .child(ui::section("我有备份文件"))
+                            .child(ui::note("选择一份已经保存完毕的备份。", cx))
+                            .child(
+                                row()
+                                    .child(self.ext_button("选择归档…", Op::File, cx))
+                                    .child(self.ext_button("选择备份目录…", Op::Folder, cx)),
+                            ),
+                    ),
+            );
+        } else if !chosen {
+            d = d.child(
+                search
+                    .child(self.ext_button("选择归档…", Op::File, cx))
+                    .child(self.ext_button("选择备份目录…", Op::Folder, cx)),
+            );
+        }
+        if !chosen {
             d = d.child(
                 row().child(
                     Button::new("more-backup-tools")
-                        .ghost()
-                        .label(if expanded {
-                            "收起仓库工具"
+                        .outline()
+                        .label("Git、FastBack 和 Restic")
+                        .icon(ui::icon(if expanded {
+                            Glyph::ChevronDown
                         } else {
-                            "Git、FastBack 和 Restic…"
-                        })
+                            Glyph::ChevronRight
+                        }))
                         .disabled(self.busy)
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.external.show_repositories = !s.external.show_repositories;
@@ -365,29 +455,42 @@ impl Panel {
             );
         }
         if expanded {
-            let repository_actions = row()
-                .child(self.ext_button("Git / FastBack…", Op::Git, cx))
+            let mut controls = ui::row().gap_2();
+            if !chosen {
+                controls = controls.child(self.ext_button("Git / FastBack…", Op::Git, cx));
+            } else if let Some(path) = &self.incoming_repository {
+                d = d.child(ui::note(crate::java::path_text(path), cx))
+            }
+            d = d
                 .child(
-                    div().flex_1().child(
-                        Input::new(&b.password)
-                            .id("external-password")
-                            .aria_label("外部 Restic 口令")
-                            .disabled(self.busy),
-                    ),
+                    controls
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.external.password)
+                                    .id("external-password")
+                                    .aria_label("外部 Restic 口令")
+                                    .disabled(self.busy),
+                            ),
+                        )
+                        .child(self.ext_button("Restic 仓库…", Op::Restic, cx)),
                 )
-                .child(self.ext_button("Restic 仓库…", Op::Restic, cx));
-            d = d.child(repository_actions).child(muted(
-                "Git 和 Restic 只读取本机已有的内容。请勿在操作中移动或整理来源。",
-                cx,
-            ));
+                .child(ui::note(
+                    "只读取本机的仓库。检查和提取时，请保持来源不变。",
+                    cx,
+                ));
         }
+        d
+    }
+    pub(super) fn source_view(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let b = &self.external;
+        let mut d = self.source_actions(cx);
         for hint in b.found.signals.iter().take(8) {
             d = d.child(muted(hint.clone(), cx))
         }
         if b.found.signals.len() > 8 {
             d = d.child(muted(
                 format!(
-                    "另有 {} 条线索，请缩小搜索目录。",
+                    "另有 {} 条提示。选择更具体的文件夹可以缩小范围。",
                     b.found.signals.len() - 8
                 ),
                 cx,
@@ -415,24 +518,27 @@ impl Panel {
         d = d
             .child(
                 Field::new(&b.picker)
-                    .accessibility_label("外部历史记录")
+                    .accessibility_label("可用的备份")
                     .disabled(self.busy),
             )
             .child(muted(
-                format!("外部引用 · {} · {}", item.hint, item.path().display()),
+                format!("{} · {}", item.hint, crate::java::path_text(item.path())),
                 cx,
             ));
         if let Some(why) = &item.blocked {
             return d.child(muted(why.clone(), cx));
         }
-        let mut tools = row().child(self.ext_button("验证所选记录", Op::Inspect, cx));
+        let mut tools = row().child(
+            self.ext_button("验证所选记录", Op::Inspect, cx)
+                .tooltip("检查文件、大小和包含的世界。不会启动游戏，也不会覆盖现有存档。"),
+        );
         if let Some(v) = &b.verified {
             tools = tools.child(self.ext_button("独立提取…", Op::Extract, cx));
             d = d
                 .child(tools)
                 .child(muted(details(v.proof()), cx))
                 .child(format!(
-                    "{} 个文件 · {} · {} · 尚未证明游戏一致性",
+                    "{} 个文件 · {} · {}。进入游戏前，请检查版本、模组和存档完整性。",
                     v.files(),
                     bytes(v.bytes()),
                     v.titles()
@@ -450,19 +556,19 @@ impl Panel {
                 if let Some(store) = &self.store {
                     d = d.child(muted(
                         format!(
-                            "目标：{}。将收录所有普通资料（不含会话锁），外部原件仍占空间。收录后请使用 5C-2B 或更新版本读取此库。",
-                            store.path().display()
+                            "备份库位于 {}。会复制这份备份中的文件，跳过游戏会话锁。原件仍然占用空间。",
+                            crate::java::path_text(store.path())
                         ),
                         cx,
                     ));
-                    if let Some(p) = self.current()
+                    if let Some(p) = self.visible_point()
                         && v.proof().roots.len() == 1
                         && !matches!(&p.record.evidence,history::Evidence::ArchiveV1(meta) if meta.roots.len()!=1)
                     {
                         d = d.child(
                             Checkbox::new("associate-history")
                                 .label(format!(
-                                    "关联到「{}」的独立分支 · {}",
+                                    "关联到「{}」在 {} 的进度，保留两份备份",
                                     p.record.origin.title,
                                     date(p)
                                 ))
@@ -479,7 +585,7 @@ impl Panel {
                         .child(
                             Checkbox::new("confirm-source")
                                 .label(
-                                    "已确认来源与范围，非增量片段。可能包含私人资料或仅部分区块。",
+                                    "我已核对来源，确认这是一份完整备份。它可能含有个人资料或仅有部分区块。",
                                 )
                                 .disabled(self.busy)
                                 .checked(b.confirmed)
@@ -493,10 +599,20 @@ impl Panel {
                                 .disabled(self.busy || !b.confirmed),
                         );
                 } else {
-                    d = d.child(muted(
-                        "需要长期去重保存时，请先在自主历史库中打开或新建仓库，再返回此页。",
-                        cx,
-                    ))
+                    d = d.child(
+                        row()
+                            .child(
+                                Button::new("external-open-library")
+                                    .outline()
+                                    .label("打开 YLMCL 备份库")
+                                    .icon(ui::icon(Glyph::Archive))
+                                    .disabled(self.busy)
+                                    .on_click(
+                                        cx.listener(|s, _, w, cx| s.show_external(false, w, cx)),
+                                    ),
+                            )
+                            .child(ui::note("打开后回到这里，就能把这份备份存进去。", cx)),
+                    )
                 }
             }
             let pages = v.examples().len().div_ceil(5);
@@ -531,7 +647,7 @@ impl Panel {
             }
             d
         } else {
-            d.child(tools)
+            d.child(tools.child(ui::note("先查看包含的世界和文件，再决定是否提取。", cx)))
         }
     }
 }

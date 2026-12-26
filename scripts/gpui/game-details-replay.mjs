@@ -173,19 +173,19 @@ try {
   await wait("export-world");
   await wait("selected-world-icon");
   await shot("worlds");
-  const pickWorld=()=>call("click",{target:{by:"label",name:"选择世界"}});
-  await pickWorld();
-  await click("option-Snowcap Copy");
+  await click("world-row:Snowcap Copy");
   await wait("selected-world-icon",true);
   await wait("selected-world-art");
   await call("resize",{width:900,height:620});
   await shot("world-namesake");
-  const visibleCopy=await find("preview-world-only");
+  assert(!(await find("world-copy-name")) && !(await find("game-copy-name")));
+  const visibleCopy=await find("copy-world");
   assert(visibleCopy&&visibleCopy.bounds.y+visibleCopy.bounds.height<=620,"copy should fit the compact window");
-  await pickWorld();
-  await click("option-Snowcap");
+  await click("world-row:Snowcap");
   await wait("selected-world-icon");
   await shot("world-compact");
+  await click("copy-world");
+  await wait("world-busy",true);
   await click("world-copy-name");
   await call("type",{text:"Snowcap 备份"});
   await click("copy-as-game");
@@ -212,18 +212,19 @@ try {
     await wait("review-paths",true);
     await click("cancel-world");
     await wait("commit-world",true);
-    await wait("export-world");
+    await wait("back-to-worlds");
   }
+  await click("back-to-worlds");
+  await wait("export-world");
   await click("open-world-history");
   await wait("history-existing");
   assert(!(await find("history-secret")));
   await shot("history");
-  await click("history-existing");
-  await wait("history-secret");
-  await click("skip-archive");
-  await shot("open-history");
-  await click("history-return");
-  await wait("history-secret",true);
+  // The manual picker is a native file dialog. Headless GPUI covers the
+  // picker, and world-backup-replay covers unlock against a known location.
+  await key("tab");
+  await shot("history-tab");
+  await key("shift-tab");
   await click("新建仓库…");
   await wait("history-repeat");
   await shot("create-history");

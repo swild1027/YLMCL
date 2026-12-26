@@ -62,7 +62,7 @@ fn writable_files(#[cfg_attr(not(windows), allow(unused_variables))] path: &Path
 fn separate(repo: &Path, dir: &Path) -> Outcome<()> {
     let root = dir.canonicalize().map_err(|e| e.to_string())?;
     if root.starts_with(repo) || repo.starts_with(root) {
-        return Err("历史仓库必须位于启动器资料和游戏目录以外".into());
+        return Err("备份库必须位于启动器资料和游戏目录以外".into());
     }
     Ok(())
 }
@@ -196,7 +196,7 @@ impl AppService {
         let dir = folder(self, id, name).map_err(|e| e.message)?;
         separate(store.path(), &instance.game_dir())?;
         if dir.join(".git").try_exists().map_err(|e| e.to_string())? {
-            return Err("此世界含 Git 历史，请在外部来源中直接打开，避免重复归档。".into());
+            return Err("这个世界已用 Git 管理。请到「其他工具的备份」中选择 Git，直接查看已有记录。".into());
         }
         let _world = world_lock(&dir).map_err(|e| e.message)?;
         let level = probe::level(&dir)?;
@@ -257,7 +257,7 @@ impl AppService {
         };
         store.capture(&dir, record.clone(), || {
             if describe(&dir)?.0 != record.digest {
-                return Err("备份期间世界发生变化，未发布历史点".into());
+                return Err("备份期间存档发生了变化，这次没有保存备份。".into());
             }
             Ok(())
         })?;
@@ -359,7 +359,7 @@ impl AppService {
         .map_err(|e| e.to_string())?;
         let (world, dest, id) = if playable {
             if !base.is_installed() {
-                return Err("请先安装所选候选环境".into());
+                return Err("请先安装选中的游戏。".into());
             }
             no_overlap(&base.game_dir(), data).map_err(|e| e.message)?;
             let (dst, version) =

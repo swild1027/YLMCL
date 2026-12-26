@@ -332,6 +332,15 @@ impl Desktop {
                                         }
                                     });
                                 }
+                                if this.page == Page::Manage
+                                    && (result.is_ok()
+                                        || this.game_launch.stage() == Some(LaunchStage::WindowReady))
+                                    && let Some(id) = this.game_launch.game()
+                                    && let Some(view) = this.manager.as_ref()
+                                    && view.read(cx).instance_id() == id
+                                {
+                                    view.update(cx, |m, cx| m.session_ended(cx));
+                                }
                                 let message = match result {
                                     Ok(message) => message,
                                     Err(problem) => {

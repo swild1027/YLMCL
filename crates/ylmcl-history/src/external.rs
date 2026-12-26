@@ -412,7 +412,7 @@ impl Store {
         let source = view.source.path.canonicalize().map_err(err)?;
         let dest = self.path.canonicalize().map_err(err)?;
         if source.starts_with(&dest) || dest.starts_with(&source) {
-            return Err("来源与历史仓库不可重叠".into());
+            return Err("来源与备份库不可重叠".into());
         }
         let current = self.points()?;
         if current.iter().any(|p| {

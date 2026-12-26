@@ -374,7 +374,7 @@ impl Tools {
                     .tooltip("按当前空间预算和闲置期列出可清理内容。只预览，不立即删除。")
                     .on_click(cx.listener(|s,_,_,cx|s.review(CacheCleanup::Policy,cx))))
                 .child(Button::new("cache-completed").ghost().label("预览清空已完成缓存")
-                    .tooltip("只查看可移除的已完成下载，不清理游戏或历史库。")
+                    .tooltip("只查看可移除的已完成下载，不清理游戏或备份库。")
                     .disabled(self.reading).on_click(cx.listener(|s,_,_,cx|s.review(CacheCleanup::Completed,cx))))
                 .child(ui::explain("cache-guide","共享下载缓存","安装游戏时会复用校验过的下载文件。清理后可能需要重新下载。",
                     "只整理当前缓存。旧位置、游戏存档和选择保留的修复材料都不在这里删除。预览按文件长度计算，实际释放量取决于磁盘分配和共享。",cx)));

@@ -86,6 +86,22 @@ impl Desktop {
         }
     }
 
+    fn can_launch_managed(&self, id: &str) -> bool {
+        !self.game_launch.active()
+            && !self.starting_install
+            && !self.home_selection.is_reading()
+            && self.badge.installation(id).is_none()
+            && self.shelf.as_ref().is_some_and(|library| {
+                library.rows.iter().any(|r| r.instance.id == id && r.instance.installed)
+            })
+    }
+
+    pub(crate) fn manage_saves(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.manage(id, false, w, cx);
+        if let Some(view) = self.manager.as_ref().filter(|m| m.read(cx).instance_id() == id) {
+            view.update(cx, |m, cx| m.show_worlds(w, cx));
+        }
+    }
     pub(crate) fn manage(&mut self, id: &str, mods: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self
             .shelf
@@ -599,11 +615,22 @@ impl Manage {
         cx.notify()
     }
 
-    fn show_worlds(&mut self,w:&mut Window,cx:&mut Context<Self>){
-        if self.worlds.is_none() {
-            self.worlds=Some(cx.new(|cx|worlds::Panel::new(self,w,cx)));
+    pub(crate) fn session_ended(&mut self, cx: &mut Context<Self>) {
+        if self.tab == Section::Worlds && let Some(panel) = &self.worlds {
+            panel.update(cx, |s, cx| s.refresh_after_game(cx));
         }
-        self.tab=Section::Worlds;
+    }
+    pub(crate) fn recovered_world(&mut self, folder: String, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.worlds {
+            panel.update(cx, |s, cx| s.recovered(folder, cx));
+        }
+    }
+    pub(crate) fn show_worlds(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.worlds.is_none() {
+            self.worlds = Some(cx.new(|cx| worlds::Panel::new(self, w, cx)));
+        }
+        self.tab = Section::Worlds;
+        self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify()
     }
 
@@ -795,6 +822,13 @@ impl Render for Manage {
                         .gap_2()
                         .child(
                             workbench_action(
+                                "instance-worlds", assets::IconName::Map, "世界存档",
+                                "备份、恢复和导入存档", cx,
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| s.show_worlds(w, cx))),
+                        )
+                        .child(
+                            workbench_action(
                                 "instance-mod-shortcut",
                                 assets::IconName::Puzzle,
                                 "管理模组",
@@ -922,14 +956,28 @@ impl Render for Manage {
                             ),
                         ),
                 )
-                .child(ui::panel(cx).gap_2().child(ui::toolbar()
-                    .child(ui::column().gap_1()
-                        .child(ui::section("继承游戏设置"))
-                        .child(ui::note("从其他游戏带来快捷键，或撤销上一次继承。",cx)))
-                    .child(Button::new("instance-keys").outline().icon(ui::icon(assets::IconName::ArrowRight))
-                        .label("继承快捷键…").on_click(cx.listener(|s,_,w,cx|{
-                            let _=s.owner.update(cx,|d,cx|d.inherit_keys(&s.row.instance.id,w,cx));
-                        })))))
+                .child(
+                    ui::row().gap_2().flex_wrap()
+                        .child(
+                            workbench_action(
+                                "copy-game-environment", assets::IconName::Layers, "复制游戏环境",
+                                "另建一份游戏，不带世界存档", cx,
+                            )
+                            .tooltip("复制游戏、模组和配置。要带上世界，请在「世界存档」里选择复制。")
+                            .on_click(cx.listener(|s, _, w, cx| worlds::Panel::environment(s, w, cx))),
+                        )
+                        .child(
+                            workbench_action(
+                                "instance-keys", assets::IconName::ArrowRight, "继承快捷键",
+                                "沿用其他游戏的按键，或撤销上次继承", cx,
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let _ = s.owner.update(cx, |d, cx| {
+                                    d.inherit_keys(&s.row.instance.id, w, cx)
+                                });
+                            })),
+                        )
+                )
                 .child(self.presentation.clone())
                 .when(!self.repair_first, |b| b.child(self.maintenance_actions(cx)));
         } else {
@@ -947,17 +995,7 @@ impl Render for Manage {
         };
         let active_owner = self.owner.upgrade();
         let loaded = active_owner.as_ref().map(|d| d.read(cx));
-        let can_start = loaded.is_some_and(|s| {
-            !s.game_launch.active()
-                && !s.starting_install
-                && !s.home_selection.is_reading()
-                && s.badge.installation(&row.instance.id).is_none()
-                && s.shelf.as_ref().is_some_and(|lib| {
-                    lib.rows
-                        .iter()
-                        .any(|r| r.instance.id == row.instance.id && r.instance.installed)
-                })
-        });
+        let can_start = loaded.is_some_and(|desk| desk.can_launch_managed(&row.instance.id));
         let ribbon_height=px(if compact {78.}else{92.});
         let banner = ui::row()
             .h(ribbon_height)
@@ -1040,17 +1078,7 @@ impl Render for Manage {
                         .min_w(px(124.))
                         .tooltip("游戏窗口打开后，首页会记住这份游戏。")
                         .on_click(cx.listener(|s, _, w, cx| {
-                            let id = s.row.instance.id.clone();
-                            crate::navigation::after_event(
-                                s.owner.clone(),
-                                w.window_handle(),
-                                Page::Manage,
-                                cx,
-                                move |d, w, cx| {
-                                    d.launch(id, cx.global::<crate::preferences::Preferences>().launch_window, w);
-                                    cx.notify();
-                                },
-                            );
+                            launch_viewed_game(s.owner.clone(), s.row.instance.id.clone(), w, cx);
                         })),
                 )
             })
@@ -1070,7 +1098,7 @@ impl Render for Manage {
             .children(
                 [
                     (Section::Overview, "概览", "概览", assets::IconName::Box),
-                    (Section::Worlds, "世界", "世界", assets::IconName::Map),
+                    (Section::Worlds, "世界", "世界存档", assets::IconName::Map),
                     (Section::Mods, "Mod 管理", "模组", assets::IconName::Puzzle),
                     (
                         Section::Settings,
@@ -1166,6 +1194,24 @@ impl Manage {
         self.tab = Section::Archive;
         cx.notify();
     }
+}
+
+/// The overview and first-world prompt use the same launch guards. Check the
+/// owner after the child event so a fast navigation cannot launch a stale game.
+fn launch_viewed_game(
+    owner: WeakEntity<Desktop>,
+    id: String,
+    w: &Window,
+    cx: &mut App,
+) {
+    crate::navigation::after_event(owner, w.window_handle(), Page::Manage, cx, move |desk, w, cx| {
+        if desk.manager.as_ref().is_some_and(|m| m.read(cx).instance_id() == id)
+            && desk.can_launch_managed(&id)
+        {
+            desk.launch(id, cx.global::<crate::preferences::Preferences>().launch_window, w);
+            cx.notify();
+        }
+    });
 }
 
 fn workbench_action(

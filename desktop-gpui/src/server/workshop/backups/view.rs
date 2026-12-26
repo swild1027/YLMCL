@@ -397,8 +397,8 @@ impl Render for Archive {
                         .child(
                             Button::new("server-external-history")
                                 .outline()
-                                .label("外部历史…")
-                                .tooltip("查看外部归档的来源和范围。能够读取归档不等于已经确认其存档一致性。")
+                                .label("世界备份…")
+                                .tooltip("查看其他工具或 YLMCL 保存的世界，提取到新文件夹。不会替换服务器里的文件。")
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     if let Some(owner) = s.owner.upgrade() {
                                         let workspace = owner.read(cx);

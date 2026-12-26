@@ -44,6 +44,11 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
             java.nio.file.Files.writeString(java.nio.file.Path.of("launch-proof"), "original target");
             if (java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments().contains("-Xmx768M"))
                 java.nio.file.Files.writeString(java.nio.file.Path.of("temporary-heap"), System.getProperty("java.home"));
+            var save = java.nio.file.Path.of("qa-save");
+            if (java.nio.file.Files.isRegularFile(save)) {
+                var dir = java.nio.file.Files.createDirectories(java.nio.file.Path.of("saves", "AfterExit"));
+                java.nio.file.Files.copy(save, dir.resolve("level.dat"));
+            }
             if (java.nio.file.Files.isRegularFile(java.nio.file.Path.of("qa-window"))) {
                 var frame = new java.awt.Frame("YLMCL window witness");
                 java.awt.EventQueue.invokeAndWait(() -> {
@@ -350,6 +355,49 @@ async fn run_recovery(cx: &mut TestAppContext, with_window: bool) {
         service.instance_presentation(&target).unwrap().0.settings,
         saved
     );
+
+    if !with_window {
+        // Launch a real, headless Java process from the empty save prompt.
+        // The fixture writes a valid level.dat only in the isolated game
+        // directory. No UI refresh or GameDone injection is allowed here.
+        service.set_instance_isolation(ylmcl_contract::SetInstanceIsolationRequest {
+            instance_id: target.clone(),
+            policy: Some(ylmcl_contract::IsolationPolicy::All),
+        }).unwrap();
+        let dirs = service.instance_directories(&target).unwrap();
+        assert!(!dirs.shared_writable_dir && dirs.writable_dir.starts_with(temp.path()));
+        let sample = crate::player::library::HISTORY_LEVEL;
+        fs::create_dir_all(&dirs.writable_dir).unwrap();
+        fs::write(dirs.writable_dir.join("qa-save"),sample).unwrap();
+        let fresh = rt.block_on(crate::player::shelf(service.clone(),None,None)).unwrap();
+        cx.update_window(window.into(),|_,w,cx|{
+            desktop.update(cx,|d,cx|{
+                d.shelf=Some(fresh);
+                d.manage_saves(&target,w,cx);
+            })
+        }).unwrap();
+        cx.wait_for(window.into(),wait,|w,_|w.try_find("world-start-game")
+            .is_some_and(|e|e.disabled()!=Some(true))).await;
+        cx.update_window(window.into(),|_,w,cx|{
+            assert!(w.try_find("world-selected").is_none());
+            w.click("world-start-game",cx)
+        }).unwrap();
+        cx.wait_for(window.into(),wait,|w,cx| {
+            let state=desktop.read(cx);
+            !state.game_launch.active() && (w.try_find("world-row:AfterExit").is_some()
+                || w.try_find("copy-launch-problem").is_some()
+                || w.try_find("world-error").is_some())
+        }).await;
+        cx.update_window(window.into(),|_,w,cx|{
+            let state=desktop.read(cx);
+            assert!(w.try_find("world-row:AfterExit").is_some(),"{}",state.game_launch.message());
+            assert!(w.try_find("backup-world").is_some());
+            assert!(w.try_find("world-start-game").is_none());
+        }).unwrap();
+        assert_eq!(fs::read(dirs.writable_dir.join("saves/AfterExit/level.dat")).unwrap(),sample);
+        assert!(!target_dir.join("saves/AfterExit").exists());
+        assert_eq!(rt.block_on(service.open_instances()).unwrap().selected_instance_id.as_ref(), Some(&other));
+    }
 
     if with_window {
         // Repeat after a confirmed window, then fail after it closes. The
