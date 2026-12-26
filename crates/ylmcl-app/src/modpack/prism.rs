@@ -34,6 +34,8 @@ impl Input for PackArchive {
     }
 }
 
+mod legacy_forge;
+
 const MANIFEST: &str = "mmc-pack.json";
 const LAUNCH_PATCH_FILE: &str = "prism-launch-patch.json";
 
@@ -84,15 +86,25 @@ struct PatchDocument {
     other: serde_json::Map<String, Value>,
 }
 
-fn read_patch(
-    uid: &str,
+struct PatchContext {
     built_in: bool,
     replaces_profile: bool,
+    legacy_forge: bool,
+}
+
+fn read_patch(
+    uid: &str,
+    context: PatchContext,
     bytes: &[u8],
     archive: &impl Input,
     root: &str,
     mapped: &mut Vec<(String, String)>,
 ) -> Result<Patch, CommandError> {
+    let PatchContext {
+        built_in,
+        replaces_profile,
+        legacy_forge,
+    } = context;
     let mut document: PatchDocument = serde_json::from_slice(bytes).map_err(|error| {
         CommandError::invalid_argument(format!("Prism 补丁 {uid} 无效：{error}"))
     })?;
@@ -155,9 +167,28 @@ fn read_patch(
                 .is_some_and(|classifiers| {
                     !classifiers.is_empty() && classifiers.values().all(verified_artifact)
                 });
+        if !verified_download
+            && legacy_forge
+            && legacy_forge::complete(
+                document.other.get("version").and_then(Value::as_str),
+                &mut library,
+            )
+        {
+            libraries.push(library);
+            continue;
+        }
         if library.get("MMC-hint").is_some() || !verified_download {
+            let name = library
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("未命名依赖");
+            let name: String = name
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(140)
+                .collect();
             return Err(unsupported(format!(
-                "Prism 补丁 {uid} 使用尚未适配的库类型，或缺少可校验的下载地址。"
+                "无法核对 Prism 组件 {uid} 所需的「{name}」。请使用提供完整下载地址和校验信息的整合包。"
             )));
         }
         libraries.push(library);
@@ -522,6 +553,11 @@ fn parse_manifest(
         .map(|bytes| parse_replacement(&bytes))
         .transpose()?
         .flatten();
+    let game_version = manifest
+        .components
+        .iter()
+        .find(|c| c.uid == "net.minecraft")
+        .and_then(|c| c.version.as_deref());
     let mut minecraft = None;
     let mut loader = None;
     let mut patches = Vec::new();
@@ -545,8 +581,15 @@ fn parse_manifest(
             }
             patches.push(read_patch(
                 &component.uid,
-                id.is_some(),
-                replacement.is_some(),
+                PatchContext {
+                    built_in: id.is_some(),
+                    replaces_profile: replacement.is_some(),
+                    legacy_forge: legacy_forge::applies(
+                        component,
+                        game_version,
+                        replacement.as_ref(),
+                    ),
+                },
                 &bytes,
                 archive,
                 root,
