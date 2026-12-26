@@ -63,7 +63,7 @@ impl Panel {
                     ))
                 })
             })
-            .child(ui::RowBody(
+            .child(ui::row_body(
                 Button::new(SharedString::from(format!("account-{id}")))
                     .min_w_0()
                     .flex_1()

@@ -145,7 +145,7 @@ impl Desktop {
                 ))
                 .border_color(t.primary.opacity(if selected { 0.9 } else { 0.55 }))
             })
-            .child(ui::RowBody(
+            .child(ui::row_body(
                 Button::new(SharedString::from(format!("choose-{key}")))
                     .accessibility_label(label.clone())
                     .toggled(selected)

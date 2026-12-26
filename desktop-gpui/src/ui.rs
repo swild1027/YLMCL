@@ -40,13 +40,56 @@ pub(crate) fn row() -> Div {
 /// for keyboard activation, accessibility, tooltip and disabled behaviour.
 /// Only the currently keyboard-focused action gets its own ring.
 #[derive(IntoElement)]
-pub(crate) struct RowBody(pub Button);
+pub(crate) struct RowBody {
+    button: Button,
+    inset: Option<FocusHandle>,
+}
+
+pub(crate) fn row_body(button: Button) -> RowBody {
+    RowBody {
+        button,
+        inset: None,
+    }
+}
+
+/// Edge-to-edge rows leave no room outside the scroll mask. Reuse the
+/// button's original focus handle and draw within its padding.
+pub(crate) fn inset_row_body(focus: &FocusHandle, button: Button) -> RowBody {
+    RowBody {
+        button,
+        inset: Some(focus.clone()),
+    }
+}
 
 impl RenderOnce for RowBody {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.0
-            .custom(ButtonCustomVariant::new(cx))
-            .focus_ring(window.last_input_was_keyboard())
+        let button = self.button.custom(ButtonCustomVariant::new(cx));
+        let keyboard = window.last_input_was_keyboard();
+        let Some(focus) = self.inset else {
+            return button.focus_ring(keyboard);
+        };
+        let theme = cx.theme();
+        button.track_focus(&focus).focus_ring(false).when(
+            keyboard && focus.is_focused(window),
+            |button| {
+                let (width, ink) = if theme.focus_ring {
+                    (2., theme.ring.alpha(0.8))
+                } else {
+                    (1., theme.ring)
+                };
+                button.child(
+                    div()
+                        .absolute()
+                        .left(px(4.))
+                        .right(px(2.))
+                        .top(px(1.))
+                        .bottom(px(1.))
+                        .rounded(px(7.))
+                        .border(px(width))
+                        .border_color(ink),
+                )
+            },
+        )
     }
 }
 

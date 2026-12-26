@@ -149,9 +149,9 @@ impl Desktop {
                         .aria_label(format!("已定位到 {title}")),
                 )
             })
-            .child(ui::RowBody(
+            .child(ui::inset_row_body(
+                &record.open_focus,
                 Button::new(SharedString::from(format!("choose-{id}")))
-                    .track_focus(&record.open_focus)
                     .min_w_0()
                     .flex_1()
                     .min_h(px(if dense { 49. } else { 68. }))

@@ -834,7 +834,7 @@ impl Resources {
             .border_t_1()
             .border_color(cx.theme().border.opacity(0.56))
             .hover(|d| d.bg(ui::row_hover(cx.theme().secondary, cx)))
-            .child(ui::RowBody(
+            .child(ui::row_body(
                 Button::new(SharedString::from(key.clone()))
                     .accessibility_label(format!("查看项目：{title}"))
                     .min_w_0()

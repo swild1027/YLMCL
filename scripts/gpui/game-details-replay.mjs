@@ -59,6 +59,35 @@ async function checkRowHover(selected) {
   assert.deepEqual(colours[1],colours[3]);
   assert.equal((await state()).selected,selected);
 }
+// Returning from management should not leave the mouse focus ring behind.
+// Tab wraps to the toolbar; reverse through menu and play to the final title.
+async function checkTitleFocus(selected) {
+  await click("choose-"+selected);
+  await wait("back-instance");
+  await click("back-instance");
+  await wait("library-row:"+selected);
+  await delay(420);
+  const last=(await call("inspect",{limit:200})).elements.filter(e=>e.id?.startsWith("choose-")).at(-1);
+  assert(last && last.role==="Button");
+  const {x,y,width,height}=last.bounds;
+  const samples=[[x+5,y+height/2],[x+width-3,y+height/2],
+    [x+width*.65,y+2],[x+width*.65,y+height-2]];
+  for (const k of ["tab","shift-tab","shift-tab"]) await key(k);
+  const before=(await call("screenshot",{samples})).samples;
+  await key("shift-tab");
+  const focused=(await call("screenshot",{samples})).samples;
+  assert.deepEqual((await find(last.id)).bounds,last.bounds,"Focus must not move the button");
+  for (const [edge,colour] of focused.entries()) {
+    assert(colour.some((channel,i)=>Math.abs(channel-before[edge][i])>18),
+      "Missing title focus on "+["left","right","top","bottom"][edge]);
+  }
+  await key("enter");
+  await wait("back-instance");
+  await click("back-instance");
+  await wait("library-row:"+selected);
+  await delay(310);
+  assert.equal((await state()).selected,selected);
+}
 const shot=async name=>{
   await delay(280);
   const data=await state();
@@ -102,6 +131,7 @@ try {
   await wait(row);
   await shot("library");
   await checkRowHover(original);
+  await checkTitleFocus(original);
   await click("library-dedup");
   await wait("dedup-all");
   assert((await find("dedup-scan")).disabled);

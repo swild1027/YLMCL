@@ -329,7 +329,7 @@ impl Discovery {
                         t.muted_foreground
                     })),
             )
-            .child(ui::RowBody(
+            .child(ui::row_body(
                 Button::new(SharedString::from(format!("game-result:{path}")))
                     .p_0()
                     .flex_1()
