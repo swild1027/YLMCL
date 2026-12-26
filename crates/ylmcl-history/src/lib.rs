@@ -434,7 +434,10 @@ impl Store {
         verify: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         if path.join(".git").try_exists().map_err(err)? {
-            return Err("这个世界已用 Git 管理。请到「其他工具的备份」中选择 Git，直接查看已有记录。".into());
+            return Err(
+                "这个世界已用 Git 管理。请到「其他工具的备份」中选择 Git，直接查看已有记录。"
+                    .into(),
+            );
         }
         let mut opts = BackupOptions::default().as_path(PathBuf::from("world"));
         opts.parent_opts.force = true;

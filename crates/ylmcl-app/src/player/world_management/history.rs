@@ -196,7 +196,10 @@ impl AppService {
         let dir = folder(self, id, name).map_err(|e| e.message)?;
         separate(store.path(), &instance.game_dir())?;
         if dir.join(".git").try_exists().map_err(|e| e.to_string())? {
-            return Err("这个世界已用 Git 管理。请到「其他工具的备份」中选择 Git，直接查看已有记录。".into());
+            return Err(
+                "这个世界已用 Git 管理。请到「其他工具的备份」中选择 Git，直接查看已有记录。"
+                    .into(),
+            );
         }
         let _world = world_lock(&dir).map_err(|e| e.message)?;
         let level = probe::level(&dir)?;
