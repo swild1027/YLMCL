@@ -176,12 +176,35 @@ pub(crate) fn check_new_history(data: &Path, repo: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Legacy vaults can sit next to the game under a managed registration.
-/// Check known locations and the two standard destinations without scanning
-/// the game tree. A stale address must not prevent removal after relocation.
-pub(crate) fn protect_history(data: &Path, directory: &Path) -> Result<()> {
+/// A reviewed directory must not absorb another data area. Check both
+/// current and retained locations. Old addresses may be absent after a move.
+pub(crate) fn protect_removal(data: &Path, directory: &Path) -> Result<()> {
     let layout = load(data)?;
     let root = crate::java::literal_key(&directory.canonicalize().map_err(err)?);
+    let nested = |path: &Path| -> Result<bool> {
+        Ok(crate::java::literal_key(path).starts_with(&root) && path.try_exists().map_err(err)?)
+    };
+    if crate::java::key(data).starts_with(&root) {
+        return Err(err("此目录包含启动器资料，不能一并移除。"));
+    }
+    for path in crate::version_pools::registered_paths(data)? {
+        if nested(&path)? {
+            return Err(err(format!(
+                "此目录内还有已登记的游戏，请先移出并核对：{}",
+                path.display()
+            )));
+        }
+    }
+    for area in [Instances, Trials, Java, Transport, Cache, Target] {
+        for location in layout.registered(area) {
+            if nested(&location.path)? {
+                return Err(err(format!(
+                    "此目录包含{}的存储位置，请先移出并核对。",
+                    area.label()
+                )));
+            }
+        }
+    }
     let known = layout
         .legacy
         .get(&History)
@@ -190,7 +213,7 @@ pub(crate) fn protect_history(data: &Path, directory: &Path) -> Result<()> {
         .chain(layout.registered(History).map(|loc| &loc.path));
     let message = "此目录内有备份库。请先把备份库移到游戏目录外并核对，再删除这份游戏。";
     for path in known {
-        if crate::java::literal_key(path).starts_with(&root) && path.try_exists().map_err(err)? {
+        if nested(path)? {
             return Err(err(message));
         }
     }

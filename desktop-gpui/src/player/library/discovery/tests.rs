@@ -191,6 +191,7 @@ async fn library_discovery_deep_scan_confirmation_and_candidate_consent_are_sepa
     let root = tempfile::tempdir().unwrap();
     let candidate = root
         .path()
+        .join("backup")
         .join("A real but not yet registered game directory");
     fixture(&candidate);
     let app = app(root.path().join("isolated-data"));
@@ -251,6 +252,28 @@ async fn library_discovery_deep_scan_confirmation_and_candidate_consent_are_sepa
         w.click(button.clone(), cx);
     })
     .unwrap();
+    // Always exercise the extra confirmation for a possible backup,
+    // regardless of whether the test runner itself lives under target/.
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find("confirm-found-game").is_some()
+    })
+    .await;
+    assert!(app.list_version_pools().unwrap().pools.is_empty());
+    cx.update_window(window.into(), |_, w, cx| w.click("dismiss-found-game", cx))
+        .unwrap();
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find("confirm-found-game").is_none()
+    })
+    .await;
+    assert!(app.list_version_pools().unwrap().pools.is_empty());
+    cx.update_window(window.into(), |_, w, cx| w.click(button.clone(), cx))
+        .unwrap();
+    cx.wait_for(window.into(), WAIT, |w, _| {
+        w.try_find("confirm-found-game").is_some()
+    })
+    .await;
+    cx.update_window(window.into(), |_, w, cx| w.click("confirm-found-game", cx))
+        .unwrap();
     cx.wait_for(window.into(), WAIT, |w, _| {
         w.try_find(button.clone()).is_none() && w.try_find("library-directory-notice").is_some()
     })

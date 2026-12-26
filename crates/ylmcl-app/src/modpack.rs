@@ -967,7 +967,9 @@ pub(crate) fn remove_import_under_guard(
             "导入事务仍需恢复，已保留候选目录。",
         ));
     }
-    instances::remove_managed_version_contents(instance, &instance.dir, &scope.lock_path)?;
+    crate::storage_center::protect_removal(instance.data_dir(), &instance.dir)?;
+    let files = instances::removal::Inventory::inspect(&instance.dir, true, true)?;
+    instances::remove_managed_version_contents(instance, &instance.dir, &scope.lock_path, &files)?;
     drop(guard);
     instances::finish_managed_version_delete(&scope.lock_path, &instance.dir)
 }

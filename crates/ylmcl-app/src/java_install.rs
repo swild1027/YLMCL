@@ -366,12 +366,13 @@ impl AppService {
                 .find(|r| r.id == id)
                 .ok_or_else(|| CommandError::invalid_argument("未找到该受管 Java。"))?;
             let dir = managed.dir;
+            let files = crate::instances::removal::Inventory::runtime(&dir, true)?;
             if let Some(preview) = &confirmation {
                 let executable = managed
                     .receipt
                     .map(|r| dir.join(r.executable))
                     .unwrap_or_else(|_| dir.clone());
-                if crate::java_remove::witness(&dir, &executable, Some(&id))?
+                if crate::java_remove::witness(&dir, &executable, Some(&id), &files)?
                     != preview.confirmation
                 {
                     return Err(CommandError::invalid_argument(
@@ -379,7 +380,7 @@ impl AppService {
                     ));
                 }
             }
-            crate::storage_center::protect_history(&data, &dir)?;
+            crate::storage_center::protect_removal(&data, &dir)?;
             for instance in crate::instances::list(&data)?
                 .instances
                 .into_iter()
@@ -415,7 +416,7 @@ impl AppService {
             }
             std::fs::rename(&dir, &tomb).map_err(error)?;
             drop(_inventory);
-            remove_tomb(&home, &tomb)?;
+            files.remove(&tomb)?;
             Ok(())
         })
         .await
@@ -433,7 +434,7 @@ fn remove_tomb(home: &Path, tomb: &Path) -> Result<(), CommandError> {
     {
         return Err(error("Java 卸载暂存目录超出所属范围。"));
     }
-    std::fs::remove_dir_all(&target).map_err(error)
+    crate::instances::removal::Inventory::runtime(tomb, true)?.remove(tomb)
 }
 fn download_error(e: ylmcl_download::DownloadError) -> CommandError {
     use ylmcl_download::DownloadError;

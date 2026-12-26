@@ -118,13 +118,21 @@ pub(crate) fn witness(
     root: &Path,
     executable: &Path,
     managed: Option<&str>,
+    inventory: &crate::instances::removal::Inventory,
 ) -> Result<String, CommandError> {
     let identity = ylmcl_storage::directory_identity(root)
         .map_err(java::error)?
         .ok_or_else(invalid_root)?;
     let receipt = managed.and_then(|id| java::read_receipt(root, id).ok());
-    let bytes =
-        serde_json::to_vec(&(root, executable, identity, managed, receipt)).map_err(java::error)?;
+    let bytes = serde_json::to_vec(&(
+        root,
+        executable,
+        identity,
+        managed,
+        receipt,
+        &inventory.digest,
+    ))
+    .map_err(java::error)?;
     Ok(ylmcl_storage::hash_bytes(
         &bytes,
         ylmcl_storage::HashAlgorithm::Sha256,
@@ -134,7 +142,8 @@ pub(crate) fn witness(
 fn describe(
     data: &Path,
     runtime: &ylmcl_contract::JavaRuntime,
-) -> Result<JavaDeletePreview, CommandError> {
+    committing: bool,
+) -> Result<(JavaDeletePreview, crate::instances::removal::Inventory), CommandError> {
     let root = if let Some(id) = &runtime.managed_id {
         let mut entries = java::receipts(data)?.into_iter().filter(|r| r.id == *id);
         let entry = entries
@@ -166,13 +175,22 @@ fn describe(
             instances.push(instance.name);
         }
     }
-    Ok(JavaDeletePreview {
-        confirmation: witness(&root, &runtime.path, runtime.managed_id.as_deref())?,
-        path: runtime.path.clone(),
-        root,
-        version: runtime.version.clone(),
-        instances,
-    })
+    let inventory = crate::instances::removal::Inventory::runtime(&root, committing)?;
+    Ok((
+        JavaDeletePreview {
+            confirmation: witness(
+                &root,
+                &runtime.path,
+                runtime.managed_id.as_deref(),
+                &inventory,
+            )?,
+            path: runtime.path.clone(),
+            root,
+            version: runtime.version.clone(),
+            instances,
+        },
+        inventory,
+    ))
 }
 
 impl AppService {
@@ -183,7 +201,7 @@ impl AppService {
         let data = self.require_data_dir()?.to_path_buf();
         tokio::task::spawn_blocking(move || {
             let runtime = java::known_runtime(&data, &path)?;
-            describe(&data, &runtime)
+            describe(&data, &runtime, false).map(|(preview, _)| preview)
         })
         .await
         .map_err(java::error)?
@@ -215,7 +233,7 @@ impl AppService {
         let managed = tokio::task::spawn_blocking(move || {
             let _inventory = java::lock(&data)?;
             let runtime = java::known_runtime(&data, &path)?;
-            let preview = describe(&data, &runtime)?;
+            let (preview, files) = describe(&data, &runtime, runtime.managed_id.is_none())?;
             if java::literal_key(&confirmed_root) != java::literal_key(&preview.root)
                 || expected.is_some_and(|value| value != preview.confirmation)
             {
@@ -226,7 +244,7 @@ impl AppService {
             if runtime.managed_id.is_some() {
                 return Ok(runtime.managed_id.map(|id| (id, preview)));
             }
-            crate::storage_center::protect_history(&data, &preview.root)?;
+            crate::storage_center::protect_removal(&data, &preview.root)?;
             let _runtime = java::external_lease(&data, &runtime.path, false)?;
             #[cfg(windows)]
             if crate::java_process::runtime_in_use(&preview.root).map_err(java::error)? {
@@ -248,7 +266,7 @@ impl AppService {
                     "Java 安装目录已变化，请重新确认。",
                 ));
             }
-            std::fs::remove_dir_all(&preview.root).map_err(java::error)?;
+            files.remove(&preview.root)?;
             Ok(None)
         })
         .await

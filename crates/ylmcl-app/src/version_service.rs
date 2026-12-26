@@ -18,6 +18,7 @@ use ylmcl_contract::{
 
 use crate::{instances, runtime, version_pools, version_settings, AppService};
 
+use crate::instances::removal::Inventory;
 use ylmcl_storage::{deployment::Identity, directory_identity, hash_bytes, HashAlgorithm};
 
 struct VersionDeletion {
@@ -33,6 +34,9 @@ impl VersionDeletion {
         } else {
             instances::local_delete_path(instance)?
         };
+        if !managed {
+            instances::removal::check_registration(instance)?;
+        }
         let game_root = instance.game_dir();
         let inspect = |path: &Path| {
             directory_identity(path).map_err(|e| {
@@ -53,25 +57,13 @@ impl VersionDeletion {
             return Err(Self::changed());
         }
         if directory.is_some() {
-            // Opening the directory distinguishes unreadable from absent
-            // without walking a potentially large world tree.
-            let verify_read = |path: &Path| {
-                std::fs::read_dir(path).map(|_| ()).map_err(|e| {
-                    CommandError::invalid_argument(format!(
-                        "无法读取 {}，未删除目录：{e}",
-                        path.display(),
-                    ))
-                })
-            };
-            verify_read(&version_dir)?;
-            crate::storage_center::protect_history(instance.data_dir(), &version_dir)?;
-            if managed {
-                verify_read(&game_root)?;
-            }
+            crate::storage_center::protect_removal(instance.data_dir(), &version_dir)?;
         }
         let version_id = instance.runtime_version()?;
         let subject = serde_json::to_vec(&(
-            "version-removal-v1",
+            "version-removal-v2",
+            ylmcl_storage::jar_index::file_stamp(&instance.instance_file())
+                .ok_or_else(Self::changed)?,
             instance.id(),
             &version_id,
             &game_root,
@@ -100,13 +92,30 @@ impl VersionDeletion {
         CommandError::invalid_argument("删除对象或范围已变化，未删除目录。请重新检查。")
     }
 
+    fn contents(&self, committing: bool) -> Result<Option<Inventory>, CommandError> {
+        self.directory
+            .map(|_| {
+                Inventory::inspect(&self.preview.version_dir, self.preview.managed, committing)
+            })
+            .transpose()
+    }
+
+    fn reviewed(mut self) -> Result<LocalVersionDeletePreview, CommandError> {
+        if let Some(files) = self.contents(false)? {
+            self.preview.confirmation.push('.');
+            self.preview.confirmation.push_str(&files.digest);
+        }
+        Ok(self.preview)
+    }
+
     fn confirmed(
         instance: &instances::LoadedInstance,
         request: &DeleteLocalVersionRequest,
     ) -> Result<Self, CommandError> {
         let observed = Self::observe(instance)?;
         if request.confirmed_path != observed.preview.version_dir
-            || request.confirmation != observed.preview.confirmation
+            || request.confirmation.split('.').next()
+                != Some(observed.preview.confirmation.as_str())
         {
             return Err(Self::changed());
         }
@@ -593,13 +602,13 @@ impl AppService {
     }
 
     /// Show the actual deletion scope using a witness that can cross CLI
-    /// process boundaries. This does not enumerate directory contents.
+    /// process boundaries. Only this operation inventories the removal scope.
     pub fn local_version_delete_preview(
         &self,
         request: &LocalVersionDeletePreviewRequest,
     ) -> Result<LocalVersionDeletePreview, CommandError> {
         let instance = instances::load(self.require_data_dir()?, &request.instance_id)?;
-        Ok(VersionDeletion::observe(&instance)?.preview)
+        VersionDeletion::observe(&instance)?.reviewed()
     }
 
     pub fn delete_local_version_confirmed(
@@ -632,18 +641,28 @@ impl AppService {
         };
         let instance = instances::load(data_dir, &request.instance_id)?;
         let confirmed = VersionDeletion::confirmed(&instance, &request)?;
+        let contents = confirmed.contents(true)?;
+        if request
+            .confirmation
+            .split_once('.')
+            .map(|(_, digest)| digest)
+            != contents.as_ref().map(|files| files.digest.as_str())
+        {
+            return Err(VersionDeletion::changed());
+        }
         if instance.is_local() {
             instances::delete_local_version(
                 data_dir,
                 &request.instance_id,
                 &request.confirmed_path,
-                confirmed.directory,
+                confirmed.directory.zip(contents.as_ref()),
             )?;
         } else {
             instances::remove_managed_version_contents(
                 &instance,
                 &request.confirmed_path,
                 &scope.lock_path,
+                contents.as_ref().ok_or_else(VersionDeletion::changed)?,
             )?;
             drop(guard);
             instances::finish_managed_version_delete(&scope.lock_path, &instance.dir)?;

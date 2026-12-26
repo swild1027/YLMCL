@@ -291,6 +291,123 @@ fn flattened_pcl_profiles_use_original_game_and_exact_loader_versions() {
 }
 
 #[test]
+fn deletion_rechecks_player_files_and_active_worlds_before_removing_anything() {
+    for managed in [false, true] {
+        let temp = test_root();
+        let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+        let (id, dir) = if managed {
+            let row = service
+                .create_instance(CreateInstanceRequest::new("managed", "1.20.1"))
+                .unwrap();
+            (row.id, row.game_dir)
+        } else {
+            let root = temp.path().join("pool");
+            let folder = version(&root, "test", json!({"id":"test"}));
+            let row = service
+                .register_local_version(&root, "test", vec![game_component("1.20.1")])
+                .unwrap();
+            (row.id, folder)
+        };
+        let preview = || {
+            service.local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+                instance_id: id.clone(),
+            })
+        };
+        let remove = |p: ylmcl_contract::LocalVersionDeletePreview| {
+            service.delete_local_version_confirmed(DeleteLocalVersionRequest {
+                instance_id: id.clone(),
+                confirmed_path: p.version_dir,
+                confirmation: p.confirmation,
+            })
+        };
+        let before = preview().unwrap();
+        let world = dir.join("saves/我的世界");
+        fs::create_dir_all(&world).unwrap();
+        let save = world.join("level.dat");
+        fs::write(&save, b"only copy").unwrap();
+        assert!(
+            remove(before).is_err(),
+            "added save must invalidate deletion, managed={managed}"
+        );
+        let config = dir.join("options.txt");
+        fs::write(&config, b"before").unwrap();
+        let before = preview().unwrap();
+        let timestamp = fs::metadata(&config).unwrap().modified().unwrap();
+        fs::write(&config, b"edit!!").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&config)
+            .unwrap()
+            .set_modified(timestamp)
+            .unwrap();
+        assert!(remove(before).is_err(), "configuration changed in place");
+        let file = fs::File::create(world.join("session.lock")).unwrap();
+        let before = preview().unwrap();
+        file.try_lock().unwrap();
+        assert!(
+            remove(before).is_err(),
+            "external game still owns the world"
+        );
+        assert_eq!(fs::read(&save).unwrap(), b"only copy");
+        assert_eq!(fs::read(&config).unwrap(), b"edit!!");
+        assert!(service.instance(&id).is_ok());
+        drop(file);
+        remove(preview().unwrap()).unwrap();
+        assert!(!dir.exists());
+    }
+}
+
+#[test]
+fn registration_only_never_erases_unrelated_local_files() {
+    let temp = test_root();
+    let data = temp.path().join("launcher");
+    let service = AppService::new(config(data.clone())).unwrap();
+    let root = temp.path().join("pool");
+    let folder = version(&root, "gone", json!({"id":"gone"}));
+    let row = service
+        .register_local_version(&root, "gone", vec![game_component("1.20.1")])
+        .unwrap();
+    fs::rename(&folder, temp.path().join("moved")).unwrap();
+    let p = service
+        .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+            instance_id: row.id.clone(),
+        })
+        .unwrap();
+    assert!(!p.version_dir_exists);
+    let foreign = data.join("instances").join(&row.id).join("my-backup.zip");
+    fs::write(&foreign, b"keep").unwrap();
+    let result = service.delete_local_version_confirmed(DeleteLocalVersionRequest {
+        instance_id: row.id.clone(),
+        confirmed_path: p.version_dir,
+        confirmation: p.confirmation,
+    });
+    assert_eq!(fs::read(&foreign).unwrap(), b"keep");
+    assert!(result.is_err());
+    assert!(service.instance(&row.id).is_ok());
+}
+
+#[test]
+fn unmanaged_nested_backup_cannot_be_deleted_with_a_version() {
+    let temp = test_root();
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    let row = service
+        .create_instance(CreateInstanceRequest::new("managed", "1.20.1"))
+        .unwrap();
+    let backup = row.game_dir.join("backups/season-1");
+    for name in ["keys", "snapshots", "data"] {
+        fs::create_dir_all(backup.join(name)).unwrap();
+    }
+    fs::write(backup.join("config"), b"repository").unwrap();
+    let result = service.local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+        instance_id: row.id,
+    });
+    assert!(
+        result.is_err(),
+        "an unregistered backup is still player data"
+    );
+}
+
+#[test]
 fn deleting_a_managed_version_removes_only_its_confirmed_directory() {
     let temp = test_root();
     let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
@@ -816,4 +933,191 @@ async fn local_repair_downloads_inherited_client_without_rewriting_the_profile()
     assert_eq!(fs::read(profile).unwrap(), original);
     assert!(!root.join("versions/fabric-loader-0.18.4-1.20.1").exists());
     server.await.unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_in_use_blocks_deletion_before_any_world_is_lost() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = test_root();
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    let row = service
+        .create_instance(CreateInstanceRequest::new("managed", "1.20.1"))
+        .unwrap();
+    let world = row.game_dir.join("saves/Main/level.dat");
+    fs::create_dir_all(world.parent().unwrap()).unwrap();
+    fs::write(&world, b"survive").unwrap();
+    let options = row.game_dir.join("options.txt");
+    fs::write(&options, b"config").unwrap();
+    let p = service
+        .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+            instance_id: row.id.clone(),
+        })
+        .unwrap();
+    // An external program can also pin the directory while allowing
+    // individual file removal. Detect that before reaching the first leaf.
+    {
+        let _folder = fs::File::options()
+            .read(true)
+            .share_mode(3)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+            .open(world.parent().unwrap())
+            .unwrap();
+        assert!(service
+            .delete_local_version_confirmed(DeleteLocalVersionRequest {
+                instance_id: row.id.clone(),
+                confirmed_path: p.version_dir.clone(),
+                confirmation: p.confirmation.clone()
+            })
+            .is_err());
+        assert_eq!(fs::read(&world).unwrap(), b"survive");
+        assert_eq!(fs::read(&options).unwrap(), b"config");
+    }
+    let _held = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&options)
+        .unwrap();
+    assert!(service
+        .delete_local_version_confirmed(DeleteLocalVersionRequest {
+            instance_id: row.id,
+            confirmed_path: p.version_dir,
+            confirmation: p.confirmation
+        })
+        .is_err());
+    assert_eq!(fs::read(world).unwrap(), b"survive");
+    assert_eq!(fs::read(options).unwrap(), b"config");
+}
+
+#[test]
+fn deletion_rejects_a_changed_profile_instead_of_failing_after_erasing_the_world() {
+    let temp = test_root();
+    let data = temp.path().join("profile");
+    let service = AppService::new(config(data.clone())).unwrap();
+    let row = service
+        .create_instance(CreateInstanceRequest::new("one", "1.20.1"))
+        .unwrap();
+    let world = row.game_dir.join("saves/Main/level.dat");
+    fs::create_dir_all(world.parent().unwrap()).unwrap();
+    fs::write(&world, b"keep").unwrap();
+    let p = service
+        .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+            instance_id: row.id.clone(),
+        })
+        .unwrap();
+    fs::write(data.join("launcher.json"), b"interrupted edit").unwrap();
+    assert!(service
+        .delete_local_version_confirmed(DeleteLocalVersionRequest {
+            instance_id: row.id,
+            confirmed_path: p.version_dir,
+            confirmation: p.confirmation
+        })
+        .is_err());
+    assert_eq!(fs::read(world).unwrap(), b"keep");
+    assert_eq!(
+        fs::read(data.join("launcher.json")).unwrap(),
+        b"interrupted edit"
+    );
+}
+
+#[test]
+fn deleting_a_game_with_duplicate_links_leaves_other_games_untouched() {
+    let temp = test_root();
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    let instance = service
+        .create_instance(CreateInstanceRequest::new("shared", "1.20.1"))
+        .unwrap();
+    let original = temp.path().join("outside.jar");
+    fs::write(&original, b"keep").unwrap();
+    for name in ["a.jar", "b.jar"] {
+        fs::hard_link(&original, instance.game_dir.join(name)).unwrap();
+    }
+    let p = service
+        .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+            instance_id: instance.id.clone(),
+        })
+        .unwrap();
+    service
+        .delete_local_version_confirmed(DeleteLocalVersionRequest {
+            instance_id: instance.id,
+            confirmed_path: p.version_dir,
+            confirmation: p.confirmation,
+        })
+        .unwrap();
+    assert!(!instance.game_dir.exists());
+    assert_eq!(fs::read(&original).unwrap(), b"keep");
+}
+
+#[test]
+fn a_pending_game_transaction_must_be_settled_before_removal() {
+    let temp = test_root();
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    let instance = service
+        .create_instance(CreateInstanceRequest::new("transaction", "1.20.1"))
+        .unwrap();
+    let backup = instance.game_dir.join(".ylmcl/.ylmcl-txn-1-2-3/backup");
+    fs::create_dir_all(&backup).unwrap();
+    fs::write(backup.join("options.txt"), b"last remaining copy").unwrap();
+    assert!(service
+        .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+            instance_id: instance.id
+        })
+        .is_err());
+}
+
+#[test]
+fn deleting_a_container_must_not_remove_a_separately_registered_game() {
+    let temp = test_root();
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    let row = service
+        .create_instance(CreateInstanceRequest::new("one", "1.20.1"))
+        .unwrap();
+    let other = row.game_dir.join("archive/other/.minecraft");
+    let nested = version(&other, "nested", json!({"id":"nested","type":"release"}));
+    fs::write(nested.join("nested.jar"), b"other").unwrap();
+    let world = other.join("saves/Main/level.dat");
+    fs::create_dir_all(world.parent().unwrap()).unwrap();
+    fs::write(&world, b"keep").unwrap();
+    let registration = service
+        .add_version_root(AddVersionRootRequest { path: other })
+        .unwrap();
+    assert_eq!(registration.versions.len(), 1);
+    assert!(service
+        .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+            instance_id: row.id
+        })
+        .is_err());
+    assert_eq!(fs::read(world).unwrap(), b"keep");
+}
+
+#[test]
+fn busy_launcher_settings_prevent_partial_deletion_of_the_selected_game() {
+    let temp = test_root();
+    let data = temp.path().join("data");
+    let service = AppService::new(config(data.clone())).unwrap();
+    let row = service
+        .create_instance(CreateInstanceRequest::new("selected", "1.21"))
+        .unwrap();
+    let config = row.game_dir.join("options.txt");
+    fs::write(&config, b"personal").unwrap();
+    let p = service
+        .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+            instance_id: row.id.clone(),
+        })
+        .unwrap();
+    let _other_editor = ylmcl_storage::FileLease::try_acquire(&data.join("launcher.lock"), false)
+        .unwrap()
+        .unwrap();
+    assert!(service
+        .delete_local_version_confirmed(DeleteLocalVersionRequest {
+            instance_id: row.id.clone(),
+            confirmed_path: p.version_dir,
+            confirmation: p.confirmation
+        })
+        .is_err());
+    assert_eq!(fs::read(config).unwrap(), b"personal");
+    assert_eq!(
+        service.launcher_state().unwrap().selected_instance_id,
+        Some(row.id)
+    );
 }

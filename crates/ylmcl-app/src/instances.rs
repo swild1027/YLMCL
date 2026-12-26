@@ -33,6 +33,7 @@ use ylmcl_orchestrator::InstallOutcome;
 use ylmcl_storage::{sha1_hex, write_atomic, write_atomic_blocking, FileLease};
 
 pub(crate) mod pack_candidate;
+pub(crate) mod removal;
 
 pub(crate) const INSTANCES_DIR: &str = "instances";
 pub(crate) const INSTANCE_FILE: &str = "instance.json";
@@ -961,7 +962,7 @@ pub(crate) fn delete_local_version(
     data_dir: &Path,
     id: &str,
     confirmed_path: &Path,
-    expected: Option<ylmcl_storage::deployment::Identity>,
+    expected: Option<(ylmcl_storage::deployment::Identity, &removal::Inventory)>,
 ) -> Result<(), CommandError> {
     let registry = find(data_dir, id)?;
     let instance = registry.find(id).expect("instance found in registry");
@@ -982,9 +983,10 @@ pub(crate) fn delete_local_version(
             "the local registration is outside its expected directory",
         ));
     }
-    // Registration-only never enters the recursive delete path, even if
+    let mut selection = removal::SelectionUpdate::prepare(instance)?;
+    // Registration-only never enters the version tree, even if
     // another program puts a directory back at this name.
-    if let Some(expected) = expected {
+    if let Some((expected, files)) = expected {
         let target = fs::canonicalize(&version_dir)
             .map_err(|error| storage_error(&version_dir, "resolve", error))?;
         let game_root = instance.game_dir();
@@ -1017,16 +1019,13 @@ pub(crate) fn delete_local_version(
         {
             return Err(invalid_argument("版本目录已经变化，请重新检查删除范围。"));
         }
-        fs::remove_dir_all(&target).map_err(|error| storage_error(&target, "delete", error))?;
+        files.remove(&target)?;
     }
-    if registry.selected_instance_id.as_deref() == Some(id) {
-        update_launcher_document(data_dir, |state| {
-            if state.selected_instance_id.as_deref() == Some(id) {
-                state.selected_instance_id = None;
-            }
-        })?;
-    }
-    fs::remove_dir_all(&registration).map_err(|error| storage_error(&registration, "delete", error))
+    selection.publish()?;
+    removal::check_registration(instance)?;
+    let file = registration.join(INSTANCE_FILE);
+    fs::remove_file(&file).map_err(|error| storage_error(&file, "delete", error))?;
+    fs::remove_dir(&registration).map_err(|error| storage_error(&registration, "delete", error))
 }
 
 /// A managed instance owns its whole registration directory. Leave the game
@@ -1035,6 +1034,7 @@ pub(crate) fn remove_managed_version_contents(
     instance: &LoadedInstance,
     confirmed: &Path,
     lock: &Path,
+    files: &removal::Inventory,
 ) -> Result<(), CommandError> {
     let root =
         crate::storage_center::roots(instance.data_dir(), crate::storage_center::Area::Instances)?
@@ -1052,6 +1052,7 @@ pub(crate) fn remove_managed_version_contents(
     let game = instance.game_dir();
     let expected_game = registration.join("game");
     if instance.is_local()
+        || lock != expected_game.join(".ylmcl-runtime.lock")
         || confirmed != instance.dir
         || registration != expected
         || game
@@ -1063,30 +1064,10 @@ pub(crate) fn remove_managed_version_contents(
             "the confirmed managed instance directory has changed",
         ));
     }
-    fn remove_children_except(dir: &Path, keep: &[&Path]) -> Result<(), CommandError> {
-        for entry in fs::read_dir(dir).map_err(|error| storage_error(dir, "read", error))? {
-            let entry = entry.map_err(|error| storage_error(dir, "read", error))?;
-            let path = entry.path();
-            if keep.contains(&path.as_path()) {
-                continue;
-            }
-            let result = if path.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
-            result.map_err(|error| storage_error(&path, "delete", error))?;
-        }
-        Ok(())
-    }
     let manifest = registration.join(INSTANCE_FILE);
-    remove_children_except(&expected_game, &[lock])?;
-    remove_children_except(&registration, &[&expected_game, &manifest])?;
-    update_launcher_document(instance.data_dir(), |state| {
-        if state.selected_instance_id.as_deref() == Some(instance.id()) {
-            state.selected_instance_id = None;
-        }
-    })?;
+    let mut selection = removal::SelectionUpdate::prepare(instance)?;
+    files.remove(&registration)?;
+    selection.publish()?;
     fs::remove_file(&manifest).map_err(|error| storage_error(&manifest, "delete", error))
 }
 
@@ -1397,16 +1378,18 @@ fn update_launcher_document(
     })
 }
 
+fn launcher_lease(data_dir: &Path) -> Result<FileLease, CommandError> {
+    let lock = data_dir.join("launcher.lock");
+    FileLease::try_acquire(&lock, false)
+        .map_err(|error| storage_error(&lock, "lock", error))?
+        .ok_or_else(|| invalid_argument("launcher settings are being updated; retry the operation"))
+}
+
 fn try_update_launcher_document(
     data_dir: &Path,
     update: impl FnOnce(&mut LauncherDocument) -> Result<(), CommandError>,
 ) -> Result<(), CommandError> {
-    let lock = data_dir.join("launcher.lock");
-    let _lease = FileLease::try_acquire(&lock, false)
-        .map_err(|error| storage_error(&lock, "lock", error))?
-        .ok_or_else(|| {
-            invalid_argument("launcher settings are being updated; retry the operation")
-        })?;
+    let _lease = launcher_lease(data_dir)?;
     let file = launcher_file(data_dir);
     let mut document = read_launcher_document(data_dir)?.unwrap_or(LauncherDocument {
         schema_version: LAUNCHER_SCHEMA_VERSION,

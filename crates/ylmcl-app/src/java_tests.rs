@@ -228,6 +228,18 @@ async fn portable_java_deletion_preserves_neighbors_and_respects_live_leases() {
         .is_err());
     assert!(foreign.is_file());
     std::fs::remove_file(foreign).unwrap();
+    let nested = home.join("lib/old/saves/world");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("level.dat"), b"only world").unwrap();
+    assert!(service
+        .delete_java(executable.clone(), preview.root.clone())
+        .await
+        .is_err());
+    assert_eq!(
+        std::fs::read(nested.join("level.dat")).unwrap(),
+        b"only world"
+    );
+    std::fs::rename(home.join("lib/old"), temp.path().join("rescued")).unwrap();
     let result = service.delete_java(executable, preview.root).await.unwrap();
     assert!(!home.exists());
     assert_eq!(std::fs::read(neighbor).unwrap(), b"keep");
@@ -366,6 +378,15 @@ async fn java_acquisition_publishes_reuses_and_protects_lifecycle() {
         .any(|r| r.source == "manual" && r.available));
     assert!(service.delete_java_confirmed(preview).await.is_err());
     assert!(installed.path.exists());
+    let nested = actual.join("custom");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("options.txt"), b"keep my settings").unwrap();
+    assert!(service.remove_managed_java(r.id.clone()).await.is_err());
+    assert_eq!(
+        std::fs::read(nested.join("options.txt")).unwrap(),
+        b"keep my settings"
+    );
+    std::fs::rename(&nested, tmp.path().join("saved-settings")).unwrap();
     let broken = service.java_delete_preview(actual.clone()).await.unwrap();
     assert_eq!(broken.root, actual);
     service.delete_java_confirmed(broken).await.unwrap();
