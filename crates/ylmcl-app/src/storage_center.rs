@@ -23,6 +23,8 @@ pub enum Area {
     History,
 }
 use Area::*;
+mod history_places;
+pub use history_places::{HistoryPlace, HistoryPlaces};
 impl Area {
     fn default_path(self, data: &Path) -> Option<PathBuf> {
         Some(match self {
@@ -41,7 +43,7 @@ impl Area {
             Transport => "整合包传输暂存",
             Cache => "共享下载缓存",
             Target => "独立安装目录",
-            History => "自主历史库",
+            History => "世界备份库",
         }
     }
     pub fn detail(self) -> &'static str {
@@ -53,7 +55,7 @@ impl Area {
             Java => "运行环境与安装暂存。卸载请用 Java 管理，先检查游戏引用。",
             Transport => "在线整合包的临时容器。任务完成后释放，不含主动保留的原包。",
             Cache => "按摘要复用。清理后可能需要重新下载，进行中的任务仍使用受理时的位置。",
-            History => "新建世界历史时可用。原仓库仍可从世界历史直接打开，整理须解锁并逐项确认。",
+            History => "新建世界备份库时优先使用这里。已保存的备份不会随位置设置移动，可在游戏库的「世界备份」中打开。",
             Target => "未指定目录的独立安装使用。已有游戏不会移动或重新登记。",
         }
     }
