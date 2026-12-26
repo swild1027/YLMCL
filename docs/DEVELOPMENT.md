@@ -61,6 +61,8 @@ node scripts/release/closed-beta.mjs $newOutput $jdk21 $spigotShaded $luckPermsA
 
 先区分工具未能执行、命令未命中和业务断言失败。
 
+内测前的跨模块修正、可重复的测试和测量边界见[首轮封闭内测复核](research/CLOSED-BETA1-CHECKS.md)。
+
 ## 本机 MCDR
 
 可单独运行 `python -I scripts/server-mcdr-smoke.py <套件程序绝对路径> <JDK目录> <临时目录>`。使用已装 MCDReforged 的独立 Python。Windows 上已用 2.16.3、Python 3.12 和 JDK 17 验证。脚本只在新目录生成离线 Java 控制台，并关闭 MCDR 的更新检查与遥测。运行时会打开本次测试的 MCDR 控制台，桌面自动化应放入隔离桌面。用 `node scripts/server-world-lock-smoke.mjs <套件程序> <临时目录> <JDK目录>` 验证真实 Java 文件锁、失败不发布、历史不变及停服后恢复。

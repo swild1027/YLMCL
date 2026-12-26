@@ -484,6 +484,8 @@ fn run_session(args: Args) -> Result<()> {
     );
 
     let outcome = Rc::new(RefCell::new(None));
+    let selections=crate::server::workspace::SelectionExit::default();
+    let selection_observer=selections.clone();
     let result = outcome.clone();
     let started = Instant::now();
     application()
@@ -491,6 +493,7 @@ fn run_session(args: Args) -> Result<()> {
         .with_assets(art::Art)
         .run(move |cx| {
             cx.set_global(crate::launch_feedback::TestClipboard::default());
+            cx.set_global(selection_observer);
             if let Some(dir) = folder {
                 cx.set_global(crate::player::library::discovery::SearchFixture(dir));
             }
@@ -541,7 +544,10 @@ fn run_session(args: Args) -> Result<()> {
                 }
             }
         });
-    runtime.block_on(fixture.service.shutdown());
+    let (_, saved)=runtime.block_on(async {
+        tokio::join!(fixture.service.shutdown(),selections.finish())
+    });
+    saved.map_err(std::io::Error::other)?;
     if let Some(s)=&mut sample {s.finish()?;}
     else if is_agent && data.path().join("server-suite/program/current").is_file(){
         // A suite may have been enabled by dropping its signed ZIP in this

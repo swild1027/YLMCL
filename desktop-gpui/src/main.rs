@@ -1256,11 +1256,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         entry::Mode::Operator => true,
     };
     let shutdown_service = service.clone();
+    let selections=server::workspace::SelectionExit::default();
+    let selection_observer=selections.clone();
     let workbench = Workbench::new(data, service, runtime.handle().clone());
     application()
         .with_quit_mode(QuitMode::Explicit)
         .with_assets(art::Art)
         .run(move |cx| {
+            cx.set_global(selection_observer);
             if preview {
                 cx.set_global(player::library::discovery::IsolatedPreview);
             }
@@ -1282,6 +1285,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     // Only an actual application exit reaches this point. Parking the window
     // for a game leaves transfers and session supervision running.
-    runtime.block_on(shutdown_service.shutdown());
+    let (_, saved) = runtime.block_on(async {
+        tokio::join!(shutdown_service.shutdown(),selections.finish())
+    });
+    if let Err(e) = saved {
+        ylmcl_storage::diagnostic!("未保存最后一次选服：{e}");
+    }
     Ok(())
 }

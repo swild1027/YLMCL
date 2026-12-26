@@ -53,38 +53,9 @@ impl Tab {
         matches!(self, Self::Overview | Self::Terminal)
     }
 }
-type SaveSelection = (u64, Option<String>);
-
-// A navigation preference has a single current value. Never coalesce
-// commands or actual server writes. Finish the last unseen preference
-// even if the workspace was closed while a previous write was in flight.
-async fn save_selections(
-    path: PathBuf,
-    mut requests: tokio::sync::watch::Receiver<SaveSelection>,
-    failures: tokio::sync::watch::Sender<Option<(u64, String)>>,
-) {
-    while requests.changed().await.is_ok() {
-        let (revision, id) = requests.borrow_and_update().clone();
-        let path = path.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            if let Some(id) = id {
-                let value = serde_json::to_vec(&id).map_err(|e| e.to_string())?;
-                ylmcl_storage::write_atomic_blocking(path, &value).map_err(|e| e.to_string())
-            } else {
-                match std::fs::remove_file(path) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-                    _ => Ok(()),
-                }
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r);
-        if let Err(e) = result {
-            let _ = failures.send(Some((revision, e)));
-        }
-    }
-}
+mod selection;
+pub(crate) use selection::SelectionExit;
+use selection::{SaveSelection, save_selections};
 
 pub struct ToPlayer;
 impl EventEmitter<ToPlayer> for Workspace {}
@@ -206,11 +177,14 @@ impl Workspace {
         });
         let path = data.join("native-desktop/operator-selection.json");
         let (positions, requests) = tokio::sync::watch::channel((0, None));
-        let (failures, mut errors) = tokio::sync::watch::channel(None);
-        runtime.spawn(save_selections(path, requests, failures));
+        let (receipt, mut outcomes) = tokio::sync::watch::channel((0, Ok(())));
+        if let Some(exit) = cx.try_global::<SelectionExit>() {
+            exit.observe(requests.clone(), outcomes.clone());
+        }
+        runtime.spawn(save_selections(path, requests, receipt));
         cx.spawn(async move |view, cx| {
-            while errors.changed().await.is_ok() {
-                let Some((revision, error)) = errors.borrow_and_update().clone() else {
+            while outcomes.changed().await.is_ok() {
+                let (revision, Err(error)) = outcomes.borrow_and_update().clone() else {
                     continue;
                 };
                 if view
@@ -954,39 +928,5 @@ mod projection_tests {
             assert!(workshop.view(Tab::Changes).is_none());
         })
         .unwrap();
-    }
-}
-
-#[cfg(test)]
-mod selection_writes {
-    use super::save_selections;
-    use tokio::sync::watch;
-
-    #[test]
-    fn burst_before_writer_runs_keeps_the_latest_revision_even_after_close() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("selected.json");
-        let run = |destination, last| {
-            let (tx, rx) = watch::channel((0, None));
-            let (errors, observer) = watch::channel(None);
-            for n in 1..=4096 {
-                tx.send_replace((n, Some(n.to_string())));
-            }
-            tx.send_replace((4097, last));
-            drop(tx);
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(save_selections(destination, rx, errors));
-            observer.borrow().clone()
-        };
-        assert!(run(file.clone(), Some("selected".into())).is_none());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#""selected""#);
-        assert!(run(file.clone(), None).is_none());
-        assert!(!file.exists());
-        assert_eq!(
-            run(tmp.path().to_owned(), Some("closed".into())).unwrap().0,
-            4097
-        );
     }
 }
