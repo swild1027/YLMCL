@@ -7,6 +7,7 @@ use ylmcl_contract::InstanceSummary;
 use ylmcl_core::world::probe::{self, Level};
 use ylmcl_storage::atomic::rename_noclobber_blocking;
 mod history;
+pub use history::RecoveryTarget;
 mod incoming;
 pub(crate) mod managed_copy;
 pub use managed_copy::ManagedCopy;

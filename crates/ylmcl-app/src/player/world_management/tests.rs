@@ -451,11 +451,32 @@ fn history_roundtrip_after_source_removal() {
     assert!(store.catalog().unwrap().points.is_empty());
     drop(lock);
     fs::create_dir(root.join("empty")).unwrap();
-    let first = app
-        .capture_history(&store, &a.id, "花园", "before", None)
+    let source = app
+        .world_listing(&a.id)
         .unwrap()
+        .0
+        .into_iter()
+        .find(|w| w.folder == "花园")
+        .unwrap();
+    let mut stale = source.clone();
+    stale.path = b.game_dir.join("saves/花园");
+    assert!(app
+        .backup_selected_world(&store, &a.id, &stale, "moved", None)
+        .is_err());
+    let mut changed = source.clone();
+    changed.level.as_mut().unwrap().name.push_str(" changed");
+    assert!(app
+        .backup_selected_world(&store, &a.id, &changed, "replaced", None)
+        .is_err());
+    assert!(store.catalog().unwrap().points.is_empty());
+    let (c, event) = app
+        .backup_selected_world(&store, &a.id, &source, "before", None)
+        .unwrap();
+    let first = c
         .points
-        .remove(0);
+        .into_iter()
+        .find(|p| p.record.event == event)
+        .unwrap();
     fs::write(root.join("region/r.0.0.mca"), "new").unwrap();
     let list = app
         .capture_history(&store, &a.id, "花园", "after", Some(&first))
@@ -522,6 +543,18 @@ fn history_roundtrip_after_source_removal() {
     assert!(app
         .recover_history(&other, &point, &b.id, "fresh", false)
         .is_err());
+    let review = app.review_recovery_target(&b.id, false).unwrap();
+    assert_eq!(review.destination(), b.game_dir.join("saves"));
+    app.rename_instance(ylmcl_contract::RenameInstanceRequest {
+        instance_id: b.id.clone(),
+        name: "renamed game".to_owned(),
+    })
+    .unwrap();
+    assert!(app
+        .restore_reviewed_world(&other, &point, &review, "stale")
+        .is_err());
+    assert!(!b.game_dir.join("saves/stale").exists());
+    assert!(dest.join("level.dat").exists());
     let game = app
         .recover_history(&other, &point, &b.id, "history", true)
         .unwrap();

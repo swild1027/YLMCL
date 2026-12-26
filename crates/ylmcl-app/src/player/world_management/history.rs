@@ -66,6 +66,42 @@ fn separate(repo: &Path, dir: &Path) -> Outcome<()> {
     }
     Ok(())
 }
+/// A review is bound to the registered game and its actual writable path.
+/// A later change of selection must not redirect a restore.
+#[derive(Clone, Debug)]
+pub struct RecoveryTarget {
+    game: ReviewedGame,
+    new_root: Option<PathBuf>,
+}
+
+impl RecoveryTarget {
+    pub fn game(&self) -> &InstanceSummary {
+        &self.game.row
+    }
+    pub fn destination(&self) -> PathBuf {
+        self.new_root
+            .clone()
+            .unwrap_or_else(|| self.game.writable.join("saves"))
+    }
+    pub fn creates_game(&self) -> bool {
+        self.new_root.is_some()
+    }
+    fn validate(&self, app: &AppService) -> Outcome<instances::LoadedInstance> {
+        let base = self.game.reload(app).map_err(|e| e.message)?;
+        if let Some(reviewed) = &self.new_root {
+            let current = crate::storage_center::active(
+                app.require_data_dir().map_err(|e| e.message)?,
+                crate::storage_center::Area::Instances,
+            )
+            .map_err(|e| e.message)?;
+            if reviewed != &current {
+                return Err("新游戏的保存位置已改变，请重新选择目标。".into());
+            }
+        }
+        Ok(base)
+    }
+}
+
 impl AppService {
     pub fn history_preferences(&self) -> Outcome<PathBuf> {
         Ok(self
@@ -113,6 +149,32 @@ impl AppService {
         note: &str,
         prior: Option<&Point>,
     ) -> Outcome<Catalog> {
+        self.capture_bound_history(store, id, name, note, prior, None)
+            .map(|(catalog, _)| catalog)
+    }
+
+    /// Pin the exact selection shown on the save screen and return the event
+    /// that was published. Source timestamps are not a reliable event ID.
+    pub fn backup_selected_world(
+        &self,
+        store: &Store,
+        id: &str,
+        world: &World,
+        note: &str,
+        prior: Option<&Point>,
+    ) -> Outcome<(Catalog, String)> {
+        self.capture_bound_history(store, id, &world.folder, note, prior, Some(world))
+    }
+
+    fn capture_bound_history(
+        &self,
+        store: &Store,
+        id: &str,
+        name: &str,
+        note: &str,
+        prior: Option<&Point>,
+        shown: Option<&World>,
+    ) -> Outcome<(Catalog, String)> {
         if note.chars().count() > 120 || note.chars().any(char::is_control) {
             return Err("备注请使用不超过 120 个字符的单行文字".into());
         }
@@ -125,6 +187,16 @@ impl AppService {
         }
         let _world = world_lock(&dir).map_err(|e| e.message)?;
         let level = probe::level(&dir)?;
+        if let Some(saved) = shown {
+            let old = saved.level.as_ref().map_err(|_| "无法读取所选存档。")?;
+            if saved.path != dir
+                || old.name != level.name
+                || old.last_played != level.last_played
+                || old.data_version != level.data_version
+            {
+                return Err("存档位置或内容已经改变，请刷新世界列表后再备份。".into());
+            }
+        }
         let (world_id, copy_id, parent) = if let Some(p) = prior {
             store.confirm(p)?;
             if matches!(&p.record.evidence, Evidence::ArchiveV1(v) if v.roots.len()!=1) {
@@ -176,7 +248,10 @@ impl AppService {
             }
             Ok(())
         })?;
-        store.catalog()
+        let catalog = store
+            .catalog()
+            .map_err(|why| format!("备份已写入，但读取列表失败。请重新打开备份库核对。{why}"))?;
+        Ok((catalog, record.event))
     }
     pub fn extract_history(&self, store: &Store, point: &Point, target: &Path) -> Outcome<PathBuf> {
         if !target.is_absolute() || target.try_exists().map_err(|e| e.to_string())? {
@@ -205,16 +280,59 @@ impl AppService {
         name: &str,
         playable: bool,
     ) -> Outcome<Published> {
+        let reviewed = self.review_recovery_target(target, playable)?;
+        self.restore_reviewed_world(store, point, &reviewed, name)
+    }
+    pub fn review_recovery_target(&self, target: &str, playable: bool) -> Outcome<RecoveryTarget> {
         let base = ordinary(self, target).map_err(|e| e.message)?;
+        if base.is_local()
+            && crate::game_files::GameDirs::for_instance(&base)
+                .map_err(|e| e.message)?
+                .shared
+        {
+            return Err(
+                "这个游戏目录由多个版本共用。请选择存档独立的游戏，或把备份提取到文件夹。".into(),
+            );
+        }
+        if playable && !base.is_installed() {
+            return Err("请先安装用来创建副本的游戏。".into());
+        }
+        let game = ReviewedGame::read(&base).map_err(|e| e.message)?;
+        let new_root = if playable {
+            Some(
+                crate::storage_center::active(
+                    self.require_data_dir().map_err(|e| e.message)?,
+                    crate::storage_center::Area::Instances,
+                )
+                .map_err(|e| e.message)?,
+            )
+        } else {
+            None
+        };
+        Ok(RecoveryTarget { game, new_root })
+    }
+    pub fn restore_reviewed_world(
+        &self,
+        store: &Store,
+        point: &Point,
+        reviewed: &RecoveryTarget,
+        name: &str,
+    ) -> Outcome<Published> {
+        if name.trim().is_empty() {
+            return Err("请填写新名称。".into());
+        }
+        if matches!(&point.record.evidence,Evidence::ArchiveV1(a) if a.roots.len()!=1) {
+            return Err("请先将整份备份提取到新文件夹，再选择要导入的世界。".into());
+        }
+        let base = reviewed.validate(self)?;
+        let target = &reviewed.game.row.id;
+        let playable = reviewed.creates_game();
         let data = self.require_data_dir().map_err(|e| e.message)?;
         let _guard = self.stopped(&base).map_err(|e| e.message)?;
-        let root = export_selection::source_root(self, target)
-            .map_err(|e| e.message)?
-            .writable;
+        let root = reviewed.game.writable.clone();
         separate(store.path(), &root)?;
-        let parent = if playable {
-            let p = crate::storage_center::active(data, crate::storage_center::Area::Instances)
-                .map_err(|e| e.message)?;
+        let parent = if let Some(p) = &reviewed.new_root {
+            let p = p.clone();
             fs::create_dir_all(&p).map_err(|e| e.to_string())?;
             no_overlap(&base.game_dir(), &p).map_err(|e| e.message)?;
             separate(store.path(), &p)?;
@@ -253,9 +371,9 @@ impl AppService {
                 id,
             )
         } else {
-            let saves = location(self, target).map_err(|e| e.message)?;
+            let saves = reviewed.game.saves().map_err(|e| e.message)?;
             let dest = new_world(&saves, name).map_err(|e| e.message)?;
-            (stage.path().join("world"), dest, target.into())
+            (stage.path().join("world"), dest, target.clone())
         };
         let root = match &point.record.evidence {
             Evidence::OfflineWorldV1 => "",
@@ -270,10 +388,11 @@ impl AppService {
             probe::level(&world)?;
             writable_files(&world)?;
         }
+        reviewed.validate(self)?;
         if playable {
             publish(stage, &dest).map_err(|e| e.message)?;
         } else {
-            let saves = location(self, target).map_err(|e| e.message)?;
+            let saves = reviewed.game.saves().map_err(|e| e.message)?;
             fs::create_dir_all(&saves).map_err(|e| e.to_string())?;
             normal(&saves).map_err(|e| e.message)?;
             rename_noclobber_blocking(&world, &dest).map_err(|e| e.to_string())?;
