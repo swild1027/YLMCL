@@ -2,7 +2,7 @@ pub mod creation;
 #[cfg(windows)]
 mod peer;
 #[cfg(windows)]
-pub use peer::verify_client;
+pub use peer::{verified_client_pid, verify_client};
 use sha2::{Digest, Sha256};
 use std::{io, path::Path};
 

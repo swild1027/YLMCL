@@ -13,6 +13,7 @@ pub(super) mod detach;
 #[cfg(all(test, windows))]
 mod detach_fixture;
 mod library;
+mod mcdr;
 mod observation;
 mod panels;
 #[cfg(all(test, windows, feature = "headless-ui"))]
@@ -637,6 +638,10 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if status.mcdr.is_some() && (status.stopped() || status.state == "disconnected") {
+            self.with_window(cx, move |s,w,cx|s.open_mcdr(&id,w,cx));
+            return;
+        }
         let start = if status.stopped() {
             if info.lineage.is_some() && !self.reviewed {
                 return;
@@ -676,6 +681,7 @@ impl Workspace {
             id,
             start,
             uuid::Uuid::new_v4().simple().to_string(),
+            generation.map(str::to_owned),
         ));
         cx.spawn(async move |view, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
@@ -700,8 +706,9 @@ impl Workspace {
         let data = self.data.clone();
         let sent = line.clone();
         let server = id.clone();
+        let generation=self.status.as_ref().and_then(|s|s.generation.clone());
         let task = self.runtime.spawn_blocking(move || {
-            request(&data, json!({"op":"command","id":id,"line":line})).map(drop)
+            request(&data, json!({"op":"command","id":id,"generation":generation,"line":line})).map(drop)
         });
         cx.spawn(async move |view, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);

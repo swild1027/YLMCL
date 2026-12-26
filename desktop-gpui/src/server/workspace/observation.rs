@@ -57,7 +57,7 @@ impl Workspace {
                 if overview && trial && status.trial_evidence.is_none() {
                     status.trial_evidence = Some(rpc(&data, &id, "runEvidence"));
                 }
-                if read_tail && tail.is_none() {
+                if read_tail && tail.is_none() && status.state!="disconnected" {
                     tail = Some(log_since(&data, &id, cursor));
                 }
                 Ok(status)
@@ -179,6 +179,7 @@ impl Workspace {
         } else {
             match self.status.as_ref().map(|s| s.state.as_str()) {
                 Some("starting" | "stopping") => 450,
+                Some("disconnected") if self.status.as_ref().and_then(|s|s.mcdr.as_ref()).is_some_and(|m|m.owned) => 900,
                 Some("running") => 1000,
                 _ => 4000,
             }

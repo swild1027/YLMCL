@@ -71,6 +71,10 @@ pub(super) fn verify_process(process: &OwnedHandle) -> io::Result<()> {
 }
 
 pub fn verify_client(pipe: &impl AsRawHandle) -> io::Result<()> {
+    verified_client_pid(pipe).map(drop)
+}
+
+pub fn verified_client_pid(pipe: &impl AsRawHandle) -> io::Result<u32> {
     let mut pid = 0;
     // SAFETY: connected pipe is borrowed for the query; own the new handle.
     let process = unsafe {
@@ -83,7 +87,8 @@ pub fn verify_client(pipe: &impl AsRawHandle) -> io::Result<()> {
         }
         OwnedHandle::from_raw_handle(handle)
     };
-    verify_process(&process)
+    verify_process(&process)?;
+    Ok(pid)
 }
 
 #[test]

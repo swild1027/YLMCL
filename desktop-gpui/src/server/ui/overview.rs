@@ -136,10 +136,20 @@ impl Workspace {
     ) -> Div {
         let offline = st.stopped();
         let expected = self.selected.clone();
+        let mcdr_target=self.selected.clone().unwrap_or_default();
+        let mcdr=st.mcdr.as_ref();
+        let disconnected=mcdr.is_some_and(|m|!m.connected);
+        let can_pair=i.details.mcdr_parent && i.lineage.is_none() && mcdr.is_none();
         let generation = st.generation.clone();
         let needs_core = i.jar.is_none();
         let needs_java = i.java.is_none() && i.details.version.is_none();
-        let label = if offline {
+        let label = if disconnected {
+            "连接 MCDR"
+        } else if offline && mcdr.is_some() {
+            "通过 MCDR 开服"
+        } else if offline && can_pair && needs_core {
+            "连接 MCDR"
+        } else if offline {
             if needs_core {
                 "选择开服程序"
             } else if needs_java {
@@ -153,25 +163,29 @@ impl Workspace {
             "保存并停服"
         };
         let disabled = self.writing
-            || (!offline && !matches!(st.state.as_str(), "running" | "starting"))
+            || (!offline && !disconnected && !matches!(st.state.as_str(), "running" | "starting"))
             || (offline && i.lineage.is_some() && !self.reviewed);
         let action = Button::new("power")
-            .when(offline && !disabled, |b| {
+            .when((offline || disconnected) && !disabled, |b| {
                 b.primary().bg(rgb(0xffbf7c)).text_color(rgb(0x301d0d))
             })
-            .when(!offline && !disabled, |b| {
+            .when(!offline && !disconnected && !disabled, |b| {
                 b.ghost().bg(rgb(0x263341)).text_color(white())
             })
             .when(disabled, |b| {
                 b.ghost().bg(rgb(0x26313f)).text_color(rgb(0x9aabbd))
             })
-            .icon(ui::icon(if offline { Glyph::Play } else { Glyph::Square }))
+            .icon(ui::icon(if disconnected || (offline && can_pair && needs_core) { Glyph::Terminal } else if offline { Glyph::Play } else { Glyph::Square }))
             .label(label)
             .h(px(44.))
             .px_5()
             .rounded(px(10.))
             .disabled(disabled)
-            .tooltip(if offline && i.lineage.is_some() && !self.reviewed {
+            .tooltip(if disconnected || (offline && can_pair && needs_core) {
+                "查看 MCDR 目录、连接插件和启动方式。"
+            } else if offline && mcdr.is_some() {
+                "先核对工作目录，再请已连接的 MCDR 启动游戏。"
+            } else if offline && i.lineage.is_some() && !self.reviewed {
                 "测试副本可能仍连接正式服的数据。先核对下方的隔离选项。"
             } else if offline {
                 if needs_core || needs_java {
@@ -182,8 +196,12 @@ impl Workspace {
             } else {
                 "请求当前进程保存并正常停服。等停服完成后再进行维护。"
             })
-            .on_click(cx.listener(move |s, _, _, cx| {
-                s.power(expected.as_deref(), offline, generation.as_deref(), cx)
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if can_pair && needs_core && offline {
+                    s.open_mcdr(expected.as_deref().unwrap_or_default(),w,cx);
+                } else {
+                    s.power(expected.as_deref(), offline, generation.as_deref(), cx)
+                }
             }));
         let Some(row) = self.selected_row() else {
             return div();
@@ -217,7 +235,9 @@ impl Workspace {
                         div()
                             .text_sm()
                             .text_color(if trial { rgb(0xffbe7b) } else { outline })
-                            .child(if trial {
+                            .child(if mcdr.is_some() {
+                                "MCDR"
+                            } else if trial {
                                 "本机测试副本"
                             } else {
                                 "本机正式服"
@@ -252,7 +272,17 @@ impl Workspace {
                     .text_color(rgb(0xc4d3e0))
                     .child(self.run_label(i)),
             );
-        let instruction = if offline && trial && !self.reviewed {
+        let instruction = if let Some(bridge)=mcdr {
+            if disconnected {
+                Some(bridge.message.as_deref().unwrap_or(if bridge.owned {"正在等待本机 MCDR。若一直未连接，请查看其控制台。"} else {"可连接已有的 MCDR，也可选择 Python 打开。"}))
+            } else if offline {
+                Some("已连接，开服时将使用 MCDR 的启动配置。")
+            } else if st.state=="starting" {
+                Some("MCDR 正在等待游戏就绪。")
+            } else {None}
+        } else if can_pair && offline {
+            Some("发现外层 MCDR。连接后可保留原有插件与权限。")
+        } else if offline && trial && !self.reviewed {
             Some("启动前，请确认下方副本与正式服的外部数据已隔离。")
         } else if offline && needs_core {
             Some("指定要启动的核心 JAR 后即可开服。")
@@ -267,12 +297,18 @@ impl Workspace {
         } else {
             None
         };
-        words = words.children(instruction.map(|msg| ui::note(msg, cx).text_color(rgb(0xffce93))));
+        words = words.children(instruction.map(|msg| ui::note(msg.to_owned(), cx).text_color(rgb(0xffce93))));
         let actions = ui::row()
             .gap_3()
             .mt(px(if small { 8. } else { 16. }))
             .flex_wrap()
             .child(action)
+            .when((mcdr.is_some() && !disconnected) || (can_pair && !needs_core && offline), |row| {
+                row.child(Button::new("mcdr-manage").outline()
+                    .label(if mcdr.is_some() {"MCDR 连接"}else{"连接 MCDR"})
+                    .disabled(self.writing).h(px(42.))
+                    .on_click(cx.listener(move |s,_,w,cx|s.open_mcdr(&mcdr_target,w,cx))))
+            })
             .child(
                 Button::new("overview-setup")
                     .ghost()
@@ -316,7 +352,9 @@ impl Workspace {
         ];
         let mut gauges = ui::row().gap_4().flex_1();
         if readings.iter().all(|(_, v)| v.is_none()) {
-            gauges = gauges.child(ui::note("服务端尚未上报玩家数、TPS 和堆内存。", cx));
+            gauges = gauges.child(ui::note(if mcdr.is_some(){
+                "MCDR 连接提供实时状态和控制台。玩家列表可在「玩家」中查询。"
+            }else{"服务端尚未上报玩家数、TPS 和堆内存。"}, cx));
         } else {
             for (label, value) in readings {
                 gauges = gauges.child(

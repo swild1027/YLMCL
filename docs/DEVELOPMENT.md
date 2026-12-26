@@ -61,6 +61,16 @@ node scripts/release/closed-beta.mjs $newOutput $jdk21 $spigotShaded $luckPermsA
 
 先区分工具未能执行、命令未命中和业务断言失败。
 
+## 本机 MCDR
+
+可单独运行 `python -I scripts/server-mcdr-smoke.py <套件程序绝对路径> <JDK目录> <临时目录>`。使用已装 MCDReforged 的独立 Python。Windows 上已用 2.16.3、Python 3.12 和 JDK 17 验证。脚本只在新目录生成离线 Java 控制台，并关闭 MCDR 的更新检查与遥测。运行时会打开本次测试的 MCDR 控制台，桌面自动化应放入隔离桌面。用 `node scripts/server-world-lock-smoke.mjs <套件程序> <临时目录> <JDK目录>` 验证真实 Java 文件锁、失败不发布、历史不变及停服后恢复。
+
+从当前用户检查过的服务端目录向上识别一层。配对仅支持 Windows 本机、普通的直接子目录和外层 `plugins` 目录。插件由已签名套件内置，写入前检查目录身份与确认结果，拒绝覆盖同名文件。配对凭据由 Windows 当前用户保护。复制 MCDR 目录、移动工作区或更换套件时，应先解除配对并在新位置重新确认。撤销时只删除可确认原样的插件。游戏服备份不包含外层管理文件。
+
+连接借用已有本机命名管道，拒绝网络连接，校验对端 Windows 身份、进程及配对。插件以当前控制台权限提交 MCDR 指令。连接不会隔离不可信 Python 或同账号插件，用户必须信任所选环境。外部已运行的 MCDR 由原操作者管理。受托打开使用明确选择的 `python.exe -I -X utf8 -m mcdreforged start --no-server-start`，确认游戏启动时再核对目录、配置与运行代次。插件本身仍可执行其自有逻辑。失联时不宣称停服，不重发可能已经执行的命令，不回退到直接启动 Java。配对期间不执行需要绕过 MCDR 启动的自动维护。
+
+上游依据包括 [MCDR 目录和命令](https://docs.mcdreforged.com/en/latest/configuration.html)、[ServerInterface](https://docs.mcdreforged.com/en/latest/code_references/ServerInterface.html) 和 [MCDR CLI](https://docs.mcdreforged.com/en/latest/cli/index.html)。入口以工作目录为准，管理器进程存活不能替代游戏就绪事件。接入外部已运行的服务器只读取连接后的有界输出。
+
 ## 安装与运行
 
 原生 Windows 基线使用 MSVC Rust 工具链、C++ Build Tools 与 Windows SDK。需要私服、分发密钥或真的游戏时单独准备隔离验收资料。

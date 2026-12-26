@@ -5,6 +5,18 @@ use serde::Deserialize;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Operation {
+    #[cfg(windows)]
+    McdrReview,
+    #[cfg(windows)]
+    McdrPair,
+    #[cfg(windows)]
+    McdrUnpair,
+    #[cfg(windows)]
+    McdrLaunch,
+    #[cfg(windows)]
+    McdrStart,
+    #[cfg(windows)]
+    McdrExit,
     AddWorldHistoryRecoveryKey,
     ExportWorldHistory,
     RemoveWorldHistoryRecoveryKey,
@@ -96,6 +108,8 @@ pub(super) enum Operation {
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(super) enum Route {
+    #[cfg(windows)]
+    Mcdr,
     /// Passwords must never enter a durable request receipt.
     History,
     /// Material and backup operations independent of a running JVM.
@@ -136,6 +150,10 @@ impl Operation {
         use Root::{None, Pin, Recover};
         use Work::{Bulk, Light};
         let (route, root, work) = match self {
+            #[cfg(windows)]
+            McdrReview | McdrPair | McdrUnpair | McdrLaunch | McdrStart | McdrExit => {
+                (Route::Mcdr, Pin, Light)
+            }
             AddWorldHistoryRecoveryKey
             | RemoveWorldHistoryRecoveryKey
             | WorldHistoryRecoveryKeys => (Route::History, None, Light),

@@ -1,5 +1,7 @@
 mod preview;
 pub(crate) use preview::{inspect_for_registration, require_working_root};
+#[cfg(windows)]
+pub(crate) use preview::{mcdr_parent, Wrapper};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{

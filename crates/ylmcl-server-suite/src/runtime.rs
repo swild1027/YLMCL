@@ -209,7 +209,7 @@ impl Output {
         pending_ready
     }
 }
-fn classify(text: &str) -> &'static str {
+pub(crate) fn classify(text: &str) -> &'static str {
     use regex::Regex;
     use std::sync::LazyLock;
     static ANSI: LazyLock<Regex> =

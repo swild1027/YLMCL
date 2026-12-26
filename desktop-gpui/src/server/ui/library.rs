@@ -238,7 +238,7 @@ impl Workspace {
                 if v.mcdr {
                     return crate::ui::column().gap_2().pt_3().border_t_1().border_color(t.border)
                         .child(crate::ui::section("这是 MCDR 管理目录"))
-                        .child(small("请选择实际运行 Minecraft 的文件夹。YLMCL 不会运行这里的启动脚本，也不会管理外层的 MCDR 插件和日志。",cx))
+                        .child(small("先查看实际运行 Minecraft 的目录。接入后，可在概览连接 MCDR，沿用原有插件和权限。此处不会执行启动脚本。",cx))
                         .child(crate::ui::row().flex_wrap().min_w_0()
                             .when_some(v.child_name(),|d, child| {
                                 let next = root.join(child);
@@ -285,7 +285,7 @@ impl Workspace {
                                     .on_click(cx.listener(|s, _, _, cx| s.register_import(cx))),
                             ),
                     )
-                    .when(v.mcdr_parent,|d| d.child(crate::ui::message("只管理这个子目录。请单独备份外层 MCDR，避免同时启动或改写同一份世界。",true,cx)))
+                    .when(v.mcdr_parent,|d| d.child(crate::ui::message("接入后可连接外层 MCDR。整服备份只包含这个游戏目录，外层配置和插件请另行备份。",false,cx)))
                     .when(!v.managed && v.launch_jar.is_none(), |d| {
                         d.child(small(if v.fabric_layout {
                             "找到 Fabric 配置，尚未识别可启动的核心。可以先备份和管理模组，开服前请补齐核心和依赖。"

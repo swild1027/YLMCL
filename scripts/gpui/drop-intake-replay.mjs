@@ -10,8 +10,8 @@ import { startReplay } from "./agent-client.mjs";
 // The write profile confirms only generated samples. It is intentionally
 // separate to keep the read-only routing checks below the session limits.
 const [binary, output, mode = "player", suite] = process.argv.slice(2);
-assert(binary && output && ["player", "operator", "write", "extra"].includes(mode));
-const profile = mode === "operator" ? "operator" : "player";
+assert(binary && output && ["player", "operator", "mcdr", "write", "extra"].includes(mode));
+const profile = ["operator","mcdr"].includes(mode) ? "operator" : "player";
 const root = resolve(output);
 await mkdir(root);
 process.env.APPDATA = join(root, "data");
@@ -266,8 +266,9 @@ async function createSamples() {
   await write("林地实例/.minecraft/config/example.toml", "test=true\n");
   await mkdir(join(files, "MCDR/server"), {recursive:true});
   await mkdir(join(files, "MCDR/mcdr"));
+  await mkdir(join(files, "MCDR/plugins"));
   await write("MCDR/permission.yml","level: 0\n");
-  await write("MCDR/config.yml","working_directory: server\nstart_command: unused\nhandler: vanilla_handler\n");
+  await write("MCDR/config.yml","working_directory: server\nstart_command: start.bat\nhandler: vanilla_handler\nplugin_directories: [plugins]\n");
   await write("MCDR/server/server.properties","server-port=25566\n");
   await write("MCDR/server/fabric-server-launcher.properties","serverJar=server.jar\n");
   await mkdir(join(files, "服务器/config"), { recursive: true });
@@ -514,6 +515,38 @@ async function suites() {
     await wait("inspect-mcdr-child", true);
     await capture("mcdr-working-dir");
     assert.equal(await lstat(join(files,"MCDR/server/.ylmcl-server.lease")).then(()=>true,()=>false),false);
+    if (mode==="mcdr"){
+      const plugin=join(files,"MCDR/plugins/ylmcl_bridge.py");
+      await click("register-server");
+      await wait("power");
+      await capture("mcdr-overview");
+      await click("power");
+      await wait("mcdrPair");
+      await capture("mcdr-approve");
+      await assert.rejects(lstat(plugin),{code:"ENOENT"});
+      await click("mcdrPair");
+      await wait("mcdr-python");
+      assert((await lstat(plugin)).isFile());
+      await capture("mcdr-panel");
+      await call("resize",{width:900,height:620});
+      await pause(240);
+      await capture("mcdr-small");
+      for(const key of ["mcdr-python","mcdr-refresh","mcdr-unpair","mcdr-close"]){
+        const control=(await all()).find(x=>x.id===key);
+        assert(control && control.bounds.y>=0 && control.bounds.y+control.bounds.height<=620,key);
+      }
+      await click("mcdr-close");
+      await wait("mcdr-close",true);
+      await capture("mcdr-idle");
+      await click("power");
+      await click("mcdr-unpair");
+      await wait("mcdrUnpair");
+      await capture("mcdr-revoke");
+      await click("mcdrUnpair");
+      await wait("mcdr-close",true);
+      await assert.rejects(lstat(plugin),{code:"ENOENT"});
+      return;
+    }
   }
   await drop("服务器");
   await wait("register-server");

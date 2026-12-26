@@ -150,6 +150,15 @@ impl Workspace {
 
     pub(super) fn run_label(&self, i: &ContextInfo) -> String {
         let current = self.status.as_ref();
+        if let Some(m)=current.and_then(|s|s.mcdr.as_ref()) {
+            return if !m.connected {
+                "游戏运行状态未知".into()
+            } else if m.owned {
+                "本机连接    ·    由 YLMCL 打开 MCDR".into()
+            } else {
+                "本机连接    ·    MCDR 由外部启动".into()
+            };
+        }
         let live = current.is_some_and(|s| !s.stopped());
         let run = current
             .filter(|_| live)

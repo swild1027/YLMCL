@@ -12,6 +12,8 @@ mod jvm;
 #[cfg(windows)]
 mod local_join;
 mod maintenance;
+#[cfg(windows)]
+mod mcdr;
 mod mod_draft;
 mod modpacks;
 mod notebook;

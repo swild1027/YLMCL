@@ -4188,6 +4188,7 @@ version = "0.3.0-beta.1"
 dependencies = [
  "crossbeam-channel",
  "embed-resource",
+ "getrandom 0.4.3",
  "hex",
  "rayon",
  "reflink-copy",

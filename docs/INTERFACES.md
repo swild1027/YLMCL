@@ -21,6 +21,7 @@
 | 启停资源、继承按键、复制世界 | [可写目录](../crates/ylmcl-app/src/game_files.rs) · [资源收据](../crates/ylmcl-app/src/resource_install.rs) · [按键比较](../crates/ylmcl-app/src/keys.rs) · [提交与撤销](../crates/ylmcl-app/src/keys/store.rs) · [世界操作](../crates/ylmcl-app/src/player/world_management.rs) | 预览后手改、目录被替换、正在游玩、同名世界。见[快捷键范围](research/STAGE6-6Z23.md)和[资产回归](research/STAGE6-6Z22.md) |
 | 切换存储方式 | [受管共享](../crates/ylmcl-app/src/managed_sharing.rs) · [存放策略](../crates/ylmcl-storage/src/deployment.rs) | 核对参与范围和退出后文件独立性。存档、配置与玩家手改仍归玩家 |
 | 接入本机服或 MCDR | [目录确认](../crates/ylmcl-server-suite/src/registry/preview.rs) · [文件权限](../crates/ylmcl-server-suite/src/service/policy.rs) · [确认后的操作](../crates/ylmcl-server-suite/src/service/recorded.rs) | 只提示安全的直接子目录。缺少可启动核心时保留备份入口，不把配置推断成启动证明 |
+| 连接本机 MCDR | [连接面板](../desktop-gpui/src/server/workspace/mcdr.rs) · [配对与启停](../crates/ylmcl-server-suite/src/service/mcdr.rs) · [连接插件](../crates/ylmcl-server-suite/src/mcdr/ylmcl_bridge.py) · [通信](../crates/ylmcl-server-suite/src/mcdr/wire.rs) | 仅在双方确认后使用本机管道。MCDR 环境、插件连接、游戏进程和游戏就绪各自有独立证据。规则与复测见[开发指南](DEVELOPMENT.md) |
 
 导入任务持有实例 ID 时仍可能处在私有准备期。[下载详情](../desktop-gpui/src/transfers.rs)对中断记录沿实例库可见性判断提供查看入口。未发布时从原任务继续，放弃前告知将失去继续入口并清理私有候选。清理范围由后端按所有权和事务状态复核，已发布实例不受影响。参见[3G 边界验收](research/STAGE3-ACCEPTANCE.md)。
 

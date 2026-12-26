@@ -6,13 +6,16 @@ use serde::Deserialize;
 use std::{fs::File, io::Read};
 
 #[derive(Deserialize)]
-struct Wrapper {
+pub(crate) struct Wrapper {
     working_directory: String,
+    #[cfg(windows)]
+    pub start_command: Value,
+    #[cfg(not(windows))]
     #[serde(rename = "start_command")]
     _start: serde::de::IgnoredAny,
     #[serde(rename = "handler")]
     _handler: serde::de::IgnoredAny,
-    plugin_directories: Option<serde::de::IgnoredAny>,
+    pub plugin_directories: Option<Value>,
 }
 
 fn mcdr(root: &Path) -> Option<Wrapper> {
@@ -53,6 +56,18 @@ fn child(root: &Path, wrapper: &Wrapper) -> Option<String> {
     Some(dir.to_owned())
 }
 
+pub(crate) fn mcdr_parent(root: &Path) -> Option<Wrapper> {
+    let parent = root.parent()?;
+    let wrapper = mcdr(parent)?;
+    let name = child(parent, &wrapper)?;
+    let exact = registry_identity(&parent.join(name))? == registry_identity(root)?;
+    exact.then_some(wrapper)
+}
+
+fn registry_identity(root: &Path) -> Option<String> {
+    directory(root).ok().map(|(_, identity)| identity)
+}
+
 pub(crate) fn inspect_for_registration(root: &Path) -> Result<Value, String> {
     let (_pin, id) = directory(root)?;
     details(root, &id)
@@ -85,16 +100,8 @@ pub(super) fn details(root: &Path, id: &str) -> Result<Value, String> {
             facts["mcdr"] = json!(true);
             facts["mcdrChild"] = json!(child(root, &wrapper));
         }
-        if let Some(parent) = root.parent() {
-            if let Some(name) = mcdr(parent).and_then(|v| child(parent, &v)) {
-                if root
-                    .file_name()
-                    .and_then(|v| v.to_str())
-                    .is_some_and(|v| v.eq_ignore_ascii_case(&name))
-                {
-                    facts["mcdrParent"] = json!(true);
-                }
-            }
+        if mcdr_parent(root).is_some() {
+            facts["mcdrParent"] = json!(true);
         }
         if plain(&root.join("fabric-server-launcher.properties")).is_ok_and(|m| m.is_file()) {
             facts["fabricLayout"] = json!(true);

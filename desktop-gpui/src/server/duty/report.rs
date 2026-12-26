@@ -86,10 +86,13 @@ impl Panel {
         cx.spawn(async move |view, cx| {
             let result = match work {
                 Work::Sample => target.get::<Sample>("diagnose", json!({})).await.map(Some),
-                Work::Spark => target
-                    .get::<Value>("command", json!({"line":"spark profiler info"}))
-                    .await
-                    .map(|_| None),
+                Work::Spark => match target.clone().get::<Value>("status",json!({})).await {
+                    Ok(status) if status["state"]=="running"=>target
+                        .get::<Value>("command", json!({"line":"spark profiler info","generation":status["generation"]}))
+                        .await.map(|_|None),
+                    Ok(_)=>Err("请等服务器就绪后再查询。".into()),
+                    Err(e)=>Err(e),
+                },
             };
             let _ = view.update(cx, |s, cx| {
                 s.work = None;

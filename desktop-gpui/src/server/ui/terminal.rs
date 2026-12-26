@@ -225,6 +225,8 @@ impl Workspace {
                                 .child(ui::note(
                                     if filters {
                                         "没有符合筛选条件的输出"
+                                    } else if self.status.as_ref().is_some_and(|s|s.state=="disconnected") {
+                                        "还未收到 MCDR 输出。请在概览检查本机连接。"
                                     } else if self.status.as_ref().is_some_and(Status::stopped) {
                                         "这里还没有控制台输出。外部启动的服需在原管理器查看。"
                                     } else {

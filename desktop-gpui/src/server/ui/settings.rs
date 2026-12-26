@@ -248,10 +248,22 @@ impl Workspace {
         let Some(info) = &self.details else {
             return small("正在读取启动配置…", cx);
         };
+        let id=self.selected.clone().unwrap_or_default();
+        let paired=self.status.as_ref().is_some_and(|s|s.mcdr.is_some());
         div()
             .flex()
             .flex_col()
             .gap_3()
+            .when(paired || (info.details.mcdr_parent && info.lineage.is_none()),|body|{
+                body.child(ui::panel(cx).p_4().gap_2()
+                    .child(ui::row().justify_between()
+                        .child(ui::section("MCDR"))
+                        .child(Button::new("setup-mcdr").outline().disabled(self.writing)
+                            .label(if paired {"管理连接"}else{"连接 MCDR"})
+                            .on_click(cx.listener(move |s,_,w,cx|s.open_mcdr(&id,w,cx)))))
+                    .child(small(if paired {"当前使用 MCDR 的启动命令。下方的 Java 和核心设置只在解除配对后用于直接启动。"}
+                        else {"使用原管理器的插件和权限。配对前请核对实际游戏目录。"},cx)))
+            })
             .child(ui::section("Java 与开服程序"))
             .child(small(
                 "只选择可信的 Java 和核心 JAR。开服后它们能以你的权限访问本机文件。",

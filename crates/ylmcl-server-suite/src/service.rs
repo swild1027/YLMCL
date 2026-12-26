@@ -15,6 +15,8 @@ use std::{
 use ylmcl_storage::lease::FileLease;
 
 mod edit_preferences;
+#[cfg(windows)]
+mod mcdr;
 mod policy;
 mod recorded;
 use policy::{Operation as Op, Root, Route, Work};
@@ -58,6 +60,8 @@ pub struct Service {
 struct Server {
     runtime: Runtime,
     lease: Option<FileLease>,
+    #[cfg(windows)]
+    mcdr: crate::mcdr::Connection,
 }
 
 pub(crate) fn field<'a>(req: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -176,6 +180,10 @@ impl Service {
         self.servers.lock().is_ok_and(|map| {
             map.values().all(|s| {
                 s.try_lock().is_ok_and(|mut v| {
+                    #[cfg(windows)]
+                    if v.mcdr.owns_environment() {
+                        return false;
+                    }
                     matches!(
                         v.runtime.status()["state"].as_str(),
                         Some("stopped" | "failed")
@@ -621,6 +629,31 @@ impl Service {
 
         let cursor = (op == Op::Status).then(|| req.get("logCursor")).flatten();
         let status = server.runtime.observe(cursor);
+        #[cfg(windows)]
+        let status = {
+            if policy.route == Route::Mcdr {
+                return self.control_mcdr(&mut server, id, &root, &dir, op, &req);
+            }
+            if server.mcdr.paired(&dir)? {
+                let _target = if matches!(op, Op::Command | Op::Stop) {
+                    Some(registry::guard(&self.data, id, &root)?)
+                } else {
+                    None
+                };
+                let cursor = if matches!(op, Op::Logs | Op::LogTail) {
+                    Some(&req["cursor"])
+                } else {
+                    cursor
+                };
+                let mut report = server.mcdr.observe(cursor);
+                if let Some(reply) = server.route_mcdr(&dir, op, &req, &mut report)? {
+                    return Ok(reply);
+                }
+                report
+            } else {
+                status
+            }
+        };
         let stopped = stopped(&status);
         if stopped {
             server.runtime.remember_run(&dir);
@@ -958,8 +991,15 @@ impl Service {
             }
 
             Op::SavePreferences => edit_preferences::save(&dir, &root, &req),
-            Op::Details if req["includeOverview"] == true => {
+            Op::Details => {
                 let (mut facts, launch) = inspect::inspect_with_launch(&root)?;
+                #[cfg(windows)]
+                if registry::mcdr_parent(&root).is_some() {
+                    facts["mcdrParent"] = json!(true);
+                }
+                if req["includeOverview"] != true {
+                    return Ok(facts);
+                }
                 let mut prefs = Preferences::load(&dir)?;
                 prefs.apply_launch(launch);
                 let lineage = read_optional(&dir.join("clone.json"))?;
@@ -993,7 +1033,6 @@ impl Service {
                 });
                 Ok(facts)
             }
-            Op::Details => inspect::inspect(&root),
             Op::LogTail => server.runtime.tail(&req["cursor"]),
             Op::Logs => Ok(server.runtime.logs()),
             Op::Plugins => plugins::list(&root),

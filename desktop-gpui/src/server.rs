@@ -61,6 +61,8 @@ pub struct Details {
     pub jars: Vec<String>,
     pub launch_jar: Option<String>,
     pub client_source: Option<String>,
+    #[serde(default)]
+    pub mcdr_parent: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,7 +197,14 @@ pub struct Telemetry {
     pub heap_percent: Option<f64>,
 }
 #[derive(Clone, Deserialize, PartialEq)]
+pub struct McdrStatus {
+    pub owned: bool,
+    pub connected: bool,
+    pub message: Option<String>,
+}
+#[derive(Clone, Deserialize, PartialEq)]
 pub struct Status {
+    pub mcdr: Option<McdrStatus>,
     pub generation: Option<String>,
     pub state: String,
     pub telemetry: Option<Telemetry>,
@@ -248,7 +257,7 @@ struct RunIdentity {
 impl Status {
     fn join_port(&self, details: &Details) -> Option<u16> {
         self.local_port
-            .or_else(|| self.run_identity.is_none().then_some(details.port))
+            .or_else(|| (self.run_identity.is_none() && self.mcdr.is_none()).then_some(details.port))
             .filter(|p| *p != 0)
     }
     fn join_version<'a>(&'a self, details: &'a Details) -> Option<&'a str> {
@@ -269,6 +278,9 @@ impl Status {
     }
     pub fn label(&self) -> &str {
         match self.state.as_str() {
+            "disconnected" if self.mcdr.as_ref().is_some_and(|m|m.owned) => "等待插件连接",
+            "disconnected" => "等待连接",
+            "stopped" if self.mcdr.is_some() => "游戏已停服",
             "running" => "运行中",
             "stopped" if self.generation.is_none() => "未由此处启动",
             "stopped" => "本次已停服",
@@ -429,6 +441,7 @@ pub async fn power(
     id: String,
     start: Option<StartOptions>,
     intent: String,
+    generation: Option<String>,
 ) -> Result<(), String> {
     let msg = if let Some(StartOptions {
         java,
@@ -446,7 +459,7 @@ pub async fn power(
         };
         json!({"op":"start","id":id,"jar":jar,"java":java,"reviewedExternal":reviewed,"requestId":intent})
     } else {
-        json!({"op":"stop","id":id,"requestId":intent})
+        json!({"op":"stop","id":id,"requestId":intent,"generation":generation})
     };
     tokio::task::spawn_blocking(move || request(&data, msg).map(drop))
         .await

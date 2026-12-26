@@ -156,17 +156,18 @@ pub async fn serve(data: PathBuf) -> Result<(), String> {
         }
         let next = listen(&name, false).map_err(|e| e.to_string())?;
         let connected = std::mem::replace(&mut pipe, next);
-        if ylmcl_suite_ipc::verify_client(&connected).is_err() {
+        let Ok(peer_pid) = ylmcl_suite_ipc::verified_client_pid(&connected) else {
             continue;
-        }
+        };
         let svc = service.clone();
         let lifecycle = lifecycle.clone();
         tokio::spawn(async move {
             let (read, mut write) = tokio::io::split(connected);
+            let mut reader = BufReader::new(read);
             let mut bytes = Vec::new();
             let msg = tokio::time::timeout(
                 Duration::from_secs(5),
-                BufReader::new(read.take(65537)).read_until(b'\n', &mut bytes),
+                (&mut reader).take(65537).read_until(b'\n', &mut bytes),
             )
             .await;
             let mut retired = false;
@@ -174,12 +175,36 @@ pub async fn serve(data: PathBuf) -> Result<(), String> {
                 if size == 0 {
                     return;
                 }
+                // Read the request once. Pairing tickets are never routed
+                // through ordinary operations, logs, or durable receipts.
+                let parsed = serde_json::from_slice::<serde_json::Value>(&bytes);
+                if let Ok(req) = &parsed {
+                    if req["op"] == "mcdrAttach" {
+                        let subscription = {
+                            let _work = lifecycle.work.read().await;
+                            if bytes.len() > 65536
+                                || req["protocol"] != 1
+                                || lifecycle.stopping.load(Ordering::SeqCst)
+                            {
+                                return;
+                            }
+                            let hello = req.clone();
+                            tokio::task::spawn_blocking(move || svc.attach_mcdr(&hello, peer_pid))
+                                .await
+                        };
+                        if let Ok(Ok(channel)) = subscription {
+                            drop(parsed);
+                            drop(bytes);
+                            channel.serve(reader, write).await;
+                        }
+                        return;
+                    }
+                }
                 let result = async {
                     if bytes.len() > 65536 {
                         return Err("请求过长".to_owned());
                     }
-                    let req: serde_json::Value =
-                        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                    let req = parsed.map_err(|e| e.to_string())?;
                     if req["protocol"] == 1 && req["op"] == "retireManager" {
                         lifecycle.retire(&svc).await?;
                         retired = true;

@@ -187,7 +187,7 @@ impl Players {
             if cursor.generation != generation {
                 return Err("服务器刚刚重启，请重新查询。".into());
             }
-            request(&data, json!({"op":"command","id":id,"line":"list"}))?;
+            request(&data, json!({"op":"command","id":id,"line":"list","generation":generation}))?;
             for i in 0..12 {
                 if i > 0 {
                     std::thread::sleep(Duration::from_millis(350))
