@@ -183,6 +183,7 @@ pub struct InstallTransaction {
     id: String,
     target_root: PathBuf,
     staging_root: PathBuf,
+    staging_identity: Identity,
     marker: Option<PathBuf>,
     entries: Vec<Entry>,
     staged_paths: std::collections::HashSet<PathBuf>,
@@ -359,6 +360,7 @@ impl InstallTransaction {
             .await
             .map_err(|source| io_error("create_state_dir", &state_dir, source))?;
 
+        staging_identity(&state_dir)?;
         let id = format!(
             "{}-{}-{}",
             std::process::id(),
@@ -369,10 +371,15 @@ impl InstallTransaction {
             TXN_COUNTER.fetch_add(1, Ordering::Relaxed)
         );
         let staging_root = state_dir.join(format!("{}{}", TRANSACTION_PREFIX, id));
-        fs::create_dir_all(staging_root.join(STAGED_FILES_DIR_NAME))
+        // Never adopt an existing tree on a name collision.
+        fs::create_dir(&staging_root)
+            .await
+            .map_err(|e| io_error("reserve_staging", &staging_root, e))?;
+        let staging_identity = staging_identity(&staging_root)?;
+        fs::create_dir(staging_root.join(STAGED_FILES_DIR_NAME))
             .await
             .map_err(|source| io_error("create_staging", &staging_root, source))?;
-        fs::create_dir_all(staging_root.join(BACKUP_DIR_NAME))
+        fs::create_dir(staging_root.join(BACKUP_DIR_NAME))
             .await
             .map_err(|source| io_error("create_staging", &staging_root, source))?;
 
@@ -383,6 +390,7 @@ impl InstallTransaction {
             id,
             target_root,
             staging_root,
+            staging_identity,
             marker: None,
             entries: Vec::new(),
             staged_paths: Default::default(),
@@ -1292,6 +1300,7 @@ impl InstallTransaction {
     }
 
     async fn rollback_entries(&self, entries: &[usize]) -> Result<(), StorageError> {
+        check_slot(&self.staging_root, self.staging_identity)?;
         for &index in entries.iter().rev() {
             rollback_entry(
                 &self.target_root,
@@ -1305,7 +1314,7 @@ impl InstallTransaction {
     }
 
     async fn cleanup(&self) -> Result<(), StorageError> {
-        cleanup_staging(&self.staging_root).await
+        cleanup_staging(&self.staging_root, self.staging_identity).await
     }
 
     fn ensure_staging(&self) -> Result<(), StorageError> {
@@ -1359,6 +1368,7 @@ impl InstallTransaction {
     }
 
     async fn write_manifest_untimed(&self) -> Result<(), StorageError> {
+        check_slot(&self.staging_root, self.staging_identity)?;
         let path = self.staging_root.join(MANIFEST_FILE_NAME);
         let bytes =
             serde_json::to_vec_pretty(&self.manifest()).map_err(|source| StorageError::Json {
@@ -1371,8 +1381,93 @@ impl InstallTransaction {
     }
 }
 
+fn staging_identity(path: &Path) -> Result<Identity, StorageError> {
+    file_identity::directory_identity(path)
+        .map_err(|e| io_error("inspect_staging_identity", path, e))?
+        .ok_or_else(|| StorageError::PathConflict {
+            path: path.to_owned(),
+        })
+}
+
+fn check_slot(path: &Path, expected: Identity) -> Result<(), StorageError> {
+    if staging_identity(path)? != expected {
+        return Err(StorageError::PathConflict {
+            path: path.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+// A transaction can be left before writing a manifest. Only our generated
+// <pid>-<nanoseconds>-<counter> name AND a known layout permit disposal of
+// nonempty staging in that case. Empty directories need no recursive cleanup.
+fn generated_name(path: &Path) -> bool {
+    let Some(id) = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix(TRANSACTION_PREFIX))
+    else {
+        return false;
+    };
+    let mut fields = id.split('-');
+    (0..3).all(|_| {
+        fields.next().is_some_and(|n| {
+            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u128>().is_ok()
+        })
+    }) && fields.next().is_none()
+}
+
+fn known_child(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            STAGED_FILES_DIR_NAME
+                | BACKUP_DIR_NAME
+                | APPLIED_DIR_NAME
+                | PHYSICAL_BACKUP_DIR_NAME
+                | "scratch"
+        )
+    )
+}
+
+fn redirected(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.is_symlink()
+    }
+}
+
+// Inspect direct children before rollback as well as before cleanup. A
+// renamed player folder, link or unrecognised file is not staging evidence.
+fn recovery_slot(path: &Path) -> Result<Identity, StorageError> {
+    let identity = staging_identity(path)?;
+    let fail = |e| io_error("inspect_recovery_slot", path, e);
+    for child in std::fs::read_dir(path).map_err(fail)? {
+        let child = child.map_err(fail)?;
+        let meta = std::fs::symlink_metadata(child.path()).map_err(fail)?;
+        if redirected(&meta)
+            || !(meta.is_dir() && known_child(&child.file_name())
+                || meta.is_file() && child.file_name() == MANIFEST_FILE_NAME)
+        {
+            return Err(StorageError::PathConflict { path: child.path() });
+        }
+    }
+    Ok(identity)
+}
+
 async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, StorageError> {
     let mut report = RecoveryReport::default();
+    if file_identity::directory_identity(dir)
+        .map_err(|e| io_error("inspect_state_dir", dir, e))?
+        .is_none()
+    {
+        return Ok(report);
+    }
     let mut reader = match fs::read_dir(dir).await {
         Ok(reader) => reader,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(report),
@@ -1390,6 +1485,17 @@ async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, 
             continue;
         }
 
+        let slot = match recovery_slot(&path) {
+            Ok(id) => id,
+            Err(e) => {
+                report.skipped += 1;
+                report.outcomes.push(RecoveryOutcome::Skipped {
+                    id: name,
+                    reason: e.to_string(),
+                });
+                continue;
+            }
+        };
         let manifest_path = path.join(MANIFEST_FILE_NAME);
         let mut manifest = match fs::read(&manifest_path).await {
             Ok(bytes) => match serde_json::from_slice::<Manifest>(&bytes) {
@@ -1404,7 +1510,7 @@ async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, 
                 }
             },
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-                match remove_never_applied(&path).await {
+                match remove_never_applied(&path, slot).await {
                     Ok(()) => {
                         report.cleaned += 1;
                         report.outcomes.push(RecoveryOutcome::Cleaned { id: name });
@@ -1444,6 +1550,14 @@ async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, 
             continue;
         }
 
+        if name.strip_prefix(TRANSACTION_PREFIX) != Some(manifest.id.as_str()) {
+            report.skipped += 1;
+            report.outcomes.push(RecoveryOutcome::Skipped {
+                id: name,
+                reason: "transaction directory and manifest IDs disagree".into(),
+            });
+            continue;
+        }
         if !same_root(&manifest.target_root, expected_root) {
             report.skipped += 1;
             report.outcomes.push(RecoveryOutcome::Skipped {
@@ -1492,7 +1606,7 @@ async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, 
                 }),
         };
         let result = match result {
-            Ok(outcome) => cleanup_staging(&path).await.map(|()| outcome),
+            Ok(outcome) => cleanup_staging(&path, slot).await.map(|()| outcome),
             failed => failed,
         };
         match result {
@@ -1532,7 +1646,13 @@ async fn rollback_and_record_completion(
 }
 
 /// Only pristine staging may be discarded without a manifest.
-async fn remove_never_applied(path: &Path) -> Result<(), StorageError> {
+async fn remove_never_applied(path: &Path, slot: Identity) -> Result<(), StorageError> {
+    if !generated_name(path) {
+        check_slot(path, slot)?;
+        return fs::remove_dir(path)
+            .await
+            .map_err(|e| io_error("remove_empty_slot", path, e));
+    }
     for name in [APPLIED_DIR_NAME, BACKUP_DIR_NAME, PHYSICAL_BACKUP_DIR_NAME] {
         let evidence = path.join(name);
         let mut entries = match fs::read_dir(&evidence).await {
@@ -1549,10 +1669,11 @@ async fn remove_never_applied(path: &Path) -> Result<(), StorageError> {
             return Err(StorageError::PathConflict { path: evidence });
         }
     }
-    cleanup_staging(path).await
+    cleanup_staging(path, slot).await
 }
 
-async fn cleanup_staging(path: &Path) -> Result<(), StorageError> {
+async fn cleanup_staging(path: &Path, slot: Identity) -> Result<(), StorageError> {
+    check_slot(path, slot)?;
     let mut entries = match fs::read_dir(path).await {
         Ok(entries) => entries,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1566,6 +1687,15 @@ async fn cleanup_staging(path: &Path) -> Result<(), StorageError> {
         .await
         .map_err(|source| io_error("read_staging_cleanup", path, source))?
     {
+        let meta = fs::symlink_metadata(entry.path())
+            .await
+            .map_err(|e| io_error("inspect_cleanup", entry.path(), e))?;
+        if redirected(&meta)
+            || !(meta.is_file() && entry.file_name() == MANIFEST_FILE_NAME
+                || meta.is_dir() && known_child(&entry.file_name()))
+        {
+            return Err(StorageError::PathConflict { path: entry.path() });
+        }
         if entry.file_name() != MANIFEST_FILE_NAME {
             children.push(entry);
         }

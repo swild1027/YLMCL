@@ -487,3 +487,54 @@ async fn recover_restores_legacy_removal_only_when_the_backup_matches_its_digest
         }
     }
 }
+
+#[tokio::test]
+async fn recovery_never_claims_an_unidentified_folder_or_another_transactions_receipt() {
+    let temp = test_dir();
+    let root = temp.path().canonicalize().unwrap();
+    let state = root.join(".ylmcl");
+    let unrecognized = state.join(".ylmcl-txn-old-copy");
+    let unknown = state.join(".ylmcl-txn-42-123-1");
+    let other = state.join(".ylmcl-txn-restored");
+    for dir in [&unrecognized, &unknown, &other] {
+        fs::create_dir_all(dir.join("files")).await.unwrap();
+        fs::write(dir.join("files/personal.toml"), b"keep")
+            .await
+            .unwrap();
+    }
+    fs::create_dir_all(unknown.join("saves/One")).await.unwrap();
+    fs::write(unknown.join("saves/One/level.dat"), b"world")
+        .await
+        .unwrap();
+    fs::write(other.join(MANIFEST_FILE_NAME),json!({
+        "version":4,"id":"other","target_root":root,"entries":[],"state":"Committed","marker":null
+    }).to_string()).await.unwrap();
+    let transaction = InstallTransaction::begin(&root).await.unwrap();
+    drop(transaction);
+    let report = InstallTransaction::recover(&state).await.unwrap();
+    assert_eq!((report.cleaned, report.skipped), (1, 3), "{report:?}");
+    for dir in [&unrecognized, &unknown, &other] {
+        assert_eq!(
+            fs::read(dir.join("files/personal.toml")).await.unwrap(),
+            b"keep"
+        );
+    }
+    assert_eq!(
+        fs::read(unknown.join("saves/One/level.dat")).await.unwrap(),
+        b"world"
+    );
+}
+
+#[tokio::test]
+async fn abort_leaves_a_replacement_directory_alone() {
+    let temp = test_dir();
+    let root = temp.path().canonicalize().unwrap();
+    let tx = InstallTransaction::begin(&root).await.unwrap();
+    let stage = root.join(".ylmcl").join(format!(".ylmcl-txn-{}", tx.id()));
+    fs::rename(&stage, root.join("moved")).await.unwrap();
+    fs::create_dir(&stage).await.unwrap();
+    fs::write(stage.join("options.txt"), b"mine").await.unwrap();
+    assert!(tx.abort().await.is_err());
+    assert!(!stage.join(MANIFEST_FILE_NAME).exists());
+    assert_eq!(fs::read(stage.join("options.txt")).await.unwrap(), b"mine");
+}
