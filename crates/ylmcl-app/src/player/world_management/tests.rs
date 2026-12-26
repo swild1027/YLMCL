@@ -404,7 +404,8 @@ fn vaults_stay_outside_previous_storage_and_survive_instance_removal() {
         })
         .unwrap_err()
         .message
-        .contains("历史"));
+        .contains("备份库"));
+    assert!(vault.join("snapshots").is_dir());
     assert!(app.local_version_delete_preview(&request).is_err());
     assert!(app.instance(&row.id).is_ok());
     let parent = app

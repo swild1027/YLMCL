@@ -180,3 +180,9 @@ node scripts/gpui/drop-intake-replay.mjs <exe> <新目录> extra <本机测试�
 [存储接线回放](../scripts/gpui/storage-paths-replay.mjs)以本机 NTFS 为测试前提，传入 Windows 调试版可执行文件及一个新输出目录。从两次 Shell 投递开始，核对写盘前后的文件身份和链接数、同名游戏、同长度变更失效、全局停止确认取消和单侧退出。生成的可写资料由测试单独清理。
 
 [衣柜](../scripts/gpui/skin-collection-replay.mjs)与[单份游戏的身份和文件补全](../scripts/gpui/identity-files-replay.mjs)同样传入调试版程序和新输出目录。前者只向全新回放配置放入合成账号索引，网页路线不点击外部跳转。两者都在正常与异常出口清理游戏资料。
+
+### 备份找回和 Forge 预取
+
+- `node scripts/gpui/world-backup-replay.mjs <回放程序> <新目录> dark`。可将末尾换成 `light`。生成八份独立存档，其中两份同名。通过真实控件打开、备份、关闭、再次解锁、回到旧进度，并核对存档和额外资料。仅使用回放生成的测试口令，不提供玩家路径。系统路径选择在 GPUI 无窗口测试中通过模拟的路径回复覆盖。
+- `node scripts/gpui/installer-flow-replay.mjs <回放程序> <新目录> check`。需要 `YLMCL_COMPAT_JDK` 指向隔离测试所用的 JDK 17。仅该开发场景会用它编译仓库中固定的 Java 样本。运行 6 个本地处理步骤，HTTP 服务只监听环回并返回自己生成的内容。不会运行 Minecraft 或外部整合包的代码。每个模式都使用新目录。
+- 安装回放的 `pause` 和 `cancel` 分别检查准备文件时暂停再继续、暂停后取消及清理。用 `timing` 在不做中途截图时采集阶段用时。`baseline` 用于载入相同测试夹具的旧引擎对照，只收集旧版已有的事实。产物 `measurements.json` 不含任务路径或凭据。
