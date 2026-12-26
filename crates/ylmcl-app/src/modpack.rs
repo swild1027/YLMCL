@@ -1081,13 +1081,22 @@ async fn populate(
         Default::default()
     };
     let extract = async {
-        let result = if let Some(mut archive) = archive {
+        let result = if let Some(archive) = archive {
             let mut evidence = hints.prism_evidence;
             job.import_update(&PackImportUpdate::ExtractingOverrides);
             let extraction_stages = Arc::clone(&job.stages);
             let token = token.clone();
             let result = tokio::task::spawn_blocking(move || {
-                let staging = destination.join(format!(".import-{}", std::process::id()));
+                let scratch = tempfile::Builder::new()
+                    .prefix(".import-")
+                    .tempdir_in(&destination)
+                    .map_err(|e| {
+                        CommandError::new(
+                            ErrorCode::InstallFailed,
+                            format!("无法准备整合包暂存目录。{e}"),
+                        )
+                    })?;
+                let staging = scratch.path();
                 let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
                 let checkpoint = || blocking_checkpoint(&token).map_err(|error| error.message);
                 let progress = |written: usize, total: usize| {
@@ -1106,7 +1115,7 @@ async fn populate(
                     }
                 };
                 let mut receipts = match overrides.selected.as_ref() {
-                    Some(files) => archive.extract_selected_measured(
+                    Some(files) => archive.unpack_selected(
                         files,
                         &staging.join(&overrides.dir),
                         &mut remaining,
@@ -1114,9 +1123,9 @@ async fn populate(
                         &checkpoint,
                         &progress,
                     ),
-                    None => archive.extract_measured(
+                    None => archive.unpack_layer(
                         Path::new(&overrides.dir),
-                        &staging,
+                        staging,
                         &overrides.exclude,
                         &overrides.mapped,
                         &mut remaining,
@@ -1125,7 +1134,7 @@ async fn populate(
                             .as_mut()
                             .map(|e| e as &mut dyn ylmcl_orchestrator::zip::MemberInspector),
                         &checkpoint,
-                        Some(&progress),
+                        &progress,
                     ),
                 }
                 .map_err(|error| {
@@ -1148,7 +1157,7 @@ async fn populate(
                 if copied {
                     receipts.clear();
                 }
-                let _ = std::fs::remove_dir_all(&staging);
+                drop(scratch);
                 Ok::<_, CommandError>((count, receipts, evidence.map(|e| e.identities)))
             })
             .await

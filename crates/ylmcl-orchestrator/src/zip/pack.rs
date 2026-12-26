@@ -8,6 +8,7 @@ use sha1::{Digest, Sha1};
 use zip::ZipArchive;
 
 use super::safe_entry_path;
+mod parallel;
 
 pub const MAX_UNPACKED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
@@ -576,6 +577,11 @@ impl PackArchive {
             }
         };
         let names = sorted_names(&self.names, &self.zip);
+        // An ordered layer may defer thousands of disjoint paths.
+        let excluded = excludes
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::HashSet<_>>();
         let mut processed = 0usize;
         let mut reported = 0usize;
         let total = if let Some(notify) = progress {
@@ -584,7 +590,7 @@ impl PackArchive {
                 .filter(|name| {
                     !name.ends_with('/')
                         && Path::new(name).starts_with(prefix)
-                        && !excludes.contains(*name)
+                        && !excluded.contains(name.as_str())
                 })
                 .count()
                 + mapped.len();
@@ -597,7 +603,7 @@ impl PackArchive {
         for (name, &index) in names {
             checkpoint()?;
             let path = Path::new(name);
-            if !path.starts_with(prefix) || excludes.iter().any(|exclude| name == exclude) {
+            if !path.starts_with(prefix) || excluded.contains(name.as_str()) {
                 continue;
             }
             let relative = safe_entry_path(name)?;
@@ -714,8 +720,40 @@ fn copy_entry(
         }
         writers.flush()?;
     }
+    stream_entry(
+        entry,
+        name,
+        target,
+        record,
+        observer,
+        false,
+        &mut [0; 64 * 1024],
+        checkpoint,
+    )
+}
+
+/// Both extractors have already checked the member type and charged the
+/// uncompressed budget. Produce receipts from the stream actually written.
+/// Never reopen a path in order to infer the contents of that stream.
+#[allow(clippy::too_many_arguments)]
+fn stream_entry<'source, R: Read + std::io::Seek>(
+    entry: zip::read::ZipFile<'_, R>,
+    name: &str,
+    target: &Path,
+    record: bool,
+    observer: Option<&mut (dyn MemberInspector + 'source)>,
+    vacant: bool,
+    buffer: &mut [u8],
+    checkpoint: &impl Fn() -> Result<(), String>,
+) -> Result<Option<ExtractedMember>, String> {
+    let size = entry.size();
     let mut options = File::options();
-    options.create(true).write(true).truncate(true);
+    options.write(true);
+    if vacant {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(true);
+    }
     #[cfg(windows)]
     if observer.is_some() {
         // Keep the same exclusive staging handle from write to inspection.
@@ -735,7 +773,6 @@ fn copy_entry(
     }
     .map_err(|error| format!("{}: {error}", target.display()))?;
     let mut input = entry.take(size + 1);
-    let mut buffer = [0; 64 * 1024];
     let mut written = 0;
     let mut hash = record.then(Sha1::new);
     #[cfg(not(windows))]
@@ -743,7 +780,7 @@ fn copy_entry(
     loop {
         checkpoint()?;
         let count = input
-            .read(&mut buffer)
+            .read(buffer)
             .map_err(|error| format!("{name}: {error}"))?;
         if count == 0 {
             break;
