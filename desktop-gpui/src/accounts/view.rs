@@ -53,10 +53,18 @@ impl Panel {
             .px_1()
             .py(px(3.))
             .min_w_0()
+            .rounded(px(9.))
             .when(selected, |d| d.bg(t.accent))
-            .child(
+            .when(!busy, |d| {
+                d.hover(|d| {
+                    d.bg(ui::row_hover(
+                        if selected { t.accent } else { t.secondary },
+                        cx,
+                    ))
+                })
+            })
+            .child(ui::RowBody(
                 Button::new(SharedString::from(format!("account-{id}")))
-                    .ghost()
                     .min_w_0()
                     .flex_1()
                     .justify_start()
@@ -118,7 +126,7 @@ impl Panel {
                             s.edit(Edit::Choose(Some(id.clone())), cx)
                         }
                     })),
-            );
+            ));
         normal = normal.child(
             Button::new(SharedString::from(format!("remove-{remove}")))
                 .ghost()

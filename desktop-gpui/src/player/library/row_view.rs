@@ -116,6 +116,7 @@ impl Desktop {
         } else {
             (edge, fill, hover_edge)
         };
+        let hover_fill = ui::row_hover(fill, cx);
         let mut line = div()
             .id(format!("library-row:{id}"))
             .test_support()
@@ -132,7 +133,7 @@ impl Desktop {
             .border_1()
             .border_color(edge)
             .bg(fill)
-            .hover(move |d| d.border_color(hover_edge))
+            .hover(move |d| d.bg(hover_fill).border_color(hover_edge))
             .when(located > 0., |d| {
                 d.relative().child(
                     div()
@@ -148,14 +149,17 @@ impl Desktop {
                         .aria_label(format!("已定位到 {title}")),
                 )
             })
-            .child(
+            .child(ui::RowBody(
                 Button::new(SharedString::from(format!("choose-{id}")))
-                    .ghost()
                     .track_focus(&record.open_focus)
                     .min_w_0()
                     .flex_1()
                     .min_h(px(if dense { 49. } else { 68. }))
-                    .tooltip(format!("管理 {}\n{}", title, game.game_dir.display()))
+                    .tooltip(format!(
+                        "管理 {}\n{}",
+                        title,
+                        crate::java::path_text(&game.game_dir)
+                    ))
                     .p_0()
                     .disabled(busy || broken)
                     .accessibility_label(if row.favorite {
@@ -245,12 +249,12 @@ impl Desktop {
                                             .truncate()
                                             .text_xs()
                                             .text_color(t.muted_foreground)
-                                            .child(path.display().to_string())
+                                            .child(crate::java::path_text(path))
                                     })),
                             ),
                     )
                     .on_click(cx.listener(move |s, _, w, cx| s.manage(&manage, false, w, cx))),
-            );
+            ));
         let mut actions = div().flex().items_center().gap_1().flex_shrink_0();
         if let Some(status) = self.launch_status(id, false, cx) {
             actions = actions.child(status);

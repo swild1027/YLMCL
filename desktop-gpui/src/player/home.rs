@@ -138,17 +138,22 @@ impl Desktop {
             } else {
                 t.border.opacity(0.38)
             })
-            .hover(|d| d.bg(t.button_hover).border_color(t.primary.opacity(0.65)))
-            .child(
+            .hover(|d| {
+                d.bg(ui::row_hover(
+                    if selected { t.accent } else { t.secondary },
+                    cx,
+                ))
+                .border_color(t.primary.opacity(if selected { 0.9 } else { 0.55 }))
+            })
+            .child(ui::RowBody(
                 Button::new(SharedString::from(format!("choose-{key}")))
-                    .ghost()
                     .accessibility_label(label.clone())
                     .toggled(selected)
                     .tooltip(format!(
                         "{}\n{}\n{}\n单击可切换本次选择。游戏窗口打开后，下次会从这里继续。",
                         label,
                         detail,
-                        item.game_dir.display()
+                        crate::java::path_text(&item.game_dir)
                     ))
                     .min_w_0()
                     .flex_1()
@@ -203,7 +208,7 @@ impl Desktop {
                             cx.notify();
                         }
                     })),
-            )
+            ))
             .when(selected, |d| {
                 d.child(glyph(IconName::Check).text_color(t.primary))
             })
@@ -445,15 +450,12 @@ impl Desktop {
             .as_ref()
             .map(|s| s.launch_identity_label())
             .unwrap_or_else(|| "正在确认启动身份…".into());
-        let mut actions = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .mt(px(22.))
-            .child(match self.launch_status(&item.id, true, cx) {
+        let mut actions = div().flex().items_center().gap(px(8.)).mt(px(22.)).child(
+            match self.launch_status(&item.id, true, cx) {
                 Some(status) => status.into_any_element(),
                 None => self.play_button(row, cx).into_any_element(),
-            });
+            },
+        );
         for (mods, button, label, icon) in [
             (
                 false,
@@ -651,7 +653,10 @@ impl Desktop {
             294.
         } else if solo {
             (height - 60.).max(330.)
-        } else if active.is_none() && !self.home_selection.is_reading() && self.player_note.is_empty() {
+        } else if active.is_none()
+            && !self.home_selection.is_reading()
+            && self.player_note.is_empty()
+        {
             (height - 229.).clamp(364., (width * 0.54).clamp(398., 810.))
         } else {
             // Keep the whole resource strip on a typical desktop. At
@@ -782,7 +787,10 @@ impl Desktop {
         let t = cx.theme();
         let layout = self.home_layout.read(cx).layout();
         let shelves = layout
-            .shelves(active.is_some(), !self.home_selection.is_reading() || shelf.is_some())
+            .shelves(
+                active.is_some(),
+                !self.home_selection.is_reading() || shelf.is_some(),
+            )
             .collect::<Vec<_>>();
         let missing = self.home_scene.read(cx).missing_active_picture();
         let same = active.is_some_and(|r| self.game_launch.game() == Some(&r.instance.id));

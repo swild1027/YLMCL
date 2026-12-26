@@ -833,10 +833,9 @@ impl Resources {
             .pr_2()
             .border_t_1()
             .border_color(cx.theme().border.opacity(0.56))
-            .hover(|d| d.bg(cx.theme().secondary))
-            .child(
+            .hover(|d| d.bg(ui::row_hover(cx.theme().secondary, cx)))
+            .child(ui::RowBody(
                 Button::new(SharedString::from(key.clone()))
-                    .ghost()
                     .accessibility_label(format!("查看项目：{title}"))
                     .min_w_0()
                     .flex_1()
@@ -952,7 +951,7 @@ impl Resources {
                             s.open_provider_project(provider, item.as_ref().clone(), w, cx)
                         }
                     })),
-            )
+            ))
             .children(legacy.then(|| {
                 Button::new(SharedString::from(format!("save-{key}")))
                     .ghost()

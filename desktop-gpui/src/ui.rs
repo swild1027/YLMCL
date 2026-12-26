@@ -4,8 +4,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Icon,
-        button::{Button, ButtonVariants},
+        ActiveTheme, FocusableExt, Icon,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         popover::Popover,
     },
     prelude::FluentBuilder as _,
@@ -34,6 +34,28 @@ pub(crate) fn note(text: impl Into<SharedString>, cx: &App) -> Div {
 }
 pub(crate) fn row() -> Div {
     div().flex().min_w_0().items_center().gap_2()
+}
+
+/// The outside row owns the continuous hover surface. Keep a real button
+/// for keyboard activation, accessibility, tooltip and disabled behaviour.
+/// Only the currently keyboard-focused action gets its own ring.
+#[derive(IntoElement)]
+pub(crate) struct RowBody(pub Button);
+
+impl RenderOnce for RowBody {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.0
+            .custom(ButtonCustomVariant::new(cx))
+            .focus_ring(window.last_input_was_keyboard())
+    }
+}
+
+pub(crate) fn row_hover(base: Hsla, cx: &App) -> Hsla {
+    let t = cx.theme();
+    base.blend(
+        t.primary
+            .opacity(if t.background.l > 0.5 { 0.085 } else { 0.065 }),
+    )
 }
 pub(crate) fn column() -> Div {
     div().flex().flex_col().min_w_0().gap_3()

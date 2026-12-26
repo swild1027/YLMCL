@@ -307,6 +307,7 @@ impl Discovery {
             .h(px(72.))
             .border_b_1()
             .border_color(t.border.opacity(0.55))
+            .hover(|d| d.bg(ui::row_hover(t.secondary, cx)))
             .gap_3()
             .child(
                 div()
@@ -327,9 +328,8 @@ impl Discovery {
                         t.muted_foreground
                     })),
             )
-            .child(
+            .child(ui::RowBody(
                 Button::new(SharedString::from(format!("game-result:{path}")))
-                    .ghost()
                     .p_0()
                     .flex_1()
                     .min_w_0()
@@ -364,7 +364,7 @@ impl Discovery {
                             .child(ui::note(short_path(&path), cx).w_full().truncate()),
                     )
                     .on_click(cx.listener(move |s, _, w, cx| s.show_location(&target, w, cx))),
-            );
+            ));
         if native {
             let root = item.root.clone();
             let scan = self

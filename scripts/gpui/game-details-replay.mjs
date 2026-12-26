@@ -34,6 +34,31 @@ const click=async name=>{
 const state=()=>call("inspect",{query:"player-stage"});
 const key=key=>call("press",{key});
 const shots=[];
+// Check the same row on both sides of the old seam. The launcher and menu
+// buttons need independent feedback without interrupting the row's surface.
+async function checkRowHover(selected) {
+  const rows=(await call("inspect",{query:"library-row:"})).elements;
+  const next=rows.find(e=>e.id?.startsWith("library-row:") && e.id!=="library-row:"+selected);
+  assert(next,"A second game must be visible");
+  const game=next.id.slice("library-row:".length);
+  const ids=["choose-"+game,"library-play:"+game,"library-more:"+game];
+  const [body,play,more]=await Promise.all(ids.map(find));
+  assert([body,play,more].every(e=>e?.role==="Button"));
+  const b=body.bounds, y=b.y+.27*b.height;
+  const samples=[[b.x+.77*b.width,y],[play.bounds.x-4,y]];
+  const colours=[];
+  for (const target of ["library-guide",...ids]) {
+    await call("move",{target:id(target)});
+    await delay(120);
+    const [left,right]=(await call("screenshot",{samples})).samples;
+    assert.deepEqual(left,right,"Split hover background at "+target);
+    colours.push(left);
+  }
+  assert.notDeepEqual(colours[0],colours[1],"Missing hover feedback");
+  assert.deepEqual(colours[1],colours[2]);
+  assert.deepEqual(colours[1],colours[3]);
+  assert.equal((await state()).selected,selected);
+}
 const shot=async name=>{
   await delay(280);
   const data=await state();
@@ -76,6 +101,7 @@ try {
   const row="library-row:"+original;
   await wait(row);
   await shot("library");
+  await checkRowHover(original);
   await click("library-dedup");
   await wait("dedup-all");
   assert((await find("dedup-scan")).disabled);
@@ -91,6 +117,7 @@ try {
   await click("library-compact");
   await delay(250);
   assert((await find(row)).bounds.height<large);
+  await checkRowHover(original);
   await click("library-compact");
   await click("library-search");
   await call("type",{text:"no-such-profile"});

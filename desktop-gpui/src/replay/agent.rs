@@ -39,7 +39,10 @@ enum Action {
         #[serde(default)]
         limit: Option<usize>,
     },
-    Screenshot,
+    Screenshot {
+        #[serde(default)]
+        samples: Vec<[f32; 2]>,
+    },
     PreviewBackgroundNotice,
     FileDrop {
         #[serde(default)] names: Vec<String>,
@@ -388,7 +391,8 @@ fn describe() -> Value {
             {"op":"scroll","required":["dx","dy"]}, {"op":"press","required":["key"]}, {"op":"type","required":["text"]},
             {"op":"wait_for","required":["target","timeout_ms"],"optional":["state","absent"],
              "states":["visible","absent","disabled","checked","unchecked","selected","unselected","expanded","collapsed"]},
-            {"op":"pause","required":["ms"]}, {"op":"resize","required":["width","height"]}, {"op":"screenshot"},
+            {"op":"pause","required":["ms"]}, {"op":"resize","required":["width","height"]},
+            {"op":"screenshot","optional":["samples"],"purpose":"Up to 32 [x,y] logical points in this window, returned as RGBA"},
             {"op":"timeline","required":["events"],"optional":["lateness_ms"],"purpose":"Timed window input and state/paint probes in one uninterrupted run; no screenshots"},
             {"op":"sample_motion","required":["trigger","reset","times_ms"],"optional":["reset_ms"],"purpose":"Repeatable timed samples, not continuous recording"},
             {"op":"close"}
@@ -710,13 +714,24 @@ impl Driver {
                 }
                 Ok(json!({"method":"independent_retakes","frames":frames}))
             }
-            Action::Screenshot => {
+            Action::Screenshot { samples } => {
                 if input.images >= MAX_SCREENSHOTS { return Err(issue("Screenshot limit reached").into()); }
-                let image = self.update(cx, |w, cx| {
+                if samples.len() > 32 { return Err(issue("Too many sample points").into()); }
+                let (image, scale) = self.update(cx, |w, cx| {
                     w.render_frame(cx);
-                    w.render_to_image()
+                    w.render_to_image().map(|image| (image, w.scale_factor()))
                 })?;
-                self.store_frame(cx, input, output, image, Value::Null).await
+                let mut pixels = Vec::with_capacity(samples.len());
+                for [x, y] in samples {
+                    let (x, y) = (x * scale, y * scale);
+                    if !(0.0..image.width() as f32).contains(&x) || !(0.0..image.height() as f32).contains(&y) {
+                        return Err(issue("Sample point outside this window").into());
+                    }
+                    pixels.push(image.get_pixel(x as u32, y as u32).0);
+                }
+                let mut result = self.store_frame(cx, input, output, image, Value::Null).await?;
+                if !pixels.is_empty() { result["samples"] = json!(pixels); }
+                Ok(result)
             }
             other => self.update(cx, |w, cx| {
                 w.render_frame(cx);
