@@ -349,6 +349,7 @@ impl Desktop {
                                         summary
                                     }
                                 };
+                                this.finish_home_session();
                                 this.game_launch.finish(message);
                                 this.refresh_launch_controls(cx);
                             }

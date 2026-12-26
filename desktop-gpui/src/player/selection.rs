@@ -19,9 +19,10 @@ pub(crate) struct Selection {
     reading: bool,
     temporary: Option<String>,
     // Launch and process observation are serialized, card clicks are not.
-    // A choice made since dispatch belongs to this open launcher window.
+    // A card picked during play is a preview until this session ends.
     picked_after_launch: bool,
     pub(super) window_seen: bool,
+    return_to: Option<String>,
     // A single outstanding read is enough. Keep the latest target and
     // distinguish a real list invalidation from an identity-only change.
     next_focus: Option<String>,
@@ -48,11 +49,15 @@ impl Selection {
 
     pub(crate) fn launch_started(&mut self) {
         self.window_seen = false;
+        self.return_to = None;
         self.picked_after_launch = false;
     }
 
     pub(crate) fn removed(&mut self, id: &str) {
         self.epoch.registry += 1;
+        if self.return_to.as_deref() == Some(id) {
+            self.return_to = None;
+        }
         if self.temporary.as_deref() == Some(id) {
             self.temporary = None;
         }
@@ -130,10 +135,26 @@ impl Desktop {
     }
 
     pub(crate) fn note_window(&mut self, saved: Option<String>) {
+        if !self.game_launch.active() {
+            return;
+        }
         self.home_selection.window_seen = true;
         if let Some(id) = saved
             && self.game_launch.game() == Some(&id)
-            && (!self.home_selection.picked_after_launch || self.home_selection.temporary.is_none())
+        {
+            self.home_selection.return_to = Some(id.clone());
+            if !self.home_selection.picked_after_launch || self.home_selection.temporary.is_none() {
+                self.focus_game(id, true);
+            }
+        }
+    }
+
+    // A delayed shelf read can still carry the pre-launch selection. Route
+    // the confirmed id through the same queue as normal card changes so the
+    // displayed game and its account override always change together.
+    pub(crate) fn finish_home_session(&mut self) {
+        if let Some(id) = self.home_selection.return_to.take()
+            && self.game_launch.game() == Some(&id)
         {
             self.focus_game(id, true);
         }
@@ -146,12 +167,10 @@ impl Desktop {
             return;
         }
         let Some(shelf) = self.shelf.as_ref() else {
-            if !opened {
-                self.refresh_player();
-            }
+            self.refresh_player();
             return;
         };
-        if shelf.current().is_some_and(|r| r.instance.id == id) {
+        if shelf.selected.as_ref() == Some(&id) {
             return;
         }
         if shelf.rows.iter().any(|r| r.instance.id == id) {
@@ -184,7 +203,8 @@ impl Desktop {
     ) -> Option<Result<Shelf, String>> {
         self.home_selection.reading = false;
         let accounts_changed = self.home_selection.epoch.accounts != stamp.accounts;
-        let stale = self.home_selection.epoch.registry != stamp.registry || (accounts_changed && self.shelf.is_none());
+        let stale = self.home_selection.epoch.registry != stamp.registry
+            || (accounts_changed && self.shelf.is_none());
         let next = self.home_selection.finish(stale);
         if next == Next::Reload {
             self.refresh_player();
@@ -198,7 +218,7 @@ impl Desktop {
             shelf.accounts = now.accounts.clone();
         }
         if let Next::Focus(id) = next
-            && shelf.current().is_none_or(|r| r.instance.id != id)
+            && shelf.selected.as_ref() != Some(&id)
         {
             if shelf.rows.iter().any(|r| r.instance.id == id) {
                 self.focus_from(shelf, id);
@@ -251,7 +271,7 @@ pub(crate) async fn remember_opened(
 
 #[cfg(all(test, feature = "headless-ui"))]
 #[gpui_kit::test]
-async fn delayed_game_receipt_remembers_a_but_leaves_the_next_card_b_selected(
+async fn confirmed_game_returns_after_the_temporary_preview_and_survives_restart(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     use crate::{Page, file_work::FileWork};
@@ -277,7 +297,7 @@ async fn delayed_game_receipt_remembers_a_but_leaves_the_next_card_b_selected(
             .unwrap()
             .id
     };
-    let (a, b, previous) = (add("海岸"), add("雾林"), add("山谷"));
+    let (a, b, previous) = (add("龙珠"), add("GTNH"), add("山谷"));
     app.select_instance(SelectInstanceRequest {
         instance_id: previous,
     })
@@ -364,7 +384,7 @@ async fn delayed_game_receipt_remembers_a_but_leaves_the_next_card_b_selected(
             w.find("home-launch-status")
                 .label()
                 .unwrap()
-                .contains("海岸")
+                .contains("龙珠")
         );
         let d = view.read(cx);
         assert_eq!(d.home_selection.temporary.as_ref(), Some(&b));
@@ -383,10 +403,58 @@ async fn delayed_game_receipt_remembers_a_but_leaves_the_next_card_b_selected(
     })
     .await;
     cx.update_window(window.into(), |_, _, cx| {
-        assert_eq!(
-            view.read(cx).shelf.as_ref().unwrap().selected.as_ref(),
-            Some(&b)
-        );
+        let d = view.read(cx);
+        assert!(d.home_selection.temporary.is_none());
+        assert_eq!(d.shelf.as_ref().unwrap().selected.as_ref(), Some(&a));
+    })
+    .unwrap();
+    // No explicit refresh this time. A card read is still in flight when
+    // the same, already saved game exits. Never publish that older choice.
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |d, _| {
+            assert!(d.game_launch.begin(a.clone(), "repeat".into()));
+            d.home_selection.launch_started();
+            d.note_window(Some(a.clone()));
+            d.preview_game(b.clone());
+            assert!(d.home_selection.is_reading());
+            d.finish_home_session();
+            d.game_launch.finish("游戏已退出".into());
+        });
+    })
+    .unwrap();
+    cx.wait_for(window.into(), limit, |_, cx| {
+        !view.read(cx).home_selection.is_reading()
+    })
+    .await;
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |d, _| {
+            assert_eq!(d.shelf.as_ref().unwrap().selected.as_ref(), Some(&a));
+            // A later preview belongs to the player. A failed launch must
+            // never replay the previous session's successful receipt.
+            d.preview_game(b.clone());
+        });
+    })
+    .unwrap();
+    cx.wait_for(window.into(), limit, |_, cx| {
+        !view.read(cx).home_selection.is_reading()
+    })
+    .await;
+    cx.update_window(window.into(), |_, _, cx| {
+        view.update(cx, |d, _| {
+            assert!(d.game_launch.begin(b.clone(), "failed".into()));
+            d.home_selection.launch_started();
+            d.finish_home_session();
+            d.game_launch.finish("启动失败".into());
+        });
+    })
+    .unwrap();
+    cx.wait_for(window.into(), limit, |_, cx| {
+        !view.read(cx).home_selection.is_reading()
+    })
+    .await;
+    cx.update_window(window.into(), |_, _, cx| {
+        let d = view.read(cx);
+        assert_eq!(d.shelf.as_ref().unwrap().selected.as_ref(), Some(&b));
     })
     .unwrap();
     let reopened = Arc::new(AppService::new(cfg).unwrap());
