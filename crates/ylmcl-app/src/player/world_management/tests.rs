@@ -545,6 +545,13 @@ fn history_roundtrip_after_source_removal() {
         .is_err());
     let review = app.review_recovery_target(&b.id, false).unwrap();
     assert_eq!(review.destination(), b.game_dir.join("saves"));
+    assert_eq!(
+        review.preview_path("海岸").unwrap(),
+        b.game_dir.join("saves/海岸")
+    );
+    for invalid in ["", "..", "../bad", "folder/child", ".hidden", r"C:\saves"] {
+        assert!(review.preview_path(invalid).is_err(), "{invalid}");
+    }
     app.rename_instance(ylmcl_contract::RenameInstanceRequest {
         instance_id: b.id.clone(),
         name: "renamed game".to_owned(),

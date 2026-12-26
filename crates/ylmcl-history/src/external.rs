@@ -386,10 +386,26 @@ impl Write for Sink {
 }
 impl Store {
     pub fn ingest(&self, view: &Verified, prior: Option<&Point>) -> Result<Catalog> {
-        self.capture_archive(view, prior)?;
-        self.catalog()
+        self.ingest_with_event(view, prior)
+            .map(|(catalog, _)| catalog)
     }
-    fn capture_archive(&self, view: &Verified, prior: Option<&Point>) -> Result<()> {
+
+    /// The just-imported item may not be the first row of a refreshed catalog.
+    pub fn ingest_with_event(
+        &self,
+        view: &Verified,
+        prior: Option<&Point>,
+    ) -> Result<(Catalog, String)> {
+        let event = self.capture_archive(view, prior)?;
+        let catalog = self
+            .catalog()
+            .map_err(|e| format!("备份已写入，但未能重新读取备份库。请重新打开核对。{e}"))?;
+        if !catalog.points.iter().any(|p| p.record.event == event) {
+            return Err("已写入备份，但重新读取时找不到这份记录。请重新打开备份库核对。".into());
+        }
+        Ok((catalog, event))
+    }
+    fn capture_archive(&self, view: &Verified, prior: Option<&Point>) -> Result<String> {
         if !view.can_ingest() {
             return Err("仅可收录独立的世界归档，外部仓库直接复用".into());
         }
@@ -455,7 +471,9 @@ impl Store {
                 last_played: None,
             },
         };
-        stream::capture(self, view, record)
+        let event = record.event.clone();
+        stream::capture(self, view, record)?;
+        Ok(event)
     }
 }
 

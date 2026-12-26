@@ -334,7 +334,7 @@ fn receive(s: &Store, f: &Feed, p: &mut Policy) -> Result<(String, Catalog)> {
     } else {
         format!("多 {}", -diff)
     };
-    Ok((format!("新增 {added} · 待复查 {waiting} · 跳过 {skipped} · 目录 ZIP {total} 字节 + 全库 {} 字节，共 {} 字节。相对单独保存该来源在库自动点对应 ZIP（{equivalent} 字节），当前{comparison} 字节，含其他点与目录内未收录包。{}",bytes,total.saturating_add(bytes),first.unwrap_or_default()),Catalog{repository:s.id(),points,bytes}))
+    Ok((format!("新增 {added} 份，待复查 {waiting} 份，跳过 {skipped} 份。{}\n来源文件夹里的 ZIP 占 {total} 字节，备份库共占 {} 字节，合计 {} 字节。与只保留这批已收录的原始 ZIP（{equivalent} 字节）相比，当前占用{comparison} 字节。合计包含其他来源的备份和未收录的 ZIP。",first.unwrap_or_default(),bytes,total.saturating_add(bytes)),Catalog{repository:s.id(),points,bytes}))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -379,16 +379,16 @@ impl Cycle {
         let first = members
             .next()
             .and_then(|p| self.retention_feed(p))
-            .ok_or("请选择同一副本的自动点")?;
+            .ok_or("请选择同一份存档的自动备份")?;
         let mut count = 1;
         for p in members {
             if self.retention_feed(p) != Some(first) {
-                return Err("只能确认同一订阅内的单世界自动点".into());
+                return Err("请只选择同一来源的备份，每份只能含一个世界。".into());
             }
             count += 1;
         }
         if count < 2 || count != events.len() {
-            return Err("请选择至少两个仍在库中的自动点".into());
+            return Err("请勾选至少两份仍在库中的自动备份，或取消勾选。".into());
         }
         Ok(self.build_review(c, keep, Some(events)))
     }
@@ -489,13 +489,13 @@ impl Cycle {
         .and_then(|_| s.check());
         result.map_err(|e| {
             format!(
-                "已移除 {} 个点，空间整理或复检未完成，保留现场并重新校验：{e}",
+                "已移除 {} 份备份，但空间整理或检查还没完成。请暂时不要改动备份库，重新校验全部备份。{e}",
                 ids.len()
             )
         })?;
         let after = s.catalog()?;
         self.report = format!(
-            "已移除 {} 个自动点，整理前 {} 字节，整理后 {} 字节，净释放 {} 字节。",
+            "已移除 {} 份自动备份。整理前 {} 字节，整理后 {} 字节，净释放 {} 字节。",
             ids.len(),
             before.bytes,
             after.bytes,

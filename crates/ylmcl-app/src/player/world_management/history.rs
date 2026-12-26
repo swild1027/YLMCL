@@ -83,6 +83,19 @@ impl RecoveryTarget {
             .clone()
             .unwrap_or_else(|| self.game.writable.join("saves"))
     }
+    /// No I/O here. Validate the exact folder component used at commit time
+    /// before showing a player where their save would go.
+    pub fn preview_path(&self, name: &str) -> Outcome<PathBuf> {
+        if name.trim().is_empty() {
+            return Err("请填写新名称。".into());
+        }
+        if self.creates_game() {
+            return Ok(self.destination());
+        }
+        let folder =
+            leaf(name).map_err(|_| "只填一个新文件夹名，不要输入路径或特殊字符。".to_owned())?;
+        Ok(self.destination().join(folder))
+    }
     pub fn creates_game(&self) -> bool {
         self.new_root.is_some()
     }
@@ -318,9 +331,7 @@ impl AppService {
         reviewed: &RecoveryTarget,
         name: &str,
     ) -> Outcome<Published> {
-        if name.trim().is_empty() {
-            return Err("请填写新名称。".into());
-        }
+        reviewed.preview_path(name)?;
         if matches!(&point.record.evidence,Evidence::ArchiveV1(a) if a.roots.len()!=1) {
             return Err("请先将整份备份提取到新文件夹，再选择要导入的世界。".into());
         }

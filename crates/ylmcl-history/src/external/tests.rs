@@ -225,7 +225,12 @@ fn su_keeps_external_members_and_never_claims_live_proof() {
     let pw = "local test long password";
     create(&path, pw).unwrap();
     let s = Store::open(&path, pw).unwrap();
-    let point = s.ingest(&v, None).unwrap().points.remove(0);
+    let (catalog, event) = s.ingest_with_event(&v, None).unwrap();
+    let point = catalog
+        .points
+        .into_iter()
+        .find(|p| p.record.event == event)
+        .unwrap();
     assert!(matches!(point.record.evidence, Evidence::ArchiveV1(_)));
     fs::rename(&p, root.join("detached")).unwrap();
     let dest = root.join("restore");
@@ -714,7 +719,13 @@ fn duplicate_archive_retention_is_scoped_to_subscription() {
         .unwrap()
         .inspect("")
         .unwrap();
-    store.ingest(&view, None).unwrap();
+    let (catalog, event) = store.ingest_with_event(&view, None).unwrap();
+    let written = catalog
+        .points
+        .iter()
+        .find(|p| p.record.event == event)
+        .unwrap();
+    assert!(cycle.retention_feed(written).is_none());
     assert!(store.ingest(&view, None).is_err());
     produce("new.zip", 2, b"new");
     cycle.turn(&store).unwrap();
