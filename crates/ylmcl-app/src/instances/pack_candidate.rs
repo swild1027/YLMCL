@@ -248,8 +248,22 @@ pub(crate) async fn recover(
             "候选实例的发布事务无法安全恢复；保留下次核对所需的文件。",
         ));
     }
-    load(instance.data_dir(), instance.id(), binding)?
-        .ok_or_else(|| error("候选实例在恢复时消失。"))
+    let current = load(instance.data_dir(), instance.id(), binding)?
+        .ok_or_else(|| error("候选实例在恢复时消失。"))?;
+    // Inheriting an add-on collection has its own transaction inside game/.
+    // A crash after that commit can leave an unpublished pack. Settle the
+    // inner decision before rebuilding only this task's private candidate.
+    if is_preparing(&current) && owns(&current, task) {
+        check_private(&current)?;
+        let root = current.game_dir();
+        if !install::transaction_dirs(&install::state_dir_for(&root)).is_empty() {
+            let _lease = ylmcl_orchestrator::lock_client_root(&root)
+                .await
+                .map_err(error)?;
+            check_private(&current)?;
+        }
+    }
+    Ok(current)
 }
 
 pub(crate) fn prepared(
