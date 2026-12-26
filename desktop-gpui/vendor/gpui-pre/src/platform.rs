@@ -1899,6 +1899,13 @@ pub trait PlatformAtlas {
     ) -> Result<Option<AtlasTile>>;
     fn remove(&self, key: &AtlasKey);
 
+    /// Retire a batch of idle images. Backends may coalesce disposal work.
+    fn retire_images(&self, keys: &[AtlasKey]) {
+        for key in keys {
+            self.remove(key);
+        }
+    }
+
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     fn contains(&self, _key: &AtlasKey) -> bool {
         false

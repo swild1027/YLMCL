@@ -665,16 +665,28 @@ impl Image {
             .checked_mul(4)
     }
 
-    /// Retire only the anonymous image slot. A named animation in another
-    /// view can keep playing even if it uses the same source.
-    pub fn evict_still(self: &Arc<Self>, cx: &mut App) {
-        let frame = if self.can_animate() {
-            cx.take_cached_asset::<AssetLogger<ImageDecoder<true>>>(self)
-        } else {
-            cx.take_cached_asset::<AssetLogger<ImageDecoder>>(self)
-        };
-        if let Some(Ok(frame)) = frame {
-            cx.drop_image(frame, None);
+    /// Retire idle anonymous images between frames. Named animations have
+    /// their own cache slot and can continue playing in another view.
+    pub fn evict_stills(images: &[Arc<Self>], cx: &mut App) {
+        let mut keys = Vec::with_capacity(images.len());
+        for image in images {
+            let frame = if image.can_animate() {
+                cx.take_cached_asset::<AssetLogger<ImageDecoder<true>>>(image)
+            } else {
+                cx.take_cached_asset::<AssetLogger<ImageDecoder>>(image)
+            };
+            if let Some(Ok(frame)) = frame {
+                keys.push(
+                    crate::RenderImageParams {
+                        image_id: frame.id,
+                        frame_index: 0,
+                    }
+                    .into(),
+                );
+            }
+        }
+        for window in cx.windows.values().flatten() {
+            window.platform_window.sprite_atlas().retire_images(&keys);
         }
     }
 

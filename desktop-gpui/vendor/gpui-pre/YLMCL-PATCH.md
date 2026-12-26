@@ -44,7 +44,8 @@ single-frame GIF/WebP previews too. An atlas miss reconstructs only that
 displayed frame, including EXIF orientation. Multi-frame playback is exempt.
 The launcher can budget inactive stills from cached dimensions, without
 starting a load or reconstructing pixels. Retiring a still does not evict
-its separate animation slot.
+its separate animation slot. Inactive stills are passed to the backend
+as one batch, with ordinary per-key removal as the platform default.
 
 On Windows a window can also supply a resource creation device for the
 native D3D11 surface path. There is no public access to the immediate

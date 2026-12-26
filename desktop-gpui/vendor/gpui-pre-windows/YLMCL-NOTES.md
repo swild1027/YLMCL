@@ -85,3 +85,11 @@ the compositor device supports [concurrent resource creation](https://learn.micr
 Skip single-threaded or resetting devices. No second device, swap chain,
 DXGI operations or immediate-context commands are added to the worker.
 The draw path checks device identity and handles replacement as before.
+
+Cold game covers are retired in a single atlas pass. Count a page only
+after its last tile goes away. At 16 MiB of retired pages, request one
+[DXGI Trim](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgidevice3-trim)
+if available. No draw, glyph upload or scroll event invokes this batch.
+[Flush](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-flush)
+by itself did not consistently return deferred backing storage in idle
+windows. Neither the device context state nor the OS working set is cleared.

@@ -28,6 +28,8 @@ struct DirectXAtlasTextures {
     monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
     polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
     subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
+    // Only count whole texture pages that lose their last tile in a cold batch.
+    retiring_bytes: Option<u64>,
 }
 
 struct DirectXAtlasTexture {
@@ -47,6 +49,7 @@ impl DirectXAtlas {
             monochrome_textures: Default::default(),
             polychrome_textures: Default::default(),
             subpixel_textures: Default::default(),
+            retiring_bytes: None,
         })))
     }
 
@@ -93,6 +96,25 @@ impl PlatformAtlas for DirectXAtlas {
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
     }
+
+    fn retire_images(&self, keys: &[AtlasKey]) {
+        let mut atlas = self.0.lock();
+        atlas.backend.retiring_bytes = Some(0);
+        for key in keys {
+            atlas.remove(key);
+        }
+        // Flush alone can leave the driver holding the backing allocations.
+        // Trim once after a substantial eviction, never in the draw/scroll
+        // loop. Four full 1024² BGRA pages justify the cost on the next draw.
+        use windows::{Win32::Graphics::Dxgi::IDXGIDevice3, core::Interface as _};
+        if atlas.backend.retiring_bytes.take().unwrap_or(0) >= 16 * 1024 * 1024
+            && let Ok(device) = atlas.backend.device.cast::<IDXGIDevice3>()
+        {
+            // SAFETY: between frames on the owning thread, with the atlas
+            // locked. No state is cleared and all live views remain valid.
+            unsafe { device.Trim() };
+        }
+    }
 }
 
 impl AtlasBackend for DirectXAtlasTextures {
@@ -126,6 +148,10 @@ impl AtlasBackend for DirectXAtlasTextures {
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
                 textures.free_list.push(texture.id.index as usize);
+                if let Some(bytes) = self.retiring_bytes.as_mut() {
+                    let size = texture.allocator.size();
+                    *bytes += size.width as u64 * size.height as u64 * u64::from(texture.bytes_per_pixel);
+                }
                 // Hidden replay has no swap-chain Present to drain deferred
                 // destructions. Submit only on retirement of a dedicated
                 // texture, never on every glyph, animation frame or draw.

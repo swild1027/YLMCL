@@ -122,11 +122,7 @@ impl Shelf {
             }
         }
         if !retired.is_empty() {
-            cx.defer(move |cx| {
-                for art in retired {
-                    art.evict_still(cx);
-                }
-            });
+            cx.defer(move |cx| Image::evict_stills(&retired, cx));
         }
     }
 
