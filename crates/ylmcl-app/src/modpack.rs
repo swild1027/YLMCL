@@ -969,7 +969,13 @@ pub(crate) fn remove_import_under_guard(
     }
     crate::storage_center::protect_removal(instance.data_dir(), &instance.dir)?;
     let files = instances::removal::Inventory::inspect(&instance.dir, true, true)?;
-    instances::remove_managed_version_contents(instance, &instance.dir, &scope.lock_path, &files)?;
+    instances::remove_managed_version_contents(
+        instance,
+        &instance.dir,
+        &scope.lock_path,
+        &files,
+        &|_, _| {},
+    )?;
     drop(guard);
     instances::finish_managed_version_delete(&scope.lock_path, &instance.dir)
 }

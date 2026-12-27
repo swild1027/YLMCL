@@ -963,6 +963,7 @@ pub(crate) fn delete_local_version(
     id: &str,
     confirmed_path: &Path,
     expected: Option<(ylmcl_storage::deployment::Identity, &removal::Inventory)>,
+    progress: &dyn Fn(usize, usize),
 ) -> Result<(), CommandError> {
     let registry = find(data_dir, id)?;
     let instance = registry.find(id).expect("instance found in registry");
@@ -1019,7 +1020,7 @@ pub(crate) fn delete_local_version(
         {
             return Err(invalid_argument("版本目录已经变化，请重新检查删除范围。"));
         }
-        files.remove(&target)?;
+        files.remove_with_progress(&target, progress)?;
     }
     selection.publish()?;
     removal::check_registration(instance)?;
@@ -1035,6 +1036,7 @@ pub(crate) fn remove_managed_version_contents(
     confirmed: &Path,
     lock: &Path,
     files: &removal::Inventory,
+    progress: &dyn Fn(usize, usize),
 ) -> Result<(), CommandError> {
     let root =
         crate::storage_center::roots(instance.data_dir(), crate::storage_center::Area::Instances)?
@@ -1066,7 +1068,7 @@ pub(crate) fn remove_managed_version_contents(
     }
     let manifest = registration.join(INSTANCE_FILE);
     let mut selection = removal::SelectionUpdate::prepare(instance)?;
-    files.remove(&registration)?;
+    files.remove_with_progress(&registration, progress)?;
     selection.publish()?;
     fs::remove_file(&manifest).map_err(|error| storage_error(&manifest, "delete", error))
 }

@@ -23,9 +23,17 @@ pub mod atomic;
 pub mod checksum;
 pub mod copy_hash;
 pub mod deployment;
+#[cfg(windows)]
+mod directory_batch;
 pub mod error;
 pub mod file_hash;
 mod file_identity;
+#[cfg(windows)]
+pub use directory_batch::DirectoryBatch;
+#[cfg(windows)]
+mod by_name;
+#[cfg(windows)]
+pub use by_name::review_metadata;
 pub mod install;
 pub mod jar_index;
 pub mod json;
@@ -39,6 +47,8 @@ pub use checksum::{sha1_digest, sha1_file, sha1_file_blocking, sha1_hex, Expecte
 pub use error::StorageError;
 pub use file_hash::{hash_bytes, hash_file, FileHash, HashAlgorithm};
 pub use file_identity::directory_identity;
+#[cfg(windows)]
+pub use file_identity::pin_directory;
 pub use install::{
     backup_dir, manifest_timing, set_manifest_timing, staged_files_dir, state_dir_for,
     transaction_commit_state, transaction_dirs, CommitState, InstallTransaction, RecoveryOutcome,

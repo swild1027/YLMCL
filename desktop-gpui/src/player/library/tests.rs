@@ -485,14 +485,12 @@ async fn virtual_library_delete_confirms_the_exact_directory_and_preserves_its_n
             .await;
         }
         cx.update_window(window.into(), |_, w, cx| {
-            w.click(
-                if confirm {
-                    "confirm-library-delete"
-                } else {
-                    "cancel-library-delete"
-                },
-                cx,
-            );
+            if confirm {
+                w.click("confirm-library-delete", cx);
+            } else {
+                // Initial Enter must cancel, even when the preview finished.
+                w.press("enter", cx);
+            }
         })
         .unwrap();
         cx.wait_for(window.into(), WAIT, |w, cx| {

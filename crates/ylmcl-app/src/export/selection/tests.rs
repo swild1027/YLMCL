@@ -292,3 +292,37 @@ fn same_leaf_in_separate_directories_is_independent() {
     );
     assert!(svc.review_export(&catalog, &plan).is_ok());
 }
+
+#[test]
+fn a_hard_link_edit_or_parent_swap_cannot_publish_a_stale_export() {
+    let (tmp, svc, id, root) = fixture();
+    let path = root.join("config/cfg.txt");
+    let alias = tmp.path().join("other-name");
+    fs::hard_link(&path, &alias).unwrap();
+    let catalog = svc.export_catalog(&id, &BTreeSet::new()).unwrap();
+    let mut plan = Plan::new(&catalog, Preset::Custom);
+    plan.files.insert("config/cfg.txt".into());
+    let review = svc.review_export(&catalog, &plan).unwrap();
+    let target = tmp.path().join("export.zip");
+    let original = fs::read(&path).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&alias, vec![1u8; original.len()]).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&alias)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert!(svc.write_reviewed_export(&review, &target, false).is_err());
+    assert!(!target.exists());
+    fs::write(&alias, b"new length and new data").unwrap();
+    assert!(svc.review_export(&catalog, &plan).is_err());
+    fs::rename(root.join("config"), root.join("original")).unwrap();
+    fs::write(root.join("config"), b"not a directory").unwrap();
+    assert!(svc.write_reviewed_export(&review, &target, false).is_err());
+    assert!(!target.exists());
+    assert_eq!(
+        fs::read(root.join("original/cfg.txt")).unwrap(),
+        b"new length and new data"
+    );
+}

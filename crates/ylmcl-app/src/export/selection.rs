@@ -378,6 +378,21 @@ pub(crate) fn checked_dirs(
     }
     Ok(dirs)
 }
+// The catalog must read current metadata even for hard links. A directory
+// entry's cached size and timestamps may describe a different link.
+fn inspected(path: &Path) -> Result<(bool, u64, Option<std::time::SystemTime>)> {
+    #[cfg(windows)]
+    if let Some((dir, len, modified)) = ylmcl_storage::review_metadata(path) {
+        return Ok((dir, if dir { 0 } else { len }, Some(modified)));
+    }
+    let meta = plain(path)?;
+    Ok((
+        meta.is_dir(),
+        if meta.is_dir() { 0 } else { meta.len() },
+        meta.modified().ok(),
+    ))
+}
+
 impl AppService {
     pub fn export_catalog(&self, id: &str, extra: &BTreeSet<String>) -> Result<Catalog> {
         self.scan_export(id, extra, None, None)
@@ -468,7 +483,9 @@ impl AppService {
         };
         while let Some(rel) = todo.pop() {
             let folder = dirs.writable.join(&rel);
-            plain(&folder)?;
+            if !inspected(&folder)?.0 {
+                return Err(changed());
+            }
             // Only one spelling of a directory is traversed. A case clash
             // between valid descendants must first clash among siblings.
             let mut seen = std::collections::HashSet::new();
@@ -484,8 +501,8 @@ impl AppService {
                 let path = zip_name(&sub);
                 let lower = name.to_ascii_lowercase();
                 let top = rel.as_os_str().is_empty();
-                let meta = plain(&entry.path()).ok();
-                let directory = meta.as_ref().is_some_and(fs::Metadata::is_dir);
+                let meta = inspected(&entry.path()).ok();
+                let (directory, size, modified) = meta.unwrap_or((false, 0, None));
                 let mut blocked = None;
                 let unique = valid(&path) && seen.insert(name.to_lowercase());
                 if !unique {
@@ -543,11 +560,8 @@ impl AppService {
                         directory,
                         origin,
                         blocked,
-                        size: meta
-                            .as_ref()
-                            .filter(|m| m.is_file())
-                            .map_or(0, fs::Metadata::len),
-                        modified: meta.and_then(|m| m.modified().ok()),
+                        size,
+                        modified,
                     },
                     &mut c.items,
                 )?;
@@ -609,12 +623,12 @@ impl Review {
 }
 fn checked(root: &Path, path: &str, dir: bool) -> Result<PathBuf> {
     let mut p = root.to_owned();
-    for part in path.split('/') {
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
         p.push(part);
-        plain(&p)?;
-    }
-    if plain(&p)?.is_dir() != dir {
-        return Err(bad(format!("{path} 类型已改变")));
+        if inspected(&p)?.0 != (dir || parts.peek().is_some()) {
+            return Err(bad(format!("{path} 类型已改变")));
+        }
     }
     Ok(p)
 }
@@ -632,9 +646,11 @@ fn lock_worlds<'a>(
         {
             if let Some(world) = parts.next() {
                 let parent = root.join(name.split('/').next().unwrap());
-                plain(&parent)?;
                 let dir = parent.join(world);
-                if seen.insert(dir.clone()) && plain(&dir)?.is_dir() {
+                if seen.insert(dir.clone()) {
+                    if !plain(&parent)?.is_dir() || !plain(&dir)?.is_dir() {
+                        return Err(bad("世界目录已变化，请重新预览"));
+                    }
                     locks.push(crate::player::world_lock(&dir)?);
                 }
             }

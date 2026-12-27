@@ -139,6 +139,27 @@ fn identity(dir: &Path) -> Result<Identity> {
         .ok_or_else(changed)
 }
 
+// Only used for previously inventoried names. Still recheck every path
+// component just before removal, and verify the actual handle separately.
+fn checked_removal_path(root: &Path, relative: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut path = root.to_owned();
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(changed());
+            };
+            path.push(name);
+            if ylmcl_storage::review_metadata(&path).is_none() {
+                return checked_under(root, relative);
+            }
+        }
+        Ok(path)
+    }
+    #[cfg(not(windows))]
+    checked_under(root, relative)
+}
+
 fn stamp(path: &Path) -> Result<String> {
     file_stamp(path)
         .ok_or_else(|| invalid_argument(format!("无法核对文件，已停止删除：{}", path.display())))
@@ -174,7 +195,19 @@ fn check_removable(path: &Path, meta: &fs::Metadata) -> Result<()> {
 
 impl Inventory {
     pub(crate) fn inspect(root: &Path, managed: bool, committing: bool) -> Result<Self> {
-        Self::scan(
+        Self::inspect_with(root, managed, committing, &|_| true)
+    }
+    pub(crate) fn runtime(root: &Path, committing: bool) -> Result<Self> {
+        Self::walk(root, Scope::Java, committing, &|_| true)
+    }
+
+    pub(crate) fn inspect_with(
+        root: &Path,
+        managed: bool,
+        committing: bool,
+        proceed: &dyn Fn(usize) -> bool,
+    ) -> Result<Self> {
+        Self::walk(
             root,
             if managed {
                 Scope::Registration
@@ -182,39 +215,93 @@ impl Inventory {
                 Scope::Version
             },
             committing,
+            proceed,
         )
     }
 
-    pub(crate) fn runtime(root: &Path, committing: bool) -> Result<Self> {
-        Self::scan(root, Scope::Java, committing)
-    }
-
-    fn scan(root: &Path, scope: Scope, committing: bool) -> Result<Self> {
-        let mut pending = vec![PathBuf::new()];
+    fn walk(
+        root: &Path,
+        scope: Scope,
+        committing: bool,
+        proceed: &dyn Fn(usize) -> bool,
+    ) -> Result<Self> {
+        let mut seen = 0usize;
+        let cancelled = || invalid_argument("已取消检查，未删除文件。");
+        let mut pending = vec![(PathBuf::new(), 0usize)];
+        // DFS retains one non-following handle per ancestor. A new child
+        // needs no second, third, ... walk of those same path components.
+        #[cfg(windows)]
+        let mut ancestors = Vec::new();
+        #[cfg(windows)]
+        let mut batch = ylmcl_storage::DirectoryBatch::default();
         let mut folders = Vec::new();
         let mut worlds = Vec::new();
         let mut hash = Sha256::new();
-        while let Some(relative) = pending.pop() {
-            let dir = checked_under(root, &relative)?;
-            let id = identity(&dir)?;
-            let fail = |e| storage_error(&dir, "inspect", e);
-            if committing {
-                check_removable(&dir, &fs::symlink_metadata(&dir).map_err(fail)?)?;
+        while let Some((relative, depth)) = pending.pop() {
+            if !proceed(seen) {
+                return Err(cancelled());
             }
-            let mut entries = fs::read_dir(&dir)
-                .map_err(fail)?
-                .map(|item| item.map(|e| e.file_name()))
-                .collect::<std::io::Result<Vec<_>>>()
+            #[cfg(windows)]
+            let (dir, id) = {
+                ancestors.truncate(depth);
+                let dir = root.join(&relative);
+                let (guard, id) = ylmcl_storage::pin_directory(&dir, committing)
+                    .map_err(|e| storage_error(&dir, "inspect directory", e))?;
+                ancestors.push(guard);
+                (dir, id)
+            };
+            #[cfg(not(windows))]
+            let (dir, id) = {
+                let dir = checked_under(root, &relative)?;
+                let id = identity(&dir)?;
+                (dir, id)
+            };
+            let fail = |e| storage_error(&dir, "inspect", e);
+            let mut entries = Vec::new();
+            #[cfg(windows)]
+            let loaded = batch
+                .read(
+                    ancestors.last().expect("current directory"),
+                    |name, directory, link| {
+                        if entries.len() % 64 == 63 && !proceed(seen) {
+                            return Err(std::io::ErrorKind::Interrupted.into());
+                        }
+                        entries.push((name, directory, link));
+                        Ok(())
+                    },
+                )
                 .map_err(fail)?;
-            entries.sort_unstable();
+            #[cfg(not(windows))]
+            let loaded = false;
+            if !loaded {
+                for item in fs::read_dir(&dir).map_err(fail)? {
+                    if entries.len() % 64 == 63 && !proceed(seen) {
+                        return Err(cancelled());
+                    }
+                    let entry = item.map_err(fail)?;
+                    let meta = entry.metadata().map_err(fail)?;
+                    entries.push((
+                        entry.file_name(),
+                        meta.is_dir(),
+                        is_link(&meta) || !(meta.is_file() || meta.is_dir()),
+                    ));
+                }
+            }
+            entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             let mut keys = false;
             let mut snapshots = false;
             let mut files = Vec::new();
             hash.update(serde_json::to_vec(&(&relative, id)).map_err(|_| changed())?);
-            for name in entries {
+            for (name, directory, special) in entries {
+                seen += 1;
+                if seen.is_multiple_of(64) && !proceed(seen) {
+                    return Err(cancelled());
+                }
+                if Path::new(&name).file_name() != Some(name.as_os_str()) {
+                    return Err(changed());
+                }
                 let path = dir.join(&name);
-                let meta = fs::symlink_metadata(&path).map_err(fail)?;
-                if is_link(&meta) || !(meta.is_file() || meta.is_dir()) {
+                if special {
                     return Err(invalid_argument(format!(
                         "目录中有链接或特殊文件，请先核对：{}",
                         path.display()
@@ -242,7 +329,7 @@ impl Inventory {
                         path.display()
                     )));
                 }
-                if meta.is_dir() {
+                if directory {
                     if relative
                         .file_name()
                         .is_some_and(|s| s.eq_ignore_ascii_case(".ylmcl"))
@@ -256,26 +343,34 @@ impl Inventory {
                     }
                     keys |= name.eq_ignore_ascii_case("keys");
                     snapshots |= name.eq_ignore_ascii_case("snapshots");
-                    pending.push(relative.join(name));
+                    pending.push((relative.join(name), depth + 1));
                     continue;
                 }
                 if scope == Scope::Registration
                     && relative == Path::new("game")
                     && name == ".ylmcl-runtime.lock"
                 {
-                    if meta.len() != 0 {
+                    let live = fs::symlink_metadata(&path).map_err(fail)?;
+                    if is_link(&live) || !live.is_file() || live.len() != 0 {
                         return Err(changed());
                     }
                     continue;
-                }
-                if committing {
-                    check_removable(&path, &meta)?;
                 }
                 if name.eq_ignore_ascii_case("session.lock") {
                     worlds.push(world_lock(&dir)?.ok_or_else(changed)?);
                 }
                 // Use file identity and change time in addition to mtime and
                 // size. Do not hash gigabytes of region data on the UI path.
+                #[cfg(windows)]
+                let key = ylmcl_storage::jar_index::removal_stamp(&path, committing).ok_or_else(
+                    || {
+                        invalid_argument(format!(
+                            "文件正在使用或无法核对，未开始删除。请先检查：{}",
+                            path.display()
+                        ))
+                    },
+                )?;
+                #[cfg(not(windows))]
                 let key = stamp(&path)?;
                 hash.update(serde_json::to_vec(&(&name, &key)).map_err(|_| changed())?);
                 if committing {
@@ -295,6 +390,9 @@ impl Inventory {
                     files,
                 });
             }
+        }
+        if !proceed(seen) {
+            return Err(cancelled());
         }
         Ok(Self {
             folders,
@@ -316,6 +414,19 @@ impl Inventory {
     }
 
     pub(crate) fn remove(&self, root: &Path) -> Result<()> {
+        self.remove_with_progress(root, &|_, _| {})
+    }
+
+    fn retain_dir(&self, folder: &Folder) -> bool {
+        self.scope == Scope::Registration
+            && (folder.relative.as_os_str().is_empty() || folder.relative == Path::new("game"))
+    }
+
+    pub(crate) fn remove_with_progress(
+        &self,
+        root: &Path,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<()> {
         if self.folders.is_empty() {
             return Err(changed());
         }
@@ -333,8 +444,22 @@ impl Inventory {
             }
         }
         drop(seen);
+        // Only count items removed here. The registration and its lease are
+        // finalized by the caller; finishing the count is not task success.
+        let mut total = 0;
+        for folder in &self.folders {
+            total += folder.files.len() + usize::from(!self.retain_dir(folder));
+            if self.scope == Scope::Registration
+                && folder.relative.as_os_str().is_empty()
+                && folder.files.iter().any(|(name, _)| name == INSTANCE_FILE)
+            {
+                total -= 1;
+            }
+        }
+        let mut removed = 0;
+        progress(removed, total);
         for folder in self.folders.iter().rev() {
-            let dir = checked_under(root, &folder.relative)?;
+            let dir = checked_removal_path(root, &folder.relative)?;
             if identity(&dir)? != folder.identity {
                 return Err(changed());
             }
@@ -345,20 +470,29 @@ impl Inventory {
                 {
                     continue;
                 }
-                let path = checked_under(&dir, Path::new(name))?;
+                let path = checked_removal_path(&dir, Path::new(name))?;
                 if let Some(expected) = duplicates.get(key) {
                     if Self::linked_file(&path)? != *expected {
                         return Err(changed());
                     }
-                } else if stamp(&path)? != *key {
-                    return Err(changed());
+                } else {
+                    #[cfg(windows)]
+                    let live =
+                        ylmcl_storage::jar_index::removal_stamp(&path, true).ok_or_else(changed)?;
+                    #[cfg(not(windows))]
+                    let live = stamp(&path)?;
+                    if live != *key {
+                        return Err(changed());
+                    }
                 }
                 fs::remove_file(&path).map_err(|e| storage_error(&path, "delete", e))?;
+                removed += 1;
+                progress(removed, total);
             }
-            if self.scope != Scope::Registration
-                || !(folder.relative.as_os_str().is_empty() || folder.relative == Path::new("game"))
-            {
+            if !self.retain_dir(folder) {
                 fs::remove_dir(&dir).map_err(|e| storage_error(&dir, "delete", e))?;
+                removed += 1;
+                progress(removed, total);
             }
         }
         Ok(())

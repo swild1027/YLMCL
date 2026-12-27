@@ -1121,3 +1121,98 @@ fn busy_launcher_settings_prevent_partial_deletion_of_the_selected_game() {
         Some(row.id)
     );
 }
+
+#[test]
+fn cancellation_releases_the_walk_without_issuing_a_token_or_changing_player_files() {
+    let temp = test_root();
+    let app = AppService::new(config(temp.path().join("profile"))).unwrap();
+    let row = app
+        .create_instance(CreateInstanceRequest::new("Large", "1.20.1"))
+        .unwrap();
+    let dir = row.game_dir.join("saves/测试/region");
+    fs::create_dir_all(&dir).unwrap();
+    let lock = dir.parent().unwrap().join("session.lock");
+    fs::write(&lock, b"").unwrap();
+    for n in 0..540 {
+        fs::write(dir.join(format!("r.{}.0.mca", n)), b"preserve").unwrap();
+    }
+    let q = LocalVersionDeletePreviewRequest {
+        instance_id: row.id.clone(),
+    };
+    let stopped = std::cell::Cell::new(false);
+    let partial = app.review_local_version_delete(&q, |target, seen| {
+        assert_eq!(target.instance_id, row.id);
+        assert!(target.confirmation.is_empty());
+        stopped.set(seen >= 64);
+        !stopped.get()
+    });
+    assert!(partial.is_err() && stopped.get());
+    fs::File::open(&lock).unwrap().try_lock().unwrap();
+    let ready = app.local_version_delete_preview(&q).unwrap();
+    assert_eq!(
+        ready,
+        app.review_local_version_delete(&q, |_, _| true).unwrap()
+    );
+    let last = dir.join("r.539.0.mca");
+    fs::write(&last, b"changed!").unwrap();
+    assert!(app
+        .delete_local_version_confirmed(DeleteLocalVersionRequest {
+            instance_id: row.id,
+            confirmed_path: ready.version_dir,
+            confirmation: ready.confirmation,
+        })
+        .is_err());
+    assert_eq!(fs::read(&last).unwrap(), b"changed!");
+    assert_eq!(fs::read(dir.join("r.0.0.mca")).unwrap(), b"preserve");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 540);
+}
+
+#[test]
+fn preflight_refusal_never_emits_removal_and_unlinks_advance_one_at_a_time() {
+    use std::cell::RefCell;
+    use ylmcl_app::VersionRemovalProgress::{Checking, Removing};
+    let temp = test_root();
+    let app = AppService::new(config(temp.path().join("profile"))).unwrap();
+    let row = app
+        .create_instance(CreateInstanceRequest::new("Counting", "1.20.1"))
+        .unwrap();
+    let world = row.game_dir.join("saves/old");
+    fs::create_dir_all(&world).unwrap();
+    fs::write(world.join("level.dat"), b"test").unwrap();
+    let preview = || {
+        let p = app
+            .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+                instance_id: row.id.clone(),
+            })
+            .unwrap();
+        DeleteLocalVersionRequest {
+            instance_id: p.instance_id,
+            confirmed_path: p.version_dir,
+            confirmation: p.confirmation,
+        }
+    };
+    let stale = preview();
+    fs::write(world.join("new"), b"late").unwrap();
+    let events = RefCell::new(Vec::new());
+    assert!(app
+        .delete_local_version_with_progress(stale, |event| events.borrow_mut().push(event))
+        .is_err());
+    assert!(events.borrow().iter().all(|e| matches!(e, Checking(_))));
+    assert_eq!(fs::read(world.join("level.dat")).unwrap(), b"test");
+    events.borrow_mut().clear();
+    app.delete_local_version_with_progress(preview(), |event| events.borrow_mut().push(event))
+        .unwrap();
+    let mut begun = false;
+    let mut counts = vec![];
+    for e in events.into_inner() {
+        match e {
+            Checking(_) => assert!(!begun),
+            Removing { removed, total } => {
+                begun = true;
+                counts.push((removed, total));
+            }
+        }
+    }
+    assert_eq!(counts, vec![(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]);
+    assert!(!row.game_dir.exists());
+}

@@ -21,6 +21,12 @@ use crate::{instances, runtime, version_pools, version_settings, AppService};
 use crate::instances::removal::Inventory;
 use ylmcl_storage::{deployment::Identity, directory_identity, hash_bytes, HashAlgorithm};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionRemovalProgress {
+    Checking(usize),
+    Removing { removed: usize, total: usize },
+}
+
 struct VersionDeletion {
     preview: LocalVersionDeletePreview,
     directory: Option<Identity>,
@@ -92,16 +98,20 @@ impl VersionDeletion {
         CommandError::invalid_argument("删除对象或范围已变化，未删除目录。请重新检查。")
     }
 
-    fn contents(&self, committing: bool) -> Result<Option<Inventory>, CommandError> {
-        self.directory
-            .map(|_| {
-                Inventory::inspect(&self.preview.version_dir, self.preview.managed, committing)
-            })
-            .transpose()
-    }
-
-    fn reviewed(mut self) -> Result<LocalVersionDeletePreview, CommandError> {
-        if let Some(files) = self.contents(false)? {
+    fn reviewed(
+        mut self,
+        progress: impl Fn(&LocalVersionDeletePreview, usize) -> bool,
+    ) -> Result<LocalVersionDeletePreview, CommandError> {
+        if self.directory.is_some() {
+            // The progress view cannot itself be submitted for deletion.
+            let subject = std::mem::take(&mut self.preview.confirmation);
+            let files = Inventory::inspect_with(
+                &self.preview.version_dir,
+                self.preview.managed,
+                false,
+                &|seen| progress(&self.preview, seen),
+            )?;
+            self.preview.confirmation = subject;
             self.preview.confirmation.push('.');
             self.preview.confirmation.push_str(&files.digest);
         }
@@ -607,13 +617,31 @@ impl AppService {
         &self,
         request: &LocalVersionDeletePreviewRequest,
     ) -> Result<LocalVersionDeletePreview, CommandError> {
+        self.review_local_version_delete(request, |_, _| true)
+    }
+
+    /// Report the resolved scope and entries examined without issuing a token.
+    /// Returning false abandons the read-only walk and releases its locks.
+    pub fn review_local_version_delete(
+        &self,
+        request: &LocalVersionDeletePreviewRequest,
+        progress: impl Fn(&LocalVersionDeletePreview, usize) -> bool,
+    ) -> Result<LocalVersionDeletePreview, CommandError> {
         let instance = instances::load(self.require_data_dir()?, &request.instance_id)?;
-        VersionDeletion::observe(&instance)?.reviewed()
+        VersionDeletion::observe(&instance)?.reviewed(progress)
     }
 
     pub fn delete_local_version_confirmed(
         &self,
         request: DeleteLocalVersionRequest,
+    ) -> Result<DeleteLocalVersionResponse, CommandError> {
+        self.delete_local_version_with_progress(request, |_| {})
+    }
+
+    pub fn delete_local_version_with_progress(
+        &self,
+        request: DeleteLocalVersionRequest,
+        report: impl Fn(VersionRemovalProgress),
     ) -> Result<DeleteLocalVersionResponse, CommandError> {
         let data_dir = self.require_data_dir()?;
         let instance = instances::load(data_dir, &request.instance_id)?;
@@ -641,7 +669,21 @@ impl AppService {
         };
         let instance = instances::load(data_dir, &request.instance_id)?;
         let confirmed = VersionDeletion::confirmed(&instance, &request)?;
-        let contents = confirmed.contents(true)?;
+        let contents = confirmed
+            .directory
+            .map(|_| {
+                Inventory::inspect_with(
+                    &confirmed.preview.version_dir,
+                    confirmed.preview.managed,
+                    true,
+                    &|seen| {
+                        report(VersionRemovalProgress::Checking(seen));
+                        true
+                    },
+                )
+            })
+            .transpose()?;
+        let progress = |removed, total| report(VersionRemovalProgress::Removing { removed, total });
         if request
             .confirmation
             .split_once('.')
@@ -656,6 +698,7 @@ impl AppService {
                 &request.instance_id,
                 &request.confirmed_path,
                 confirmed.directory.zip(contents.as_ref()),
+                &progress,
             )?;
         } else {
             instances::remove_managed_version_contents(
@@ -663,6 +706,7 @@ impl AppService {
                 &request.confirmed_path,
                 &scope.lock_path,
                 contents.as_ref().ok_or_else(VersionDeletion::changed)?,
+                &progress,
             )?;
             drop(guard);
             instances::finish_managed_version_delete(&scope.lock_path, &instance.dir)?;

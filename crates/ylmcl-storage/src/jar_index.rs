@@ -125,14 +125,38 @@ impl Drop for JarIndex {
 #[cfg(windows)]
 /// Advisory file identity and change key. Never authorizes a write or replaces a content check.
 pub fn file_stamp(path: &Path) -> Option<String> {
+    windows_stamp(path, None)
+}
+
+/// For removal, never follow a reparse point. Check the actual opened object
+/// even if the directory enumeration just reported an ordinary file.
+#[cfg(windows)]
+pub fn removal_stamp(path: &Path, check_delete: bool) -> Option<String> {
+    if !check_delete {
+        if let Some(key) = crate::by_name::stamp(path) {
+            return Some(key);
+        }
+    }
+    windows_stamp(path, Some(check_delete))
+}
+
+#[cfg(windows)]
+fn windows_stamp(path: &Path, removal: Option<bool>) -> Option<String> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_READ_ATTRIBUTES,
     };
+    let check_delete = removal == Some(true);
     let file = fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        .access_mode(FILE_READ_ATTRIBUTES | if check_delete { DELETE } else { 0 })
+        .custom_flags(if removal.is_some() {
+            FILE_FLAG_OPEN_REPARSE_POINT
+        } else {
+            0
+        })
         .open(path)
         .ok()?;
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -148,6 +172,8 @@ pub fn file_stamp(path: &Path) -> Option<String> {
             )
         } == 0
         || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || (removal.is_some() && info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0)
+        || (check_delete && info.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0)
         || times.ChangeTime == 0
         || (info.nFileIndexHigh == 0 && info.nFileIndexLow == 0)
     {

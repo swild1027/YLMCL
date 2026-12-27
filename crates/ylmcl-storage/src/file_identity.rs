@@ -53,30 +53,51 @@ pub(crate) fn open(path: &Path, deny_write: bool) -> io::Result<File> {
     Err(io::Error::other("expected an ordinary file"))
 }
 
+#[cfg(windows)]
+fn open_directory(path: &Path, pin: Option<bool>) -> io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let mut options = File::options();
+    if pin.is_some() {
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    let delete = if pin == Some(true) { DELETE } else { 0 };
+    let list = if pin.is_some() {
+        windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY
+    } else {
+        0
+    };
+    let file = options
+        .access_mode(FILE_READ_ATTRIBUTES | delete | list)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other("expected an ordinary directory"));
+    }
+    Ok(file)
+}
+
+/// Hold this ordinary directory against rename while walking its children.
+/// A deletion preflight may also request DELETE access, never a disposition.
+#[cfg(windows)]
+pub fn pin_directory(path: &Path, check_delete: bool) -> io::Result<(File, Identity)> {
+    let file = open_directory(path, Some(check_delete))?;
+    let id = observe(&file)?.identity;
+    Ok((file, id))
+}
+
 /// Observe a directory without following a link at its last component.
 /// Only a genuine missing directory returns None.
 pub fn directory_identity(path: &Path) -> io::Result<Option<Identity>> {
     #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_READ_ATTRIBUTES,
-        };
-        let file = match File::options()
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let meta = file.metadata()?;
-        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::Error::other("expected an ordinary directory"));
-        }
-        file
+    let file = match open_directory(path, None) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     };
     #[cfg(not(windows))]
     let file = {
