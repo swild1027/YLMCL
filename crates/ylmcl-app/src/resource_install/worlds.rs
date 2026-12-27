@@ -10,7 +10,10 @@ pub struct DataPackWorld {
     instance: String,
     folder: String,
     id: Identity,
-    has_level: bool,
+    // Replacing only level.dat leaves the directory identity unchanged.
+    // Bind its revision while confirming / downloading, never over normal play.
+    #[serde(default)]
+    level_stamp: Option<String>,
 }
 
 fn changed() -> CommandError {
@@ -21,7 +24,7 @@ fn changed() -> CommandError {
 
 impl DataPackWorld {
     pub(super) fn has_level(&self) -> bool {
-        self.has_level
+        self.level_stamp.is_some()
     }
     pub fn folder(&self) -> &str {
         &self.folder
@@ -45,16 +48,18 @@ impl DataPackWorld {
                 ))
             })?;
         let level = dirs.checked_path(&relative.join("level.dat"))?;
-        let has_level = match fs::symlink_metadata(level) {
-            Ok(m) if m.is_file() => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        let level_stamp = match fs::symlink_metadata(&level) {
+            Ok(m) if m.is_file() => {
+                Some(ylmcl_storage::jar_index::file_stamp(&level).ok_or_else(changed)?)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             _ => return Err(changed()),
         };
         Ok(Self {
             instance: instance.into(),
             folder: folder.into(),
             id,
-            has_level,
+            level_stamp,
         })
     }
 

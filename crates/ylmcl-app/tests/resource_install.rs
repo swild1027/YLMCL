@@ -2788,6 +2788,18 @@ async fn a_locked_world_rejects_datapack_writes_before_creating_any_files() {
         .unwrap()
         .pop()
         .unwrap();
+    // Even a same-length swap inside an unchanged directory supersedes the preview.
+    std::fs::rename(world.join("level.dat"), world.join("level.dat_old")).unwrap();
+    std::fs::write(world.join("level.dat"), b"replaced").unwrap();
+    assert!(app.start_data_pack_download(req(), choice).is_err());
+    assert!(!world.join("datapacks").exists());
+    std::fs::remove_file(world.join("level.dat")).unwrap();
+    std::fs::rename(world.join("level.dat_old"), world.join("level.dat")).unwrap();
+    let choice = app
+        .review_resource_worlds(&instance.id)
+        .unwrap()
+        .pop()
+        .unwrap();
     let started = app.start_data_pack_download(req(), choice.clone()).unwrap();
     let blocked = app.wait_download(&started.task_id).await.unwrap();
     assert_eq!(blocked.state, ylmcl_contract::DownloadTaskState::Failed);
@@ -2812,12 +2824,24 @@ async fn a_locked_world_rejects_datapack_writes_before_creating_any_files() {
     std::fs::rename(&old, &world).unwrap();
     let installed = app.install_resource(req()).await.unwrap();
     let current = world.join("datapacks/example-mod.zip");
+    // A later save must not invalidate a completed installation.
+    std::fs::write(world.join("level.dat"), b"new progress").unwrap();
+    app.toggle_reviewed_resource(&installed.receipt).unwrap();
+    let disabled = app
+        .list_installed_resources(&instance.id)
+        .unwrap()
+        .receipts
+        .remove(0);
+    app.toggle_reviewed_resource(&disabled).unwrap();
     let lock = std::fs::File::open(world.join("session.lock")).unwrap();
     lock.try_lock().unwrap();
     assert!(app.toggle_reviewed_resource(&installed.receipt).is_err());
     assert!(app.remove_reviewed_resource(&installed.receipt).is_err());
     assert_eq!(std::fs::read(&current).unwrap(), b"datapack");
-    assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"original");
+    assert_eq!(
+        std::fs::read(world.join("level.dat")).unwrap(),
+        b"new progress"
+    );
     drop(lock);
     std::fs::rename(&world, &old).unwrap();
     std::fs::rename(&replacement, &world).unwrap();

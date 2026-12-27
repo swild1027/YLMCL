@@ -84,6 +84,16 @@ for (const branch of retry ? ["twins"] : ["mod", "curse", "twins", "world"]) {
         await label("目标世界", "ComboBox");
         await click("option-竹林");
         await capture("01-confirm");
+        await rename(join(original, "level.dat"), join(original, "level.dat_old"));
+        await writeFile(join(original,"level.dat"),"replaced", {flag:"wx"});
+        await click("confirm-file");
+        await wait("confirm-file","disabled");
+        await pause(500);
+        const replaced = await capture("01-level-changed");
+        assert(replaced.some(e=>e.id==="confirm-file" && e.disabled));
+        assert(!(await readdir(original)).includes("datapacks"));
+        await label("目标世界","ComboBox");
+        await click("option-竹林");
         await rename(original, saved);
         await mkdir(original);
         await writeFile(join(original, "level.dat"),"new world", {flag:"wx"});
@@ -104,7 +114,8 @@ for (const branch of retry ? ["twins"] : ["mod", "curse", "twins", "world"]) {
         assert.equal((await readFile(join(saved,"datapacks","moss.zip"))).toString("ascii",0,2), "PK");
         assert.deepEqual(await readdir(original), ["level.dat"]);
         assert.equal(await readFile(join(original,"level.dat"),"utf8"),"new world");
-        assert.equal(await readFile(join(saved,"level.dat"),"utf8"),"original");
+        assert.equal(await readFile(join(saved,"level.dat"),"utf8"),"replaced");
+        assert.equal(await readFile(join(saved,"level.dat_old"),"utf8"),"original");
       } else if (branch === "mod" || branch === "curse") {
         await wait("play");
         await click("game-catalog");
