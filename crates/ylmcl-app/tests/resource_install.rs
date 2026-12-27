@@ -1088,6 +1088,42 @@ async fn a_conflicting_disabled_copy_does_not_partially_remove_the_installed_res
 }
 
 #[tokio::test]
+async fn a_stale_resource_row_cannot_authorize_a_newer_install_at_the_same_path() {
+    let fixture = ModUpdateFixture::new().await;
+    let shown = fixture.current_receipt();
+    let update = fixture
+        .app
+        .apply_local_mod_update(fixture.update.clone())
+        .await
+        .unwrap();
+    let live = fixture.current_receipt();
+    assert_eq!(shown.receipt_id, live.receipt_id);
+    assert_ne!(shown.sha1, live.sha1);
+    let check = fixture.app.check_reviewed_resource(&shown);
+    let toggle = fixture.app.toggle_reviewed_resource(&shown);
+    let remove = fixture.app.remove_reviewed_resource(&shown);
+    assert!(
+        check.is_err() && toggle.is_err() && remove.is_err(),
+        "stale receipt: check={check:?} toggle={} remove={} replacement still present={}",
+        toggle.is_ok(),
+        remove.is_ok(),
+        update.row.disk_path.is_file()
+    );
+    assert_eq!(fixture.current_receipt(), live);
+    assert_eq!(std::fs::read(&update.row.disk_path).unwrap(), NEW_MOD);
+    let disabled = fixture.app.toggle_reviewed_resource(&live).unwrap().receipt;
+    assert!(!disabled.enabled);
+    assert!(fixture.app.remove_reviewed_resource(&live).is_err());
+    assert!(fixture.app.toggle_reviewed_resource(&live).is_err());
+    assert_eq!(
+        fixture.app.check_reviewed_resource(&live).unwrap(),
+        ylmcl_contract::ResourceFileCheck::Verified
+    );
+    fixture.app.remove_reviewed_resource(&disabled).unwrap();
+    assert!(receipts(fixture.data.path()).is_empty());
+}
+
+#[tokio::test]
 async fn an_update_preserves_the_disabled_slot_and_reuses_its_receipt() {
     let fixture = ModUpdateFixture::new().await;
     let toggle = |enabled| ResourceSetEnabledRequest {
@@ -2641,6 +2677,162 @@ async fn a_target_that_disagrees_with_the_source_category_is_refused() {
 }
 
 #[tokio::test]
+async fn a_new_session_lock_during_download_prevents_datapack_publication() {
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("data");
+    let app = service(&source, &data_dir);
+    let instance = installed_instance(&app, mod_instance("Worlds", "1.20.1"));
+    let bytes = vec![9; 256 * 1024];
+    let sha1 = sha1_of(&bytes);
+    source.json(
+        "/v2/project/proj-example",
+        &json!({"project_type": "mod", "categories": ["worldgen"]}),
+    );
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "datapack",
+            &source.url("/slow/example-mod.jar"),
+            &sha1,
+            bytes.len(),
+        ),
+    );
+    source.bytes("/slow/example-mod.jar", bytes);
+
+    let world = instance.game_dir.join("saves/岛屿");
+    std::fs::create_dir_all(&world).unwrap();
+    std::fs::write(world.join("level.dat"), b"original").unwrap();
+    let req = || {
+        with_target(
+            &instance.id,
+            ResourceInstallTarget::DataPacks {
+                instance_id: instance.id.clone(),
+                world_id: "岛屿".into(),
+            },
+        )
+    };
+    let choice = app
+        .review_resource_worlds(&instance.id)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let task = app.start_data_pack_download(req(), choice).unwrap();
+    let target = world.join("datapacks/example-mod.zip");
+    let partial = ylmcl_download::part_path(&target);
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !std::fs::metadata(&partial).is_ok_and(|meta| meta.len() > 0) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let lock = std::fs::File::create(world.join("session.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let done = app.wait_download(&task.task_id).await.unwrap();
+    assert_eq!(done.state, ylmcl_contract::DownloadTaskState::Failed);
+    assert!(!target.exists());
+    assert!(receipts(&data_dir).is_empty());
+    assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"original");
+    drop(lock);
+    app.retry_download(&task.task_id).unwrap();
+    let done = app.wait_download(&task.task_id).await.unwrap();
+    assert_eq!(done.state, ylmcl_contract::DownloadTaskState::Succeeded);
+    assert_eq!(std::fs::read(&target).unwrap(), vec![9; 256 * 1024]);
+}
+
+#[tokio::test]
+async fn a_locked_world_rejects_datapack_writes_before_creating_any_files() {
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("data");
+    let app = service(&source, &data_dir);
+    let instance = installed_instance(&app, mod_instance("Worlds", "1.20.1"));
+    let bytes = b"datapack".to_vec();
+    let sha1 = sha1_of(&bytes);
+    source.json(
+        "/v2/project/proj-example",
+        &json!({"project_type": "mod", "categories": ["worldgen"]}),
+    );
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "datapack",
+            &source.url("/files/example-mod.jar"),
+            &sha1,
+            bytes.len(),
+        ),
+    );
+    source.bytes("/files/example-mod.jar", bytes);
+
+    let world = instance.game_dir.join("saves/岛屿");
+    std::fs::create_dir_all(&world).unwrap();
+    std::fs::write(world.join("level.dat"), b"original").unwrap();
+    let req = || {
+        with_target(
+            &instance.id,
+            ResourceInstallTarget::DataPacks {
+                instance_id: instance.id.clone(),
+                world_id: "岛屿".into(),
+            },
+        )
+    };
+    let lock = std::fs::File::create(world.join("session.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let choice = app
+        .review_resource_worlds(&instance.id)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let started = app.start_data_pack_download(req(), choice.clone()).unwrap();
+    let blocked = app.wait_download(&started.task_id).await.unwrap();
+    assert_eq!(blocked.state, ylmcl_contract::DownloadTaskState::Failed);
+    assert!(
+        !world.join("datapacks").exists(),
+        "a running world must not get new packs"
+    );
+    drop(lock);
+    let old = world.with_file_name("original");
+    let replacement = world.with_file_name("replacement");
+    std::fs::rename(&world, &old).unwrap();
+    std::fs::create_dir(&world).unwrap();
+    std::fs::write(world.join("level.dat"), b"replacement").unwrap();
+    assert!(app.start_data_pack_download(req(), choice.clone()).is_err());
+    drop(app);
+    let app = service(&source, &data_dir);
+    app.retry_download(&started.task_id).unwrap();
+    let retried = app.wait_download(&started.task_id).await.unwrap();
+    assert_eq!(retried.state, ylmcl_contract::DownloadTaskState::Failed);
+    assert!(!world.join("datapacks").exists());
+    std::fs::rename(&world, &replacement).unwrap();
+    std::fs::rename(&old, &world).unwrap();
+    let installed = app.install_resource(req()).await.unwrap();
+    let current = world.join("datapacks/example-mod.zip");
+    let lock = std::fs::File::open(world.join("session.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert!(app.toggle_reviewed_resource(&installed.receipt).is_err());
+    assert!(app.remove_reviewed_resource(&installed.receipt).is_err());
+    assert_eq!(std::fs::read(&current).unwrap(), b"datapack");
+    assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"original");
+    drop(lock);
+    std::fs::rename(&world, &old).unwrap();
+    std::fs::rename(&replacement, &world).unwrap();
+    std::fs::create_dir(world.join("datapacks")).unwrap();
+    std::fs::write(&current, b"datapack").unwrap();
+    assert!(app.remove_reviewed_resource(&installed.receipt).is_err());
+    assert!(app.toggle_reviewed_resource(&installed.receipt).is_err());
+    assert_eq!(std::fs::read(&current).unwrap(), b"datapack");
+    std::fs::rename(&world, &replacement).unwrap();
+    std::fs::rename(&old, &world).unwrap();
+    app.remove_reviewed_resource(&installed.receipt).unwrap();
+    assert!(!current.exists());
+}
+
+#[tokio::test]
 async fn a_data_pack_needs_an_existing_world_and_stays_inside_it() {
     let source = MockSource::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -2678,7 +2870,7 @@ async fn a_data_pack_needs_an_existing_world_and_stays_inside_it() {
         .unwrap_err();
     assert_eq!(missing_world.code, ErrorCode::InvalidArgument);
     assert!(
-        missing_world.message.contains("does not exist"),
+        missing_world.message.contains("找不到目标世界「My World」"),
         "{missing_world}"
     );
 

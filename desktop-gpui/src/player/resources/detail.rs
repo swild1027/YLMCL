@@ -220,6 +220,7 @@ impl Resources {
             .filter(|c| c.algorithm.eq_ignore_ascii_case("sha1"))
             .map(|c| c.value.clone());
         let svc = self.service.clone();
+        let mut reviewed_world = None;
         let recipe = if self.category == Cat::Modpack {
             let name = self
                 .install_fields()
@@ -278,30 +279,31 @@ impl Resources {
                         .map(|c| c.id.clone())
                 })
                 .flatten();
-            let target =
-                match self.category {
-                    Cat::Mod => ResourceInstallTarget::Mods {
+            let target = match self.category {
+                Cat::Mod => ResourceInstallTarget::Mods {
+                    instance_id: id.clone(),
+                },
+                Cat::ResourcePack => ResourceInstallTarget::ResourcePacks {
+                    instance_id: id.clone(),
+                },
+                Cat::ShaderPack => ResourceInstallTarget::ShaderPacks {
+                    instance_id: id.clone(),
+                },
+                Cat::DataPack => {
+                    let Some(world) = self.worlds.as_ref().ok().and_then(|list| {
+                        list.iter()
+                            .find(|w| Some(w.folder()) == self.world_id.as_deref())
+                    }) else {
+                        return;
+                    };
+                    reviewed_world = Some(world.clone());
+                    ResourceInstallTarget::DataPacks {
                         instance_id: id.clone(),
-                    },
-                    Cat::ResourcePack => ResourceInstallTarget::ResourcePacks {
-                        instance_id: id.clone(),
-                    },
-                    Cat::ShaderPack => ResourceInstallTarget::ShaderPacks {
-                        instance_id: id.clone(),
-                    },
-                    Cat::DataPack => {
-                        let Some(world) = self.world_id.as_ref().filter(|world| {
-                            self.worlds.as_ref().is_ok_and(|all| all.contains(world))
-                        }) else {
-                            return;
-                        };
-                        ResourceInstallTarget::DataPacks {
-                            instance_id: id.clone(),
-                            world_id: world.clone(),
-                        }
+                        world_id: world.folder().to_owned(),
                     }
-                    _ => return,
-                };
+                }
+                _ => return,
+            };
             DownloadRecipe::Resource(ResourceInstallRequest {
                 file_label: cx
                     .global::<crate::preferences::Preferences>()
@@ -331,12 +333,26 @@ impl Resources {
         let window = self.window;
         let owner = self.owner.clone();
         let source_view = cx.entity_id();
-        let task = self.rt.spawn_blocking(move || svc.start_download(recipe));
+        let epoch = self.world_epoch;
+        let task = self.rt.spawn_blocking(move || {
+            match (recipe, reviewed_world) {
+                (DownloadRecipe::Resource(req), Some(world)) => {
+                    let instance = req.instance_id.clone();
+                    svc.start_data_pack_download(req, world.clone())
+                        .map_err(|error| {
+                            // Re-read on failure only. An unrelated failure does
+                            // not invalidate a still-current player selection.
+                            let rows = svc.review_resource_worlds(&instance).map_err(|e| e.message);
+                            let changed = !rows.as_ref().is_ok_and(|all| all.contains(&world));
+                            (error.message, changed.then_some(rows))
+                        })
+                }
+                (recipe, None) => svc.start_download(recipe).map_err(|e| (e.message, None)),
+                _ => Err(("数据包的目标世界已变化，请重新选择。".into(), None)),
+            }
+        });
         cx.spawn(async move |v, cx| {
-            let r = task
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.message));
+            let r = task.await.unwrap_or_else(|e| Err((e.to_string(), None)));
             match r {
                 Ok(j) => {
                     let _ = v.update(cx, |s, cx| {
@@ -371,10 +387,18 @@ impl Resources {
                         }
                     });
                 }
-                Err(e) => {
+                Err((message, worlds)) => {
                     let _ = v.update(cx, |s, cx| {
                         s.installing = false;
-                        s.files_error = Some(e);
+                        if let Some(rows) = worlds
+                            && s.world_epoch == epoch
+                        {
+                            s.world_epoch += 1;
+                            s.world_loading = false;
+                            s.world_id = None;
+                            s.worlds = rows;
+                        }
+                        s.files_error = Some(message);
                         cx.notify()
                     });
                 }
@@ -513,7 +537,7 @@ impl Resources {
         let svc = self.service.clone();
         let job = self
             .rt
-            .spawn_blocking(move || svc.list_resource_worlds(&id));
+            .spawn_blocking(move || svc.review_resource_worlds(&id));
         cx.spawn(async move |v, cx| {
             let r = job
                 .await

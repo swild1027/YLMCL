@@ -654,7 +654,7 @@ impl Transfers {
             .then_some((detail.task_id.as_str(), detail.execution_id.as_str()))
     }
 
-    fn check_receipt(&mut self, r: ylmcl_contract::ResourceHandleRequest, cx: &mut Context<Self>) {
+    fn check_receipt(&mut self, r: ylmcl_contract::ResourceReceipt, cx: &mut Context<Self>) {
         let Some((task_id, execution_id)) = self.active_attempt() else {
             return;
         };
@@ -662,7 +662,7 @@ impl Transfers {
         let svc = self.service.clone();
         let task = self
             .runtime
-            .spawn_blocking(move || svc.check_resource_file(r));
+            .spawn_blocking(move || svc.check_reviewed_resource(&r));
         cx.spawn(async move |v, cx| {
             let r = task
                 .await
@@ -1372,10 +1372,6 @@ impl Render for Transfers {
                     })
                     .filter(|r| Some(&r.instance_id) == detail.instance_id.as_ref())
             {
-                let target = ylmcl_contract::ResourceHandleRequest {
-                    instance_id: r.instance_id.clone(),
-                    receipt_id: r.receipt_id.clone(),
-                };
                 body = body
                     .child(format!(
                         "安装位置：{} · {}",
@@ -1388,7 +1384,7 @@ impl Render for Transfers {
                                 .outline()
                                 .label("核对文件收据")
                                 .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.check_receipt(target.clone(), cx)
+                                    s.check_receipt(r.clone(), cx)
                                 })),
                         ),
                     );

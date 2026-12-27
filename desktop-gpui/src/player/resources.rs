@@ -273,7 +273,7 @@ pub struct Resources {
     provider_detail: Option<providers::Detail>,
     loader_id: String,
     world_id: Option<String>,
-    worlds: Result<Vec<String>, String>,
+    worlds: Result<Vec<ylmcl_app::DataPackWorld>, String>,
     world_loading: bool,
     world_epoch: u64,
     window: AnyWindowHandle,
@@ -498,6 +498,10 @@ impl Resources {
                     if s.installing {
                         return;
                     }
+                    if !s.worlds.as_ref().is_ok_and(|all| all.iter().any(|w| w.folder() == id)) {
+                        return;
+                    }
+                    s.files_error = None;
                     s.world_id = Some(id.clone());
                     cx.notify();
                 }),

@@ -25,6 +25,9 @@ use crate::{modpack, resource_source, runtime, AppService};
 
 use crate::game_files::GameDirs;
 use ylmcl_contract::CommandProblem;
+mod worlds;
+pub use worlds::DataPackWorld;
+use worlds::WorldWrite;
 
 impl AppService {
     /// Names are for display only. Never send an error string to the OS.
@@ -205,6 +208,7 @@ fn read_receipt(path: &Path, instance_id: &str, game_dir: &Path) -> Option<Resou
                 .file_stem()
                 .is_some_and(|id| id == receipt.receipt_id.as_str())
             && receipt.validate().is_ok()
+            && worlds::matches_world(game_dir, receipt)
     };
     match serde_json::from_slice(&bytes).ok()? {
         DiskReceipt::Existing(record) => {
@@ -225,6 +229,39 @@ fn read_receipt(path: &Path, instance_id: &str, game_dir: &Path) -> Option<Resou
             && published_bytes_match(game_dir, &pending_install))
         .then_some(pending_install),
     }
+}
+
+fn handle_of(receipt: &ResourceReceipt) -> ResourceHandleRequest {
+    ResourceHandleRequest {
+        instance_id: receipt.instance_id.clone(),
+        receipt_id: receipt.receipt_id.clone(),
+    }
+}
+
+// The slot ID survives upgrades. A row, project or completed download can
+// still describe older bytes even when the new receipt is perfectly valid.
+fn require_review(
+    current: &ResourceReceipt,
+    shown: Option<&ResourceReceipt>,
+    writing: bool,
+) -> Result<(), CommandError> {
+    if let Some(old) = shown {
+        if !same_slot(current, old)
+            || old.source_id != current.source_id
+            || old.project_id != current.project_id
+            || old.version_id != current.version_id
+            || old.file_id != current.file_id
+            || old.sha1 != current.sha1
+            || old.size_bytes != current.size_bytes
+            || old.installed_unix_ms != current.installed_unix_ms
+            || (writing && old.enabled != current.enabled)
+        {
+            return Err(CommandError::invalid_argument(
+                "这份资源已更新或状态已变化。请重新读取已安装资源，核对当前版本。",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn same_slot(current: &ResourceReceipt, next: &ResourceReceipt) -> bool {
@@ -795,15 +832,11 @@ impl AppService {
             .map_err(|_| CommandError::invalid_argument("游戏目录已变化。"))?
             .to_string_lossy()
             .replace('\\', "/");
-        if matches!(target, ResourceInstallTarget::DataPacks { .. }) {
-            let world = dir.parent().map(Path::to_path_buf).unwrap_or_default();
-            if !world.is_dir() {
-                return Err(CommandError::invalid_argument(format!(
-                    "world {} does not exist in this instance; a data pack needs an existing world",
-                    world.display()
-                )));
-            }
-        }
+        let world = if matches!(target, ResourceInstallTarget::DataPacks { .. }) {
+            WorldWrite::begin(&dirs, &target, job.data_pack_world())?
+        } else {
+            None
+        };
         std::fs::create_dir_all(&dir).map_err(|error| {
             crate::download_problem::io_error(
                 CommandError::new(
@@ -893,6 +926,11 @@ impl AppService {
         let receipt = ResourceReceipt {
             receipt_id: previous
                 .map(|receipt| receipt.receipt_id.clone())
+                .or_else(|| {
+                    world
+                        .as_ref()
+                        .map(|bound| bound.world().receipt_id(&relative_path))
+                })
                 .unwrap_or_else(|| {
                     sha1_hex(format!("{}:{relative_path}", request.instance_id).as_bytes())
                 }),
@@ -915,6 +953,9 @@ impl AppService {
         receipt.validate()?;
         job.admit_publication().await?;
         let current = GameDirs::for_write(data_dir, &request.instance_id, guard)?;
+        if let Some(world) = &world {
+            world.recheck(&current)?;
+        }
         if current.writable != dirs.writable || location(&dir).as_ref() != Some(&before) {
             return Err(CommandError::invalid_argument(
                 "下载期间资源目录已变化，未安装。",
@@ -1357,8 +1398,20 @@ fn ensure_not_required(
 impl AppService {
     /// Directory ids from this instance's actual saves folder, ready for the UI.
     pub fn list_resource_worlds(&self, instance_id: &str) -> Result<Vec<String>, CommandError> {
-        let dirs = crate::game_files::GameDirs::load(self.require_data_dir()?, instance_id)?;
-        let entries = match std::fs::read_dir(dirs.writable.join("saves")) {
+        Ok(self
+            .review_resource_worlds(instance_id)?
+            .into_iter()
+            .map(|w| w.folder().to_owned())
+            .collect())
+    }
+
+    pub fn review_resource_worlds(
+        &self,
+        instance_id: &str,
+    ) -> Result<Vec<DataPackWorld>, CommandError> {
+        let dirs = GameDirs::load(self.require_data_dir()?, instance_id)?;
+        let saves = dirs.checked_path(Path::new("saves"))?;
+        let entries = match std::fs::read_dir(saves) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => {
@@ -1372,11 +1425,16 @@ impl AppService {
         for entry in entries {
             let entry = entry
                 .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
-            if entry.path().join("level.dat").is_file() {
-                worlds.push(entry.file_name().to_string_lossy().into_owned());
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if let Ok(world) = DataPackWorld::observe(&dirs, instance_id, &name) {
+                if world.has_level() {
+                    worlds.push(world);
+                }
             }
         }
-        worlds.sort();
+        worlds.sort_unstable_by(|a, b| a.folder().cmp(b.folder()));
         Ok(worlds)
     }
 
@@ -1404,6 +1462,21 @@ impl AppService {
         &self,
         request: ResourceHandleRequest,
     ) -> Result<ylmcl_contract::ResourceFileCheck, CommandError> {
+        self.check_resource_at(request, None)
+    }
+
+    pub fn check_reviewed_resource(
+        &self,
+        shown: &ResourceReceipt,
+    ) -> Result<ylmcl_contract::ResourceFileCheck, CommandError> {
+        self.check_resource_at(handle_of(shown), Some(shown))
+    }
+
+    fn check_resource_at(
+        &self,
+        request: ResourceHandleRequest,
+        shown: Option<&ResourceReceipt>,
+    ) -> Result<ylmcl_contract::ResourceFileCheck, CommandError> {
         use ylmcl_contract::ResourceFileCheck as Check;
         request.validate()?;
         let data = self.require_data_dir()?;
@@ -1415,6 +1488,7 @@ impl AppService {
         )
         .filter(|r| r.receipt_id == request.receipt_id)
         .ok_or_else(|| CommandError::invalid_argument("在目标实例中找不到可读取的安装收据。"))?;
+        require_review(&receipt, shown, false)?;
         let active = active_path(&instance.game_dir, &receipt);
         let disabled = disabled_path(&instance.game_dir, &receipt);
         let (expected, alternate) = if receipt.enabled {
@@ -1464,15 +1538,32 @@ impl AppService {
         &self,
         request: ResourceHandleRequest,
     ) -> Result<ResourceInstalledResponse, CommandError> {
+        let warnings = self.remove_resource_at(&request, None)?;
+        let mut result = self.list_installed_resources(&request.instance_id)?;
+        result.dependency_warnings = warnings;
+        Ok(result)
+    }
+
+    /// The UI reloads its own list. Do not turn a failed second read into
+    /// a claim that deletion failed after the file was already removed.
+    pub fn remove_reviewed_resource(
+        &self,
+        shown: &ResourceReceipt,
+    ) -> Result<Vec<String>, CommandError> {
+        self.remove_resource_at(&handle_of(shown), Some(shown))
+    }
+
+    fn remove_resource_at(
+        &self,
+        request: &ResourceHandleRequest,
+        shown: Option<&ResourceReceipt>,
+    ) -> Result<Vec<String>, CommandError> {
         request.validate()?;
         let instance = self.instance(&request.instance_id)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-remove".to_string());
         let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
-        let warnings = self.remove_resource_locked(&request, &guard, None)?;
-        let mut result = self.list_installed_resources(&request.instance_id)?;
-        result.dependency_warnings = warnings;
-        Ok(result)
+        self.remove_resource_locked(request, &guard, None, shown)
     }
 
     pub(crate) fn remove_resource_locked(
@@ -1480,6 +1571,7 @@ impl AppService {
         request: &ResourceHandleRequest,
         guard: &runtime::GameWriteGuard,
         confirmed: Option<(&Path, ylmcl_storage::deployment::Identity, &str)>,
+        shown: Option<&ResourceReceipt>,
     ) -> Result<Vec<String>, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?;
@@ -1492,6 +1584,8 @@ impl AppService {
             ))
         })?;
         check_slot(&dirs, &receipt)?;
+        require_review(&receipt, shown, true)?;
+        let world = worlds::guard_receipt(&dirs, &receipt)?;
         let warnings = ensure_not_required(data_dir, &dirs.root, &receipt)?;
 
         let storage = |path: &Path, action: &str, error: std::io::Error| {
@@ -1555,6 +1649,9 @@ impl AppService {
             }
             crate::mods::require_mod_removal_identity(path, id)?;
         }
+        if let Some(guard) = &world {
+            guard.recheck(&dirs)?;
+        }
         for candidate in removable {
             std::fs::remove_file(&candidate).map_err(|e| storage(&candidate, "remove", e))?;
         }
@@ -1567,17 +1664,40 @@ impl AppService {
         &self,
         request: ResourceSetEnabledRequest,
     ) -> Result<ResourceToggleOutcome, CommandError> {
+        self.set_resource_at(request, None)
+    }
+
+    pub fn toggle_reviewed_resource(
+        &self,
+        shown: &ResourceReceipt,
+    ) -> Result<ResourceToggleOutcome, CommandError> {
+        self.set_resource_at(
+            ResourceSetEnabledRequest {
+                instance_id: shown.instance_id.clone(),
+                receipt_id: shown.receipt_id.clone(),
+                enabled: !shown.enabled,
+            },
+            Some(shown),
+        )
+    }
+
+    fn set_resource_at(
+        &self,
+        request: ResourceSetEnabledRequest,
+        shown: Option<&ResourceReceipt>,
+    ) -> Result<ResourceToggleOutcome, CommandError> {
         request.validate()?;
         let instance = self.instance(&request.instance_id)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-toggle".to_string());
         let _guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
-        self.set_resource_enabled_locked(request, &_guard)
+        self.set_resource_enabled_locked(request, &_guard, shown)
     }
     pub(crate) fn set_resource_enabled_locked(
         &self,
         request: ResourceSetEnabledRequest,
         guard: &runtime::GameWriteGuard,
+        shown: Option<&ResourceReceipt>,
     ) -> Result<ResourceToggleOutcome, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?.to_path_buf();
@@ -1592,7 +1712,9 @@ impl AppService {
                         request.receipt_id
                     ))
                 })?;
+            require_review(&receipt, shown, true)?;
             check_slot(&dirs, &receipt)?;
+            let world = worlds::guard_receipt(&dirs, &receipt)?;
             let active = active_path(game_dir, &receipt);
             let disabled = disabled_path(game_dir, &receipt);
             let observed = observe_resource_slot(&active, &disabled)?.ok_or_else(|| {
@@ -1622,6 +1744,9 @@ impl AppService {
                         return Err(problem);
                     }
                 }
+            }
+            if let Some(guard) = &world {
+                guard.recheck(&dirs)?;
             }
             apply_receipted_slot(
                 &data_dir,

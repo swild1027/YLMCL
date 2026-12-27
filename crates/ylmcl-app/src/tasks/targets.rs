@@ -25,6 +25,16 @@ impl Job {
         *reservation = Some(guard);
         Ok(())
     }
+    pub(crate) fn data_pack_world(&self) -> Option<crate::DataPackWorld> {
+        self.task_record
+            .lock()
+            .unwrap()
+            .as_ref()?
+            .data_pack_world
+            .as_deref()
+            .cloned()
+    }
+
     pub(crate) fn pinned_cache(&self) -> Option<Option<PathBuf>> {
         self.task_record
             .lock()

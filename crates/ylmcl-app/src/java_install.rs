@@ -367,31 +367,25 @@ impl AppService {
                 .ok_or_else(|| CommandError::invalid_argument("未找到该受管 Java。"))?;
             let dir = managed.dir;
             let files = crate::instances::removal::Inventory::runtime(&dir, true)?;
+            let affected = crate::java_remove::affected_games(&data, &dir)?;
             if let Some(preview) = &confirmation {
                 let executable = managed
                     .receipt
                     .map(|r| dir.join(r.executable))
                     .unwrap_or_else(|_| dir.clone());
-                if crate::java_remove::witness(&dir, &executable, Some(&id), &files)?
+                if crate::java_remove::witness(&dir, &executable, Some(&id), &files, &affected)?
                     != preview.confirmation
                 {
                     return Err(CommandError::invalid_argument(
-                        "Java 安装位置已变化，请重新确认。",
+                        "Java 安装内容、位置或使用它的游戏已变化。请关闭窗口，重新核对删除范围。",
                     ));
                 }
             }
             crate::storage_center::protect_removal(&data, &dir)?;
-            for instance in crate::instances::list(&data)?
-                .instances
-                .into_iter()
-                .filter(|_| confirmation.is_none())
-            {
-                if instance.java.as_ref().is_some_and(|java_path| {
-                    java::key(&java_path.path).starts_with(java::key(&dir))
-                }) {
+            if confirmation.is_none() {
+                if let Some((_, name, _)) = affected.first() {
                     return Err(CommandError::invalid_argument(format!(
-                        "实例「{}」仍指定此 Java，请先更换或恢复自动选择。",
-                        instance.name
+                        "实例「{name}」仍指定此 Java，请先更换或恢复自动选择。"
                     )));
                 }
             }

@@ -56,6 +56,8 @@ pub(crate) struct TaskRecord<R = Arc<Value>> {
     owned_instance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pack_root: Option<crate::storage_center::Location>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data_pack_world: Option<Box<crate::DataPackWorld>>,
     cache: Option<PathBuf>,
     #[serde(skip)]
     foreign: bool,
@@ -771,6 +773,16 @@ impl Tasks {
         data_dir: Option<&Path>,
         cache: Option<PathBuf>,
     ) -> Result<(), CommandError> {
+        self.register_bound(job, recipe, data_dir, cache, None)
+    }
+    fn register_bound(
+        &self,
+        job: &Arc<Job>,
+        recipe: DownloadRecipe,
+        data_dir: Option<&Path>,
+        cache: Option<PathBuf>,
+        world: Option<crate::DataPackWorld>,
+    ) -> Result<(), CommandError> {
         if job.task_record.lock().unwrap().is_some() {
             return Ok(());
         }
@@ -779,6 +791,7 @@ impl Tasks {
         let source_page = crate::url_download::public_source(&recipe);
         let title = job.activity().title;
         let record = TaskRecord {
+            data_pack_world: world.map(Box::new),
             pack_root: if kind.is_pack() {
                 data_dir
                     .map(|data| crate::storage_center::bind_pack_root(data, None))

@@ -114,11 +114,31 @@ fn validate_standalone(root: &Path, executable: &Path) -> Result<(), CommandErro
     Ok(())
 }
 
+/// Names alone do not distinguish two copies of the same game.
+pub(crate) fn affected_games(
+    data: &Path,
+    root: &Path,
+) -> Result<Vec<(String, String, PathBuf)>, CommandError> {
+    let key = java::key(root);
+    let mut affected = Vec::new();
+    for instance in crate::instances::list(data)?.instances {
+        if let Some(java_path) = instance.java {
+            let path = java::key(&java_path.path);
+            if path.starts_with(&key) {
+                affected.push((instance.id, instance.name, path));
+            }
+        }
+    }
+    affected.sort_unstable();
+    Ok(affected)
+}
+
 pub(crate) fn witness(
     root: &Path,
     executable: &Path,
     managed: Option<&str>,
     inventory: &crate::instances::removal::Inventory,
+    affected: &[(String, String, PathBuf)],
 ) -> Result<String, CommandError> {
     let identity = ylmcl_storage::directory_identity(root)
         .map_err(java::error)?
@@ -131,6 +151,7 @@ pub(crate) fn witness(
         managed,
         receipt,
         &inventory.digest,
+        affected,
     ))
     .map_err(java::error)?;
     Ok(ylmcl_storage::hash_bytes(
@@ -164,17 +185,7 @@ fn describe(
     } else {
         runtime_root(&runtime.path)?
     };
-    let key = java::key(&root);
-    let mut instances = Vec::new();
-    for instance in crate::instances::list(data)?.instances {
-        if instance
-            .java
-            .as_ref()
-            .is_some_and(|java_path| java::key(&java_path.path).starts_with(&key))
-        {
-            instances.push(instance.name);
-        }
-    }
+    let affected = affected_games(data, &root)?;
     let inventory = crate::instances::removal::Inventory::runtime(&root, committing)?;
     Ok((
         JavaDeletePreview {
@@ -183,11 +194,12 @@ fn describe(
                 &runtime.path,
                 runtime.managed_id.as_deref(),
                 &inventory,
+                &affected,
             )?,
             path: runtime.path.clone(),
             root,
             version: runtime.version.clone(),
-            instances,
+            instances: affected.into_iter().map(|(_, name, _)| name).collect(),
         },
         inventory,
     ))
@@ -238,7 +250,7 @@ impl AppService {
                 || expected.is_some_and(|value| value != preview.confirmation)
             {
                 return Err(CommandError::invalid_argument(
-                    "Java 安装位置已变化，请重新确认。",
+                    "Java 安装内容、位置或使用它的游戏已变化。请关闭窗口，重新核对删除范围。",
                 ));
             }
             if runtime.managed_id.is_some() {

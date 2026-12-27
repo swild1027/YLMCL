@@ -9,7 +9,7 @@ assert(binary && out, "Pass a debug ui-replay executable and a fresh output dire
 const output = resolve(out);
 await mkdir(output);
 const retry = process.argv.includes("--retry");
-for (const branch of retry ? ["twins"] : ["mod", "curse", "twins"]) {
+for (const branch of retry ? ["twins"] : ["mod", "curse", "twins", "world"]) {
   const root = join(output, branch);
   await mkdir(root);
   await withTestWindow(root, async (work) => {
@@ -60,7 +60,52 @@ for (const branch of retry ? ["twins"] : ["mod", "curse", "twins"]) {
     };
     try {
       await call("resize", { width: 1050, height: 700 });
-      if (branch === "mod" || branch === "curse") {
+      if (branch === "world") {
+        await wait("play");
+        const instance = (await status()).selected;
+        const profiles = (await readdir(data)).filter(n => n.startsWith("ylmcl-ui-replay-"));
+        assert.equal(profiles.length, 1);
+        assert(/^i-[a-z0-9-]+$/.test(instance));
+        const saves = join(data, profiles[0], "instances", instance, "game", "saves");
+        const original = join(saves, "竹林");
+        const saved = join(saves, "竹林旧进度");
+        await mkdir(original, {recursive:true});
+        await writeFile(join(original, "level.dat"), "original", {flag:"wx"});
+        await click("game-catalog");
+        await click("数据包");
+        await wait("search-resources");
+        await label("搜索数据包", "TextInput");
+        await call("type", {text:"worldprobe"});
+        await click("search-resources");
+        await click("modrinth-v2:worldprobe");
+        await click("file:worldfile");
+        await wait("confirm-file","disabled");
+        await pause(400);
+        await label("目标世界", "ComboBox");
+        await click("option-竹林");
+        await capture("01-confirm");
+        await rename(original, saved);
+        await mkdir(original);
+        await writeFile(join(original, "level.dat"),"new world", {flag:"wx"});
+        await click("confirm-file");
+        await wait("confirm-file","disabled");
+        await pause(500);
+        const stale = await capture("02-cleared");
+        assert(stale.some(e=>e.id==="confirm-file" && e.disabled));
+        assert(stale.some(e=>e.id==="cancel-file" && !e.disabled));
+        await label("目标世界","ComboBox");
+        await wait("option-竹林旧进度");
+        const choices=await capture("03-refreshed");
+        assert(choices.some(e=>e.id==="option-竹林"));
+        await click("option-竹林旧进度");
+        await click("confirm-file");
+        await wait("receipt-target");
+        await capture("04-installed");
+        assert.equal((await readFile(join(saved,"datapacks","moss.zip"))).toString("ascii",0,2), "PK");
+        assert.deepEqual(await readdir(original), ["level.dat"]);
+        assert.equal(await readFile(join(original,"level.dat"),"utf8"),"new world");
+        assert.equal(await readFile(join(saved,"level.dat"),"utf8"),"original");
+      } else if (branch === "mod" || branch === "curse") {
         await wait("play");
         await click("game-catalog");
         await click("模组");
@@ -208,7 +253,25 @@ for (const branch of retry ? ["twins"] : ["mod", "curse", "twins"]) {
         assert(remove);
         await click(remove.id);
         await capture("08-before-remove");
-        await click("keep-" + remove.id.slice(4));
+        const receiptId = remove.id.slice(4);
+        await click("keep-" + receiptId);
+        // An update can reuse the same slot and even the same payload. A
+        // confirmation shown before that update must not remove the new one.
+        await click(remove.id);
+        const receiptPath = join(data, profiles[0], "acquisition", "receipts", receiptId + ".json");
+        const current = JSON.parse(await readFile(receiptPath, "utf8"));
+        assert.equal(current.receipt_id, receiptId);
+        const next = {...current, file_id:"qa-new",version_id:"qa-new",installed_unix_ms:current.installed_unix_ms+1};
+        const originalBytes = await readFile(target);
+        await writeFile(receiptPath, JSON.stringify(next));
+        await click("remove-" + receiptId);
+        await wait("reload-receipts");
+        await wait("remove-" + receiptId, "absent");
+        assert.deepEqual(await readFile(target), originalBytes);
+        assert.deepEqual(JSON.parse(await readFile(receiptPath,"utf8")),next);
+        await capture("08-stale-resource");
+        await click("reload-receipts");
+        await wait(remove.id);
         const first = games.find(
           (e) => e.id?.startsWith("library-play:") && e.label.includes("同名 1"),
         );
@@ -250,5 +313,5 @@ for (const branch of retry ? ["twins"] : ["mod", "curse", "twins"]) {
   });
 }
 console.log(
-  retry ? "PASS conflict protected original, task retry updated resource receipt for the second game" : "PASS incompatible game, credentials and back navigation, two same-name games, loopback resource installation, task, manager and both receipts",
+  retry ? "PASS conflict protected original, task retry updated resource receipt for the second game" : "PASS incompatible game, credentials and back navigation, two same-name games, loopback install, stale world and receipt, explicit reselection",
 );

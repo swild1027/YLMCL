@@ -51,8 +51,43 @@ impl AppService {
     }
     pub fn start_download(
         &self,
-        mut recipe: DownloadRecipe,
+        recipe: DownloadRecipe,
     ) -> Result<DownloadTaskSnapshot, CommandError> {
+        self.start_bound_download(recipe, None)
+    }
+
+    pub fn start_data_pack_download(
+        &self,
+        request: ylmcl_contract::ResourceInstallRequest,
+        reviewed: crate::DataPackWorld,
+    ) -> Result<DownloadTaskSnapshot, CommandError> {
+        self.start_bound_download(DownloadRecipe::Resource(request), Some(reviewed))
+    }
+
+    fn start_bound_download(
+        &self,
+        mut recipe: DownloadRecipe,
+        reviewed: Option<crate::DataPackWorld>,
+    ) -> Result<DownloadTaskSnapshot, CommandError> {
+        let world = match &recipe {
+            DownloadRecipe::Resource(r)
+                if matches!(
+                    r.target,
+                    Some(ylmcl_contract::ResourceInstallTarget::DataPacks { .. })
+                ) =>
+            {
+                r.validate()?;
+                Some(crate::DataPackWorld::bind(
+                    self,
+                    r.target.as_ref().expect("data pack"),
+                    reviewed,
+                )?)
+            }
+            _ if reviewed.is_some() => {
+                return Err(CommandError::invalid_argument("请选择数据包的目标世界。"))
+            }
+            _ => None,
+        };
         // Bind legacy callers once at submission. Retry must never rebind.
         if let DownloadRecipe::ModUpdate(request) = &mut recipe {
             self.bind_mod_update(request)?;
@@ -84,11 +119,12 @@ impl AppService {
         let _admission = self.lifecycle.admit()?;
         let title = recipe_title(&recipe);
         let job = Arc::new(Job::new(crate::job::next_id(), PathBuf::new(), title));
-        self.tasks.register(
+        self.tasks.register_bound(
             &job,
             crate::url_download::durable_recipe(&recipe),
             self.config.data_dir.as_deref(),
             self.configured_file_cache(None)?,
+            world,
         )?;
         let snapshot = job.task_snapshot();
         self.dispatch_download(job, recipe);

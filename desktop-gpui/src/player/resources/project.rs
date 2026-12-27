@@ -130,12 +130,8 @@ impl Resources {
             if let Some(r) = &result.receipt {
                 let id = result.instance.clone();
                 let mods = self.category == Cat::Mod;
-                let receipt = ylmcl_contract::ResourceHandleRequest {
-                    instance_id: id.clone(),
-                    receipt_id: r.receipt_id.clone(),
-                };
+                let receipt = r.clone();
                 let key = result.job.clone();
-                let expected_receipt = r.receipt_id.clone();
                 actions = actions
                     .child(
                         Button::new("receipt-target")
@@ -152,21 +148,21 @@ impl Resources {
                             .label("核对文件收据")
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 let key = key.clone();
-                                let expected_receipt = expected_receipt.clone();
+                                let expected_receipt = receipt.clone();
                                 let req = receipt.clone();
                                 let svc = s.service.clone();
-                                let j = s.rt.spawn_blocking(move || svc.check_resource_file(req));
+                                let j =
+                                    s.rt.spawn_blocking(move || svc.check_reviewed_resource(&req));
                                 cx.spawn(async move |v, cx| {
                                     let r = j
                                         .await
                                         .map_err(|e| e.to_string())
                                         .and_then(|r| r.map_err(|e| e.message));
                                     let _ = v.update(cx, |s, cx| {
-                                        if let Some(d) =
-                                            s.delivery.as_mut().filter(|d| {
-                                                d.job == key && d.receipt.as_ref().is_some_and(|r| r.receipt_id == expected_receipt)
-                                            })
-                                        {
+                                        if let Some(d) = s.delivery.as_mut().filter(|d| {
+                                            d.job == key
+                                                && d.receipt.as_ref() == Some(&expected_receipt)
+                                        }) {
                                             d.status = r.map_or_else(
                                                 |e| e,
                                                 |v| super::tools::check_label(v).into(),

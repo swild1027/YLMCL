@@ -220,8 +220,41 @@ fn new_world(saves: &Path, name: &str) -> Result<PathBuf> {
         Err(e) => Err(error(e)),
     }
 }
+// A Windows reader may briefly hold the completed directory without
+// FILE_SHARE_DELETE. Retry only this final, non-replacing rename on a file worker.
+fn publish_directory(
+    from: &Path,
+    to: &Path,
+) -> std::result::Result<(), ylmcl_storage::StorageError> {
+    #[cfg(windows)]
+    {
+        use ylmcl_storage::{directory_identity, StorageError};
+        let identity = || {
+            let dir = |path: &Path| directory_identity(path).ok().flatten();
+            Some((dir(from)?, dir(from.parent()?)?, dir(to.parent()?)?))
+        };
+        let absent =
+            || fs::symlink_metadata(to).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let before = identity();
+        for delay in [12, 30, 60, 120] {
+            match rename_noclobber_blocking(from, to) {
+                Err(StorageError::Io { ref source, .. })
+                    if matches!(source.raw_os_error(), Some(5 | 32 | 33))
+                        && before.is_some()
+                        && absent() => {}
+                result => return result,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            if !absent() || identity() != before {
+                return Err(StorageError::PathConflict { path: to.into() });
+            }
+        }
+    }
+    rename_noclobber_blocking(from, to)
+}
+
 fn publish(stage: tempfile::TempDir, dest: &Path) -> Result<()> {
-    rename_noclobber_blocking(stage.path(), dest).map_err(error)?;
+    publish_directory(stage.path(), dest).map_err(error)?;
     let _ = stage.keep();
     Ok(())
 }

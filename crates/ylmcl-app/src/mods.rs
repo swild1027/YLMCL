@@ -1007,6 +1007,7 @@ impl AppService {
                     enabled: request.enabled,
                 },
                 guard,
+                None,
             )?;
             // Return the actual row observed by this entry point rather than silently
             // substituting the desired flag or a stale receipt.
@@ -1091,6 +1092,7 @@ impl AppService {
                 },
                 &guard,
                 Some((path, observed.identity, &observed.sha1)),
+                None,
             )?
         } else {
             require_mod_removal_identity(path, observed.identity)?;

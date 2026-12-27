@@ -703,3 +703,44 @@ fn selected_world_art_is_local_bounded_and_optional() {
     assert_eq!(fs::read(dir.join("level.dat")).unwrap(), before);
     assert_eq!(app.world_listing(&a.id).unwrap().0.len(), 1);
 }
+
+#[cfg(windows)]
+#[test]
+fn a_brief_windows_reader_can_release_the_staged_world_without_overwriting_a_rival() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    let temp = tempfile::tempdir().unwrap();
+    for rival in [false, true] {
+        let from = temp.path().join("unpublished");
+        let dest = temp.path().join("restored");
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("level.dat"), b"backup").unwrap();
+        let guard = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&from)
+            .unwrap();
+        assert!(rename_noclobber_blocking(&from, &dest).is_err());
+        let next = dest.clone();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(35));
+            if rival {
+                fs::create_dir(&next).unwrap();
+                fs::write(next.join("level.dat"), b"player").unwrap();
+            }
+            drop(guard);
+        });
+        let result = publish_directory(&from, &dest);
+        reader.join().unwrap();
+        if rival {
+            assert!(result.is_err());
+            assert_eq!(fs::read(from.join("level.dat")).unwrap(), b"backup");
+            assert_eq!(fs::read(dest.join("level.dat")).unwrap(), b"player");
+        } else {
+            result.unwrap();
+            assert_eq!(fs::read(dest.join("level.dat")).unwrap(), b"backup");
+            fs::remove_dir_all(dest).unwrap();
+        }
+    }
+}

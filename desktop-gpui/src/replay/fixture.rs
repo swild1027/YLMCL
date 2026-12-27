@@ -342,7 +342,10 @@ async fn respond(mut stream: TcpStream,loader:Option<&loader::Server>) -> io::Re
             } else if offset != 0 {
                 tokio::time::sleep(Duration::from_millis(265)).await;
             }
-            let hits = if prefix == "mossprobe" {
+            let hits = if prefix == "worldprobe" {
+                vec![json!({"project_id":"worldprobe","slug":"worldprobe","title":"苔原地貌",
+                    "description":"回放专用数据包","versions":["1.21.1"],"categories":["worldgen","datapack"]})]
+            } else if prefix == "mossprobe" {
                 vec![
                     json!({"project_id":"mossprobe","slug":"mossprobe","title":"青苔小径",
                             "description":"回放专用材质包","versions":["1.21.1"],"categories":["16x"]}),
@@ -366,7 +369,7 @@ async fn respond(mut stream: TcpStream,loader:Option<&loader::Server>) -> io::Re
                     })
                     .collect::<Vec<_>>()
             };
-            let total_hits = if matches!(prefix.as_str(), "mossprobe" | "memoryprobe") {
+            let total_hits = if matches!(prefix.as_str(), "worldprobe" | "mossprobe" | "memoryprobe") {
                 1
             } else {
                 total
@@ -402,11 +405,15 @@ async fn respond(mut stream: TcpStream,loader:Option<&loader::Server>) -> io::Re
             "200 OK",
             r#"{"available_lts_releases":[8,17,21],"available_releases":[8,17,21],"most_recent_feature_release":21,"most_recent_feature_version":21,"most_recent_lts":21,"tip_version":22}"#,
         ),
+        "/project/worldprobe" => (
+            "200 OK",
+            r#"{"id":"worldprobe","slug":"worldprobe","project_type":"mod","categories":["worldgen"],"title":"苔原地貌"}"#,
+        ),
         "/project/mossprobe" => (
             "200 OK",
             r#"{"id":"mossprobe","slug":"mossprobe","project_type":"resourcepack","title":"青苔小径"}"#,
         ),
-        path @ ("/project/mossprobe/version" | "/version/mossfile" | "/moss.zip") => {
+        path @ ("/project/mossprobe/version" | "/version/mossfile" | "/moss.zip" | "/project/worldprobe/version" | "/version/worldfile") => {
             use base64::Engine as _;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(PACK)
@@ -415,11 +422,16 @@ async fn respond(mut stream: TcpStream,loader:Option<&loader::Server>) -> io::Re
                 stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).as_bytes()).await?;
                 return stream.write_all(&bytes).await;
             }
-            let version = json!({"id":"mossfile","project_id":"mossprobe","name":"林间小径","version_number":"1.0",
-                "version_type":"release","game_versions":["1.21.1"],"loaders":["minecraft"],"dependencies":[],
+            let (file, project, title, loader) = if path.contains("world") {
+                ("worldfile", "worldprobe", "苔原地貌", "datapack")
+            } else {
+                ("mossfile", "mossprobe", "林间小径", "minecraft")
+            };
+            let version = json!({"id":file,"project_id":project,"name":title,"version_number":"1.0",
+                "version_type":"release","game_versions":["1.21.1"],"loaders":[loader],"dependencies":[],
                 "files":[{"filename":"moss.zip","primary":true,"size":bytes.len(),"url":format!("{endpoint}/moss.zip"),
                         "hashes":{"sha1":ylmcl_storage::sha1_hex(&bytes)}}]});
-            fixture_page = if path == "/version/mossfile" {
+            fixture_page = if path.starts_with("/version/") {
                 version.to_string()
             } else {
                 json!([version]).to_string()

@@ -246,6 +246,53 @@ async fn portable_java_deletion_preserves_neighbors_and_respects_live_leases() {
     assert!(result.runtimes.iter().all(|runtime| !runtime.available));
 }
 #[tokio::test]
+async fn stale_java_review_does_not_delete_a_newly_pinned_runtime() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let home = temp.path().join("portable-java");
+    let exe = home.join("bin/java.exe");
+    std::fs::create_dir_all(home.join("bin/server")).unwrap();
+    std::fs::copy(fixture_executable(temp.path()), &exe).unwrap();
+    std::fs::write(home.join("release"), "JAVA_VERSION=17.0.1").unwrap();
+    std::fs::write(home.join("bin/server/jvm.dll"), b"fixture marker").unwrap();
+    let app = AppService::new(crate::AppConfig {
+        data_dir: Some(data),
+        ..Default::default()
+    })
+    .unwrap();
+    app.add_java(exe.clone()).await.unwrap();
+    let before = app.java_delete_preview(exe.clone()).await.unwrap();
+    assert!(before.instances.is_empty());
+    let id = app
+        .create_instance(ylmcl_contract::CreateInstanceRequest::new(
+            "linked", "1.20.1",
+        ))
+        .unwrap()
+        .id;
+    let mut settings = app
+        .version_settings(&ylmcl_contract::GetVersionSettingsRequest {
+            instance_id: id.clone(),
+        })
+        .unwrap()
+        .settings;
+    settings.java = ylmcl_contract::JavaSelection::Path { path: exe.clone() };
+    app.set_version_settings(ylmcl_contract::SetVersionSettingsRequest {
+        instance_id: id,
+        settings,
+    })
+    .unwrap();
+    let current = app.java_delete_preview(exe.clone()).await.unwrap();
+    assert_eq!(current.instances, ["linked"]);
+    let result = app.delete_java_confirmed(before).await;
+    assert!(
+        result.is_err() && exe.is_file(),
+        "stale confirmation must not uninstall Java"
+    );
+    app.delete_java_confirmed(current).await.unwrap();
+    assert!(!exe.exists());
+}
+
+#[tokio::test]
 async fn java_acquisition_publishes_reuses_and_protects_lifecycle() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path();

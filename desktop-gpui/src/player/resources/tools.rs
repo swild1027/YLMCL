@@ -1,8 +1,6 @@
 use super::*;
 use gpui_kit::base::TestSupportExt as _;
-use ylmcl_contract::{
-    ResourceFileCheck, ResourceHandleRequest, ResourceReceipt, ResourceSetEnabledRequest,
-};
+use ylmcl_contract::{ResourceFileCheck, ResourceReceipt};
 pub(super) fn check_label(v: ResourceFileCheck) -> &'static str {
     match v {
         ResourceFileCheck::Verified => "内容与收据一致",
@@ -215,24 +213,19 @@ impl Receipts {
             return;
         }
         self.writing = true;
+        self.confirm = None;
+        self.seq += 1;
+        self.checks.clear();
         self.error = None;
         self.warnings.clear();
         let svc = self.svc.clone();
         let row = r.clone();
         let j = self.rt.spawn_blocking(move || {
             if remove {
-                svc.remove_resource(ResourceHandleRequest {
-                    instance_id: row.instance_id,
-                    receipt_id: row.receipt_id,
-                })
-                .map(|outcome| outcome.dependency_warnings)
+                svc.remove_reviewed_resource(&row)
             } else {
-                svc.set_resource_enabled(ResourceSetEnabledRequest {
-                    instance_id: row.instance_id,
-                    receipt_id: row.receipt_id,
-                    enabled: !row.enabled,
-                })
-                .map(|outcome| outcome.dependency_warnings)
+                svc.toggle_reviewed_resource(&row)
+                    .map(|outcome| outcome.dependency_warnings)
             }
         });
         cx.spawn(async move |v, cx| {
@@ -259,12 +252,11 @@ impl Receipts {
         let id = r.receipt_id.clone();
         let n = self.seq;
         let svc = self.svc.clone();
-        let req = ResourceHandleRequest {
-            instance_id: r.instance_id.clone(),
-            receipt_id: id.clone(),
-        };
+        let req = r.clone();
         self.checks.insert(id.clone(), "正在核对…".into());
-        let j = self.rt.spawn_blocking(move || svc.check_resource_file(req));
+        let j = self
+            .rt
+            .spawn_blocking(move || svc.check_reviewed_resource(&req));
         cx.spawn(async move |v, cx| {
             let r = j
                 .await

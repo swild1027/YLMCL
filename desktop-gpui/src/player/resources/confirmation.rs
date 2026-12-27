@@ -102,7 +102,9 @@ impl Resources {
                 let rows = self.worlds.as_deref().unwrap_or_default();
                 picker::sync(
                     &fields.world,
-                    rows.iter().map(|v| Choice::new(v, v, "")).collect(),
+                    rows.iter()
+                        .map(|v| Choice::new(v.folder(), v.folder(), ""))
+                        .collect(),
                     self.world_id.as_ref(),
                     w,
                     cx,

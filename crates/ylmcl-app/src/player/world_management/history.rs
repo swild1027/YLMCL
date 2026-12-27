@@ -285,7 +285,7 @@ impl AppService {
         let world = stage.path().join("world");
         store.restore(point, &world)?;
         verify(&world, &point.record)?;
-        rename_noclobber_blocking(&world, target).map_err(|e| e.to_string())?;
+        publish_directory(&world, target).map_err(|e| e.to_string())?;
         Ok(target.into())
     }
     pub fn recover_history(
@@ -409,7 +409,7 @@ impl AppService {
             let saves = reviewed.game.saves().map_err(|e| e.message)?;
             fs::create_dir_all(&saves).map_err(|e| e.to_string())?;
             normal(&saves).map_err(|e| e.message)?;
-            rename_noclobber_blocking(&world, &dest).map_err(|e| e.to_string())?;
+            publish_directory(&world, &dest).map_err(|e| e.to_string())?;
         }
         Ok(Published {
             instance_id: id,
