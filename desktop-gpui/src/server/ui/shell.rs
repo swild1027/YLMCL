@@ -420,7 +420,7 @@ impl Workspace {
         } else if online {
             "安装服主套件后，就能新建服务器、接入已有世界或连接远程面板。"
         } else if local && cfg!(ylmcl_closed_beta) {
-            "在内测包的「开服」文件夹找到服主套件 ZIP，直接拖到这里，无需解压。"
+            "将服主版附带的 YLMCL-Server 套件 ZIP 拖到这里，无需解压。"
         } else if local {
             "选择签名的服主套件 ZIP 即可在本机开服。"
         } else {

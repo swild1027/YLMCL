@@ -35,11 +35,11 @@ $env:RUSTUP_TOOLCHAIN = '1.100.0'
 node scripts/release/closed-beta.mjs $newOutput $jdk21 $spigotShaded $luckPermsApi
 ```
 
-[打包入口](../scripts/release/closed-beta.mjs)在内存中生成本批次套件专用密钥，只把公钥交给启动器。重建会产生新的配对。向朋友发送 Windows ZIP 即可，保留自己这一批的 `build.json` 和校验值以便核对。更换内测套件前，先使用原版停止服务并停用旧套件。不要混用不同批次的组件。
+[打包入口](../scripts/release/closed-beta.mjs)在内存中生成本批次套件专用密钥，只把公钥交给启动器。重建会产生新的配对。玩家只需「玩家版」中的 YLMCL.exe。服主使用「服主版」中的同一个 EXE 和配套 ZIP，拖入后核对并载入。保留自己这一批的 `build.json` 和校验值以便核对。更换内测套件前，先使用原版停止服务并停用旧套件。不要混用不同批次的组件。
 
-[配套文件检查](../scripts/release/beta_bundle.py)按白名单放入启动器、运行组件、可选开服包和简短说明。运行组件在交接前核对摘要。常规在线发行和开发回放各自保持原有入口。只复核内测实际依赖时，使用 `node scripts/check-architecture.mjs --product`。
+[配套文件检查](../scripts/release/beta_bundle.py)核对两份 EXE 内容相同，监控组件仅内置一份，签名套件单独提供。使用说明与许可随 EXE 内置。需要移交运行中游戏时，在资料区 native-desktop/runtime 按摘要创建或复用监控程序，在交接前重新核对文件并保持打开。已有不匹配的文件不会被覆盖或运行。常规在线发行和开发回放各自保持原有入口。只复核内测实际依赖时，使用 `node scripts/check-architecture.mjs --product`。
 
-仅修复同批次的客户端时，可以使用自己保留的可信构建回执和对应的原包解压目录。先核对原包的 SHA-256。以下命令只重建客户端，将包名和关于页的版本记录标为 HF 序号。原运行组件和套件必须逐字节相同，套件仍用原公钥验签。不要使用玩家提供的回执作为信任来源。会话、服主套件或通信协议有变动时另建批次。
+仅修复同批次的客户端时，可以使用自己保留的可信构建回执和对应的服主版目录（旧批次传原包解压目录）。先核对 SHA-256。以下命令只重建启动器，HF 序号留在构建记录中。原运行组件和套件必须逐字节相同，套件仍用原公钥验签。不要使用玩家提供的回执作为信任来源。会话、服主套件或通信协议有变动时另建批次。
 
 ```powershell
 node scripts/release/closed-beta.mjs $newOutput --client-fix $trustedBuildJson $previousFolder

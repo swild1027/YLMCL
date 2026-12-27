@@ -1,4 +1,4 @@
-//! The same short thank-you and repository addresses also travel with the ZIP.
+//! Acknowledgements, use notes and licences travel inside the executable.
 //! Only links compiled into this binary can open the browser.
 use super::*;
 use gpui_kit::component::dialog::DialogEntrance;
@@ -48,6 +48,61 @@ fn contents(cx: &App) -> Div {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(row),
         );
+    }
+    #[cfg(ylmcl_closed_beta)]
+    {
+        let mut docs = ui::row().flex_wrap();
+        for (name, body) in [
+            (
+                "使用说明",
+                include_str!("../../../scripts/release/playtest.txt"),
+            ),
+            ("LICENSE", include_str!("../../../LICENSE")),
+            ("NOTICE", include_str!("../../../NOTICE")),
+            ("第三方组件", include_str!("../../../THIRD-PARTY.md")),
+            (
+                "Apache 2.0",
+                include_str!("../../../LICENSES/Apache-2.0.txt"),
+            ),
+            (
+                "ASM",
+                include_str!("../../../LICENSES/ASM-BSD-3-Clause.txt"),
+            ),
+            (
+                "Advanced Backups",
+                include_str!("../../../LICENSES/AdvancedBackups-BSD-3-Clause.txt"),
+            ),
+        ] {
+            docs = docs.child(
+                Button::new(SharedString::from(format!("about-{name}")))
+                    .outline()
+                    .label(name)
+                    .on_click(move |_, w, cx| {
+                        w.open_dialog(cx, move |d, w, _| {
+                            d.centered()
+                                .title(name)
+                                .w((w.viewport_size().width - px(44.)).min(px(720.)))
+                                .child(
+                                    div()
+                                        .id("about-text")
+                                        .overflow_y_scroll()
+                                        .max_h((w.viewport_size().height - px(160.)).max(px(160.)))
+                                        .text_sm()
+                                        .child(
+                                            body.replace(
+                                                "@VERSION@",
+                                                include_str!(
+                                                    "../../../scripts/release/product-version.txt"
+                                                )
+                                                .trim(),
+                                            ),
+                                        ),
+                                )
+                        })
+                    }),
+            );
+        }
+        list = list.child(docs);
     }
     list
 }

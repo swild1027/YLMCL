@@ -13,16 +13,16 @@ const PREVIEW_DIRECTORY: &str = "preview-data";
 #[cfg(all(windows, ylmcl_closed_beta))]
 pub(crate) fn check_beta_folder(exe: &Path) -> Result<(), String> {
     use windows::{Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK}, core::w};
-    if ylmcl_session::supervisor_path(exe).is_file() && matches!(preview_path(exe), Ok(None)) {
+    if matches!(preview_path(exe), Ok(None)) {
         return Ok(());
     }
     // A Windows GUI process has no console on a normal double click.
     unsafe {
         let _ = MessageBoxW(None,
-            w!("请将本次内测压缩包完整解压到一个新文件夹，再打开 YLMCL.exe。\n\n请保留 runtime 文件夹，不要覆盖旧的试用包。你的游戏资料未更改。"),
-            w!("YLMCL · 请先完整解压"), MB_ICONWARNING | MB_OK);
+            w!("这个文件夹带有旧版试用标记。请把 YLMCL.exe 放到其他文件夹后打开。\n\n你的游戏资料未更改。"),
+            w!("YLMCL · 请选择其他文件夹"), MB_ICONWARNING | MB_OK);
     }
-    Err("内测程序目录不完整，或含有旧的试用标记。".into())
+    Err("无法确认此文件夹没有旧的试用标记。".into())
 }
 
 /// Materials are shared by the workbench's profile, never by an instance's

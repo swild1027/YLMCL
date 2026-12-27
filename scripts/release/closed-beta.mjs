@@ -93,8 +93,11 @@ const stage = fs.mkdtempSync(path.join(parent, '.ylmcl-beta-'));
 const bridge = path.join(stage, 'YlmclPermissions.jar');
 const suite = path.join(stage, 'suite.zip');
 const scratchPair = path.join(stage, 'pair.zip');
-const zipName = 'YLMCL-' + product + '-Windows-x64.zip';
-const archive = path.join(stage, zipName);
+const playerDir = path.join(stage, '玩家版');
+const operatorDir = path.join(stage, '服主版');
+const playerExe = path.join(playerDir, 'YLMCL.exe');
+const operatorExe = path.join(operatorDir, 'YLMCL.exe');
+const operatorZip = path.join(operatorDir, 'YLMCL-Server-' + product + '.zip');
 const supervisor = clientFix ? path.join(stage, 'ylmcl-session-supervisor.exe') : binary('ylmcl-session-supervisor');
 const launcher = binary('ylmcl-gpui');
 const manager = binary('ylmcl-server-suite');
@@ -103,13 +106,24 @@ const scratch = [scratchPair, suite, clientFix ? supervisor : bridge];
 
 function prepareBatch() {
   if (clientFix) {
-    fs.copyFileSync(path.join(input[1], 'runtime', path.basename(supervisor)), supervisor, fs.constants.COPYFILE_EXCL);
+    if (prior.layout === 'split-v1') {
+      // The trusted local build receipt identifies the embedded generation.
+      const bytes = fs.readFileSync(path.join(input[1], 'YLMCL.exe'));
+      const offset = prior.embeddedSupervisorOffset;
+      const size = prior.components[path.basename(supervisor)].size;
+      assert(Number.isSafeInteger(offset) && offset > 0 && Number.isSafeInteger(size) &&
+        size > 0 && offset + size <= bytes.length);
+      fs.writeFileSync(supervisor, bytes.subarray(offset, offset + size), {flag: 'wx'});
+    } else {
+      fs.copyFileSync(path.join(input[1], 'runtime', path.basename(supervisor)), supervisor, fs.constants.COPYFILE_EXCL);
+    }
     // The first 1.0 package already used the public name. Older batches
     // used the compatibility version. The signed bytes must still match.
-    const names = fs.readdirSync(path.join(input[1], '开服')).filter(n =>
+    const from = prior.layout === 'split-v1' ? input[1] : path.join(input[1], '开服');
+    const names = fs.readdirSync(from).filter(n =>
       [product, prior.product, release].filter(Boolean).some(v => n === 'YLMCL-Server-' + v + '.zip'));
     assert.equal(names.length, 1, 'Expected one matching server suite');
-    fs.copyFileSync(path.join(input[1], '开服', names[0]), suite, fs.constants.COPYFILE_EXCL);
+    fs.copyFileSync(path.join(from, names[0]), suite, fs.constants.COPYFILE_EXCL);
     assert.equal(sha(supervisor), prior.components[path.basename(supervisor)].sha256);
     assert.equal(sha(suite), prior.suiteSha256);
     return createPublicKey({format:'jwk', key:{kty:'OKP', crv:'Ed25519',
@@ -129,10 +143,11 @@ try {
   const publicHex = Buffer.from(publicKey.export({format:'jwk'}).x, 'base64url').toString('hex');
   env.YLMCL_SUITE_PUBLIC_KEY = publicHex;
   env.YLMCL_BETA_SUPERVISOR_SHA256 = sha(supervisor);
+  env.YLMCL_BETA_SUPERVISOR_PATH = supervisor;
   cargo('--manifest-path', 'desktop-gpui/Cargo.toml', '--bin', 'ylmcl-gpui');
   assert.equal(sha(supervisor), env.YLMCL_BETA_SUPERVISOR_SHA256);
   const receipt = JSON.parse(run(python, ['scripts/release/beta_bundle.py',
-    'pack', edition, revision, launcher, supervisor, suite, scratchPair, archive], true));
+    'pack', edition, revision, launcher, supervisor, suite, scratchPair], true));
   const [pair, sidecar] = JSON.parse(run(python, ['scripts/release/inspect.py', scratchPair, suite], true));
   assert.equal(pair.min_suite, '0.0.0');
   assert.equal(sidecar.version, release);
@@ -145,24 +160,36 @@ try {
   if (prior) assert.equal(sidecar.sha256, prior.suiteSha256);
   assert.equal(pair.inventory['ylmcl-gpui.exe'].sha256, sha(launcher));
   assert.equal(pair.inventory['ylmcl-session-supervisor.exe'].sha256, sha(supervisor));
-  assert.equal(receipt.sha256, sha(archive));
+  assert.equal(receipt.sha256, sha(launcher));
+  fs.mkdirSync(playerDir);
+  fs.mkdirSync(operatorDir);
+  for (const file of [playerExe, operatorExe]) {
+    fs.copyFileSync(launcher, file, fs.constants.COPYFILE_EXCL);
+    assert.equal(sha(file), receipt.sha256);
+  }
+  fs.copyFileSync(suite, operatorZip, fs.constants.COPYFILE_EXCL);
+  assert.equal(sha(operatorZip), sidecar.sha256);
+  assert.deepEqual(fs.readdirSync(playerDir), ['YLMCL.exe']);
+  assert.deepEqual(fs.readdirSync(operatorDir).sort(), [path.basename(operatorZip), 'YLMCL.exe'].sort());
   checkSource();
   const proof = {product, version:release, revision, windowsSigned:false, onlineUpdates:false,
     ...(prior && {hotfix, previousRevision:prior.revision}),
     suitePublicKey:publicHex, suiteSha256:sidecar.sha256, components:{...pair.inventory, ...sidecar.inventory},
     ...receipt};
   fs.writeFileSync(path.join(stage, 'build.json'), JSON.stringify(proof, null, 2) + '\n', {flag:'wx'});
-  fs.writeFileSync(path.join(stage, 'SHA256SUMS.txt'), receipt.sha256 + '  ' + zipName + '\r\n', {flag:'wx'});
+  fs.writeFileSync(path.join(stage, 'SHA256SUMS.txt'), [playerExe, operatorExe, operatorZip]
+    .map(file => sha(file) + '  ' + path.relative(stage, file).replaceAll('\\','/') + '\r\n').join(''), {flag:'wx'});
   for (const f of scratch) fs.unlinkSync(f);
   assert(!fs.existsSync(output));
   fs.renameSync(stage, output);
-  console.log('Player package', path.join(output, zipName), receipt.sha256);
+  console.log('Player EXE and operator EXE + signed suite', output, receipt.sha256);
 } finally {
   // Do not recursively remove an unexpected file or a pre-existing directory.
   if (fs.existsSync(stage) && path.dirname(stage) === parent && fs.realpathSync(stage) === stage) {
-    for (const file of [...scratch, archive, path.join(stage, 'build.json'), path.join(stage,'SHA256SUMS.txt')]) {
+    for (const file of [...scratch, playerExe, operatorExe, operatorZip, path.join(stage, 'build.json'), path.join(stage,'SHA256SUMS.txt')]) {
       if (fs.existsSync(file) && fs.lstatSync(file).isFile()) fs.unlinkSync(file);
     }
+    for (const dir of [playerDir, operatorDir]) if (fs.existsSync(dir)) fs.rmdirSync(dir);
     fs.rmdirSync(stage);
   }
 }

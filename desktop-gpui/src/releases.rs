@@ -313,7 +313,7 @@ impl Render for Panel {
         }
         if !distribution::configured() {
             let note = if cfg!(ylmcl_closed_beta) {
-                "封闭内测 · 手动更新。请将新版完整解压到新文件夹，游戏资料会保留。"
+                "封闭内测 · 手动更新。退出启动器后换用新版 YLMCL.exe，游戏资料会保留。"
             } else {
                 "这个版本不使用在线更新。"
             };
