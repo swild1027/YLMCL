@@ -160,7 +160,9 @@ impl Environment {
             self.catalog.beta = false
         }
         if jump {
-            self.anchor.scroll_to(w, cx);
+            // The catalog is the last section. Resolve the new extent at
+            // layout time, even if its heading was off screen before expansion.
+            self.page_scroll.scroll_to_bottom();
             self.anchor_focus.focus(w, cx)
         }
         self.fetch_catalog(cx)
@@ -206,6 +208,14 @@ impl Environment {
                     return;
                 }
                 s.catalog.request = None;
+                // The result may add a download button. Only follow it while
+                // still on this page and still at the bottom.
+                if s.visible
+                    && s.catalog.fold.open()
+                    && (s.page_scroll.max_offset().y + s.page_scroll.offset().y).abs() <= px(1.)
+                {
+                    s.page_scroll.scroll_to_bottom();
+                }
                 match r {
                     Ok(rows) => {
                         s.catalog.selected = rows.first().map(|r| r.id.clone());

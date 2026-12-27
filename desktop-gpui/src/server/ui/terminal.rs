@@ -80,34 +80,7 @@ impl Workspace {
                                         .child(line.styled()),
                                 )
                                 .on_click(move |_, w, cx| {
-                                    use gpui_kit::component::WindowExt;
-                                    let line = message.clone();
-                                    w.open_dialog(cx, move |d, _, _| {
-                                        let text = line.text.clone();
-                                        d.centered()
-                                            .w(px(650.))
-                                            .title("完整输出")
-                                            .child(
-                                                div()
-                                                    .id("full-log-scroll")
-                                                    .max_h(px(340.))
-                                                    .overflow_y_scroll()
-                                                    .font_family("Consolas")
-                                                    .child(line.styled()),
-                                            )
-                                            .child(
-                                                Button::new("copy-line")
-                                                    .outline()
-                                                    .label("复制这一行")
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                text.to_string(),
-                                                            ),
-                                                        )
-                                                    }),
-                                            )
-                                    });
+                                    show_line(message.clone(), w, cx);
                                 }),
                         )
                     })
@@ -225,7 +198,11 @@ impl Workspace {
                                 .child(ui::note(
                                     if filters {
                                         "没有符合筛选条件的输出"
-                                    } else if self.status.as_ref().is_some_and(|s|s.state=="disconnected") {
+                                    } else if self
+                                        .status
+                                        .as_ref()
+                                        .is_some_and(|s| s.state == "disconnected")
+                                    {
                                         "还未收到 MCDR 输出。请在概览检查本机连接。"
                                     } else if self.status.as_ref().is_some_and(Status::stopped) {
                                         "这里还没有控制台输出。外部启动的服需在原管理器查看。"
@@ -333,5 +310,132 @@ impl Workspace {
                     .label("设置快捷命令")
                     .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Preferences, cx))),
             )
+    }
+}
+
+fn show_line(line: crate::server::terminal::Line, w: &mut Window, cx: &mut App) {
+    use gpui_kit::component::WindowExt;
+    w.open_dialog(cx, move |d, _, _| {
+        let text = line.text.clone();
+        d.centered()
+            .w(px(650.))
+            .title("完整输出")
+            .child(
+                div()
+                    .id("full-log-scroll")
+                    .max_h(px(340.))
+                    .overflow_y_scroll()
+                    .font_family("Consolas")
+                    .child(line.styled()),
+            )
+            .child(
+                Button::new("copy-line")
+                    .outline()
+                    .label("复制这一行")
+                    .on_click(move |_, w, cx| crate::log_copy::copy_operator(&text, w, cx)),
+            )
+    });
+}
+
+#[cfg(all(test, feature = "headless-ui"))]
+mod log_copy_interaction {
+    use super::{Button, show_line};
+    use crate::{log_copy::copy_operator, server::terminal::Line};
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window,
+        component::Root,
+        div, px, size,
+        test::{TestAppContextExt, TestWindowExt},
+    };
+    use std::time::Duration;
+    struct Sample;
+    impl Render for Sample {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(Button::new("log-sample").label("测试输出"))
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn only_an_explicit_action_copies_the_unmasked_snapshot(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let w = cx.open_window(size(px(900.), px(620.)), |w, cx| {
+            let view = cx.new(|_| Sample);
+            Root::new(view, w, cx)
+        });
+        let wait = Duration::from_secs(3);
+        cx.wait_for(w.into(), wait, |w, _| w.try_find("log-sample").is_some())
+            .await;
+        // Remote panel, then the actual nested local output dialog.
+        for original in [false, true] {
+            let mut line = String::from("ok\nAuthorization: Bearer sample-only");
+            cx.update_window(w.into(), |_, w, cx| copy_operator(&line, w, cx))
+                .unwrap();
+            line.push_str(" later output");
+            cx.wait_for(w.into(), wait, |w, _| {
+                w.try_find("log-copy-original").is_some()
+            })
+            .await;
+            let masked = "ok\n[已隐藏敏感参数]";
+            assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), masked);
+            if original {
+                cx.update_window(w.into(), |_, w, cx| w.click("log-copy-original", cx))
+                    .unwrap();
+            } else {
+                cx.simulate_keystrokes(w.into(), "escape");
+            }
+            cx.wait_for(w.into(), wait, |w, _| {
+                w.try_find("log-copy-original").is_none()
+            })
+            .await;
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                if original {
+                    "ok\nAuthorization: Bearer sample-only"
+                } else {
+                    masked
+                }
+            );
+        }
+        cx.update_window(w.into(), |_, w, cx| {
+            let line = Line::parse("apiKey = test-only", "info".into(), &mut Default::default());
+            show_line(line, w, cx);
+        })
+        .unwrap();
+        for original in [false, true] {
+            cx.wait_for(w.into(), wait, |w, _| w.try_find("copy-line").is_some())
+                .await;
+            cx.update_window(w.into(), |_, w, cx| w.click("copy-line", cx))
+                .unwrap();
+            cx.wait_for(w.into(), wait, |w, _| w.try_find("log-copy-done").is_some())
+                .await;
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                "[已隐藏敏感参数]"
+            );
+            if original {
+                cx.update_window(w.into(), |_, w, cx| w.click("log-copy-original", cx))
+                    .unwrap();
+            } else {
+                cx.simulate_keystrokes(w.into(), "escape");
+            }
+            cx.wait_for(w.into(), wait, |w, _| {
+                w.try_find("log-copy-done").is_none() && w.try_find("copy-line").is_some()
+            })
+            .await;
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                if original {
+                    "apiKey = test-only"
+                } else {
+                    "[已隐藏敏感参数]"
+                }
+            );
+        }
     }
 }

@@ -1,7 +1,7 @@
 // Disposable, local UI fixture. No path is provided by the caller and no
 // system file prompt is used. Only this fixture's loopback cache is cleaned.
 import assert from "node:assert/strict";
-import { mkdir, copyFile, writeFile } from "node:fs/promises";
+import { mkdir, copyFile, writeFile, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { startReplay } from "./agent-client.mjs";
 const [binary, output] = process.argv.slice(2);
@@ -78,6 +78,13 @@ try{
   assert(!await control("notices-check"));
   assert(!await control("notices-format"));
   await shot("no-subscriptions");
+  const version=(await readFile(new URL("../release/product-version.txt", import.meta.url),"utf8")).trim();
+  assert.equal((await control("launcher-product-version")).label, "YLMCL "+version);
+  assert(!await control("release-compat"));
+  await click("release-tech");await wait("release-compat");
+  assert((await control("release-compat")).label.includes("内部兼容版本"));
+  await shot("technical");
+  await click("release-tech");await wait("release-compat",true);
   await click("notices-guide");await wait("notices-format");
   await shot("source-example");
   await click("notices-guide");await wait("notices-format",true);

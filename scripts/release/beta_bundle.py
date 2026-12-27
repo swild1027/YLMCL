@@ -35,6 +35,8 @@ def check_binary(binary, version, launcher=False):
 def assemble(edition, revision, launcher, supervisor, suite, pair, product):
     check(re.fullmatch(r"\d+\.\d+\.\d+-beta\.\d+(-HF[1-9]\d*)?", edition), "invalid version")
     version = edition.split("-HF")[0]
+    display_version = Path("scripts/release/product-version.txt").read_text(encoding="utf-8").strip()
+    check(re.fullmatch(r"\d+\.\d+(?:\.\d+)?", display_version), "invalid product version")
     check(re.fullmatch(r"[0-9a-f]{40}", revision), "invalid revision")
     check_binary(launcher.read_bytes(), version, True)
     check_binary(supervisor.read_bytes(), version)
@@ -48,15 +50,15 @@ def assemble(edition, revision, launcher, supervisor, suite, pair, product):
         for file in [launcher, supervisor]:
             z.write(file, file.name)
 
-    guide = Path("scripts/release/playtest.txt").read_text(encoding="utf-8").replace("@VERSION@", edition)
+    guide = Path("scripts/release/playtest.txt").read_text(encoding="utf-8").replace("@VERSION@", display_version)
     if edition != version:
-        guide = guide.replace("资料和换版", f"资料和换版\n  这是 {version} 原批次的客户端修复版。同批次套件可继续使用，无需重新载入或解除配对。")
+        guide = guide.replace("资料和换版", "资料和换版\n  本版沿用此前内测的服主套件，无需重新载入或解除配对。")
     guide = guide.replace("\n", "\r\n").encode("utf-8-sig")
-    prefix = f"YLMCL {edition}/"
+    prefix = f"YLMCL {display_version}/"
     files = {
         "YLMCL.exe": launcher,
         "runtime/ylmcl-session-supervisor.exe": supervisor,
-        f"开服/YLMCL-Server-{version}.zip": suite,
+        f"开服/YLMCL-Server-{display_version}.zip": suite,
         "关于/开源致谢.txt": Path("desktop-gpui/assets/thanks.txt"),
         "关于/LICENSE.txt": Path("LICENSE"),
         "关于/NOTICE.txt": Path("NOTICE"),
@@ -69,7 +71,7 @@ def assemble(edition, revision, launcher, supervisor, suite, pair, product):
             check(source.is_file() and not source.is_symlink(), "expected a regular file")
             z.write(source, prefix+name, compress_type=ZIP_STORED if source == suite else ZIP_DEFLATED)
         z.writestr(prefix+"开始使用.txt", guide)
-        z.writestr(prefix+"关于/版本.txt", f"YLMCL {edition}\r\n{revision}\r\n".encode("utf-8-sig"))
+        z.writestr(prefix+"关于/版本.txt", f"YLMCL {display_version}\r\n\r\n技术信息\r\n内部兼容版本  {version}\r\n构建  {edition}\r\n提交  {revision}\r\n".encode("utf-8-sig"))
     with ZipFile(product) as z:
         check(len(z.infolist()) == len(files)+2 and z.testzip() is None, "unexpected playtest ZIP")
         for name, source in files.items():

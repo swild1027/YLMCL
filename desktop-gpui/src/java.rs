@@ -56,7 +56,7 @@ pub(crate) struct Environment {
     error: Option<String>,
     show_reason: bool,
     catalog: Catalog,
-    anchor: ScrollAnchor,
+    page_scroll: ScrollHandle,
     anchor_focus: FocusHandle,
     visible: bool,
 }
@@ -207,7 +207,7 @@ impl Environment {
             error: None,
             show_reason: false,
             catalog: Catalog::new(w, cx),
-            anchor: ScrollAnchor::for_handle(scroll),
+            page_scroll: scroll,
             anchor_focus: cx.focus_handle(),
             visible: true,
         }

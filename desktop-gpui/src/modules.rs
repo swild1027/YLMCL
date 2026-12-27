@@ -403,7 +403,7 @@ impl Render for Modules {
                 .into_owned();
             let detail = proof.replaces.as_ref().map_or_else(
                 || "载入后即可进入服主端。".to_owned(),
-                |old| format!("将切换当前套件 {old}，保留服务器资料。"),
+                |old| format!("将替换已启用的套件（兼容版本 {old}），服务器资料不变。"),
             );
             body = body.child(
                 crate::ui::column()
@@ -414,13 +414,8 @@ impl Render for Modules {
                     .id("suite-drop-preview")
                     .test_support()
                     .child(crate::ui::section("发行清单签名已验证"))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("服主套件 {}", proof.version)),
-                    )
-                    .child(div().text_sm().truncate().child(label))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(label))
+                    .child(crate::ui::note(format!("技术信息 · 已签名的套件兼容版本 {}", proof.version), cx))
                     .child(crate::ui::note(detail, cx))
                     .child(crate::ui::note("确认后会逐项核对套件文件。", cx))
                     .child(

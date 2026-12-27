@@ -4,6 +4,11 @@ use std::{env, fs, path::Path};
 
 pub fn link(out: &Path, binary: &str, description: &str, icon: bool) {
     let version = env::var("CARGO_PKG_VERSION").unwrap();
+    let product = if icon {
+        include_str!("product-version.txt").trim()
+    } else {
+        version.as_str()
+    };
     let numbers: [u16; 3] = ["MAJOR", "MINOR", "PATCH"].map(|key| {
         env::var(format!("CARGO_PKG_VERSION_{key}"))
             .unwrap()
@@ -48,7 +53,7 @@ BEGIN
             VALUE "InternalName", "{binary}\0"
             VALUE "OriginalFilename", "{filename}.exe\0"
             VALUE "ProductName", "YLMCL\0"
-            VALUE "ProductVersion", "{version}\0"
+            VALUE "ProductVersion", "{product}\0"
             VALUE "LegalCopyright", "Copyright (c) YLMCL contributors\0"
         END
     END

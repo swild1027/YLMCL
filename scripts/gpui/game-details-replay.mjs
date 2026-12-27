@@ -278,6 +278,23 @@ try {
   await click("player");
   await wait("open-wardrobe");
   assert.equal((await state()).selected,original);
+  await click("game-tools");
+  await click("java");
+  await wait("java-recommend-"+original);
+  const recommendation=await find("java-recommend-"+original);
+  assert.equal(recommendation.label,"下载 Java 21");
+  await click(recommendation.id);
+  // No intervening scroll or focus command: a click must reveal the requested version.
+  await wait("java-selected-major");
+  await delay(340);
+  for(const key of ["java-catalog","java-selected-major","java-advanced"]){
+    const element=await find(key);
+    assert(element && element.bounds.y>=58 && element.bounds.y+element.bounds.height<=620,key);
+  }
+  assert.equal((await find("java-selected-major")).label,"Java 21");
+  await click("nav-back");
+  await wait("open-wardrobe");
+  assert.equal((await state()).selected,original);
   await writeFile(join(root,"evidence.json"),JSON.stringify(shots,null,2));
-  console.log("PASS game library, compact density, filtering, hover and pin, world copy reviews, history, export, mods and return",shots.length);
+  console.log("PASS game library, compact density, filtering, hover and pin, world copy reviews, history, export, mods, Java recommendation and return",shots.length);
 }finally{await app.close()}

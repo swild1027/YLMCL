@@ -38,6 +38,8 @@ checkSource();
 const version = file => fs.readFileSync(path.join(root, file, 'Cargo.toml'), 'utf8')
   .match(/^version = "([0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*)"/m)?.[1];
 const release = version('desktop-gpui');
+const product = fs.readFileSync(path.join(root, 'scripts/release/product-version.txt'), 'utf8').trim();
+assert.match(product, /^\d+\.\d+(?:\.\d+)?$/);
 assert(release && release === version('crates/ylmcl-session') &&
   release === version('crates/ylmcl-server-suite'), 'Closed beta components must be built together');
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -91,7 +93,7 @@ const stage = fs.mkdtempSync(path.join(parent, '.ylmcl-beta-'));
 const bridge = path.join(stage, 'YlmclPermissions.jar');
 const suite = path.join(stage, 'suite.zip');
 const scratchPair = path.join(stage, 'pair.zip');
-const zipName = 'YLMCL-' + edition + '-Windows-x64.zip';
+const zipName = 'YLMCL-' + product + '-Windows-x64.zip';
 const archive = path.join(stage, zipName);
 const supervisor = clientFix ? path.join(stage, 'ylmcl-session-supervisor.exe') : binary('ylmcl-session-supervisor');
 const launcher = binary('ylmcl-gpui');
@@ -102,7 +104,12 @@ const scratch = [scratchPair, suite, clientFix ? supervisor : bridge];
 function prepareBatch() {
   if (clientFix) {
     fs.copyFileSync(path.join(input[1], 'runtime', path.basename(supervisor)), supervisor, fs.constants.COPYFILE_EXCL);
-    fs.copyFileSync(path.join(input[1], '开服', 'YLMCL-Server-' + release + '.zip'), suite, fs.constants.COPYFILE_EXCL);
+    // The first 1.0 package already used the public name. Older batches
+    // used the compatibility version. The signed bytes must still match.
+    const names = fs.readdirSync(path.join(input[1], '开服')).filter(n =>
+      [product, prior.product, release].filter(Boolean).some(v => n === 'YLMCL-Server-' + v + '.zip'));
+    assert.equal(names.length, 1, 'Expected one matching server suite');
+    fs.copyFileSync(path.join(input[1], '开服', names[0]), suite, fs.constants.COPYFILE_EXCL);
     assert.equal(sha(supervisor), prior.components[path.basename(supervisor)].sha256);
     assert.equal(sha(suite), prior.suiteSha256);
     return createPublicKey({format:'jwk', key:{kty:'OKP', crv:'Ed25519',
@@ -140,7 +147,7 @@ try {
   assert.equal(pair.inventory['ylmcl-session-supervisor.exe'].sha256, sha(supervisor));
   assert.equal(receipt.sha256, sha(archive));
   checkSource();
-  const proof = {version:release, revision, windowsSigned:false, onlineUpdates:false,
+  const proof = {product, version:release, revision, windowsSigned:false, onlineUpdates:false,
     ...(prior && {hotfix, previousRevision:prior.revision}),
     suitePublicKey:publicHex, suiteSha256:sidecar.sha256, components:{...pair.inventory, ...sidecar.inventory},
     ...receipt};

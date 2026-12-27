@@ -854,11 +854,9 @@ impl Session {
                             Button::new("panel-copy-output")
                                 .outline()
                                 .label("复制当前输出")
-                                .on_click(cx.listener(|s, _, _, cx| {
+                                .on_click(cx.listener(|s, _, w, cx| {
                                     if let Some(Ok(text)) = &s.output {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            text.to_string(),
-                                        ));
+                                        crate::log_copy::copy_operator(text, w, cx);
                                     }
                                 })),
                         )

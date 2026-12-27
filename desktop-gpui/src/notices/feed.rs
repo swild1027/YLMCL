@@ -180,7 +180,7 @@ pub(super) fn publisher_items(settings: &Settings, value: Value) -> Report {
                     } else {
                         "订阅源未提供更新版本".into()
                     },
-                    detail: format!("本机 {CURRENT} · 订阅源 {candidate}"),
+                    detail: format!("本机兼容版本 {CURRENT} · 订阅源兼容版本 {candidate}"),
                     important: false,
                     actionable: newer,
                 });

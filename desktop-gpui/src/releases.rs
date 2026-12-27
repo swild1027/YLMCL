@@ -1,6 +1,8 @@
 //! Official YLMCL updates are independent of the optional notice feed.
 use crate::{file_work::FileWork, modules::Modules};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
+    assets::IconName,
     component::{
         ActiveTheme, Disableable, WindowExt,
         button::{Button, ButtonVariants},
@@ -36,6 +38,7 @@ pub struct Panel {
     offer: Option<Offer>,
     busy: bool,
     downloaded: bool,
+    technical: bool,
     message: String,
     startup_note: Option<String>,
     win: AnyWindowHandle,
@@ -61,6 +64,7 @@ impl Panel {
             offer: None,
             busy: false,
             downloaded: false,
+            technical: false,
             message: String::new(),
             startup_note: None,
         };
@@ -249,16 +253,61 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let launcher = self.target == Target::Launcher;
-        let mut body =
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(if launcher {
-                    format!("YLMCL 启动器 {}", env!("CARGO_PKG_VERSION"))
-                } else {
-                    "官方服主套件".to_owned()
-                }));
+        let mut body = div().flex().flex_col().gap_2();
+        if launcher {
+            let version = include_str!("../../scripts/release/product-version.txt").trim();
+            let title = format!("YLMCL {version}");
+            body = body.child(
+                crate::ui::row()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .id("launcher-product-version")
+                            .test_support()
+                            .role(Role::Label)
+                            .aria_label(title.clone())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        Button::new("release-tech")
+                            .outline()
+                            .label("技术信息")
+                            .icon(crate::ui::icon(if self.technical {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            }))
+                            .aria_expanded(self.technical)
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.technical = !s.technical;
+                                cx.notify();
+                            })),
+                    ),
+            );
+            if self.technical {
+                let details = format!(
+                    "内部兼容版本 {} · 用于核对启动器和服主套件的兼容性。",
+                    env!("CARGO_PKG_VERSION")
+                );
+                body = body.child(
+                    div()
+                        .id("release-compat")
+                        .test_support()
+                        .role(Role::Label)
+                        .aria_label(details.clone())
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(details),
+                );
+            }
+        } else {
+            body = body.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("官方服主套件"),
+            );
+        }
         if let Some(note) = &self.startup_note {
             body = body.child(div().text_sm().child(note.clone()));
         }
@@ -268,7 +317,12 @@ impl Render for Panel {
             } else {
                 "这个版本不使用在线更新。"
             };
-            return body.child(div().text_sm().text_color(cx.theme().muted_foreground).child(note));
+            return body.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(note),
+            );
         }
         if launcher {
             body = body.child(

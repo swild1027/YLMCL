@@ -1,5 +1,6 @@
 use super::*;
 use crate::{picker::Field, ui};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
     assets::IconName as I,
     component::{
@@ -104,7 +105,7 @@ impl Environment {
                         "打开 Java {version} 所在文件夹 · {}",
                         path_text(&path)
                     ))
-                    .tooltip(format!("打开所在文件夹\n{}",path_text(&path)))
+                    .tooltip(format!("打开所在文件夹\n{}", path_text(&path)))
                     .icon(glyph(I::FolderOpen))
                     .when(!narrow, |b| b.label("打开所在文件夹"))
                     .disabled(self.busy)
@@ -188,7 +189,14 @@ impl Environment {
                             .accessibility_label(format!("打开 {} 的版本设置", r.display_name()))
                             .tooltip(format!("{}\n打开这份游戏的启动设置", r.display_name()))
                             .max_w_full()
-                            .child(div().w_full().min_w_0().text_left().truncate().child(r.display_name()))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_left()
+                                    .truncate()
+                                    .child(r.display_name()),
+                            )
                             .font_weight(FontWeight::SEMIBOLD)
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 let id = id.clone();
@@ -267,13 +275,16 @@ impl Environment {
                 && let Some(m) = s.recommended_major
             {
                 line = line.child(
-                    div().pl(px(46.)).child(
+                    div().flex().pl(px(46.)).child(
                         Button::new(SharedString::from(format!(
                             "java-recommend-{}",
                             r.instance.id
                         )))
-                        .ghost()
+                        .outline()
+                        .h(px(34.))
+                        .icon(glyph(I::Download))
                         .label(format!("下载 Java {m}"))
+                        .tooltip("查看匹配的 Java 版本，确认后再下载")
                         .on_click(
                             cx.listener(move |s, _, w, cx| s.catalog_open(Some(m), true, w, cx)),
                         ),
@@ -340,7 +351,6 @@ impl Environment {
         let c = &self.catalog;
         let mut sec = div()
             .id("java-catalog-anchor")
-            .anchor_scroll(Some(self.anchor.clone()))
             .flex()
             .flex_col()
             .gap_3()
@@ -376,13 +386,17 @@ impl Environment {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Eclipse Temurin"),
                             )
-                            .child(muted(
-                                c.major.map_or_else(
-                                    || "OpenJDK 发行版".into(),
+                            .child({
+                                let major = c.major.map_or_else(
+                                    || "OpenJDK 发行版".to_owned(),
                                     |m| format!("Java {m}"),
-                                ),
-                                cx,
-                            )),
+                                );
+                                muted(major.clone(), cx)
+                                    .id("java-selected-major")
+                                    .test_support()
+                                    .role(Role::Label)
+                                    .aria_label(major)
+                            }),
                     ),
             )
             .child(field("主版本", &c.majors, "选择 Java 主版本", false))
