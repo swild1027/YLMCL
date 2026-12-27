@@ -18,10 +18,19 @@ impl FileLease {
     }
 
     fn open(path: &Path) -> io::Result<File> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        // In a batch every object normally shares an existing lock directory.
+        // Let the first open create the leaf. Only initialize missing parents.
+        let options = Self::open_options(true);
+        match options.open(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let Some(parent) = path.parent() else {
+                    return Err(e);
+                };
+                std::fs::create_dir_all(parent)?;
+                options.open(path)
+            }
+            result => result,
         }
-        Self::open_options(true).open(path)
     }
 
     fn open_options(create: bool) -> OpenOptions {
@@ -84,6 +93,26 @@ mod tests {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/storage");
         std::fs::create_dir_all(&base).unwrap();
         tempfile::tempdir_in(&base).unwrap()
+    }
+
+    #[test]
+    fn missing_lock_parents_are_created_only_for_creating_calls() {
+        let dir = temp_dir();
+        let parent = dir.path().join("nested/locks");
+        let path = parent.join("object.lease");
+        assert_eq!(
+            FileLease::try_acquire_existing(&path, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!parent.exists());
+        let first = FileLease::try_acquire(&path, false).unwrap().unwrap();
+        assert!(FileLease::try_acquire(&path, true).unwrap().is_none());
+        drop(first);
+        std::fs::write(&path, b"keep").unwrap();
+        drop(FileLease::acquire_exclusive(&path).unwrap());
+        assert_eq!(std::fs::read(path).unwrap(), b"keep");
     }
 
     #[test]

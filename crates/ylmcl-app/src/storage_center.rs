@@ -590,6 +590,13 @@ impl StorageLocation {
                     }
                 }
                 let path = entry.path();
+                #[cfg(windows)]
+                if let Some((len, allocated)) = ylmcl_storage::single_file_usage(&path) {
+                    stats.files += 1;
+                    stats.logical = stats.logical.saturating_add(len);
+                    stats.allocated = stats.allocated.map(|sum| sum.saturating_add(allocated));
+                    continue;
+                }
                 let Ok(m) = fs::symlink_metadata(&path) else {
                     stats.skipped += 1;
                     continue;

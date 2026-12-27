@@ -514,6 +514,19 @@ fn describe_row(
     )
 }
 
+// Cheap live metadata for display only. Keep the original fallback for
+// unavailable attributes, unusual paths and other platforms.
+fn display_size(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    if let Some((false, len, _)) = ylmcl_storage::review_metadata(path) {
+        return Some(len);
+    }
+    fs::metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+}
+
 fn row_with_description(
     relative_path: String,
     file_name: String,
@@ -522,7 +535,7 @@ fn row_with_description(
     receipt: Option<&ResourceReceipt>,
     description: (LocalModMetadata, Vec<ModIssue>),
 ) -> LocalModRow {
-    let size_bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    let size_bytes = display_size(path).unwrap_or(0);
     let (metadata, issues) = description;
     LocalModRow {
         row_id: row_id(&relative_path),
@@ -621,7 +634,7 @@ fn collect_in_dirs(
                     |(meta, issues): &(LocalModMetadata, Vec<ModIssue>)| {
                         issues.is_empty()
                             && meta.icon_digest.as_ref().is_none_or(|hash| {
-                                data_dir.join("cache/rasters").join(hash).is_file()
+                                display_size(&data_dir.join("cache/rasters").join(hash)).is_some()
                             })
                     },
                     || Ok::<_, std::convert::Infallible>(read()),

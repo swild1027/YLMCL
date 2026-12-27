@@ -118,6 +118,16 @@ pub(crate) fn stamp(path: &Path) -> Option<String> {
     ))
 }
 
+/// Read-only space accounting. Shared files still need the handle-based
+/// identity path so two hard links cannot inflate the physical total.
+pub fn single_file_usage(path: &Path) -> Option<(u64, u64)> {
+    let f = query(path)?;
+    if f.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 || f.links != 1 {
+        return None;
+    }
+    Some((f.size as u64, u64::try_from(f.allocated).ok()?))
+}
+
 /// A live observation for read-only catalogues, never a write authorization.
 /// Any missing, redirected or unrecognized object goes to the handle path.
 pub fn review_metadata(path: &Path) -> Option<(bool, u64, std::time::SystemTime)> {
@@ -141,6 +151,24 @@ pub fn review_metadata(path: &Path) -> Option<(bool, u64, std::time::SystemTime)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn usage_is_only_fast_for_individual_files_and_matches_handle_accounting() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("占用.bin");
+        assert!(single_file_usage(root.path()).is_none());
+        for size in [0, 17, 8193] {
+            std::fs::write(&path, vec![7u8; size]).unwrap();
+            let via_handle = crate::deployment::observe_usage(&path).unwrap();
+            if let Some((len, allocated)) = single_file_usage(&path) {
+                assert_eq!(len, via_handle.len);
+                assert_eq!(Some(allocated), via_handle.allocated);
+            }
+        }
+        let alias = root.path().join("second");
+        std::fs::hard_link(&path, &alias).unwrap();
+        assert!(single_file_usage(&alias).is_none());
+        assert!(single_file_usage(&path).is_none());
+    }
     #[test]
     fn available_fast_path_matches_handle_witness_and_export_metadata() {
         let dir = tempfile::tempdir().unwrap();

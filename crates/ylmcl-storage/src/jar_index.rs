@@ -12,6 +12,16 @@ pub struct JarIndex {
     reads: std::sync::atomic::AtomicUsize,
 }
 
+// Only used for the disposable description index. A miss or an unsupported
+// volume takes the ordinary handle path. Never use this to authorize edits.
+fn description_stamp(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    if let Some(stamp) = crate::by_name::stamp(path) {
+        return Some(stamp);
+    }
+    file_stamp(path)
+}
+
 impl JarIndex {
     /// Contention or an unwritable cache must not make a real JAR disappear.
     pub fn open(cache: &Path) -> Option<Self> {
@@ -64,7 +74,7 @@ impl JarIndex {
         usable: impl Fn(&T) -> bool,
         read: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let Some(before) = file_stamp(path) else {
+        let Some(before) = description_stamp(path) else {
             self.reads
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return read();
@@ -90,7 +100,7 @@ impl JarIndex {
         self.reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let value = read()?;
-        if usable(&value) && file_stamp(path).as_ref() == Some(&before) {
+        if usable(&value) && description_stamp(path).as_ref() == Some(&before) {
             if let (Ok(bytes), Ok(conn)) = (serde_json::to_vec(&value), self.connection.lock()) {
                 if let Ok(mut insert) = conn.prepare_cached("INSERT OR REPLACE INTO descriptions(name,parser,stamp,body) VALUES(?1,?2,?3,?4)") {
                     if insert.execute(params![name, parser, before, bytes]).is_ok() { self.dirty.store(true,std::sync::atomic::Ordering::Relaxed); }
@@ -218,6 +228,36 @@ pub fn file_stamp(_: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    #[test]
+    fn same_length_change_through_another_name_invalidates_cached_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = JarIndex::open(&dir.path().join("index")).unwrap();
+        let path = dir.path().join("fixture.jar");
+        let alias = dir.path().join("alias.jar");
+        fs::write(&path, "one").unwrap();
+        fs::hard_link(&path, &alias).unwrap();
+        let read = || {
+            index
+                .describe(
+                    &path,
+                    "jar",
+                    |_: &String| true,
+                    || fs::read_to_string(&path),
+                )
+                .unwrap()
+        };
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(read(), "one");
+        fs::write(&alias, "two").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(alias)
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
+        assert_eq!(read(), "two");
+    }
+
     #[test]
     fn warm_hits_replace_and_corruption_are_disposable() {
         let dir = tempfile::tempdir().unwrap();

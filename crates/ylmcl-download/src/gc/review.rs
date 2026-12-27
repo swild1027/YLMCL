@@ -145,7 +145,8 @@ fn plan(
     let mut selected = Vec::new();
     match mode {
         CacheCleanup::Completed => {
-            selected.extend(scan.candidates.into_iter().filter(|c| c.completed))
+            selected = scan.candidates;
+            selected.retain(|c| c.completed);
         }
         CacheCleanup::Policy => for_each_policy_candidate(
             scan.candidates,

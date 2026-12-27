@@ -34,6 +34,20 @@ pub(crate) fn ordinary(meta: &fs::Metadata) -> bool {
     !meta.file_type().is_symlink()
 }
 
+/// Advisory scan only. Misses and unusual entries use the existing
+/// no-follow check. Eviction still rechecks under the cache lease.
+pub(crate) fn file_info(path: &Path) -> io::Result<Option<(u64, SystemTime)>> {
+    #[cfg(windows)]
+    if let Some((false, len, modified)) = ylmcl_storage::review_metadata(path) {
+        return Ok(Some((len, modified)));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() && ordinary(&m) => Ok(Some((m.len(), m.modified()?))),
+        Ok(_) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn directory(cache: &Path, create: bool) -> io::Result<Option<PathBuf>> {
     let mut dir = cache.to_path_buf();
     for part in [".ylmcl", "access"] {
@@ -117,13 +131,13 @@ impl AccessTimes {
                 let Some(key) = name.to_str().filter(|key| canonical_key(key)) else {
                     continue;
                 };
-                let meta = match fs::symlink_metadata(entry.path()) {
-                    Ok(meta) => meta,
+                match file_info(&entry.path()) {
+                    Ok(Some((0, modified))) => {
+                        times.insert(key.to_owned(), modified.min(now));
+                    }
+                    Ok(_) => {}
                     Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                     Err(e) => return Err(e),
-                };
-                if meta.is_file() && ordinary(&meta) && meta.len() == 0 {
-                    times.insert(key.to_owned(), meta.modified()?.min(now));
                 }
             }
         }

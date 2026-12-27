@@ -33,7 +33,7 @@ pub use directory_batch::DirectoryBatch;
 #[cfg(windows)]
 mod by_name;
 #[cfg(windows)]
-pub use by_name::review_metadata;
+pub use by_name::{review_metadata, single_file_usage};
 pub mod install;
 pub mod jar_index;
 pub mod json;

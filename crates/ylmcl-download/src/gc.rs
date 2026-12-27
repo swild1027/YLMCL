@@ -179,16 +179,16 @@ fn scan(cache: &Path, uses: &crate::access::AccessTimes) -> std::io::Result<Scan
             other_entries += 1;
             continue;
         };
-        let metadata = match fs::symlink_metadata(entry.path()) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+        let path = entry.path();
+        let (bytes, modified) = match crate::access::file_info(&path) {
+            Ok(Some(info)) => info,
+            Ok(None) => {
+                other_entries += 1;
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
         };
-        if !metadata.file_type().is_file() || !crate::access::ordinary(&metadata) {
-            other_entries += 1;
-            continue;
-        }
-        let modified = metadata.modified()?;
         let completed = name.ends_with(crate::manager::BLOB_SUFFIX);
         let mtime = if completed {
             uses.most_recent(&sha, modified)
@@ -196,9 +196,9 @@ fn scan(cache: &Path, uses: &crate::access::AccessTimes) -> std::io::Result<Scan
             modified
         };
         candidates.push(Candidate {
-            path: entry.path(),
+            path,
             sha,
-            bytes: metadata.len(),
+            bytes,
             mtime,
             modified,
             completed,
@@ -222,17 +222,25 @@ fn for_each_policy_candidate(
     mut evict: impl FnMut(&Candidate) -> std::io::Result<bool>,
 ) -> std::io::Result<()> {
     let mut total = 0u64;
-    let mut remaining = Vec::new();
-    for candidate in candidates {
+    // Compact the existing inventory in scan order. In particular, a
+    // budget preview normally retains every candidate and needs no second Vec.
+    let mut remaining = candidates;
+    let mut retained = 0;
+    for i in 0..remaining.len() {
+        let candidate = &remaining[i];
         let expired = now
             .duration_since(candidate.mtime)
             .is_ok_and(|age| age > policy.max_idle);
-        if expired && !keep.contains(&candidate.sha) && evict(&candidate)? {
+        if expired && !keep.contains(&candidate.sha) && evict(candidate)? {
             continue;
         }
         total = total.saturating_add(candidate.bytes);
-        remaining.push(candidate);
+        if retained != i {
+            remaining.swap(retained, i);
+        }
+        retained += 1;
     }
+    remaining.truncate(retained);
     if total > policy.max_bytes {
         // Give very recent fills and verified hits a reinstall window. Among
         // older entries reclaim verified replaceable bytes before unique ones.
@@ -241,13 +249,29 @@ fn for_each_policy_candidate(
         };
         let covered = check
             .map(|check| {
-                let mut batch: Vec<_> = remaining
+                // Only the largest 512 can be checked. Bound the temporary
+                // records and clone only the keys we will actually pass on.
+                use std::{cmp::Reverse, collections::BinaryHeap};
+                const LIMIT: usize = 512;
+                let mut top = BinaryHeap::with_capacity(LIMIT);
+                for c in remaining
                     .iter()
                     .filter(|c| c.completed && !recent(c) && !keep.contains(&c.sha))
-                    .map(|c| (c.sha.clone(), c.bytes))
+                {
+                    let key = (Reverse(c.bytes), &c.sha);
+                    if top.len() < LIMIT {
+                        top.push(key);
+                    } else if let Some(mut worst) = top.peek_mut() {
+                        if key < *worst {
+                            *worst = key;
+                        }
+                    }
+                }
+                let batch: Vec<_> = top
+                    .into_sorted_vec()
+                    .into_iter()
+                    .map(|(Reverse(size), key)| (key.clone(), size))
                     .collect();
-                batch.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                batch.truncate(512);
                 if batch.is_empty() {
                     HashSet::new()
                 } else {
@@ -528,6 +552,53 @@ mod tests {
         assert!(report.deleted.contains(&idle_meta));
         assert_eq!(report.bytes_freed, 6);
         assert_eq!(report.kept, 2);
+    }
+
+    #[test]
+    fn bounded_replacement_probe_keeps_the_original_order_and_tie_break() {
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(172800);
+        let candidates: Vec<_> = (0..2000)
+            .rev()
+            .map(|i| {
+                let sha = format!("{i:040x}");
+                Candidate {
+                    path: PathBuf::from(&sha),
+                    sha,
+                    bytes: 1 + i % 13,
+                    mtime: old,
+                    modified: old,
+                    completed: i % 11 != 0,
+                }
+            })
+            .collect();
+        let keep = HashSet::from([format!("{:040x}", 12)]);
+        let mut expected: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.completed && !keep.contains(&c.sha))
+            .map(|c| (c.sha.clone(), c.bytes))
+            .collect();
+        expected.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        expected.truncate(512);
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = called.clone();
+        let check: ReplacementCheck = std::sync::Arc::new(move |probes| {
+            observed.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(probes, expected);
+            HashSet::new()
+        });
+        let mut count = 0;
+        let policy = CacheGcPolicy {
+            max_bytes: 0,
+            ..Default::default()
+        };
+        for_each_policy_candidate(candidates, &policy, &keep, now, Some(&check), |_| {
+            count += 1;
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(count, 1999);
+        assert!(called.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[tokio::test]
