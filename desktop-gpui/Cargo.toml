@@ -8,6 +8,31 @@ publish = false
 # Keep the native graphics toolchain out of the headless builds.
 [workspace]
 
+# Keep the Windows desktop distribution small without changing unwinding,
+# feature sets or the workspace's CLI, supervisor and server release profiles.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
+
+# Keep speed-oriented code generation on the data path and media decoders.
+[profile.release.package]
+sha1 = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+flate2 = { opt-level = 3 }
+zlib-rs = { opt-level = 3 }
+image-webp = { opt-level = 3 }
+png = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+rustls = { opt-level = 3 }
+ylmcl-download = { opt-level = 3 }
+image = { opt-level = 3 }
+symphonia-core = { opt-level = 3 }
+zstd-sys = { opt-level = 3 }
+ring = { opt-level = 3 }
+
 [features]
 headless-ui = ["gpui-kit/test-support"]
 ui-replay = ["headless-ui", "ylmcl-app/pack-fixture", "gpui_windows/test-support"]
