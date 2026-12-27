@@ -2,7 +2,7 @@ use super::*;
 use crate::ui;
 use gpui_kit::component::{Disableable, checkbox::Checkbox};
 use std::collections::BTreeSet;
-use ylmcl_app::SharingScan;
+use ylmcl_app::{SharingControl, SharingProgress, SharingScan};
 
 pub(super) struct Selection {
     app: Arc<AppService>,
@@ -15,6 +15,8 @@ pub(super) struct Selection {
     busy: Option<&'static str>,
     error: Option<String>,
     done: Option<usize>,
+    stopped: bool,
+    work: Option<Entity<SharingWork>>,
 }
 
 pub(crate) fn open_selection(
@@ -44,11 +46,170 @@ pub(crate) fn open_selection(
         busy: None,
         error: None,
         done: None,
+        stopped: false,
+        work: None,
     });
     show(view, "游戏文件去重".into(), |s| s.busy.is_some(), w, cx);
 }
 
+pub(super) struct SharingWork {
+    control: SharingControl,
+    initial: &'static str,
+    progress: Option<SharingProgress>,
+    _watch: Task<()>,
+}
+
+impl Drop for SharingWork {
+    fn drop(&mut self) {
+        self.control.cancel();
+    }
+}
+impl SharingWork {
+    pub(super) fn start(initial: &'static str, cx: &mut App) -> (SharingControl, Entity<Self>) {
+        let control = SharingControl::default();
+        let mut updates = control.subscribe();
+        let entity = cx.new(|cx: &mut Context<Self>| Self {
+            control: control.clone(),
+            initial,
+            progress: None,
+            _watch: cx.spawn(async move |v, cx| {
+                // Sample the current operation on GPUI's own scheduler. Never
+                // wake a foreground task from the filesystem or HTTP worker.
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(90))
+                        .await;
+                    if !updates.has_changed().unwrap_or(false) {
+                        continue;
+                    }
+                    let update = *updates.borrow_and_update();
+                    if v.update(cx, |s, cx| {
+                        s.progress = Some(update);
+                        cx.notify();
+                    })
+                    .is_err()
+                    {
+                        break;
+                    }
+                }
+            }),
+        });
+        (control, entity)
+    }
+}
+impl Render for SharingWork {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stopping = self.control.cancelled();
+        let busy = self.initial;
+        let fraction = match self.progress {
+            Some(
+                SharingProgress::Verifying { done, total }
+                | SharingProgress::Checking { done, total }
+                | SharingProgress::Linking { done, total },
+            ) if total > 0 => Some(done as f32 / total as f32),
+            _ => None,
+        };
+        let (title, detail, writing) = match self.progress {
+            Some(SharingProgress::Scanning(n)) => (
+                format!("已比对 {n} 个文件"),
+                "这里只读取文件，不会更改游戏。",
+                false,
+            ),
+            Some(SharingProgress::Sources) => (
+                "正在核对 Modrinth 发行记录".into(),
+                "只发送文件指纹，不上传文件或路径。",
+                false,
+            ),
+            Some(SharingProgress::Verifying { done, total }) => (
+                format!("核对发行原件 · {done} / {total}"),
+                "正在确认原件可下载。无法快速核对时会下载完整文件。",
+                false,
+            ),
+            Some(SharingProgress::Checking { done, total }) => (
+                format!("复查本地文件 · 已完成 {done} / {total} 组"),
+                "可以停止剩余任务。已完成的组会保留。",
+                false,
+            ),
+            Some(SharingProgress::Linking { done, total }) => (
+                format!("建立硬链接 · 已完成 {done} / {total} 组"),
+                "当前批次写完后可停止。已完成的组会保留。",
+                true,
+            ),
+            None => (
+                busy.to_owned(),
+                "可取消，本次操作不会改动存档和配置。",
+                false,
+            ),
+        };
+        ui::column()
+            .gap_3()
+            .child(
+                div()
+                    .id("dedup-progress")
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label(title.clone())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .when_some(fraction, |d, p| {
+                d.child(
+                    div()
+                        .w_full()
+                        .h(px(5.))
+                        .rounded_full()
+                        .bg(cx.theme().secondary)
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(cx.theme().primary)
+                                .w(relative(p)),
+                        ),
+                )
+            })
+            .child(quiet(
+                if stopping {
+                    "正在等待当前操作安全结束，请稍候。"
+                } else {
+                    detail
+                },
+                cx,
+            ))
+            .child(
+                actions(cx).child(
+                    Button::new("dedup-cancel")
+                        .outline()
+                        .label(if stopping {
+                            "正在停止…"
+                        } else if writing {
+                            "本批后停止"
+                        } else {
+                            "取消"
+                        })
+                        .disabled(stopping)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.control.cancel();
+                            cx.notify();
+                        })),
+                ),
+            )
+    }
+}
 impl Selection {
+    fn begin(&mut self, initial: &'static str, cx: &mut Context<Self>) -> SharingControl {
+        let (control, work) = SharingWork::start(initial, cx);
+        self.busy = Some(initial);
+        self.work = Some(work);
+        self.stopped = false;
+        control
+    }
+    fn finish_work(&mut self, cx: &App) -> bool {
+        self.busy = None;
+        self.work
+            .take()
+            .is_some_and(|task| task.read(cx).control.cancelled())
+    }
     fn label(&self, id: &str) -> String {
         self.entries
             .iter()
@@ -69,16 +230,19 @@ impl Selection {
             self.chosen.clear();
         }
         self.page = 0;
-        self.busy = Some(if online {
-            "正在向 Modrinth 核验发行记录…"
-        } else {
-            "正在本机比对文件内容…"
-        });
+        let control = self.begin(
+            if online {
+                "正在向 Modrinth 核验发行记录…"
+            } else {
+                "正在本机比对文件内容…"
+            },
+            cx,
+        );
         cx.spawn(async move |v, cx| {
             let result = if let Some(mut plan) = plan.filter(|_| online) {
                 work.run_async(async move {
                     let error = app
-                        .check_selection_sources(&mut plan)
+                        .check_sources_controlled(&mut plan, &control)
                         .await
                         .err()
                         .map(|e| e.message);
@@ -86,12 +250,17 @@ impl Selection {
                 })
                 .await
             } else {
-                work.run(move || app.scan_sharing_selection(ids))
+                work.run(move || app.scan_sharing_controlled(ids, &control))
                     .await
                     .and_then(|r| r.map(|p| (p, None)).map_err(|e| e.message))
             };
             let _ = v.update(cx, |s, cx| {
-                s.busy = None;
+                if s.finish_work(cx) {
+                    s.stopped = true;
+                    s.done = Some(0);
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok((plan, error)) => {
                         s.error = error;
@@ -117,16 +286,23 @@ impl Selection {
         let files = self.files.clone();
         let app = self.app.clone();
         let choice = std::mem::take(&mut self.chosen);
-        self.busy = Some("正在复核原件并建立硬链接…");
+        let control = self.begin("正在准备核对所选文件…", cx);
+        let total = choice.len();
         cx.spawn(async move |v, cx| {
             let result = files
-                .run_async(async move { app.apply_sharing_selection(Arc::new(plan), choice).await })
+                .run_async(async move {
+                    app.apply_sharing_controlled(Arc::new(plan), choice, control)
+                        .await
+                })
                 .await
                 .and_then(|r| r.map_err(|e| e.message));
             let _ = v.update(cx, |s, cx| {
-                s.busy = None;
+                let cancelled = s.finish_work(cx);
                 match result {
-                    Ok(n) => s.done = Some(n),
+                    Ok(n) => {
+                        s.stopped = cancelled && n < total;
+                        s.done = Some(n)
+                    }
                     Err(e) => s.error = Some(format!("请重新扫描并核对现有共享。{e}")),
                 }
                 cx.notify()
@@ -299,7 +475,7 @@ impl Selection {
             ))
         }
         if plan.count() > unknown {
-            body=body.child(ui::message("确认后仅为勾选项建立硬链接。请先关闭游戏和其他启动器，手动修改前退出共享。原目录文件会先下载发行原件核对。",true,cx));
+            body=body.child(ui::message("确认后仅为勾选项建立硬链接。请先关闭游戏和其他启动器，手动修改前退出共享。原目录文件优先核对发行指纹和下载可用性，必要时下载完整原件。",true,cx));
         }
         if plan.count() > unknown {
             let all = self.chosen.len() == plan.count() - unknown;
@@ -432,15 +608,36 @@ impl Selection {
 }
 impl Render for Selection {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(busy) = self.busy {
-            return ui::column()
-                .p_4()
-                .child(message("dedup-progress", busy, false, cx));
+        if let Some(work) = &self.work {
+            return ui::column().child(work.clone());
         }
         if let Some(n) = self.done {
-            return surface(w,ui::column().gap_2().child(message("dedup-complete",format!("已完成 {n} 组文件去重"),false,cx))
-                .child(quiet("存档和配置仍各自独立。需要手动修改共享文件时，请在存储中心的「管理已有链接」中退出共享。",cx)),actions(cx)
-                    .child(Button::new("dedup-finish").primary().label("完成").on_click(|_,w,cx|w.close_dialog(cx))));
+            let (title, detail) = if self.stopped && n == 0 {
+                ("已取消".to_owned(), "本次没有建立新的硬链接。")
+            } else if self.stopped {
+                (
+                    format!("已停止 · 已完成 {n} 组"),
+                    "已完成的硬链接会保留，剩余文件未处理。可在「管理已有链接」中退出共享。",
+                )
+            } else {
+                (
+                    format!("已完成 {n} 组文件去重"),
+                    "存档和配置仍各自独立。手动修改共享文件前，请在「管理已有链接」中退出共享。",
+                )
+            };
+            return surface(
+                w,
+                ui::column()
+                    .gap_2()
+                    .child(message("dedup-complete", title, false, cx))
+                    .child(quiet(detail, cx)),
+                actions(cx).child(
+                    Button::new("dedup-finish")
+                        .primary()
+                        .label("完成")
+                        .on_click(|_, w, cx| w.close_dialog(cx)),
+                ),
+            );
         }
         if let Some(plan) = &self.plan {
             return self.review(plan, w, cx);

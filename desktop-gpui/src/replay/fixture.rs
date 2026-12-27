@@ -312,12 +312,21 @@ async fn respond(mut stream: TcpStream,loader:Option<&loader::Server>) -> io::Re
             for (name, symbol) in [("fern", "f"), ("hill", "h")] {
                 let content = symbol.repeat(65536);
                 let hash = ylmcl_storage::sha1_hex(content.as_bytes());
-                versions.insert(hash.clone(),json!({"files":[{"hashes":{"sha1":hash},"size":content.len(),"url":format!("{endpoint}/{name}.jar")}]}));
+                let strong=ylmcl_storage::hash_bytes(content.as_bytes(),ylmcl_storage::HashAlgorithm::Sha512);
+                versions.insert(hash.clone(),json!({"files":[{"hashes":{"sha1":hash,"sha512":strong},"size":content.len(),"url":format!("{endpoint}/{name}.jar")}]}));
             }
             fixture_page = serde_json::Value::Object(versions).to_string();
             ("200 OK", fixture_page.as_str())
         }
         "/fern.jar" | "/hill.jar" => {
+            if String::from_utf8_lossy(&request).to_ascii_lowercase().contains("range: bytes=0-0") {
+                static FIRST:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(true);
+                if std::env::var_os("YLMCL_REPLAY_STOP_LINKS").is_some() && FIRST.swap(false,std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_secs(6)).await;
+                }
+                let first=if route=="/fern.jar" {"f"}else{"h"};
+                return stream.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/65536\r\nConnection: close\r\n\r\n{first}").as_bytes()).await;
+            }
             fixture_page = if route == "/fern.jar" { "f" } else { "h" }.repeat(65536);
             ("200 OK", fixture_page.as_str())
         }

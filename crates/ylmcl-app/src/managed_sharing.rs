@@ -23,7 +23,7 @@ pub(crate) mod automatic;
 mod in_place;
 pub(crate) use in_place::lookup as lookup_modrinth_artifacts;
 mod selection;
-pub use selection::SharingScan;
+pub use selection::{SharingControl, SharingProgress, SharingScan};
 const POOL: &str = "managed-sharing";
 const MARK: &str = ".ylmcl/managed-sharing.json";
 const MARK_BYTES: &[u8] = br#"{"version":1}"#;
@@ -130,8 +130,9 @@ pub struct SharingFile {
 }
 
 pub struct SharingPreview {
+    control: SharingControl,
     // Only a local, explicitly requested source check can fill this map.
-    recovery: Option<BTreeMap<String, String>>,
+    recovery: Option<BTreeMap<String, in_place::Source>>,
     pub mods: usize,
     pub packs: usize,
     pub assets: usize,
@@ -146,6 +147,10 @@ pub struct SharingPreview {
 }
 
 impl SharingPreview {
+    pub fn with_control(mut self, control: SharingControl) -> Self {
+        self.control = control;
+        self
+    }
     pub fn enables_pool(&self) -> bool {
         !self.pool_enabled
     }
@@ -169,6 +174,7 @@ impl ReviewedGame {
     }
 }
 struct ReviewedFile {
+    sha512: Option<[u8; 64]>,
     digest: String,
     sha1: String,
     bytes: u64,
@@ -965,7 +971,30 @@ fn project_pair(
     let mut projected = 0;
     let mut pending = Vec::new();
     let mut accepted = 0usize;
+    let checkpoint = |completed: usize, writing: bool| -> Result<(), CommandError> {
+        if let Some(plan) = review {
+            if plan.control.cancelled() {
+                return Err(failure(format!(
+                    "已停止，已完成 {completed} 组。其余文件未处理。"
+                )));
+            }
+            let total = plan.candidates_by_path.len();
+            plan.control.report(if writing {
+                SharingProgress::Linking {
+                    done: completed,
+                    total,
+                }
+            } else {
+                SharingProgress::Checking {
+                    done: completed,
+                    total,
+                }
+            });
+        }
+        Ok(())
+    };
     for (name, (sha, size)) in materials.files {
+        checkpoint(accepted - pending.len(), false)?;
         if automatic
             && store
                 .ledger
@@ -1066,6 +1095,7 @@ fn project_pair(
         });
         accepted += 1;
         if pending.len() == BATCH {
+            checkpoint(accepted - pending.len(), true)?;
             if projected == 0 {
                 start_pair(store, &roots, archive.as_deref(), materials.same_release)?;
             }
@@ -1076,6 +1106,7 @@ fn project_pair(
         return Err(stale_pair());
     }
     if !pending.is_empty() {
+        checkpoint(accepted - pending.len(), true)?;
         if projected == 0 {
             start_pair(store, &roots, archive.as_deref(), materials.same_release)?;
         }
@@ -1865,9 +1896,21 @@ fn check_unregistered_mods(
     known: &BTreeSet<String>,
     include_disabled: bool,
 ) -> Result<(), CommandError> {
+    check_unregistered_during(game, known, include_disabled, None)
+}
+
+fn check_unregistered_during(
+    game: &Path,
+    known: &BTreeSet<String>,
+    include_disabled: bool,
+    control: Option<&SharingControl>,
+) -> Result<(), CommandError> {
     let mods = checked(game, Path::new("mods"))?;
     if mods.try_exists().map_err(failure)? {
         for (count, entry) in fs::read_dir(mods).map_err(failure)?.enumerate() {
+            if let Some(c) = control {
+                c.check()?;
+            }
             if count == 4096 {
                 return Err(failure("mods 目录超过试点可验证范围"));
             }
@@ -2079,6 +2122,15 @@ impl AppService {
         left: &str,
         right: &str,
     ) -> Result<SharingPreview, CommandError> {
+        self.preview_sharing_controlled(left, right, SharingControl::default())
+            .await
+    }
+    pub async fn preview_sharing_controlled(
+        &self,
+        left: &str,
+        right: &str,
+        control: SharingControl,
+    ) -> Result<SharingPreview, CommandError> {
         let data = self.require_data_dir()?.to_owned();
         let (left, right) = (left.to_owned(), right.to_owned());
         let service = self.clone();
@@ -2100,6 +2152,7 @@ impl AppService {
             let volume = owner.state().map_err(failure)?.id;
             let cache = service.configured_file_cache(None).ok().flatten();
             let mut preview = SharingPreview {
+                control,
                 recovery: None,
                 mods: 0,
                 assets: 0,
@@ -2114,7 +2167,11 @@ impl AppService {
                 candidates_by_path: BTreeMap::new(),
                 pool_enabled: ledger.is_some_and(|s| s.enabled),
             };
-            for (name, (sha1, size)) in materials.files {
+            for (n, (name, (sha1, size))) in materials.files.into_iter().enumerate() {
+                preview.control.check()?;
+                if n % 16 == 0 {
+                    preview.control.report(SharingProgress::Scanning(n));
+                }
                 let mut ids = Vec::new();
                 let mut digest = String::new();
                 for (game, id) in [(&l, left.id()), (&r, right.id())] {
@@ -2166,6 +2223,7 @@ impl AppService {
                     preview.candidates_by_path.insert(
                         name,
                         ReviewedFile {
+                            sha512: None,
                             digest,
                             sha1,
                             bytes: size,

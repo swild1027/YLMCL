@@ -79,6 +79,14 @@ impl CheckedFile {
     }
 
     pub fn digest(&mut self) -> io::Result<(String, String)> {
+        self.digest_observing(|_| Ok(()))
+    }
+
+    /// Reuse this exact read for extra source evidence and cooperative cancellation.
+    pub fn digest_observing(
+        &mut self,
+        mut observe: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<(String, String)> {
         use std::io::{Read, Seek};
         self.0.rewind()?;
         let mut sha1 = sha1::Sha1::new();
@@ -89,6 +97,7 @@ impl CheckedFile {
             if n == 0 {
                 break;
             }
+            observe(&buf[..n])?;
             sha1.update(&buf[..n]);
             sha256.update(&buf[..n]);
         }

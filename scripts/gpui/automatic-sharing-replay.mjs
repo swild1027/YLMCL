@@ -18,6 +18,7 @@ for (const branch of ["empty", "older"]) {
     await mkdir(data);
     process.env.APPDATA = process.env.TEMP = process.env.TMP = data;
     process.env.YLMCL_REPLAY_LIBRARY = "recovery";
+    if (branch==="empty") process.env.YLMCL_REPLAY_STOP_LINKS="1";
     delete process.env.YLMCL_CURSEFORGE_API_KEY;
     delete process.env.YLMCL_REPLAY_OPERATOR;
     const trace = join(data, "trace");
@@ -140,6 +141,19 @@ for (const branch of ["empty", "older"]) {
         await click(hit.id);await capture("08-checked");
         for(const file of gameFiles)assert.equal((await lstat(file)).nlink,1);
         await click("dedup-apply");
+        await wait("dedup-cancel"); await capture("08-verifying");
+        await click("dedup-cancel");
+        await wait("dedup-finish");await capture("08-cancelled");
+        assert((await get("dedup-complete")).label.includes("取消"));
+        for(const file of gameFiles){
+          if(!file.includes("1.18.2"))assert.equal((await lstat(join(file,file.includes("1.21.1")?"../renamed.jar":"../hill.jar"))).nlink,1);
+        }
+        await click("dedup-finish");
+        await click("dedup-games");await click("dedup-all");await click("dedup-scan");
+        await click("dedup-verify");await wait("dedup-verify",true);await wait("dedup-apply");
+        const again=(await all()).find(c=>c.id?.startsWith("dedup-file")&&(c.label?.includes("hill.jar")||c.label?.includes("renamed.jar")));
+        assert(again);
+        await click(again.id);await click("dedup-apply");
         await wait("dedup-finish");await capture("09-done");
         const identities=[];
         for(const file of gameFiles){

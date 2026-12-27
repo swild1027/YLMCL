@@ -1,6 +1,7 @@
 //! Instance storage desk. Backend reports own eligibility, byte accounting,
 //! file identity, and retirement progress.
 use super::*;
+use super::selection::SharingWork;
 use crate::picker::{self, Choice, Confirm, Field, Picker};
 use gpui_kit::component::Disableable;
 use gpui_kit::component::checkbox::Checkbox;
@@ -27,6 +28,7 @@ pub(super) struct Panel {
     writing: bool,
     leaving: bool,
     pause: bool,
+    link_work: Option<Entity<SharingWork>>,
     confirm: Option<Confirmation>,
     notice: Option<String>,
     error: Option<String>,
@@ -86,6 +88,7 @@ impl Panel {
             writing: false,
             leaving: false,
             pause: false,
+            link_work:None,
             confirm: None,
             notice: None,
             error: None,
@@ -532,7 +535,7 @@ impl Panel {
             body=body.child(message("in-place-none","没有可安全共享的重复文件。只核对两份游戏中同名、内容一致且能从 Modrinth 重新获取的模组、资源包和光影。",false,cx));
         } else {
             body=body.child(crate::ui::message("硬链接会让两个路径指向同一份文件。外部启动器可能无法更新，强行改写会同时影响两份游戏。请先退出游戏，手动修改前先解除共享。",true,cx))
-                .child(quiet(format!("找到 {} 项。每次最多勾选 16 项，确认后会下载所选原件校验。存档和配置保持独立。",plan.candidates),cx));
+                .child(quiet(format!("找到 {} 项。每次最多勾选 16 项，优先核对发行指纹和下载可用性，必要时下载完整原件。存档和配置保持独立。",plan.candidates),cx));
             if pages > 1 {
                 body = body.child(
                     crate::ui::row()
@@ -612,7 +615,7 @@ impl Panel {
                                         right,
                                         archive: None,
                                     },
-                                    "正在下载并校验发行原件，随后只链接已勾选的文件…",
+                                    "正在核对发行原件…",
                                     cx,
                                 )
                             }
@@ -630,7 +633,8 @@ impl Panel {
         let external = self.local_pair();
         self.page = 0;
         self.chosen.clear();
-        self.notice = external.then(|| "正在比对重复文件和核验发行来源…".into());
+        let (control,work)=SharingWork::start("正在本机比对文件内容…",cx);
+        self.link_work=Some(work);
         let target = self.target.clone();
         cx.spawn(async move |view, cx| {
             let result = target
@@ -639,10 +643,10 @@ impl Panel {
                     if external {
                         target
                             .app
-                            .preview_in_place(&target.instance.id, &peer)
+                            .preview_in_place_controlled(&target.instance.id, &peer,control)
                             .await
                     } else {
-                        target.app.preview_sharing(&target.instance.id, &peer).await
+                        target.app.preview_sharing_controlled(&target.instance.id, &peer,control).await
                     }
                     .map_err(|e| e.message)
                 })
@@ -651,6 +655,7 @@ impl Panel {
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
                 s.notice = None;
+                s.link_work=None;
                 match result {
                     Ok(p) => s.preview = Some(p),
                     Err(e) => {
@@ -684,6 +689,11 @@ impl Panel {
             return;
         }
         self.busy = true;
+        let preview=if deploying {
+            let (control,work)=SharingWork::start("正在复查所选文件…",cx);
+            self.link_work=Some(work);
+            preview.map(|p|p.with_control(control))
+        }else{preview};
         self.writing = !auditing;
         self.leaving = leaving;
         self.pause = false;
@@ -774,6 +784,7 @@ impl Panel {
                     s.busy = false;
                     s.writing = false;
                     s.leaving = false;
+                    s.link_work=None;
                     s.notice = None;
                     if stopped_globally
                         && let Some(d) = s.target.desktop.upgrade()
@@ -923,6 +934,7 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(work)=&self.link_work {return crate::ui::column().child(work.clone());}
         if let Some(copy) = &self.copy {
             return self.review_copy(copy, w, cx);
         }

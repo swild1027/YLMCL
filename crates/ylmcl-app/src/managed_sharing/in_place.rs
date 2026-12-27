@@ -1,7 +1,7 @@
 //! A separate deployment pool inside the registered Minecraft root.
 //! The original directories never become ordinary installation targets.
 use super::*;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::time::Duration;
 type Result<T> = std::result::Result<T, CommandError>;
 const REFUSED: &str = "仅能对同一游戏目录下、有各自模组文件夹的本机 NTFS 版本原地去重。";
@@ -90,6 +90,23 @@ pub(crate) async fn lookup(
     app: &AppService,
     items: &BTreeMap<String, u64>,
 ) -> Result<BTreeMap<String, String>> {
+    Ok(lookup_sources(app, items)
+        .await?
+        .into_iter()
+        .map(|(k, v)| (k, v.url))
+        .collect())
+}
+
+#[derive(Clone)]
+pub(super) struct Source {
+    pub(super) url: String,
+    sha512: Option<String>,
+}
+
+pub(super) async fn lookup_sources(
+    app: &AppService,
+    items: &BTreeMap<String, u64>,
+) -> Result<BTreeMap<String, Source>> {
     let base = source(app)?;
     let api = client()?;
     let mut out = BTreeMap::new();
@@ -122,7 +139,17 @@ pub(crate) async fn lookup(
                     continue;
                 }
                 if let Some(url) = f["url"].as_str().filter(|s| cdn(base, s)) {
-                    out.insert((*hash).clone(), url.to_owned());
+                    let sha512 = f["hashes"]["sha512"]
+                        .as_str()
+                        .filter(|s| s.len() == 128 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .map(str::to_ascii_lowercase);
+                    out.insert(
+                        (*hash).clone(),
+                        Source {
+                            url: url.to_owned(),
+                            sha512,
+                        },
+                    );
                     break;
                 }
             }
@@ -130,8 +157,63 @@ pub(crate) async fn lookup(
     }
     Ok(out)
 }
-// A source returning metadata alone is not sufficient. Stream the original,
-// compare SHA-256 and exact length before projecting even the first alias.
+// Only a matching publisher SHA-512, computed on the same read as the
+// reviewed SHA-256, can avoid fetching the entire original. Require a live
+// CDN response for the exact resource. Repair always reads the full body.
+pub(super) async fn check_source(
+    api: &reqwest::Client,
+    source: &Source,
+    local: Option<&[u8; 64]>,
+    key: &str,
+    len: u64,
+) -> Result<()> {
+    use reqwest::{
+        header::{ACCEPT_ENCODING, CONTENT_RANGE, RANGE},
+        StatusCode,
+    };
+    if let (Some(expected), Some(actual)) = (&source.sha512, local) {
+        if hex::encode(actual) != *expected {
+            return Err(failure(
+                "本地文件与 Modrinth 发行文件的 SHA-512 不一致，未建立新链接。",
+            ));
+        }
+        let mut r = api
+            .get(&source.url)
+            .header(RANGE, "bytes=0-0")
+            .header(ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .map_err(|_| failure("暂时无法确认发行原件可下载，未建立新链接。"))?;
+        match r.status() {
+            StatusCode::PARTIAL_CONTENT => {
+                let expected_range = format!("bytes 0-0/{len}");
+                if r.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok())
+                    != Some(expected_range.as_str())
+                    || r.content_length().is_some_and(|n| n != 1)
+                {
+                    return Err(failure("发行原件的分段响应与预期不符。"));
+                }
+                let mut n = 0;
+                while let Some(block) = r.chunk().await.map_err(failure)? {
+                    n += block.len();
+                    if n > 1 {
+                        return Err(stale_pair());
+                    }
+                }
+                return if n == 1 { Ok(()) } else { Err(stale_pair()) };
+            }
+            // A server may ignore Range and return the whole object. Consume
+            // this response once instead of requesting the same bytes twice.
+            StatusCode::OK => return verify_body(r, key, len, None).await,
+            StatusCode::RANGE_NOT_SATISFIABLE
+            | StatusCode::NOT_IMPLEMENTED
+            | StatusCode::BAD_REQUEST => drop(r),
+            _ => return Err(failure("发行原件暂不可用，未建立新链接。")),
+        }
+    }
+    verify(api, &source.url, key, len, None).await
+}
+
 pub(super) async fn verify(
     api: &reqwest::Client,
     url: &str,
@@ -139,11 +221,19 @@ pub(super) async fn verify(
     len: u64,
     path: Option<&Path>,
 ) -> Result<()> {
-    let mut r = api
+    let r = api
         .get(url)
         .send()
         .await
         .map_err(|_| failure("无法取得独立原件，未启用新共享"))?;
+    verify_body(r, key, len, path).await
+}
+async fn verify_body(
+    mut r: reqwest::Response,
+    key: &str,
+    len: u64,
+    path: Option<&Path>,
+) -> Result<()> {
     if !r.status().is_success() || r.content_length().is_some_and(|n| n != len) {
         return Err(failure("发行文件不可用或长度已改变"));
     }
@@ -208,6 +298,7 @@ fn candidate(
     roots: &PairRoots<'_>,
     store: Option<&Store>,
     name: &str,
+    mut extra: Option<&mut Sha512>,
 ) -> Result<Option<Projection>> {
     if !member(name) {
         return Ok(None);
@@ -235,7 +326,15 @@ fn candidate(
                 return Ok(None);
             }
         }
-        let (sha, key) = f.digest().map_err(failure)?;
+        let (sha, key) = if let Some(hasher) = extra.take() {
+            f.digest_observing(|chunk| {
+                hasher.update(chunk);
+                Ok(())
+            })
+        } else {
+            f.digest()
+        }
+        .map_err(failure)?;
         paths.push(full);
         inputs.push((f, state, (sha, key)));
     }
@@ -269,7 +368,7 @@ fn check_scope(roots: &PairRoots<'_>, store: Option<&Store>) -> Result<()> {
     }
     Ok(())
 }
-fn scan(data: &Path, ids: [&str; 2]) -> Result<SharingPreview> {
+fn scan(data: &Path, ids: [&str; 2], control: SharingControl) -> Result<SharingPreview> {
     let ([a, b], pool) = pair(data, ids)?;
     let (l, lr) = location(data, &a)?;
     let (r, rr) = location(data, &b)?;
@@ -277,6 +376,7 @@ fn scan(data: &Path, ids: [&str; 2]) -> Result<SharingPreview> {
     let roots = [(a.id(), l, lr), (b.id(), r, rr)];
     check_scope(&roots, store.as_ref())?;
     let mut plan = SharingPreview {
+        control,
         mods: 0,
         packs: 0,
         assets: 0,
@@ -298,6 +398,7 @@ fn scan(data: &Path, ids: [&str; 2]) -> Result<SharingPreview> {
             continue;
         }
         for file in fs::read_dir(d).map_err(failure)? {
+            plan.control.check()?;
             let f = file.map_err(failure)?;
             let Some(base) = f.file_name().to_str().map(str::to_owned) else {
                 continue;
@@ -309,10 +410,12 @@ fn scan(data: &Path, ids: [&str; 2]) -> Result<SharingPreview> {
             {
                 continue;
             }
-            if let Some(p) = candidate(&roots, store.as_ref(), &name)? {
+            let mut hasher = Sha512::new();
+            if let Some(p) = candidate(&roots, store.as_ref(), &name, Some(&mut hasher))? {
                 plan.candidates_by_path.insert(
                     name,
                     ReviewedFile {
+                        sha512: Some(hasher.finalize().into()),
                         digest: p.key,
                         sha1: p.sha1,
                         bytes: p.size,
@@ -345,9 +448,18 @@ impl SharingPreview {
 impl AppService {
     /// Only called after the user chooses online source verification.
     pub async fn preview_in_place(&self, a: &str, b: &str) -> Result<SharingPreview> {
+        self.preview_in_place_controlled(a, b, SharingControl::default())
+            .await
+    }
+    pub async fn preview_in_place_controlled(
+        &self,
+        a: &str,
+        b: &str,
+        control: SharingControl,
+    ) -> Result<SharingPreview> {
         let data = self.require_data_dir()?.to_owned();
         let (a, b) = (a.to_owned(), b.to_owned());
-        let mut plan = tokio::task::spawn_blocking(move || scan(&data, [&a, &b]))
+        let mut plan = tokio::task::spawn_blocking(move || scan(&data, [&a, &b], control))
             .await
             .map_err(failure)??;
         let items = plan
@@ -355,7 +467,12 @@ impl AppService {
             .values()
             .map(|f| (f.sha1.clone(), f.bytes))
             .collect();
-        let sources = lookup(self, &items).await?;
+        plan.control.report(SharingProgress::Sources);
+        let sources = tokio::select! {
+            biased;
+            _=plan.control.stopped()=>return Err(failure("已取消来源核验。")),
+            result=lookup_sources(self,&items)=>result?,
+        };
         plan.candidates_by_path
             .retain(|_, v| sources.contains_key(&v.sha1));
         plan.candidates = plan.candidates_by_path.len();
@@ -378,16 +495,26 @@ impl AppService {
         }
         plan.candidates_by_path.retain(|k, _| selected.contains(k));
         let api = client()?;
-        for item in plan.candidates_by_path.values() {
+        let total = plan.candidates_by_path.len();
+        for (done, item) in plan.candidates_by_path.values().enumerate() {
+            plan.control
+                .report(SharingProgress::Verifying { done, total });
             let url = urls.get(&item.sha1).ok_or_else(stale_pair)?;
-            if !cdn(source(self)?, url) {
+            if !cdn(source(self)?, &url.url) {
                 return Err(stale_pair());
             }
-            verify(&api, url, &item.digest, item.bytes, None).await?;
+            tokio::select! {
+                biased;
+                _=plan.control.stopped()=>return Err(failure("已取消，未建立新链接。")),
+                result=check_source(&api,url,item.sha512.as_ref(),&item.digest,item.bytes)=>result?,
+            }
         }
         let data = self.require_data_dir()?.to_owned();
         let coordination = self.coordination.clone();
         tokio::task::spawn_blocking(move || {
+            plan.control.check()?;
+            plan.control
+                .report(SharingProgress::Checking { done: 0, total });
             let ids = [plan.games[0].id.as_str(), plan.games[1].id.as_str()];
             let ([a, _], _) = pair(&data, ids)?;
             // Both versions have the same root and therefore the same session lock.
@@ -418,10 +545,11 @@ impl AppService {
             check_scope(&roots, Some(&scoped))?;
             let mut pending = Vec::new();
             for (name, f) in &plan.candidates_by_path {
+                plan.control.check()?;
                 if claimed(&roots, &claims, name) {
                     return Err(stale_pair());
                 }
-                let p = candidate(&roots, Some(&scoped), name)?.ok_or_else(stale_pair)?;
+                let p = candidate(&roots, Some(&scoped), name, None)?.ok_or_else(stale_pair)?;
                 if p.key != f.digest
                     || p.size != f.bytes
                     || p.sha1 != f.sha1
@@ -432,6 +560,9 @@ impl AppService {
                 pending.push(p);
             }
             // All selected handles are pinned and checked before the first projection.
+            plan.control.check()?;
+            plan.control
+                .report(SharingProgress::Linking { done: 0, total });
             start_pair(&mut scoped, &roots, None, false)?;
             let count = commit_batch(&mut scoped, &mut pending, &roots)?;
             scoped.ledger.enabled = true;
