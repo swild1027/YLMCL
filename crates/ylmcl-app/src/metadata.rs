@@ -460,7 +460,7 @@ mod tests {
         let token = ylmcl_download::CancelToken::default();
         let copied = token.clone();
         let job = tokio::spawn(async move {
-            let client = reqwest::Client::builder()
+            let client = crate::service::transport::http_builder()
                 .timeout(std::time::Duration::from_millis(200))
                 .build()
                 .unwrap();

@@ -529,7 +529,10 @@ impl DownloadRuntime {
         // Keep the connection budget bounded across concurrent HTTP/2 streams.
         // A smaller window forces a single large jar to wait for credit on long
         // paths even when the socket and disk could both take more bytes.
-        let mut builder = Client::builder().use_rustls_tls();
+        let builder = Client::builder().use_rustls_tls();
+        #[cfg(any(test, feature = "test-direct"))]
+        let builder = builder.no_proxy();
+        let mut builder = builder;
         if config.speed_limit.is_none() {
             const WINDOW: u32 = 16 * 1024 * 1024;
             builder = builder

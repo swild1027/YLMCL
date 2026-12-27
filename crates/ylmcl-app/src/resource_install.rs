@@ -2007,7 +2007,7 @@ pub(crate) async fn download_project_cover(raw: &str) -> Option<Vec<u8>> {
     if url.scheme() != "https" || !(host == "cdn.modrinth.com" || host.ends_with(".forgecdn.net")) {
         return None;
     }
-    let client = reqwest::Client::builder()
+    let client = crate::service::transport::http_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(5))
         .build()

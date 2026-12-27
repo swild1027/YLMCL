@@ -276,7 +276,7 @@ pub(crate) fn endpoint(base: &str, parts: &[&str]) -> Url {
 fn client() -> Result<&'static Client, CommandError> {
     static HTTP: OnceLock<Result<Client, String>> = OnceLock::new();
     HTTP.get_or_init(|| {
-        Client::builder()
+        crate::service::transport::http_builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(9))
             .user_agent("YLMCL/0.2 (https://github.com/Swild1029/YLMCL)")

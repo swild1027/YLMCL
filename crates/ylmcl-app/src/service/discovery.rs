@@ -31,7 +31,7 @@ impl AppService {
         {
             return Err(invalid("请输入不含账号密码的 HTTPS 地址"));
         }
-        let client = reqwest::Client::builder()
+        let client = crate::service::transport::http_builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(12))
             .build()

@@ -110,11 +110,14 @@ pub(crate) fn shared(rt: Handle, cx: &mut App) -> Entity<Gallery> {
         return c.0.clone();
     }
     let limits = Mode::selected(cx).limits();
+    let builder = Client::builder();
+    #[cfg(any(test, feature = "headless-ui"))]
+    let builder = builder.no_proxy();
     let a = cx.new(|_| Gallery {
         limits,
         pinned: HashMap::new(),
         rt,
-        client: Client::builder()
+        client: builder
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(9))
             .user_agent("YLMCL/desktop (catalog artwork)")

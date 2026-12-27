@@ -107,7 +107,7 @@ async fn fetch(uuid: &str, little: bool) -> Result<Option<(Vec<u8>, SkinModel)>,
     } else {
         "https://sessionserver.mojang.com"
     };
-    let client = Client::builder()
+    let client = crate::service::transport::http_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .build()

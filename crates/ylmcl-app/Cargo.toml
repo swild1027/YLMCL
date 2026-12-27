@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-pack-fixture = []
+pack-fixture = ["ylmcl-download/test-direct"]
 fault-lab = ["ylmcl-storage/fault-lab"]
 
 [dependencies]

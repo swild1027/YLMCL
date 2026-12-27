@@ -1378,7 +1378,7 @@ mod tests {
         });
         let candidates = vec![format!("{base}/mirror"), format!("{base}/official")];
         let official_url = candidates[1].clone();
-        let client = reqwest::Client::new();
+        let client = crate::service::transport::http_builder().build().unwrap();
         let probes = probe_candidates(&client, &candidates, &official_url, "1.20.1").await;
         assert_eq!(probes.len(), 2, "a failed mirror falls back to official");
         assert_eq!(probes[0].state, CandidateState::NoRelease);
@@ -1435,7 +1435,7 @@ mod tests {
             });
             let official = format!("{base}/official");
             let result = probe_maven_candidates(
-                &reqwest::Client::new(),
+                &crate::service::transport::http_builder().build().unwrap(),
                 vec![format!("{base}/mirror"), official.clone()],
                 &official,
                 "1.20.1-",

@@ -3,6 +3,9 @@ name = "ylmcl-download"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+test-direct = []
+
 [dependencies]
 same-file = "1"
 zip = {version="9.5",default-features=false}

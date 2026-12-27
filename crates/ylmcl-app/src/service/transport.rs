@@ -4,17 +4,24 @@ use crate::AppConfig;
 use reqwest::{redirect::Policy, Client};
 use ylmcl_contract::{CommandError, ErrorCode};
 
+// Standalone providers must use the same Direct policy as the main service.
+// Keep normal builds on the player's own transport settings.
+pub(crate) fn http_builder() -> reqwest::ClientBuilder {
+    let builder = Client::builder();
+    #[cfg(any(test, feature = "pack-fixture"))]
+    let builder = builder.no_proxy();
+    builder
+}
+
 pub(crate) fn clients(config: &AppConfig) -> Result<(Client, Client), CommandError> {
     let build = |policy| {
-        let mut builder = Client::builder()
+        let mut builder = http_builder()
             .use_rustls_tls()
             .redirect(policy)
             .timeout(config.http_timeout);
         if let Some(agent) = &config.user_agent {
             builder = builder.user_agent(agent);
         }
-        #[cfg(any(test, feature = "pack-fixture"))]
-        let builder = builder.no_proxy();
         builder.build().map_err(|error| {
             CommandError::new(
                 ErrorCode::NetworkFailed,
