@@ -73,6 +73,7 @@ pub(super) struct Retention {
     cover_budget: Option<(bool, usize)>,
     artwork: Option<Instant>,
     inventory: Option<Instant>,
+    native_scene: Option<Instant>,
     backdrop: Option<Instant>,
     backdrop_cold: bool,
 }
@@ -265,6 +266,22 @@ impl Desktop {
         {
             shelf.trim_cover_cache(home, limit, cx);
             r.cover_budget = Some((home, limit));
+        }
+        // Stop animation and input immediately. Reuse existing maps only
+        // across a fast return, without copying or keeping a live controller.
+        if expired(
+            &mut r.native_scene,
+            hidden(Page::Operator)
+                && self
+                    .operator
+                    .as_ref()
+                    .is_some_and(|op| op.read(cx).scene_resident(cx)),
+            now,
+            grace.min(Duration::from_millis(1250)),
+            &mut next,
+        ) && let Some(op) = &self.operator
+        {
+            op.update(cx, |op, cx| op.release_scene(cx));
         }
         if expired(
             &mut r.inventory,

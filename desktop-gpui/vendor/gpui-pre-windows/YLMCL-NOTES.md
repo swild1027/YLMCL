@@ -93,3 +93,19 @@ if available. No draw, glyph upload or scroll event invokes this batch.
 [Flush](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-flush)
 by itself did not consistently return deferred backing storage in idle
 windows. Neither the device context state nor the OS working set is cleared.
+
+### HF14 · Deferred Direct3D retirement
+
+Ordinary atlas removals count whole pages after the final tile disappears.
+Native surfaces can report an estimated texture footprint. After a successful
+presentation, a net decrease in visible native textures and retired atlas
+pages together contribute toward a 2 MiB threshold. This is a scheduling
+hint, not a GPU usage counter. A single HWND timer coalesces releases. It
+waits for at least 1.8 seconds without a new presentation and defers during
+resize, retry and nested draw. Recovery and teardown disarm it.
+
+The idle path unbinds the immediate context, submits pending work, then asks
+[DXGI to trim unused buffers](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgidevice3-trim).
+Each draw binds its own pipeline state again. The OS working set is never
+purged. Driver retention, continued animation and the cost of rebuilding
+temporary buffers on the next frame are platform dependent.

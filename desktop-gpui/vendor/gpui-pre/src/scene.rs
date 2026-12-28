@@ -1169,6 +1169,12 @@ impl From<PolychromeSprite> for Primitive {
 /// A source drawn by the Windows renderer using its own device and graphics queue.
 #[cfg(target_os = "windows")]
 pub trait D3d11SurfaceSource: Send + Sync {
+    /// Estimated live texture bytes for idle resource retirement. This is a
+    /// scheduling hint, not a measurement of system or video memory.
+    fn texture_bytes(&self) -> u64 {
+        0
+    }
+
     /// Prepare the image on the renderer's thread, before it binds the window target.
     fn prepare(
         self: std::sync::Arc<Self>,

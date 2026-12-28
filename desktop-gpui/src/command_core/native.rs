@@ -41,6 +41,12 @@ fn decode_base(input: &[u8], edge: u32) -> Result<image::RgbaImage> {
     Ok(image)
 }
 
+const ICON_EDGE: u32 = 432;
+const DETAIL_EDGE: u32 = 2592;
+const CARD_EDGE: u32 = 1296;
+const ICON_LIGHTS: (u32, u32) = (1080, 216);
+const CARD_LIGHTS: (u32, u32) = (3240, 684);
+
 impl<T> Maps<T> {
     fn load_with(
         detail: bool,
@@ -50,11 +56,17 @@ impl<T> Maps<T> {
         // Only embedded, fixed-size, reviewed inputs. Decode on an existing
         // worker, never in layout, paint or the compositor's device thread.
         let (bytes, edge): (&[u8], u32) = if icon {
-            (include_bytes!("../../assets/core-clay-icon.webp"), 432)
+            (
+                include_bytes!("../../assets/core-clay-icon.webp"),
+                ICON_EDGE,
+            )
         } else if detail {
-            (include_bytes!("../../assets/core-clay-detail.webp"), 2592)
+            (
+                include_bytes!("../../assets/core-clay-detail.webp"),
+                DETAIL_EDGE,
+            )
         } else {
-            (include_bytes!("../../assets/core-clay.webp"), 1296)
+            (include_bytes!("../../assets/core-clay.webp"), CARD_EDGE)
         };
         let base = decode_base(bytes, edge)?;
         ensure!(base.dimensions() == (edge, edge));
@@ -64,12 +76,12 @@ impl<T> Maps<T> {
         let (transfer, expected): (&[u8], _) = if icon {
             (
                 include_bytes!("../../assets/core-phosphors-icon.png"),
-                (1080, 216),
+                ICON_LIGHTS,
             )
         } else {
             (
                 include_bytes!("../../assets/core-phosphors.png"),
-                (3240, 684),
+                CARD_LIGHTS,
             )
         };
         let energy =
@@ -200,6 +212,18 @@ impl Frame {
 }
 
 impl D3d11SurfaceSource for Frame {
+    fn texture_bytes(&self) -> u64 {
+        // The transfer map and base are both uploaded as RGBA8.
+        let (edge, (w, h)) = if self.session.compact {
+            (ICON_EDGE, ICON_LIGHTS)
+        } else if self.pose.quality == 3.0 {
+            (DETAIL_EDGE, CARD_LIGHTS)
+        } else {
+            (CARD_EDGE, CARD_LIGHTS)
+        };
+        4 * (u64::from(edge).pow(2) + u64::from(w) * u64::from(h))
+    }
+
     fn prepare(
         self: Arc<Self>,
         device: &ID3D11Device,

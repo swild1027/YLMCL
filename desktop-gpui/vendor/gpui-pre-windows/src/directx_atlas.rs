@@ -1,6 +1,7 @@
 // Modified by YLMCL from gpui-pre-windows 0.3.15; see YLMCL-NOTES.md and LICENSE-APACHE.
 
 use etagere::BucketedAtlasAllocator;
+use std::sync::atomic::{AtomicU64, Ordering};
 use parking_lot::Mutex;
 use windows::Win32::Graphics::{
     Direct3D11::{
@@ -20,7 +21,10 @@ const SHARED_PAGE_EDGE: i32 = 1024;
 // D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
 const MAX_TEXTURE_EDGE: i32 = 16_384;
 
-pub(crate) struct DirectXAtlas(Mutex<AtlasState<DirectXAtlasTextures>>);
+pub(crate) struct DirectXAtlas {
+    state: Mutex<AtlasState<DirectXAtlasTextures>>,
+    released: AtomicU64,
+}
 
 struct DirectXAtlasTextures {
     device: ID3D11Device,
@@ -43,14 +47,23 @@ struct DirectXAtlasTexture {
 
 impl DirectXAtlas {
     pub(crate) fn new(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Self {
-        DirectXAtlas(Mutex::new(AtlasState::new(DirectXAtlasTextures {
+        let state = AtlasState::new(DirectXAtlasTextures {
             device: device.clone(),
             device_context: device_context.clone(),
             monochrome_textures: Default::default(),
             polychrome_textures: Default::default(),
             subpixel_textures: Default::default(),
             retiring_bytes: None,
-        })))
+        });
+        DirectXAtlas { state: Mutex::new(state), released: AtomicU64::new(0) }
+    }
+
+    // Observe actual page releases, never a count of individual icons.
+    pub(crate) fn take_released_bytes(&self) -> u64 {
+        if self.released.load(Ordering::Relaxed) == 0 {
+            return 0;
+        }
+        self.released.swap(0, Ordering::Relaxed)
     }
 
     /// Returns the view backing `id`, or `None` once every tile in it has been
@@ -61,7 +74,7 @@ impl DirectXAtlas {
         &self,
         id: AtlasTextureId,
     ) -> Option<[Option<ID3D11ShaderResourceView>; 1]> {
-        let lock = self.0.lock();
+        let lock = self.state.lock();
         let texture = lock.backend.texture(id)?;
         Some(texture.view.clone())
     }
@@ -71,7 +84,8 @@ impl DirectXAtlas {
         device: &ID3D11Device,
         device_context: &ID3D11DeviceContext,
     ) {
-        let mut lock = self.0.lock();
+        let mut lock = self.state.lock();
+        self.released.store(0, Ordering::Relaxed);
         lock.clear(|textures| {
             textures.device = device.clone();
             textures.device_context = device_context.clone();
@@ -90,15 +104,20 @@ impl PlatformAtlas for DirectXAtlas {
             Option<(Size<DevicePixels>, std::borrow::Cow<'a, [u8]>)>,
         >,
     ) -> anyhow::Result<Option<AtlasTile>> {
-        self.0.lock().get_or_insert_with(key, build)
+        self.state.lock().get_or_insert_with(key, build)
     }
 
     fn remove(&self, key: &AtlasKey) {
-        self.0.lock().remove(key);
+        let mut atlas = self.state.lock();
+        atlas.backend.retiring_bytes = Some(0);
+        atlas.remove(key);
+        if let Some(bytes) = atlas.backend.retiring_bytes.take().filter(|&n| n > 0) {
+            self.released.fetch_add(bytes, Ordering::Relaxed);
+        }
     }
 
     fn retire_images(&self, keys: &[AtlasKey]) {
-        let mut atlas = self.0.lock();
+        let mut atlas = self.state.lock();
         atlas.backend.retiring_bytes = Some(0);
         for key in keys {
             atlas.remove(key);
@@ -454,7 +473,7 @@ mod tests {
     }
 
     fn texture_size(atlas: &DirectXAtlas, tile: AtlasTile) -> (u32, u32) {
-        let state = atlas.0.lock();
+        let state = atlas.state.lock();
         let texture = &state.backend.texture(tile.texture_id).unwrap().texture;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };

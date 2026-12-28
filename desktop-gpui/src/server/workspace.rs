@@ -309,9 +309,21 @@ impl Workspace {
         });
     }
 
-    pub fn leave(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn scene_resident(&self, cx: &App) -> bool {
+        self.intro.get().is_some() || self.core.read(cx).resident()
+    }
+
+    pub(crate) fn release_scene(&mut self, cx: &mut Context<Self>) {
         self.release_intro(cx);
-        self.core.update(cx,|core,_|core.leave());
+        self.core.update(cx, |core, _| core.leave());
+        cx.defer(crate::command_core::release_poster);
+    }
+
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.core.update(cx, |core, _| core.suspend());
+        if !self.scene_resident(cx) {
+            cx.defer(crate::command_core::release_poster);
+        }
         if let Some(work) = &self.workshop {
             work.suspend(cx)
         }

@@ -33,8 +33,16 @@ pub(crate) struct Preview(pub bool);
 #[cfg(all(windows, feature = "ui-replay"))]
 impl Global for Preview {}
 
+static STILL: OnceLock<Arc<Image>> = OnceLock::new();
+
+// The small icon is also used by the player's module picker.
+pub(crate) fn release_poster(cx: &mut App) {
+    if let Some(image) = STILL.get() {
+        image.evict_decoded(cx);
+    }
+}
+
 pub(crate) fn still() -> Arc<Image> {
-    static STILL: OnceLock<Arc<Image>> = OnceLock::new();
     STILL
         .get_or_init(|| {
             Arc::new(Image::from_bytes(
@@ -120,12 +128,27 @@ impl Core {
         }
     }
 
-    pub(crate) fn leave(&mut self) {
+    pub(crate) fn suspend(&mut self) {
         self.pause();
         self.loading = None;
         self.motion = Motion::default();
         self.observing = None;
         self.detail_view = None;
+    }
+
+    pub(crate) fn resident(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.session.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.suspend();
         #[cfg(windows)]
         {
             self.session = None;

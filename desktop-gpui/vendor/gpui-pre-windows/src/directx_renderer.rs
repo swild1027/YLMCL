@@ -30,6 +30,9 @@ use gpui::*;
 pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 pub(crate) const PRESENT_RETRY_ID: usize = 3;
+pub(crate) const RETIRE_TIMER_ID: usize = 4;
+mod retirement;
+
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
 
 pub(crate) struct FontInfo {
@@ -55,6 +58,7 @@ pub(crate) struct DirectXRenderer {
     needs_initial_composition_size: bool,
     live_resize: bool,
     retry_pending: bool,
+    retirement: retirement::Retirement,
     last_size_change: Option<std::time::Instant>,
     trim_live_surface_at: Option<std::time::Instant>,
 
@@ -209,6 +213,7 @@ impl DirectXRenderer {
             needs_initial_composition_size: !disable_direct_composition,
             live_resize: false,
             retry_pending: false,
+            retirement: Default::default(),
             last_size_change: None,
             trim_live_surface_at: None,
             skip_draws: false,
@@ -303,6 +308,53 @@ impl DirectXRenderer {
         Some(())
     }
 
+    fn after_present(&mut self, scene: &Scene) {
+        let native = scene.surfaces.iter().fold(0u64, |total, surface| {
+            total.saturating_add(surface.native.texture_bytes())
+        });
+        let atlas = self.atlas.take_released_bytes();
+        if !self.retirement.presented(native, atlas, std::time::Instant::now()) {
+            return;
+        }
+        // One window timer per burst. Never rearm it for each mouse event.
+        let delay = retirement::QUIET.as_millis() as u32;
+        if unsafe { SetTimer(Some(self.hwnd), RETIRE_TIMER_ID, delay, None) } == 0 {
+            self.retirement.disarm();
+        }
+    }
+
+    fn cancel_retirement(&mut self) {
+        if self.retirement.disarm() {
+            let _ = unsafe { KillTimer(Some(self.hwnd), RETIRE_TIMER_ID) };
+        }
+        self.retirement = retirement::Retirement::default();
+    }
+
+    pub(crate) fn retire_if_idle(&mut self) {
+        if self.live_resize
+            || self.retry_pending
+            || self.trim_live_surface_at.is_some()
+            || !self.retirement.ready(std::time::Instant::now())
+        {
+            return;
+        }
+        let _ = unsafe { KillTimer(Some(self.hwnd), RETIRE_TIMER_ID) };
+        self.retirement.disarm();
+        if self.skip_draws {
+            return;
+        }
+        let Some(devices) = &self.devices else { return };
+        let Ok(dxgi) = devices.device.cast::<IDXGIDevice3>() else { return };
+        // SAFETY: guarded against nested draws on the window thread. GPUI
+        // and native passes explicitly bind their own state on the next draw.
+        // No swap chain, live texture, or process working set is discarded.
+        unsafe {
+            devices.device_context.ClearState();
+            devices.device_context.Flush();
+            dxgi.Trim();
+        }
+    }
+
     fn cancel_present_retry(&mut self) {
         if std::mem::take(&mut self.retry_pending) {
             // SAFETY: the renderer is owned by this HWND's window thread.
@@ -364,6 +416,7 @@ impl DirectXRenderer {
     }
 
     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
+        self.cancel_retirement();
         self.cancel_present_retry();
         let disable_direct_composition = self.direct_composition.is_none();
 
@@ -444,7 +497,9 @@ impl DirectXRenderer {
             return Ok(());
         }
         self.render(scene, background_appearance)?;
-        self.present()
+        self.present()?;
+        self.after_present(scene);
+        Ok(())
     }
 
     /// Clear the render target for `background_appearance` and encode every
@@ -1726,6 +1781,7 @@ impl OpaqueQuadPipeline {
 
 impl Drop for DirectXRenderer {
     fn drop(&mut self) {
+        self.cancel_retirement();
         #[cfg(debug_assertions)]
         if let Some(devices) = &self.devices {
             report_live_objects(&devices.device).ok();

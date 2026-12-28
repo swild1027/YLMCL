@@ -353,7 +353,14 @@ impl WindowsWindowInner {
     }
 
     fn handle_timer_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
-        if wparam.0 == crate::directx_renderer::PRESENT_RETRY_ID {
+        if wparam.0 == crate::directx_renderer::RETIRE_TIMER_ID {
+            if let Some(_guard) = self.state.draw_coordinator.try_begin_draw()
+                && let Ok(mut renderer) = self.state.renderer.try_borrow_mut()
+            {
+                renderer.retire_if_idle();
+            }
+            Some(0)
+        } else if wparam.0 == crate::directx_renderer::PRESENT_RETRY_ID {
             let retry = self.state.renderer.borrow_mut().finish_pending_present();
             if let Err(error) = retry {
                 log::error!("Failed to present resized frame: {error}");

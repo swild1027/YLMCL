@@ -134,6 +134,11 @@ impl NativeMeshFrame {
 }
 
 impl D3d11SurfaceSource for NativeMeshFrame {
+    fn texture_bytes(&self) -> u64 {
+        // Colour and depth targets, excluding any resize headroom.
+        8 * u64::from(self.width) * u64::from(self.height)
+    }
+
     fn prepare(
         self: Arc<Self>,
         device: &ID3D11Device,
