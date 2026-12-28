@@ -176,7 +176,7 @@ impl Desktop {
                             .gap_3()
                             .px(px(14.))
                             .child(
-                                img(row.art.clone())
+                                img(row.artwork()).load_on_paint()
                                     .size(px(if dense { 39. } else { 57. }))
                                     .object_fit(ObjectFit::Contain)
                                     .flex_shrink_0(),

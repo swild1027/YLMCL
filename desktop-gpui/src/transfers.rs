@@ -391,6 +391,22 @@ impl Transfers {
         self.page.is_some()
     }
 
+    pub(crate) fn cached_bytes(&self) -> usize {
+        let Some(p) = &self.page else { return 0 };
+        let mut bytes = (p.active.capacity() + p.history.capacity()) * size_of::<Summary>()
+            + p.origins.capacity() * size_of::<ylmcl_contract::DownloadOriginActivity>();
+        for task in p.active.iter().chain(&p.history) {
+            bytes += task.task_id.capacity() + task.execution_id.capacity() + task.title.capacity()
+                + task.kind.capacity() + task.phase.capacity()
+                + task.instance_id.as_ref().map_or(0, String::capacity);
+        }
+        if let Some(Ok(detail)) = &p.detail {
+            bytes += detail.stages.capacity() * size_of::<ylmcl_contract::DownloadStage>()
+                + detail.required_files.capacity() * size_of::<ylmcl_contract::PackRequirement>();
+        }
+        bytes + p.issues.iter().map(String::capacity).sum::<usize>()
+    }
+
     pub(crate) fn release_page(&mut self) {
         if !self.visible {
             self.page = None;
@@ -399,12 +415,11 @@ impl Transfers {
 
     pub(crate) fn park(&mut self) {
         self.leave();
-        // Rebuild from the current shelf on entry. No reason to keep a
-        // second copy of every game name while other pages are active.
-        self.game_labels = Default::default();
     }
 
     pub(crate) fn leave(&mut self) {
+        // Rebuilt from the current shelf on every entry.
+        self.game_labels = Default::default();
         if self.pending_game.take().is_some() {
             self.note = None;
         }

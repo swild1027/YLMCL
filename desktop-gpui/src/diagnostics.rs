@@ -310,6 +310,10 @@ impl Diagnostics {
     pub(crate) fn cached_log(&self) -> bool {
         self.log.is_some()
     }
+    pub(crate) fn cached_bytes(&self) -> usize {
+        // Only the display copy can be rebuilt. Keep the original for copying.
+        self.log_text.as_ref().map_or(0, String::len)
+    }
     pub(crate) fn release_log_view(&mut self) {
         self.log = None;
     }

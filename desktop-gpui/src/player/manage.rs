@@ -476,7 +476,10 @@ impl Manage {
                     }
                 }
             }
-            presentation::Published::Art(art) => self.row.art = art.clone(),
+            presentation::Published::Art(art, cover) => {
+                self.row.cover = cover.clone();
+                self.row.art = art.clone();
+            }
         }
         let _ = self.owner.update(cx, |desktop, cx| {
             let mut renamed = false;
@@ -505,7 +508,8 @@ impl Manage {
                         row.description.clone_from(description);
                         cx.notify();
                     }
-                    presentation::Published::Art(art) => {
+                    presentation::Published::Art(art, cover) => {
+                        row.cover = cover.clone();
                         previous_art = Some(std::mem::replace(&mut row.art, art.clone()));
                         cx.notify();
                     }
@@ -1031,7 +1035,7 @@ impl Render for Manage {
                     })),
             )
             .child(
-                img(row.art.clone())
+                img(row.artwork()).load_on_paint()
                     .size(px(if compact{49.}else{64.}))
                     .object_fit(ObjectFit::Contain)
                     .flex_shrink_0(),

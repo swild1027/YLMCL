@@ -70,8 +70,6 @@ impl Pending {
 pub(crate) struct Gallery {
     rt: Handle,
     client: Result<Client, String>,
-    decoders: Arc<tokio::sync::Semaphore>,
-    large_decode: Arc<Mutex<()>>,
     flights: HashMap<String, Flight>,
     inactive: bool,
     items: HashMap<String, Status>,
@@ -123,8 +121,6 @@ pub(crate) fn shared(rt: Handle, cx: &mut App) -> Entity<Gallery> {
             .user_agent("YLMCL/desktop (catalog artwork)")
             .build()
             .map_err(|e| e.to_string()),
-        decoders: Arc::new(tokio::sync::Semaphore::new(2)),
-        large_decode: Default::default(),
         flights: Default::default(),
         inactive: false,
         items: HashMap::new(),
@@ -327,8 +323,6 @@ impl Gallery {
             } = self.queued.remove(i);
             self.running += 1;
             let client = self.client.clone();
-            let decoders = self.decoders.clone();
-            let large = self.large_decode.clone();
             let ticket = Arc::new(AtomicBool::new(true));
             let live = ticket.clone();
             let job = self.rt.spawn(async move {
@@ -336,14 +330,14 @@ impl Gallery {
                     Input::Remote(url) => (Some(download(&client.ok()?, url).await?), None),
                     Input::Raster(path) => (None, Some(path)),
                 };
-                let permit = decoders.acquire_owned().await.ok()?;
+                let permit = crate::resource_policy::DECODERS.acquire().await.ok()?;
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     if !live.load(Ordering::Acquire) {
                         return None;
                     }
                     let bytes = remote.or_else(|| read_raster(local?))?;
-                    decode_thumb(&bytes, &live, &large)
+                    decode_thumb(&bytes, &live, &crate::resource_policy::LARGE_IMAGE)
                 })
                 .await
                 .ok()
@@ -389,12 +383,12 @@ impl Gallery {
     }
 
     pub(crate) fn resident(&self) -> bool {
-        self.bytes > 0 || self.running > 0
+        !self.items.is_empty() || self.running > 0
     }
 
     pub(crate) fn budget(
         &mut self,
-        mode: Mode,
+        limits: (usize, usize),
         inactive: bool,
         clear: bool,
         cx: &mut Context<Self>,
@@ -406,7 +400,7 @@ impl Gallery {
             self.pinned.clear();
         }
         let was_pending = !self.changes.is_empty();
-        self.limits = if clear { (0, 0) } else { mode.limits() };
+        self.limits = if clear { (0, 0) } else { limits };
         self.trim(|image| crate::portrait::retire_image(image, cx));
         self.publish(was_pending, cx);
     }
@@ -538,8 +532,6 @@ mod tests {
         Gallery {
             rt: rt.handle().clone(),
             client: Err("queue tests never make requests".into()),
-            decoders: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
-            large_decode: Default::default(),
             flights: Default::default(),
             inactive: false,
             items: Default::default(),

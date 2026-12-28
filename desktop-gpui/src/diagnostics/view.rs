@@ -357,7 +357,7 @@ impl Render for Diagnostics {
                     .rounded(px(14.))
                     .bg(cx.theme().secondary)
                     .children(target_row.map(|row| {
-                        img(row.art.clone())
+                        img(row.artwork()).load_on_paint()
                             .size(px(57.))
                             .object_fit(ObjectFit::Contain)
                     }))

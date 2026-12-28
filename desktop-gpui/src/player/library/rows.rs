@@ -115,6 +115,11 @@ impl Rows {
         self.items.len() > 1
     }
 
+    pub(crate) fn cached_bytes(&self) -> usize {
+        // The underlying game records are shared with the shelf.
+        self.items.capacity() * size_of::<Item>()
+    }
+
     pub(crate) fn release(&mut self) {
         let anchor = self.restore.take().unwrap_or_else(|| self.anchor());
         self.state = ListState::new(1, ListAlignment::Top, px(72.));

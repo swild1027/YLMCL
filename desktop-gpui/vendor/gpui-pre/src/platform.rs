@@ -3659,7 +3659,8 @@ impl Image {
         self.decode_display(svg_renderer, false, false)
     }
 
-    pub(crate) fn decode_for_element(
+    /// Decode a display asset on a background worker, including its poster policy.
+    pub fn decode_for_element(
         &self,
         svg_renderer: SvgRenderer,
         first_only: bool,

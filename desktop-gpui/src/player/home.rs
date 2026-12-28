@@ -167,7 +167,7 @@ impl Desktop {
                             .gap(px(11.))
                             .pl(px(14.))
                             .child(
-                                img(row.art.clone())
+                                img(row.artwork()).load_on_paint()
                                     .size(px(56.))
                                     .object_fit(ObjectFit::Contain)
                                     .flex_shrink_0(),
@@ -498,7 +498,7 @@ impl Desktop {
                     .w_full()
                     .min_w_0()
                     .child(
-                        img(row.art.clone())
+                        img(row.artwork()).load_on_paint()
                             .size(px(34.))
                             .flex_shrink_0()
                             .object_fit(ObjectFit::Contain),

@@ -277,6 +277,9 @@ impl Workspace {
             && self.journal.warning.is_none()
     }
 
+    pub(crate) fn cached_bytes(&self) -> usize {
+        self.journal.bytes + self.journal.lines.capacity() * size_of::<super::Line>()
+    }
     pub(crate) fn release_tail(&mut self) {
         if self.can_release_tail() {
             self.journal.clear();

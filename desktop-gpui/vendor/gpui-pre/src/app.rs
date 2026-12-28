@@ -3299,7 +3299,7 @@ impl App {
     }
 
     /// Remove a cached result without starting a new load on a miss.
-    pub(crate) fn take_cached_asset<A: Asset>(&mut self, source: &A::Source) -> Option<A::Output> {
+    pub fn take_cached_asset<A: Asset>(&mut self, source: &A::Source) -> Option<A::Output> {
         let entry = self.loading_assets.remove(&(TypeId::of::<A>(), hash(source)))?;
         entry.downcast_ref::<CachedLoad<A::Output>>()?.get()
     }

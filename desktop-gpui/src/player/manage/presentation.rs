@@ -23,7 +23,7 @@ pub(super) enum Published {
         category: Option<VersionCategory>,
         favorite: bool,
     },
-    Art(Arc<Image>),
+    Art(Arc<Image>, Option<Arc<crate::player::covers::Cover>>),
 }
 impl EventEmitter<Published> for Presentation {}
 
@@ -323,7 +323,7 @@ impl Presentation {
                             "已恢复自动封面。"
                         });
                         match art {
-                            Ok(art) => cx.emit(Published::Art(art)),
+                            Ok((art, cover)) => cx.emit(Published::Art(art, cover)),
                             Err(e) => {
                                 s.cover_issue = Some(format!("封面已保存，但暂时无法显示：{e}"))
                             }
@@ -621,11 +621,11 @@ fn caption_removed(game_version: Option<&str>) -> bool {
 
 struct CoverUpdate {
     kind: VersionCoverKind,
-    art: Result<Arc<Image>, String>,
+    art: Result<crate::player::Poster, String>,
 }
 
 fn write_cover(
-    service: &AppService,
+    service: &Arc<AppService>,
     instance: &InstanceSummary,
     path: Option<PathBuf>,
 ) -> Result<CoverUpdate, String> {
@@ -635,11 +635,14 @@ fn write_cover(
     let cover = service
         .version_cover(&instance.id)
         .map_err(|e| format!("封面已保存，但暂时无法确认：{}", e.message))?;
-    let art = cover_art(service, instance, &cover);
-    Ok(CoverUpdate {
-        kind: cover.kind,
-        art,
-    })
+    let kind = cover.kind;
+    // Preserve immediate feedback on an explicit change, but do not keep
+    // the full compressed payload in the instance or its navigation history.
+    let art = cover.image_path.as_ref()
+        .map(|path| service.read_version_cover(&instance.id, path).map(|_| ()).map_err(|e| e.message))
+        .transpose()
+        .map(|_| cover_art(service, instance, cover));
+    Ok(CoverUpdate { kind, art })
 }
 
 #[cfg(all(test, feature = "headless-ui"))]

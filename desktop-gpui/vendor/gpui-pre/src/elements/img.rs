@@ -190,6 +190,7 @@ pub struct Img {
     source: ImageSource,
     style: ImageStyle,
     image_cache: Option<AnyImageCache>,
+    paint_only: bool,
 }
 
 /// Create a new image element.
@@ -200,10 +201,18 @@ pub fn img(source: impl Into<ImageSource>) -> Img {
         source: source.into(),
         style: ImageStyle::default(),
         image_cache: None,
+        paint_only: false,
     }
 }
 
 impl Img {
+    /// For fixed-size, static thumbnails without intrinsic layout or animations.
+    /// A clipped row must not initiate work just because a list measured it.
+    pub fn load_on_paint(mut self) -> Self {
+        self.paint_only = true;
+        self
+    }
+
     /// A list of all format extensions currently supported by this img element
     pub fn extensions() -> &'static [&'static str] {
         // This is the list in [image::ImageFormat::from_extension] + `svg`
@@ -299,6 +308,9 @@ impl Element for Img {
                 window,
                 cx,
                 |mut style, window, cx| {
+                    if self.paint_only {
+                        return window.request_layout(style, None, cx);
+                    }
                     let mut replacement_id = None;
 
                     match self.source.element_data(
@@ -474,6 +486,9 @@ impl Element for Img {
             window,
             cx,
             |style, window, cx| {
+                if self.paint_only && bounds.intersect(&window.content_mask().bounds).is_empty() {
+                    return;
+                }
                 if let Some(Ok(data)) = source.element_data(
                     global_id.is_some(),
                     self.image_cache

@@ -220,7 +220,7 @@ impl Render for Prompt {
                 crate::ui::row()
                     .gap_3()
                     .child(
-                        img(row.art.clone())
+                        img(row.artwork()).load_on_paint()
                             .size(px(50.))
                             .object_fit(ObjectFit::Contain)
                             .flex_shrink_0(),

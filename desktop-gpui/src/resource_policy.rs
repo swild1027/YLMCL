@@ -5,6 +5,11 @@ use gpui_kit::{App, Context, Task};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+// Shared between local and online thumbnails. A permit covers allocation
+// through resize, including blocking jobs whose requesting view was dropped.
+pub(crate) static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+pub(crate) static LARGE_IMAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Mode {
@@ -63,16 +68,60 @@ pub(super) struct Retention {
     #[cfg(all(windows, feature = "ui-replay"))]
     pub(crate) capacity_reads: u64,
     timer: Option<Task<()>>,
-    library: Option<Instant>,
+    pages: WorkingSet<4>,
     cover_deadline: Option<Instant>,
     cover_budget: Option<(bool, usize)>,
-    transfers: Option<Instant>,
-    diagnostics: Option<Instant>,
-    console: Option<Instant>,
     artwork: Option<Instant>,
     inventory: Option<Instant>,
     backdrop: Option<Instant>,
     backdrop_cold: bool,
+}
+
+// An admission limit for rebuildable data, not a process memory limit.
+// Each slot reports only its owned, disposable bytes. Visible views and
+// irreplaceable state never enter the queue. Rank by last use, then cost.
+struct WorkingSet<const N: usize> {
+    cold_since: [Option<Instant>; N],
+}
+impl<const N: usize> Default for WorkingSet<N> {
+    fn default() -> Self {
+        Self {
+            cold_since: [None; N],
+        }
+    }
+}
+
+impl<const N: usize> WorkingSet<N> {
+    fn plan(
+        &mut self,
+        costs: [Option<usize>; N],
+        now: Instant,
+        grace: Duration,
+        budget: usize,
+        next: &mut Option<Duration>,
+    ) -> ([bool; N], usize) {
+        let mut drop = [false; N];
+        let mut left = budget;
+        for (since, cost) in self.cold_since.iter_mut().zip(costs) {
+            if cost.is_some() {
+                since.get_or_insert(now);
+            } else {
+                *since = None;
+            }
+        }
+        let mut order: [usize; N] = std::array::from_fn(|i| i);
+        order.sort_unstable_by_key(|&i| (std::cmp::Reverse(self.cold_since[i]), costs[i], i));
+        for i in order {
+            let Some(cost) = costs[i] else { continue };
+            if cost > left || expired(&mut self.cold_since[i], true, now, grace, next) {
+                drop[i] = true;
+                self.cold_since[i] = None;
+            } else {
+                left -= cost;
+            }
+        }
+        (drop, left)
+    }
 }
 
 fn pressure(previous: bool, total: u64, available: u64) -> bool {
@@ -139,6 +188,58 @@ impl Desktop {
         gpui_windows::set_file_dialog_reuse(!grace.is_zero());
         let mut next = None;
         let hidden = |page| parked || self.page != page;
+        // One budget for cold pages and unpinned thumbnails. Page estimates
+        // are lower bounds, so leave at least half for viewport churn.
+        let (entries, bytes) = mode.limits();
+        let costs = [
+            (hidden(Page::Library) && self.library_rows.populated())
+                .then(|| self.library_rows.cached_bytes()),
+            self.transfers
+                .as_ref()
+                .filter(|t| hidden(Page::Transfers) && t.read(cx).cached())
+                .map(|t| t.read(cx).cached_bytes()),
+            self.diagnostics
+                .as_ref()
+                .filter(|d| hidden(Page::Diagnostics) && d.read(cx).cached_log())
+                .map(|d| d.read(cx).cached_bytes()),
+            self.operator
+                .as_ref()
+                .filter(|op| hidden(Page::Operator) && op.read(cx).can_release_tail())
+                .map(|op| op.read(cx).cached_bytes()),
+        ];
+        let ([rows, tasks, logs, console], spare) =
+            r.pages.plan(costs, now, grace, bytes / 2, &mut next);
+        if rows {
+            self.library_rows.release();
+        }
+        if tasks && let Some(t) = &self.transfers {
+            t.update(cx, |t, _| t.release_page());
+        }
+        if logs && let Some(d) = &self.diagnostics {
+            d.update(cx, |d, _| d.release_log_view());
+        }
+        if console && let Some(op) = &self.operator {
+            op.update(cx, |op, _| op.release_tail());
+        }
+        let inactive =
+            parked || !matches!(self.page, Page::Resources | Page::Manage | Page::Operator);
+        let artwork = bytes / 2 + spare;
+        // Let the active collection borrow capacity from idle collections.
+        let local = if parked || r.pressured {
+            0
+        } else if !inactive {
+            artwork / 4
+        } else if catalog_art::existing(cx).is_some_and(|g| g.read(cx).resident()) {
+            artwork * 3 / 4
+        } else {
+            artwork
+        };
+        let show_covers = !parked
+            && matches!(
+                self.page,
+                Page::Player | Page::Library | Page::Manage | Page::Java | Page::Diagnostics
+            );
+        crate::player::covers::budget(cx, (entries, local), !show_covers);
         // A full list (including unbounded home search results) owns its
         // visible tiles. Never guess which subset of a scrolling list is in
         // view. Only sweep once after leaving, on the existing retirement timer.
@@ -146,11 +247,7 @@ impl Desktop {
         let full_list = !hidden(Page::Library)
             || !hidden(Page::Manage)
             || (home && !self.search.read(cx).value().trim().is_empty());
-        let limit = if parked || r.pressured {
-            0
-        } else {
-            mode.limits().1
-        };
+        let limit = local;
         if full_list {
             r.cover_budget = None;
         }
@@ -168,48 +265,6 @@ impl Desktop {
         {
             shelf.trim_cover_cache(home, limit, cx);
             r.cover_budget = Some((home, limit));
-        }
-        if expired(
-            &mut r.library,
-            hidden(Page::Library) && self.library_rows.populated(),
-            now,
-            grace,
-            &mut next,
-        ) {
-            self.library_rows.release();
-        }
-        if let Some(t) = &self.transfers
-            && expired(
-                &mut r.transfers,
-                hidden(Page::Transfers) && t.read(cx).cached(),
-                now,
-                grace,
-                &mut next,
-            )
-        {
-            t.update(cx, |t, _| t.release_page());
-        }
-        if let Some(d) = &self.diagnostics
-            && expired(
-                &mut r.diagnostics,
-                hidden(Page::Diagnostics) && d.read(cx).cached_log(),
-                now,
-                grace,
-                &mut next,
-            )
-        {
-            d.update(cx, |d, _| d.release_log_view());
-        }
-        if let Some(op) = &self.operator
-            && expired(
-                &mut r.console,
-                hidden(Page::Operator) && op.read(cx).can_release_tail(),
-                now,
-                grace,
-                &mut next,
-            )
-        {
-            op.update(cx, |op, _| op.release_tail());
         }
         if expired(
             &mut r.inventory,
@@ -240,8 +295,6 @@ impl Desktop {
             self.home_scene
                 .update(cx, |scene, cx| scene.release_backdrop(cx));
         }
-        let inactive =
-            parked || !matches!(self.page, Page::Resources | Page::Manage | Page::Operator);
         // A long browsing visit can have no eviction deadlines yet still
         // accumulate unpinned artwork. Reuse the single retirement timer.
         if !inactive && Mode::selected(cx) != Mode::Economy {
@@ -256,7 +309,14 @@ impl Desktop {
                 grace,
                 &mut next,
             );
-            gallery.update(cx, |g, cx| g.budget(mode, inactive, clear || parked, cx));
+            let gallery_bytes = if r.pressured && inactive {
+                0
+            } else {
+                artwork - local
+            };
+            gallery.update(cx, |g, cx| {
+                g.budget((entries, gallery_bytes), inactive, clear || parked, cx)
+            });
         }
         if let Some(delay) = next {
             let timer = cx.background_executor().timer(delay);
@@ -271,6 +331,25 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission_uses_recency_and_skips_oversized_entries_without_starving_small_ones() {
+        let mut pool = WorkingSet::default();
+        let t = Instant::now();
+        let grace = Duration::from_secs(30);
+        let run = |pool: &mut WorkingSet<4>, costs, age, bytes| {
+            pool.plan(costs, t + Duration::from_secs(age), grace, bytes, &mut None)
+        };
+        assert_eq!(run(&mut pool, [Some(7), None, None, None], 0, 10).1, 3);
+        let (evict, left) = run(&mut pool, [Some(7), Some(8), Some(2), Some(11)], 3, 10);
+        assert_eq!(evict, [true, false, false, true]);
+        assert_eq!(left, 0);
+        // The last entry is now visible. Navigation cannot renew slot 1.
+        assert_eq!(
+            run(&mut pool, [None, Some(8), None, None], 33, 10),
+            ([false, true, false, false], 10)
+        );
+    }
 
     #[test]
     fn hot_return_cancels_only_its_own_deadline() {

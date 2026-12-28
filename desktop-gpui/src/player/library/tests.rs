@@ -16,7 +16,7 @@ use ylmcl_contract::CreateInstanceRequest;
 
 const WAIT: Duration = Duration::from_secs(4);
 
-fn record(service: &AppService, title: String) -> Row {
+fn record(service: &Arc<AppService>, title: String) -> Row {
     let game = service
         .create_instance(CreateInstanceRequest::new(title, "1.20.1"))
         .unwrap();
@@ -99,11 +99,13 @@ fn cover_posters_preserve_alpha_and_keep_full_images_independent(cx: &mut TestAp
 fn cold_cover_budget_preserves_home_tail_and_counts_shared_pixels_once(cx: &mut TestAppContext) {
     use gpui_kit::{Image, ImageFormat};
     let temp = tempfile::tempdir().unwrap();
-    let service = AppService::new(AppConfig {
-        data_dir: Some(temp.path().into()),
-        ..Default::default()
-    })
-    .unwrap();
+    let service = Arc::new(
+        AppService::new(AppConfig {
+            data_dir: Some(temp.path().into()),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
     let mut rows: Vec<_> = (0..8)
         .map(|i| record(&service, format!("游戏 {i}")))
         .collect();
@@ -160,6 +162,61 @@ fn cold_cover_budget_preserves_home_tail_and_counts_shared_pixels_once(cx: &mut 
     });
     cx.run_until_parked();
     cx.update(|cx| assert_eq!(shelf.rows[5].art.cached_still_bytes(cx), Some(COST)));
+}
+
+#[gpui_kit::test]
+fn only_painted_game_rows_subscribe_to_local_files(cx: &mut TestAppContext) {
+    use crate::player::covers::Cover;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("data");
+    let app = Arc::new(
+        AppService::new(AppConfig {
+            data_dir: Some(dir.clone()),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    for i in 0..48 {
+        let instance = app
+            .create_instance(CreateInstanceRequest::new(format!("Demo {i:02}"), "1.20.1"))
+            .unwrap();
+        let path = dir
+            .join("instances")
+            .join(instance.id)
+            .join("pack-cover.png");
+        image::RgbaImage::from_pixel(12, 12, image::Rgba([i, 11, 50, 255]))
+            .save(path)
+            .unwrap();
+    }
+    let shelf = rt
+        .block_on(crate::player::shelf(app.clone(), None, None))
+        .unwrap();
+    let rows = shelf.rows.clone();
+    let (window, _desktop) = root(cx, app.clone(), dir, rt.handle().clone(), shelf);
+    cx.update_window(window.into(), |_, w, cx| w.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let waiting: Vec<_> = rows
+            .iter()
+            .filter_map(|r| r.cover.as_ref())
+            .filter(|c| cx.has_asset::<Cover>(c))
+            .collect();
+        assert!((1..20).contains(&waiting.len()), "{}", waiting.len());
+        for source in waiting {
+            let loaded = cx.fetch_asset::<Cover>(source).unwrap().unwrap();
+            assert_eq!(loaded.frame_buffer(0).unwrap().dimensions(), (12, 12));
+        }
+        crate::player::covers::budget(cx, (0, 0), true);
+        assert!(
+            rows.iter()
+                .all(|r| !cx.has_asset::<Cover>(r.cover.as_ref().unwrap()))
+        );
+    });
 }
 
 #[gpui_kit::test]

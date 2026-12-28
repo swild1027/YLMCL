@@ -1,5 +1,6 @@
 pub(crate) mod archive;
 mod checklist;
+pub(crate) mod covers;
 pub(crate) mod history;
 mod home;
 pub mod import;
@@ -22,6 +23,7 @@ use ylmcl_contract::{InstanceSummary, VersionCategory, VersionCover, VersionCove
 pub struct Row {
     pub instance: InstanceSummary,
     pub art: Arc<Image>,
+    cover: Option<Arc<covers::Cover>>,
     pub(crate) namesake: Option<usize>,
     automatic_category: VersionCategory,
     category_override: Option<VersionCategory>,
@@ -43,29 +45,28 @@ impl Row {
     }
 
     #[cfg(test)]
-    fn read(service: &AppService, instance: InstanceSummary, issues: &mut Vec<String>) -> Self {
+    fn read(
+        service: &Arc<AppService>,
+        instance: InstanceSummary,
+        issues: &mut Vec<String>,
+    ) -> Self {
         let card = service.instance_card(&instance.id);
         Self::from_card(service, instance, card, issues)
     }
 
     fn from_card(
-        service: &AppService,
+        service: &Arc<AppService>,
         instance: InstanceSummary,
         card: Result<ylmcl_app::InstanceCard, ylmcl_contract::CommandError>,
         issues: &mut Vec<String>,
     ) -> Self {
         match card {
             Ok(card) => {
-                let art = cover_art(service, &instance, &card.cover).unwrap_or_else(|message| {
-                    issues.push(format!("{} · {message}", instance.name));
-                    fallback(
-                        &instance,
-                        card.automatic_category == VersionCategory::Broken,
-                    )
-                });
+                let (art, cover) = cover_art(service, &instance, card.cover);
                 Self {
                     instance,
                     art,
+                    cover,
                     namesake: None,
                     automatic_category: card.automatic_category,
                     category_override: card.category_override,
@@ -77,6 +78,7 @@ impl Row {
                 issues.push(format!("{} · {}", instance.name, error.message));
                 Self {
                     art: fallback(&instance, true),
+                    cover: None,
                     instance,
                     namesake: None,
                     automatic_category: VersionCategory::Broken,
@@ -101,7 +103,7 @@ pub struct Shelf {
 impl Shelf {
     // The list is virtualized, but GPUI also caches every texture the player
     // scrolled past. Keep the active home cards and a bounded warm set.
-    // The source stays available even if the file is later moved offline.
+    // Local user covers have a separate demand cache. These are shared built-ins.
     pub(crate) fn trim_cover_cache(&self, home: bool, mut budget: usize, cx: &mut gpui_kit::App) {
         let mut seen = std::collections::HashSet::new();
         if home {
@@ -171,11 +173,16 @@ pub async fn shelf(
         // Keep per-path diagnostics in the manager but don't repeat identical
         // advice for adjacent unavailable roots on the home page.
         issues.dedup();
-        let mut covers: HashMap<_, _> = previous
-            .iter()
-            .flat_map(|rows| rows.iter())
-            .map(|row| (row.art.id(), row.art.clone()))
-            .collect();
+        // Built-in artwork already uses shared static handles. Seed only
+        // distinct assets, without reserving one hash slot per installed game.
+        let mut covers = HashMap::new();
+        if let Some(rows) = previous {
+            for row in rows.iter() {
+                covers
+                    .entry(row.art.id())
+                    .or_insert_with(|| row.art.clone());
+            }
+        }
         let variants = crate::art::landmarks(list.rows.iter().map(|(v, _)| v.id.as_str()));
         let rows = list
             .rows
@@ -276,7 +283,7 @@ mod namesake_tests {
     }
 }
 
-/// Share only after the ordinary per-instance read and format validation.
+/// Reuse the built-in fallback without conflating different local cover tickets.
 /// A content hash is a lookup aid, not permission to reuse another cover.
 fn share_cover(covers: &mut HashMap<u64, Arc<Image>>, art: &mut Arc<Image>) {
     if let Some(previous) = covers
@@ -289,22 +296,16 @@ fn share_cover(covers: &mut HashMap<u64, Arc<Image>>, art: &mut Arc<Image>) {
     }
 }
 
-fn cover_art(
-    service: &AppService,
-    row: &InstanceSummary,
-    cover: &VersionCover,
-) -> Result<Arc<Image>, String> {
-    if let Some(path) = &cover.image_path {
-        let bytes = service
-            .read_version_cover(&row.id, path)
-            .map_err(|e| e.message)?;
-        let format = image_format(&bytes).ok_or("无法读取封面图片")?;
-        // All three views draw this art at most 64 logical pixels wide.
-        // Downsample only on a cache miss, after orientation / frame composition.
-        Ok(Arc::new(Image::from_bytes(format, bytes).into_icon()))
-    } else {
-        Ok(fallback(row, cover.kind == VersionCoverKind::Broken))
-    }
+type Poster = (Arc<Image>, Option<Arc<covers::Cover>>);
+
+fn cover_art(service: &Arc<AppService>, row: &InstanceSummary, cover: VersionCover) -> Poster {
+    let pending = cover
+        .image_path
+        .map(|path| covers::Cover::new(service, &row.id, path));
+    (
+        fallback(row, cover.kind == VersionCoverKind::Broken),
+        pending,
+    )
 }
 // The service has already authorized the path and bounded the image. Old
 // launcher filenames can say PNG while the original artwork is actually GIF.
