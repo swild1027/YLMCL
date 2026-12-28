@@ -109,3 +109,19 @@ The idle path unbinds the immediate context, submits pending work, then asks
 Each draw binds its own pipeline state again. The OS working set is never
 purged. Driver retention, continued animation and the cost of rebuilding
 temporary buffers on the next frame are platform dependent.
+
+### HF15 · Window backing
+
+The shell uses [D16_UNORM](https://learn.microsoft.com/en-us/windows/win32/api/dxgiformat/ne-dxgiformat-dxgi_format)
+for the GPUI layer-order grid. At fewer than 16,384 quads consecutive
+values on the power-of-two grid are at least 1/16,384 apart. The device
+falls back to D32 if D16 creation fails and promotes before a denser
+frame. Native 3D render targets keep their own formats.
+
+After three seconds minimized, a DirectComposition window of at least
+one million pixels can retire its large backing. Recheck IsIconic and
+exclude reentrant draws. Unbind targets and release views before
+[ResizeBuffers](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-resizebuffers).
+The 1x1 backing is never intentionally presented. Restore uses the real
+client size, including a restore to the previous logical size. A resize
+failure takes the existing device recovery path. Buffer count is unchanged.

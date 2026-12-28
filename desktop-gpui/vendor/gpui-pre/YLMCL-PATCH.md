@@ -50,3 +50,18 @@ as one batch, with ordinary per-key removal as the platform default.
 On Windows a window can also supply a resource creation device for the
 native D3D11 surface path. There is no public access to the immediate
 context through this method. The default backend response is None.
+
+### HF15 · Peak and resident pixel storage
+
+Static PNG posters with ordinary orientation, non-interlaced 8-bit output
+and no animation use [png scanlines](https://docs.rs/png/0.18.1/png/struct.Reader.html#method.next_row).
+The filter keeps one row of integer coverage sums and preserves straight
+alpha at fractional boundaries. Other inputs use the existing decoder.
+
+Worker-prepared immutable BGRA frames can keep a lossless in-memory
+snapshot after the first upload. The trial uses the existing lz4_flex
+dependency with 256 KiB blocks and stops at a cumulative ratio above 50%.
+An atlas miss restores pixels without reopening a path. Filters can use
+a temporary view without pinning the original for the image lifetime.
+This trades encoding work on the worker and occasional reconstruction
+for lower residency. Unprofitable snapshots retain the original frame.

@@ -1,5 +1,5 @@
 //! Read-only catalog queries and user subscriptions. Installation has its own admission path.
-use crate::{catalog, curseforge, instances, metadata, resource_source, AppService};
+use crate::{catalog, curseforge, instances, resource_source, AppService};
 use ylmcl_contract::{
     CatalogSnapshot, CommandError, ComponentCatalogRequest, GameCatalogRequest,
     GameCatalogSnapshot, ListVersionsResponse, ResourceFilesRequest, ResourceFilesResponse,
@@ -66,7 +66,7 @@ impl AppService {
             .catalog_manifest
             .load(&self.client, &self.config, preference)
             .await?;
-        metadata::list_versions(&manifest)
+        Ok(manifest.list.clone())
     }
 
     /// Query community resources.

@@ -43,8 +43,15 @@ pub struct RenderImageParams {
 // only displayed frame to the atlas on the first upload, then keep just the
 // encoded source. An atlas miss (new window/device) can recreate the exact
 // same BGRA bytes without a new asset id or a placeholder frame.
+mod packed;
+
+enum Snapshot {
+    Encoded(std::sync::Arc<crate::Image>),
+    Pixels(packed::Packed),
+}
+
 struct Reloadable {
-    source: std::sync::Arc<crate::Image>,
+    source: Snapshot,
     size: Size<DevicePixels>,
     delay: Delay,
     initial: std::sync::Mutex<Option<image::RgbaImage>>,
@@ -56,7 +63,13 @@ impl Reloadable {
         if let Some(first) = self.initial.lock().unwrap().take() {
             return Ok(first);
         }
-        let mut frames = self.source.decode_raster(true)?;
+        let source = match &self.source {
+            Snapshot::Encoded(source) => source,
+            Snapshot::Pixels(blocks) => {
+                return blocks.unpack(self.size.width.0 as u32, self.size.height.0 as u32);
+            }
+        };
+        let mut frames = source.decode_raster(true)?;
         let frame = frames
             .pop()
             .ok_or_else(|| anyhow::anyhow!("Raster decoder yielded no image"))?;
@@ -112,6 +125,38 @@ impl RenderImage {
         {
             return;
         }
+        self.install_snapshot(Snapshot::Encoded(source));
+    }
+
+    /// Prepare an immutable BGRA image on a worker. After upload a compact
+    /// lossless snapshot can replace the CPU pixels without any file access.
+    pub fn from_prepared_pixels(pixels: image::RgbaImage) -> Self {
+        let snapshot = packed::Packed::try_pack(pixels.as_raw());
+        let mut result = Self::new(vec![Frame::new(pixels)]);
+        if let Some(snapshot) = snapshot {
+            result.install_snapshot(Snapshot::Pixels(snapshot));
+        }
+        result
+    }
+
+    /// Temporary CPU filters do not need a stable slice for the lifetime
+    /// of the image. Consume the initial pixels or rebuild them on demand.
+    pub fn with_frame<R>(&self, apply: impl FnOnce(&image::RgbaImage) -> R) -> Result<R> {
+        if let Some(data) = &self.reloadable {
+            if let Some(stable) = data.borrowed.get() {
+                return Ok(apply(stable));
+            }
+            return Ok(apply(&data.pixels()?));
+        }
+        Ok(apply(
+            self.data
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("empty image"))?
+                .buffer(),
+        ))
+    }
+
+    fn install_snapshot(&mut self, source: Snapshot) {
         let size = self.size(0);
         let frame = self.data.pop().unwrap();
         self.reloadable = Some(Box::new(Reloadable {

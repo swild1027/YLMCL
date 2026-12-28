@@ -34,6 +34,7 @@ pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_USER + 11;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 const SURFACE_TRIM_TIMER_ID: usize = 2;
+const MINIMIZED_TIMER_ID: usize = 5;
 const SURFACE_TRIM_DELAY_MS: u32 = 300;
 
 /// Coordinates window draws on the UI thread. Owned by the platform and
@@ -249,14 +250,16 @@ impl WindowsWindowInner {
         // reads `IsIconic` at delivery, so one call covers both directions.
         self.report_visibility();
 
-        // Don't resize the renderer when the window is minimized, but record that it was minimized so
-        // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
+        // Brief task switches stay hot. Only a prolonged minimize can
+        // retire storage, never losing the original callback on repeats.
+        let _ = unsafe { KillTimer(Some(handle), MINIMIZED_TIMER_ID) };
         if wparam.0 == SIZE_MINIMIZED as usize {
             let _ = unsafe { KillTimer(Some(handle), SURFACE_TRIM_TIMER_ID) };
             self.state.renderer.borrow_mut().cancel_live_resize();
-            self.state
-                .restore_from_minimized
-                .set(self.state.callbacks.request_frame.take());
+            if let Some(callback) = self.state.callbacks.request_frame.take() {
+                self.state.restore_from_minimized.set(Some(callback));
+            }
+            unsafe { SetTimer(Some(handle), MINIMIZED_TIMER_ID, 3000, None) };
             return Some(0);
         }
 
@@ -265,17 +268,14 @@ impl WindowsWindowInner {
         let new_size = size(DevicePixels(width), DevicePixels(height));
 
         let scale_factor = self.state.scale_factor.get();
-        let mut should_resize_renderer = false;
         if let Some(restore_from_minimized) = self.state.restore_from_minimized.take() {
             self.state
                 .callbacks
                 .request_frame
                 .set(Some(restore_from_minimized));
-        } else {
-            should_resize_renderer = true;
         }
 
-        self.handle_size_change(handle, new_size, scale_factor, should_resize_renderer);
+        self.handle_size_change(handle, new_size, scale_factor);
         Some(0)
     }
 
@@ -295,30 +295,22 @@ impl WindowsWindowInner {
         }
     }
 
-    fn handle_size_change(
-        &self,
-        handle: HWND,
-        device_size: Size<DevicePixels>,
-        scale_factor: f32,
-        should_resize_renderer: bool,
-    ) {
+    fn handle_size_change(&self, handle: HWND, device_size: Size<DevicePixels>, scale_factor: f32) {
         let new_logical_size = device_size.to_pixels(scale_factor);
 
         self.state.logical_size.set(new_logical_size);
-        if should_resize_renderer {
-            let result = self.state.renderer.borrow_mut().resize(
-                device_size,
-                std::time::Duration::from_millis(SURFACE_TRIM_DELAY_MS.into()),
-            );
-            match result {
-                Ok(true) => self.schedule_surface_trim(handle),
-                Ok(false) => {}
-                Err(e) => {
-                    log::error!("Failed to resize renderer, invalidating devices: {}", e);
-                    self.state
-                        .invalidate_devices
-                        .store(true, std::sync::atomic::Ordering::Release);
-                }
+        let result = self.state.renderer.borrow_mut().resize(
+            device_size,
+            std::time::Duration::from_millis(SURFACE_TRIM_DELAY_MS.into()),
+        );
+        match result {
+            Ok(true) => self.schedule_surface_trim(handle),
+            Ok(false) => {}
+            Err(e) => {
+                log::error!("Failed to resize renderer, invalidating devices: {}", e);
+                self.state
+                    .invalidate_devices
+                    .store(true, std::sync::atomic::Ordering::Release);
             }
         }
         if let Some(mut callback) = self.state.callbacks.resize.take() {
@@ -353,7 +345,18 @@ impl WindowsWindowInner {
     }
 
     fn handle_timer_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
-        if wparam.0 == crate::directx_renderer::RETIRE_TIMER_ID {
+        if wparam.0 == MINIMIZED_TIMER_ID {
+            let _ = unsafe { KillTimer(Some(handle), MINIMIZED_TIMER_ID) };
+            if unsafe { IsIconic(handle) }.as_bool()
+                && let Some(_guard) = self.state.draw_coordinator.try_begin_draw()
+                && let Ok(mut renderer) = self.state.renderer.try_borrow_mut()
+                && let Err(error) = renderer.park_minimized_surface()
+            {
+                log::error!("Failed to park swap chain: {error}");
+                self.state.invalidate_devices.store(true, Ordering::Release);
+            }
+            Some(0)
+        } else if wparam.0 == crate::directx_renderer::RETIRE_TIMER_ID {
             if let Some(_guard) = self.state.draw_coordinator.try_begin_draw()
                 && let Ok(mut renderer) = self.state.renderer.try_borrow_mut()
             {
@@ -1021,7 +1024,7 @@ impl WindowsWindowInner {
                 // SetWindowPos may not send WM_SIZE for maximized windows in some cases,
                 // so we manually update the size to ensure proper rendering
                 let device_size = size(DevicePixels(width), DevicePixels(height));
-                self.handle_size_change(handle, device_size, new_scale_factor, true);
+                self.handle_size_change(handle, device_size, new_scale_factor);
             }
         } else {
             // For non-maximized windows, use the suggested RECT from the system

@@ -16,6 +16,27 @@ fn picture_at(path: &std::path::Path, rgb: [u8; 3]) {
 }
 
 #[test]
+fn repeated_cpu_filters_keep_exact_pixels_after_the_first_upload() {
+    for noise in [false, true] {
+        let mut seed = 41u32;
+        let frame = image::RgbaImage::from_fn(913, 617, |x, y| {
+            if noise {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                image::Rgba(seed.to_le_bytes())
+            } else {
+                image::Rgba([(x / 13) as u8, 0, (y / 5) as u8, 155])
+            }
+        });
+        let cached = gpui_kit::RenderImage::from_prepared_pixels(frame.clone());
+        for _ in 0..3 {
+            assert!(cached.with_frame(|pixels| pixels == &frame).unwrap());
+        }
+        assert_eq!(cached.frame_buffer(0), Some(&frame));
+        assert!(cached.with_frame(|pixels| pixels == &frame).unwrap());
+    }
+}
+
+#[test]
 fn imported_photo_reuses_its_original_frame_and_preserves_blur_pixels() {
     use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
     use std::sync::Arc;

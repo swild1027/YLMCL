@@ -198,20 +198,29 @@ pub(crate) fn manifest_version<'a>(
         })?;
     let entry = entries
         .iter()
-        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(version))
-        .ok_or_else(|| {
-            CommandError::invalid_argument(format!("version {version} is not in the manifest"))
-        })?;
-    let url = entry.get("url").and_then(Value::as_str).ok_or_else(|| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("version {version} has no url"),
-        )
-    })?;
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(version));
+    let url = require_manifest_url(version, entry.map(|e| e.get("url").and_then(Value::as_str)))?;
     Ok(ManifestVersion {
         url,
-        sha1: entry.get("sha1").and_then(Value::as_str),
+        sha1: entry.and_then(|e| e.get("sha1")).and_then(Value::as_str),
     })
+}
+
+/// Catalog and installation must return the same errors for the first matching ID.
+pub(crate) fn require_manifest_url<T>(
+    version: &str,
+    entry: Option<Option<T>>,
+) -> Result<T, CommandError> {
+    entry
+        .ok_or_else(|| {
+            CommandError::invalid_argument(format!("version {version} is not in the manifest"))
+        })?
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("version {version} has no url"),
+            )
+        })
 }
 
 /// A document's declared parent, trimmed; an empty string means standalone.
@@ -251,7 +260,9 @@ pub(crate) fn accept_chain_document(
 
 /// Project the manifest onto the command's version summary. Unknown or absent
 /// optional fields become empty strings rather than failing the whole list.
-pub(crate) fn list_versions(manifest: &Value) -> Result<ListVersionsResponse, CommandError> {
+pub(crate) fn version_summaries(
+    manifest: &Value,
+) -> Result<(ListVersionsResponse, Vec<bool>), CommandError> {
     let entries = manifest
         .get("versions")
         .and_then(Value::as_array)
@@ -261,6 +272,7 @@ pub(crate) fn list_versions(manifest: &Value) -> Result<ListVersionsResponse, Co
                 "version manifest has no versions array",
             )
         })?;
+    let mut has_url = Vec::new();
     let versions = entries
         .iter()
         .filter_map(|entry| {
@@ -276,10 +288,11 @@ pub(crate) fn list_versions(manifest: &Value) -> Result<ListVersionsResponse, Co
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            has_url.push(entry.get("url").is_some_and(Value::is_string));
             Some(VersionSummary { id, kind, released })
         })
         .collect();
-    Ok(ListVersionsResponse { versions })
+    Ok((ListVersionsResponse { versions }, has_url))
 }
 
 #[cfg(test)]
@@ -426,7 +439,7 @@ mod tests {
 
     #[test]
     fn list_versions_projects_every_entry_and_defaults_missing_fields() {
-        let versions = list_versions(&manifest()).unwrap().versions;
+        let versions = version_summaries(&manifest()).unwrap().0.versions;
         assert_eq!(versions.len(), 2, "the entry without an id is skipped");
         assert_eq!(versions[0].id, "1.21");
         assert_eq!(versions[0].kind, "release");

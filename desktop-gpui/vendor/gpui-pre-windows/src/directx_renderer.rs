@@ -88,7 +88,7 @@ struct DirectXResources {
     capacity: (u32, u32),
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
-    depth_stencil_texture: ID3D11Texture2D,
+    depth_format: DXGI_FORMAT,
     depth_stencil_view: Option<ID3D11DepthStencilView>,
 
     // Cached viewport
@@ -343,6 +343,10 @@ impl DirectXRenderer {
         if self.skip_draws {
             return;
         }
+        self.trim_device();
+    }
+
+    fn trim_device(&self) {
         let Some(devices) = &self.devices else { return };
         let Ok(dxgi) = devices.device.cast::<IDXGIDevice3>() else { return };
         // SAFETY: guarded against nested draws on the window thread. GPUI
@@ -512,6 +516,23 @@ impl DirectXRenderer {
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
+        // GPUI places layers on a power-of-two depth grid. At this limit
+        // neighbouring layers are separated by almost four UNORM16 steps.
+        // Promote before the first dense frame and keep it until resize.
+        if scene.quads.len() >= 16_384 {
+            let resources = self
+                .resources
+                .as_mut()
+                .context("missing window resources")?;
+            if resources.depth_format != DXGI_FORMAT_D32_FLOAT {
+                let device = &self.devices.as_ref().context("missing device")?.device;
+                let (w, h) = resources.capacity;
+                let (format, view) =
+                    create_depth_stencil_texture_and_view(device, w, h, DXGI_FORMAT_D32_FLOAT)?;
+                resources.depth_stencil_view = view;
+                resources.depth_format = format;
+            }
+        }
         let native_views = self.prepare_native_images(&scene.surfaces)?;
         let depth_scale = quad_depth_scale(scene.quads.len());
         self.pre_draw(
@@ -733,6 +754,25 @@ impl DirectXRenderer {
                 .context("batch params buffer missing")?,
             quad_count as u32,
         )
+    }
+
+    pub(crate) fn park_minimized_surface(&mut self) -> Result<()> {
+        if self.skip_draws
+            || self.live_resize
+            || self.needs_initial_composition_size
+            || self.direct_composition.is_none()
+            || self.resources.is_none()
+            || u64::from(self.width) * u64::from(self.height) < 1_000_000
+        {
+            return Ok(());
+        }
+        // The HWND is still iconic. Don't present a placeholder or touch
+        // the logical size. WM_SIZE recreates exact backing before drawing.
+        self.cancel_live_resize();
+        self.resize_surface(1, 1, false)?;
+        self.cancel_retirement();
+        self.trim_device();
+        Ok(())
     }
 
     pub(crate) fn begin_live_resize(&mut self) {
@@ -1355,13 +1395,8 @@ impl DirectXResources {
             )?
         };
 
-        let (
-            render_target,
-            render_target_view,
-            depth_stencil_texture,
-            depth_stencil_view,
-            viewport,
-        ) = create_resources(devices, &swap_chain, width, height)?;
+        let (render_target, render_target_view, depth_format, depth_stencil_view, viewport) =
+            create_resources(devices, &swap_chain, width, height)?;
         let rasterizer = create_rasterizer_state(&devices.device)?;
 
         Ok(Self {
@@ -1370,7 +1405,7 @@ impl DirectXResources {
             capacity: (width, height),
             render_target: Some(render_target),
             render_target_view,
-            depth_stencil_texture,
+            depth_format,
             depth_stencil_view,
             viewport,
         })
@@ -1384,6 +1419,7 @@ impl DirectXResources {
         unsafe { devices.device_context.OMSetRenderTargets(None, None) };
         self.render_target.take();
         self.render_target_view.take();
+        self.depth_stencil_view = None;
         // A device loss follows the existing renderer recovery path.
         unsafe {
             self.swap_chain.ResizeBuffers(
@@ -1395,16 +1431,11 @@ impl DirectXResources {
             )
         }
         .context("Failed to resize swap chain")?;
-        let (
-            render_target,
-            render_target_view,
-            depth_stencil_texture,
-            depth_stencil_view,
-            viewport,
-        ) = create_resources(devices, &self.swap_chain, width, height)?;
+        let (render_target, render_target_view, depth_format, depth_stencil_view, viewport) =
+            create_resources(devices, &self.swap_chain, width, height)?;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
-        self.depth_stencil_texture = depth_stencil_texture;
+        self.depth_format = depth_format;
         self.depth_stencil_view = depth_stencil_view;
         self.viewport = viewport;
         self.capacity = (width, height);
@@ -1860,19 +1891,26 @@ fn create_resources(
 ) -> Result<(
     ID3D11Texture2D,
     Option<ID3D11RenderTargetView>,
-    ID3D11Texture2D,
+    DXGI_FORMAT,
     Option<ID3D11DepthStencilView>,
     D3D11_VIEWPORT,
 )> {
     let (render_target, render_target_view) =
         create_render_target_and_its_view(swap_chain, &devices.device)?;
-    let (depth_stencil_texture, depth_stencil_view) =
-        create_depth_stencil_texture_and_view(&devices.device, width, height)?;
+    let (depth_format, depth_stencil_view) = create_depth_stencil_texture_and_view(
+        &devices.device,
+        width,
+        height,
+        DXGI_FORMAT_D16_UNORM,
+    )
+    .or_else(|_| {
+        create_depth_stencil_texture_and_view(&devices.device, width, height, DXGI_FORMAT_D32_FLOAT)
+    })?;
     let viewport = set_viewport(&devices.device_context, width as f32, height as f32);
     Ok((
         render_target,
         render_target_view,
-        depth_stencil_texture,
+        depth_format,
         depth_stencil_view,
         viewport,
     ))
@@ -1908,7 +1946,8 @@ fn create_depth_stencil_texture_and_view(
     device: &ID3D11Device,
     width: u32,
     height: u32,
-) -> Result<(ID3D11Texture2D, Option<ID3D11DepthStencilView>)> {
+    format: DXGI_FORMAT,
+) -> Result<(DXGI_FORMAT, Option<ID3D11DepthStencilView>)> {
     let texture = unsafe {
         let mut output = None;
         let desc = D3D11_TEXTURE2D_DESC {
@@ -1916,7 +1955,7 @@ fn create_depth_stencil_texture_and_view(
             Height: height,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_D32_FLOAT,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -1931,7 +1970,10 @@ fn create_depth_stencil_texture_and_view(
     };
     let mut view = None;
     unsafe { device.CreateDepthStencilView(&texture, None, Some(&mut view))? };
-    Ok((texture, view))
+    // The view retains its texture. Releasing the view before a resize
+    // lets the driver reuse the previous allocation.
+    anyhow::ensure!(view.is_some(), "missing depth stencil view");
+    Ok((format, view))
 }
 
 #[inline]

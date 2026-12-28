@@ -208,6 +208,14 @@ features = [
 ]
 default-features = false
 
+[dependencies.lz4_flex]
+version = "0.13"
+default-features = false
+features = ["std", "safe-encode", "safe-decode"]
+
+[dependencies.png]
+version = "0.18"
+
 [dependencies.inventory]
 version = "0.3.19"
 

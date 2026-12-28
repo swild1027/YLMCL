@@ -3552,6 +3552,8 @@ fn decode_webp_frames(bytes: &[u8], first_only: bool) -> Result<SmallVec<[Frame;
     }
 }
 
+mod png_icon;
+
 // Area sampling in integer coordinates. Weight colour by coverage and
 // alpha so transparent borders cannot bleed into the icon. No intermediate
 // float image, re-encoding, or full-resolution atlas upload.
@@ -3678,6 +3680,14 @@ impl Image {
             return svg_renderer
                 .render_single_frame(&self.bytes, 1.0)
                 .map_err(Into::into);
+        }
+        if icon
+            && matches!(self.format, ImageFormat::Png)
+            && let Some(pixels) = png_icon::decode(&self.bytes)?
+        {
+            return Ok(Arc::new(RenderImage::new(
+                SmallVec::<[Frame; 1]>::from_elem(Frame::new(pixels), 1),
+            )));
         }
         let mut frames = self.decode_raster(first_only)?;
         if icon && let Some(frame) = frames.first_mut() {

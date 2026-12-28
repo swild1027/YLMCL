@@ -10,7 +10,7 @@
 //! - A failed manifest fetch is returned as `CommandError`, never as an empty
 //!   game catalog or an empty component list.
 //! - `channel`/`limit` projection happens **once**, here through
-//!   `GameCatalogSnapshot::projected`. CLI/React consume the projected list.
+//!   the shared manifest index. All shells consume the projected list.
 //! - Every allowed source candidate is probed. A mirror's 404/empty/429/bad
 //!   answer never becomes the official verdict; only the official candidate
 //!   can conclude "no release" or "restricted". All per-source diagnostics
@@ -46,7 +46,16 @@ pub const GAME_MANIFEST_SOURCE_ID: &str = "mojang-version-manifest-v2";
 /// carry this id so a consumer can never mistake them for discovered releases.
 pub(crate) const REGISTRY_SOURCE_ID: &str = "launcher-loader-registry";
 
-type CachedManifest = (Instant, Result<Arc<Value>, CommandError>);
+type CachedManifest = (Instant, Result<Arc<ManifestIndex>, CommandError>);
+
+/// Preserve the source order and raw channel names for list_versions. Only
+/// indices are sorted. Installers still fetch their own URLs and checksums.
+pub(crate) struct ManifestIndex {
+    pub(crate) list: ylmcl_contract::ListVersionsResponse,
+    by_time: Vec<usize>,
+    has_url: Vec<bool>,
+    header: GameCatalogSnapshot,
+}
 
 /// The shell's manifest URL is fixed for one service. Each source preference
 /// keeps its own cached response and only one request in flight.
@@ -63,7 +72,7 @@ impl ManifestCache {
         client: &reqwest::Client,
         config: &AppConfig,
         preference: SourcePreference,
-    ) -> Result<Arc<Value>, CommandError> {
+    ) -> Result<Arc<ManifestIndex>, CommandError> {
         let entry = match preference {
             SourcePreference::OfficialFirst => &self.official_first,
             SourcePreference::MirrorFirst => &self.mirror_first,
@@ -82,25 +91,7 @@ impl ManifestCache {
         }
         let result = source::fetch_version_manifest(client, config, preference)
             .await
-            .and_then(|manifest| {
-                if !manifest
-                    .get("versions")
-                    .and_then(Value::as_array)
-                    .is_some_and(|versions| {
-                        versions.iter().any(|version| {
-                            version
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .is_some_and(|id| !id.is_empty())
-                        })
-                    })
-                {
-                    return Err(bad_manifest(
-                        "catalog source failure: the version manifest has no usable version IDs",
-                    ));
-                }
-                Ok(Arc::new(manifest))
-            });
+            .and_then(|manifest| ManifestIndex::new(&manifest).map(Arc::new));
         *entry = Some((Instant::now(), result.clone()));
         result
     }
@@ -121,10 +112,7 @@ pub(crate) async fn game_catalog(
     // A network/parse failure propagates unchanged. There is deliberately no
     // fallback that would turn it into "no game versions available".
     let manifest = cache.load(client, config, preference).await?;
-    let complete = project_game_catalog(&manifest)?;
-    // One projection for every shell. An empty result here is a legitimate
-    // request/filter outcome and carries `empty_reason`.
-    let snapshot = complete.projected(&request);
+    let snapshot = manifest.project(&request);
     snapshot.validate()?;
     Ok(snapshot)
 }
@@ -145,68 +133,80 @@ fn bad_manifest(message: impl Into<String>) -> CommandError {
         .to_command_error()
 }
 
-fn project_game_catalog(manifest: &Value) -> Result<GameCatalogSnapshot, CommandError> {
-    let entries = manifest
-        .get("versions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| bad_manifest(
-            "the official version manifest has no versions array; this is a source failure, not an empty catalog",
-        ))?;
-    let mut versions: Vec<GameVersionEntry> = entries
-        .iter()
-        .filter_map(|entry| {
-            let id = entry.get("id").and_then(Value::as_str)?;
-            if id.is_empty() {
-                return None;
-            }
-            let kind = entry
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let released = entry
-                .get("releaseTime")
-                .or_else(|| entry.get("time"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            Some(GameVersionEntry {
-                id: id.to_string(),
-                channel: release_channel(kind),
-                released,
-            })
+impl ManifestIndex {
+    fn new(manifest: &Value) -> Result<Self, CommandError> {
+        let invalid = || {
+            bad_manifest("catalog source failure: the version manifest has no usable version IDs")
+        };
+        let (list, has_url) = metadata::version_summaries(manifest).map_err(|_| invalid())?;
+        let mut by_time: Vec<_> = (0..list.versions.len())
+            .filter(|&i| !list.versions[i].id.is_empty())
+            .collect();
+        if by_time.is_empty() {
+            return Err(invalid());
+        }
+        // Break ties by source position to preserve the original stable order.
+        by_time.sort_unstable_by(|&a, &b| {
+            list.versions[b]
+                .released
+                .cmp(&list.versions[a].released)
+                .then(a.cmp(&b))
+        });
+        let first = &list.versions[by_time[0]].released;
+        let latest = |key: &str| {
+            manifest
+                .get("latest")?
+                .get(key)?
+                .as_str()
+                .map(str::to_owned)
+        };
+        let header = GameCatalogSnapshot {
+            source_id: GAME_MANIFEST_SOURCE_ID.to_owned(),
+            as_of: (!first.is_empty()).then(|| first.clone()),
+            latest_release: latest("release"),
+            latest_snapshot: latest("snapshot"),
+            versions: Vec::new(),
+            empty_reason: None,
+        };
+        Ok(Self {
+            list,
+            has_url,
+            by_time,
+            header,
         })
-        .collect();
-    if versions.is_empty() {
-        return Err(bad_manifest(
-            "the official version manifest declares no usable versions; a failed fetch must be returned as an error",
-        ));
     }
-    // Sort by the source's own timestamp, not by an id string or a whitelist.
-    // Rust's sort is stable, so equal timestamps keep the manifest's order.
-    versions.sort_by(|left, right| right.released.cmp(&left.released));
-    let as_of = versions
-        .iter()
-        .map(|entry| entry.released.as_str())
-        .filter(|value| !value.is_empty())
-        .max()
-        .map(str::to_string);
-    let latest = manifest.get("latest");
-    let latest_release = latest
-        .and_then(|value| value.get("release"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let latest_snapshot = latest
-        .and_then(|value| value.get("snapshot"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    Ok(GameCatalogSnapshot {
-        source_id: GAME_MANIFEST_SOURCE_ID.to_string(),
-        as_of,
-        latest_release,
-        latest_snapshot,
-        versions,
-        empty_reason: None,
-    })
+
+    fn project(&self, request: &GameCatalogRequest) -> GameCatalogSnapshot {
+        let mut result = self.header.clone();
+        result.versions = self
+            .by_time
+            .iter()
+            .map(|&i| &self.list.versions[i])
+            .filter_map(|row| {
+                let channel = release_channel(&row.kind);
+                request.selects(channel).then(|| GameVersionEntry {
+                    id: row.id.clone(),
+                    released: row.released.clone(),
+                    channel,
+                })
+            })
+            .take(request.limit.unwrap_or(u32::MAX) as usize)
+            .collect();
+        if result.versions.is_empty() {
+            return self.header.projected(request);
+        }
+        result
+    }
+
+    fn require_version(&self, id: &str) -> Result<(), CommandError> {
+        let row = self.list.versions.iter().position(|v| v.id == id);
+        metadata::require_manifest_url(id, row.map(|i| self.has_url[i].then_some(())))
+    }
+}
+
+#[cfg(test)]
+fn project_game_catalog(manifest: &Value) -> Result<GameCatalogSnapshot, CommandError> {
+    Ok(ManifestIndex::new(manifest)?.project(&GameCatalogRequest::default()))
 }
 
 // ---------------------------------------------------------------------------
@@ -960,7 +960,7 @@ pub(crate) async fn component_catalog(
     // The official manifest is the authority for "this exact version exists".
     // Its failure is a network error, not a catalog with no components.
     let manifest = cache.load(client, config, preference).await?;
-    metadata::manifest_version(&manifest, &request.game_version)?;
+    manifest.require_version(&request.game_version)?;
 
     let game_version = request.game_version.clone();
     let mut components = Vec::new();
@@ -1104,6 +1104,55 @@ mod tests {
         assert_eq!(release_channel("old_alpha"), GameReleaseChannel::Historical);
         assert_eq!(release_channel("future_type"), GameReleaseChannel::Unknown);
         assert_eq!(release_channel(""), GameReleaseChannel::Unknown);
+    }
+
+    #[test]
+    fn compact_index_keeps_raw_order_first_url_and_exact_filtering() {
+        let doc = json!({"versions":[
+            {"id":"x","type":"old_alpha","time":"2"},
+            {"id":5,"type":"snapshot"},
+            {"id":"","type":"future","time":"4"},
+            {"id":"z","type":"release","time":"2","url":"z"},
+            {"id":"x","type":"future","time":"3","url":"late"},
+            {"id":"zz","type":"snapshot","releaseTime":false,"time":"9","url":null}
+        ]});
+        let idx = ManifestIndex::new(&doc).unwrap();
+        assert_eq!(
+            idx.list
+                .versions
+                .iter()
+                .map(|v| v.id.as_str())
+                .collect::<Vec<_>>(),
+            ["x", "", "z", "x", "zz"]
+        );
+        let all = idx.project(&GameCatalogRequest::default());
+        assert_eq!(
+            all.versions
+                .iter()
+                .map(|v| v.id.as_str())
+                .collect::<Vec<_>>(),
+            ["x", "x", "z", "zz"]
+        );
+        assert!(all.validate().is_err());
+        assert_eq!(all.as_of.as_deref(), Some("3"));
+        for id in ["x", "z", "missing", "zz"] {
+            assert_eq!(
+                idx.require_version(id).err().map(|e| (e.code, e.message)),
+                metadata::manifest_version(&doc, id)
+                    .err()
+                    .map(|e| (e.code, e.message))
+            );
+        }
+        for channel in [
+            None,
+            Some(GameReleaseChannel::Release),
+            Some(GameReleaseChannel::Unknown),
+        ] {
+            for limit in [None, Some(1)] {
+                let req = GameCatalogRequest { channel, limit };
+                assert_eq!(idx.project(&req), all.projected(&req));
+            }
+        }
     }
 
     #[test]

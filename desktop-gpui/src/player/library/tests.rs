@@ -57,6 +57,52 @@ fn root(
     (window, desktop.unwrap())
 }
 
+#[test]
+fn streamed_png_preserves_area_weights_and_non_png_fallback() {
+    use gpui_kit::{Image, ImageFormat, SvgRenderer};
+    use image::{DynamicImage, Rgba, RgbaImage};
+    let decode = |bytes, format| {
+        Image::from_bytes(format, bytes)
+            .into_icon()
+            .decode_for_element(SvgRenderer::new(Arc::new(())), true)
+    };
+    for (w, h) in [(513, 331), (3, 613), (641, 1), (259, 259), (256, 128)] {
+        let rgba = RgbaImage::from_fn(w, h, |x, y| {
+            Rgba([
+                (x * 19) as u8,
+                (y * 37) as u8,
+                (x + y) as u8,
+                (x * 27 + y) as u8,
+            ])
+        });
+        let rgb = DynamicImage::ImageRgba8(rgba);
+        for input in [
+            rgb.clone(),
+            DynamicImage::ImageRgb8(rgb.to_rgb8()),
+            DynamicImage::ImageLuma8(rgb.to_luma8()),
+            DynamicImage::ImageLumaA8(rgb.to_luma_alpha8()),
+        ] {
+            let mut png = std::io::Cursor::new(vec![]);
+            input.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            let mut webp = std::io::Cursor::new(vec![]);
+            input
+                .to_rgba8()
+                .write_to(&mut webp, image::ImageFormat::WebP)
+                .unwrap();
+            let bytes = png.into_inner();
+            let a = decode(bytes.clone(), ImageFormat::Png).unwrap();
+            let b = decode(webp.into_inner(), ImageFormat::Webp).unwrap();
+            assert_eq!(a.size(0), b.size(0));
+            assert!(
+                a.as_bytes(0) == b.as_bytes(0),
+                "poster mismatch for {w}x{h} {:?}",
+                input.color()
+            );
+            assert!(decode(bytes[..bytes.len() / 2].to_vec(), ImageFormat::Png).is_err());
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn cover_posters_preserve_alpha_and_keep_full_images_independent(cx: &mut TestAppContext) {
     use gpui_kit::{Image, ImageFormat, SvgRenderer};

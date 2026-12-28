@@ -29,6 +29,7 @@ zune-jpeg = { opt-level = 3 }
 rustls = { opt-level = 3 }
 ylmcl-download = { opt-level = 3 }
 image = { opt-level = 3 }
+lz4_flex = { opt-level = 3 }
 symphonia-core = { opt-level = 3 }
 zstd-sys = { opt-level = 3 }
 ring = { opt-level = 3 }

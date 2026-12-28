@@ -168,8 +168,11 @@ impl Photo {
         let scale = width.max(height) as f32 / 1600.;
         let blurred = {
             // Blur treats each channel independently, including BGRA.
-            let input = self.original.frame_buffer(0).expect("prepared photo frame");
-            image::imageops::fast_blur(input, f32::from(blur) * scale.max(0.5))
+            self.original
+                .with_frame(|input| {
+                    image::imageops::fast_blur(input, f32::from(blur) * scale.max(0.5))
+                })
+                .expect("validated immutable photo")
         };
         texture_from_bgra(blurred)
     }
@@ -189,7 +192,7 @@ fn texture_from_rgba(mut image: RgbaImage) -> Arc<RenderImage> {
 }
 
 fn texture_from_bgra(image: RgbaImage) -> Arc<RenderImage> {
-    Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
+    Arc::new(RenderImage::from_prepared_pixels(image))
 }
 
 fn valid_id(id: &str) -> bool {
