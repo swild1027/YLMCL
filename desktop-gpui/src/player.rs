@@ -299,7 +299,9 @@ fn cover_art(
             .read_version_cover(&row.id, path)
             .map_err(|e| e.message)?;
         let format = image_format(&bytes).ok_or("无法读取封面图片")?;
-        Ok(Arc::new(Image::from_bytes(format, bytes)))
+        // All three views draw this art at most 64 logical pixels wide.
+        // Downsample only on a cache miss, after orientation / frame composition.
+        Ok(Arc::new(Image::from_bytes(format, bytes).into_icon()))
     } else {
         Ok(fallback(row, cover.kind == VersionCoverKind::Broken))
     }

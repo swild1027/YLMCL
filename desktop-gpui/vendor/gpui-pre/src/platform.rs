@@ -3470,6 +3470,7 @@ pub struct Image {
     pub bytes: Vec<u8>,
     /// The unique ID for the image
     pub id: u64,
+    icon: bool,
 }
 
 pub(crate) fn decode_static_image(
@@ -3551,6 +3552,37 @@ fn decode_webp_frames(bytes: &[u8], first_only: bool) -> Result<SmallVec<[Frame;
     }
 }
 
+// Area sampling in integer coordinates. Weight colour by coverage and
+// alpha so transparent borders cannot bleed into the icon. No intermediate
+// float image, re-encoding, or full-resolution atlas upload.
+fn icon_pixels(src: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = (u64::from(src.width()), u64::from(src.height()));
+    let edge = w.max(h);
+    let scale = |n: u64| ((n * 256 + edge / 2) / edge).max(1);
+    let (tw, th) = (scale(w), scale(h));
+    image::RgbaImage::from_fn(tw as u32, th as u32, |x, y| {
+        let left = u64::from(x) * w;
+        let top = u64::from(y) * h;
+        let mut rgb = [0u64; 3];
+        let mut alpha = 0u64;
+        for sy in top / th..(top + h).div_ceil(th) {
+            let dy = (top + h).min((sy + 1) * th) - top.max(sy * th);
+            for sx in left / tw..(left + w).div_ceil(tw) {
+                let dx = (left + w).min((sx + 1) * tw) - left.max(sx * tw);
+                let p = src.get_pixel(sx as u32, sy as u32);
+                let weight = dx * dy * u64::from(p[3]);
+                alpha += weight;
+                for i in 0..3 {
+                    rgb[i] += u64::from(p[i]) * weight;
+                }
+            }
+        }
+        let [b, g, r] = rgb.map(|c| ((c + alpha / 2) / alpha.max(1)) as u8);
+        let area = w * h;
+        Rgba([b, g, r, ((alpha + area / 2) / area) as u8])
+    })
+}
+
 impl Hash for Image {
     fn hash<H: Hasher>(&self, state: &mut H) {
         state.write_u64(self.id);
@@ -3567,9 +3599,20 @@ impl Image {
     pub fn from_bytes(format: ImageFormat, bytes: Vec<u8>) -> Self {
         Self {
             id: hash(&bytes),
+            icon: false,
             format,
             bytes,
         }
+    }
+
+    /// Limit display to a 256px poster. Keep the encoded source intact and
+    /// use a distinct cache entry even when a full-size view shares the bytes.
+    pub fn into_icon(mut self) -> Self {
+        if !self.icon {
+            self.id = hash(&("icon-256", self.id));
+            self.icon = true;
+        }
+        self
     }
 
     /// Get this image's ID
@@ -3613,7 +3656,7 @@ impl Image {
 
     /// Convert the clipboard image to an `ImageData` object.
     pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
-        self.decode_for_element(svg_renderer, false)
+        self.decode_display(svg_renderer, false, false)
     }
 
     pub(crate) fn decode_for_element(
@@ -3621,12 +3664,28 @@ impl Image {
         svg_renderer: SvgRenderer,
         first_only: bool,
     ) -> Result<Arc<RenderImage>> {
+        self.decode_display(svg_renderer, first_only || self.icon, self.icon)
+    }
+
+    fn decode_display(
+        &self,
+        svg_renderer: SvgRenderer,
+        first_only: bool,
+        icon: bool,
+    ) -> Result<Arc<RenderImage>> {
         if matches!(self.format, ImageFormat::Svg) {
             return svg_renderer
                 .render_single_frame(&self.bytes, 1.0)
                 .map_err(Into::into);
         }
-        Ok(Arc::new(RenderImage::new(self.decode_raster(first_only)?)))
+        let mut frames = self.decode_raster(first_only)?;
+        if icon && let Some(frame) = frames.first_mut() {
+            let data = frame.buffer_mut();
+            if data.width().max(data.height()) > 256 {
+                *data = icon_pixels(data);
+            }
+        }
+        Ok(Arc::new(RenderImage::new(frames)))
     }
 
     // The atlas can reconstruct a discarded frame on another device using

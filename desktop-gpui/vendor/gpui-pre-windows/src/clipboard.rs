@@ -18,9 +18,7 @@ use windows::Win32::{
 };
 use windows::core::{Owned, PCWSTR};
 
-use gpui::{
-    ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
-};
+use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat};
 
 const DRAGDROP_GET_FILES_COUNT: u32 = 0xFFFFFFFF;
 
@@ -258,12 +256,10 @@ fn read_image(format: u32) -> Option<ClipboardEntry> {
         let image_format = *IMAGE_FORMATS_MAP.get(&format)?;
         (locked.as_bytes().to_vec(), image_format)
     };
-    let id = hash(&bytes);
-    Some(ClipboardEntry::Image(Image {
-        format: image_format,
+    Some(ClipboardEntry::Image(Image::from_bytes(
+        image_format,
         bytes,
-        id,
-    }))
+    )))
 }
 
 fn read_files() -> Option<ClipboardEntry> {

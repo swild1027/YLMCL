@@ -58,6 +58,44 @@ fn root(
 }
 
 #[gpui_kit::test]
+fn cover_posters_preserve_alpha_and_keep_full_images_independent(cx: &mut TestAppContext) {
+    use gpui_kit::{Image, ImageFormat, SvgRenderer};
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_fn(512, 256, |x, _| {
+        if x % 2 == 0 {
+            image::Rgba([255, 0, 0, 255])
+        } else {
+            image::Rgba([0, 255, 0, 0])
+        }
+    })
+    .write_to(&mut png, image::ImageFormat::Png)
+    .unwrap();
+    let source = Image::from_bytes(ImageFormat::Png, png.into_inner());
+    let icon = Arc::new(source.clone().into_icon());
+    let full = Arc::new(source);
+    assert_ne!(icon.id(), full.id());
+    assert_eq!(icon.bytes, full.bytes);
+    let clipboard = icon.to_image_data(SvgRenderer::new(Arc::new(()))).unwrap();
+    assert_eq!(clipboard.frame_buffer(0).unwrap().dimensions(), (512, 256));
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        icon.prime_decode(cx);
+        full.prime_decode(cx);
+    });
+    cx.run_until_parked();
+    cx.add_empty_window().update(|w, cx| {
+        let rendered = icon.clone().get_render_image(w, cx).unwrap();
+        let pixels = rendered.frame_buffer(0).unwrap();
+        assert_eq!(pixels.dimensions(), (256, 128));
+        assert_eq!(pixels.get_pixel(0, 0).0, [0, 0, 255, 128]);
+        assert_eq!(icon.cached_still_bytes(cx), Some(256 * 128 * 4));
+        Image::evict_stills(std::slice::from_ref(&icon), cx);
+        assert_eq!(icon.cached_still_bytes(cx), None);
+        assert_eq!(full.cached_still_bytes(cx), Some(512 * 256 * 4));
+    });
+}
+
+#[gpui_kit::test]
 fn cold_cover_budget_preserves_home_tail_and_counts_shared_pixels_once(cx: &mut TestAppContext) {
     use gpui_kit::{Image, ImageFormat};
     let temp = tempfile::tempdir().unwrap();
