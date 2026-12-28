@@ -653,6 +653,8 @@ impl Desktop {
     }
 
     fn bind_window_observers(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        self.observe_idle(w, cx);
         self.appearance_sub = Some(cx.observe_window_appearance(w, |s, _, cx| {
             if cx.global::<preferences::Preferences>().color == preferences::ColorMode::System {
                 view::install_theme(s.page, cx)

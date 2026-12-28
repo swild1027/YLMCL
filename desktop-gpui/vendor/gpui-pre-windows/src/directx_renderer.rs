@@ -346,6 +346,25 @@ impl DirectXRenderer {
         self.trim_device();
     }
 
+    /// The compositor owns the last presented image. Depth, by contrast,
+    /// is always cleared in pre_draw and never sampled between frames.
+    pub(crate) fn retire_idle_resources(&mut self) {
+        if self.skip_draws
+            || self.live_resize
+            || self.retry_pending
+            || self.needs_initial_composition_size
+            || self.trim_live_surface_at.is_some()
+            || self.resources.is_none()
+        {
+            return;
+        }
+        self.cancel_retirement();
+        if let Some(resources) = self.resources.as_mut() {
+            resources.depth_stencil_view = None;
+        }
+        self.trim_device();
+    }
+
     fn trim_device(&self) {
         let Some(devices) = &self.devices else { return };
         let Ok(dxgi) = devices.device.cast::<IDXGIDevice3>() else { return };
@@ -519,19 +538,18 @@ impl DirectXRenderer {
         // GPUI places layers on a power-of-two depth grid. At this limit
         // neighbouring layers are separated by almost four UNORM16 steps.
         // Promote before the first dense frame and keep it until resize.
-        if scene.quads.len() >= 16_384 {
-            let resources = self
-                .resources
-                .as_mut()
-                .context("missing window resources")?;
-            if resources.depth_format != DXGI_FORMAT_D32_FLOAT {
-                let device = &self.devices.as_ref().context("missing device")?.device;
-                let (w, h) = resources.capacity;
-                let (format, view) =
-                    create_depth_stencil_texture_and_view(device, w, h, DXGI_FORMAT_D32_FLOAT)?;
-                resources.depth_stencil_view = view;
-                resources.depth_format = format;
-            }
+        let resources = self.resources.as_mut().context("missing window resources")?;
+        let format = if scene.quads.len() >= 16_384 {
+            DXGI_FORMAT_D32_FLOAT
+        } else {
+            resources.depth_format
+        };
+        if resources.depth_stencil_view.is_none() || resources.depth_format != format {
+            let device = &self.devices.as_ref().context("missing device")?.device;
+            let (w, h) = resources.capacity;
+            let (format, view) = create_depth_stencil_texture_and_view(device, w, h, format)?;
+            resources.depth_stencil_view = view;
+            resources.depth_format = format;
         }
         let native_views = self.prepare_native_images(&scene.surfaces)?;
         let depth_scale = quad_depth_scale(scene.quads.len());

@@ -125,3 +125,19 @@ exclude reentrant draws. Unbind targets and release views before
 The 1x1 backing is never intentionally presented. Restore uses the real
 client size, including a restore to the previous logical size. A resize
 failure takes the existing device recovery path. Buffer count is unchanged.
+
+
+## Idle presentation (HF16)
+
+The Windows worker now listens to GPUI's frame waker. Inactive windows
+with no demand for 300 ms suspend the continuous vblank wait. A request,
+activation, size change or gesture unparks the same thread. A 500 ms
+fallback covers device loss and virtual desktop changes. Iconic windows
+do not receive redundant invalidations. Active windows keep normal pacing.
+
+The last presented color frame belongs to the compositor. The idle hook
+drops the cleared-on-every-render depth view only and uses
+[DXGI Trim](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgidevice3-trim).
+The next render recreates the view with the actual backing dimensions and
+previously supported depth format, retaining dense-frame promotion.
+The hook defers to resizing, pending presentations and device recovery.

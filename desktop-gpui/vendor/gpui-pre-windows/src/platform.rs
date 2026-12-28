@@ -44,6 +44,7 @@ use gpui::*;
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    pending: Arc<AtomicBool>,
     /// Whether the window was presentable at the last vsync. Only the vsync
     /// thread uses it.
     presentable: AtomicBool,
@@ -467,18 +468,47 @@ impl WindowsPlatform {
             .name("VSyncProvider".to_owned())
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
+                let mut last_demand = std::time::Instant::now();
                 loop {
                     if worker_stop.load(Ordering::Acquire) { break; }
                     let Some(windows) = all_windows.upgrade() else { break; };
-                    let idle = windows.read().is_empty();
-                    drop(windows);
-                    if idle {
+                    let handles = windows.read();
+                    if handles.is_empty() {
+                        drop(handles);
+                        drop(windows);
                         // open_window and worker teardown both publish a wake
                         // token; unpark before park is safe as well.
                         std::thread::park();
                         continue;
                     }
-                    let signal_source = vsync_provider.wait_for_vsync();
+                    // Preserve the full foreground/input path. Once background
+                    // windows are quiet, wait for the existing GPUI invalidator.
+                    // A slow fallback still detects cloaking and device loss.
+                    let mut requested = false;
+                    for window in handles.iter() {
+                        requested |= window.pending.swap(false, Ordering::Acquire);
+                    }
+                    if requested {
+                        last_demand = std::time::Instant::now();
+                    }
+                    let quiet = !requested
+                        && last_demand.elapsed() >= std::time::Duration::from_millis(300);
+                    let sleep = quiet && {
+                        let foreground = unsafe { GetForegroundWindow() };
+                        !handles.iter().any(|w| w.as_raw() == foreground)
+                    };
+                    drop(handles);
+                    drop(windows);
+                    if sleep {
+                        // A concurrent request publishes an unpark token even
+                        // if the worker hasn't started waiting yet.
+                        std::thread::park_timeout(std::time::Duration::from_millis(500));
+                    }
+                    let signal_source = if sleep {
+                        FrameRequestSource::LocalSchedule
+                    } else {
+                        vsync_provider.wait_for_vsync()
+                    };
                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
                     if worker_stop.load(Ordering::Acquire) {
                         break;
@@ -520,6 +550,11 @@ impl WindowsPlatform {
                                 // paint until shown, so don't latch a signal.
                                 hwnd.frame_signal.take();
                             }
+                        }
+                        if !presentable && unsafe { IsIconic(hwnd.as_raw()).as_bool() } {
+                            // WM_SIZE removed the frame callback. Restoring
+                            // reinstalls it and publishes a fresh wakeup.
+                            continue;
                         }
                         unsafe {
                             RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
@@ -806,10 +841,12 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            pending: window.state.frame_demand.pending.clone(),
             presentable: AtomicBool::new(false),
         });
 
         if let Some(worker) = self.vsync_worker.borrow().as_ref() {
+            let _ = window.state.frame_demand.worker.set(worker.thread.clone());
             worker.thread.unpark();
         }
         Ok(Box::new(window))

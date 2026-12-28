@@ -48,6 +48,7 @@ impl std::ops::Deref for WindowsWindow {
 }
 
 pub struct WindowsWindowState {
+    pub(crate) frame_demand: Rc<FrameDemand>,
     pub origin: Cell<Point<Pixels>>,
     pub logical_size: Cell<Size<Pixels>>,
     pub min_size: Option<Size<Pixels>>,
@@ -117,6 +118,24 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) parent_hwnd: Option<HWND>,
 }
 
+/// Registered after CreateWindow. Only the demand bit crosses threads.
+/// No HWND or Window reference is retained by the GPUI invalidator.
+#[derive(Default)]
+pub(crate) struct FrameDemand {
+    pub(crate) pending: Arc<AtomicBool>,
+    pub(crate) worker: std::cell::OnceCell<std::thread::Thread>,
+}
+
+impl FrameDemand {
+    pub(crate) fn request(&self) {
+        if !self.pending.swap(true, Ordering::Release)
+            && let Some(worker) = self.worker.get()
+        {
+            worker.unpark();
+        }
+    }
+}
+
 impl WindowsWindowState {
     fn new(
         hwnd: HWND,
@@ -177,6 +196,7 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            frame_demand: Rc::default(),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -989,6 +1009,11 @@ impl PlatformWindow for WindowsWindow {
         self.state.is_fullscreen()
     }
 
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let demand = self.state.frame_demand.clone();
+        Some(Rc::new(move || demand.request()))
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.state.callbacks.request_frame.set(Some(callback));
     }
@@ -1052,6 +1077,14 @@ impl PlatformWindow for WindowsWindow {
             .callbacks
             .appearance_changed
             .set(Some(callback));
+    }
+
+    fn retire_idle_resources(&self) {
+        if !self.is_active()
+            && let Ok(mut renderer) = self.state.renderer.try_borrow_mut()
+        {
+            renderer.retire_idle_resources();
+        }
     }
 
     fn draw(&self, scene: &Scene) {

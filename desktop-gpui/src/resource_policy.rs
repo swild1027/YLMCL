@@ -5,6 +5,9 @@ use gpui_kit::{App, Context, Task};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod idle;
+
 // Shared between local and online thumbnails. A permit covers allocation
 // through resize, including blocking jobs whose requesting view was dropped.
 pub(crate) static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -64,6 +67,8 @@ impl Mode {
 
 #[derive(Default)]
 pub(super) struct Retention {
+    #[cfg(windows)]
+    idle: idle::Idle,
     pressured: bool,
     #[cfg(all(windows, feature = "ui-replay"))]
     pub(crate) capacity_reads: u64,
@@ -179,7 +184,11 @@ impl Desktop {
         if let Some((total, available)) = sample {
             r.pressured = pressure(r.pressured, total, available);
         }
-        let mode = if parked || r.pressured {
+        #[cfg(windows)]
+        let cold = r.idle.cold;
+        #[cfg(not(windows))]
+        let cold = false;
+        let mode = if parked || r.pressured || cold {
             Mode::Economy
         } else {
             Mode::selected(cx)
@@ -226,7 +235,7 @@ impl Desktop {
             parked || !matches!(self.page, Page::Resources | Page::Manage | Page::Operator);
         let artwork = bytes / 2 + spare;
         // Let the active collection borrow capacity from idle collections.
-        let local = if parked || r.pressured {
+        let local = if parked || r.pressured || cold {
             0
         } else if !inactive {
             artwork / 4
@@ -314,7 +323,7 @@ impl Desktop {
         }
         // A long browsing visit can have no eviction deadlines yet still
         // accumulate unpinned artwork. Reuse the single retirement timer.
-        if !inactive && Mode::selected(cx) != Mode::Economy {
+        if !inactive && !cold && Mode::selected(cx) != Mode::Economy {
             let sample = Duration::from_secs(10);
             next = Some(next.map_or(sample, |delay| delay.min(sample)));
         }

@@ -83,6 +83,7 @@ pub fn on_game_window(
             if let Some(op) = &v.operator {
                 op.update(cx, |s, cx| s.leave(cx));
             }
+            v.cancel_idle();
             park_lists(v, cx);
             v.manage_resources(true, cx);
             if let Some(im) = v.sidebar_poster.take() {

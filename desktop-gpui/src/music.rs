@@ -79,6 +79,11 @@ impl Imported {
 }
 
 impl Music {
+    #[cfg(windows)]
+    pub(crate) fn busy_for_idle(&self) -> bool {
+        self.working || matches!(self.output, Output::Preparing | Output::Playing)
+    }
+
     pub(crate) fn new(data: PathBuf, service: Arc<AppService>, files: FileWork) -> Self {
         #[cfg(all(test, feature = "headless-ui"))]
         let headless = matches!(files, FileWork::Headless(_));

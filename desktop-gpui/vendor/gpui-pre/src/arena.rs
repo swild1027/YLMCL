@@ -147,6 +147,15 @@ impl Arena {
         }
     }
 
+    /// An idle window may share the arena with an active draw. Never
+    /// invalidate a live element or discard the primary allocation.
+    pub(crate) fn trim_unused(&mut self) {
+        if self.scope_depth == 0 && self.current_chunk_index == 0 && self.elements.is_empty() {
+            self.chunks.truncate(1);
+            self.elements.shrink_to_fit();
+        }
+    }
+
     fn force_clear(&mut self) {
         self.valid.set(false);
         self.valid = Rc::new(Cell::new(true));

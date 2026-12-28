@@ -91,6 +91,13 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if matches!(
+            msg,
+            WM_ACTIVATE | WM_SHOWWINDOW | WM_SIZE | WM_ENTERSIZEMOVE
+                | DM_POINTERHITTEST | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
+        ) {
+            self.state.frame_demand.request();
+        }
         let handled = match msg {
             // `DefWindowProc` answers `MA_NOACTIVATE` for a left click on `HTCAPTION`.
             // The activation is only triggered when `DefWindowProc` handles the following `WM_NCLBUTTONDOWN`.
@@ -1487,10 +1494,9 @@ impl WindowsWindowInner {
             }
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates every window on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
-            // at most one vsync late.
+            // loop until the in-progress draw unwinds. Also retry in
+            // background windows that are between frame requests.
+            self.state.frame_demand.request();
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
             return Some(0);
         };
@@ -1504,6 +1510,7 @@ impl WindowsWindowInner {
 
         let events = self.state.direct_manipulation.drain_events();
         if !events.is_empty() {
+            self.state.frame_demand.request();
             if let Some(mut func) = self.state.callbacks.input.take() {
                 for event in events {
                     func(event);

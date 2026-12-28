@@ -980,3 +980,63 @@ async fn local_server_history_reads_archives_outside_the_live_tree(cx: &mut Test
         b"live"
     );
 }
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn idle_release_cancels_on_focus_and_runs_only_once_after_work(cx: &mut TestAppContext) {
+    use gpui_kit::WindowVisibility::{Hidden, Visible};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("idle");
+    let app = Arc::new(
+        AppService::new(AppConfig {
+            data_dir: Some(dir.clone()),
+            ..AppConfig::default()
+        })
+        .unwrap(),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let row = record(&app, "Demo".into());
+    let selected = row.instance.id.clone();
+    let shelf = Shelf {
+        rows: Arc::new(vec![row]),
+        selected: Some(selected.clone()),
+        accounts: app.accounts().map_err(|e| e.message),
+        login: Ok(None),
+        issues: Arc::default(),
+        storage_attention: None,
+    };
+    let (window, desktop) = root(cx, app, dir, runtime.handle().clone(), shelf);
+    cx.update_window(window.into(), |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    let advance = |cx: &mut TestAppContext, seconds, expected| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let s = desktop.read(cx);
+            assert_eq!(s.idle_status(), expected);
+            assert_eq!(s.shelf.as_ref().unwrap().selected.as_ref(), Some(&selected));
+        });
+    };
+    cx.simulate_window_visibility_change(window.into(), Hidden);
+    advance(cx, 15, (false, 0));
+    cx.simulate_window_visibility_change(window.into(), Visible);
+    advance(cx, 200, (false, 0));
+    cx.simulate_window_visibility_change(window.into(), Hidden);
+    advance(cx, 31, (true, 0));
+    desktop.update(cx, |s, _| s.starting_install = true);
+    advance(cx, 150, (true, 0));
+    desktop.update(cx, |s, _| s.starting_install = false);
+    advance(cx, 61, (true, 1));
+    advance(cx, 600, (true, 1));
+    cx.simulate_window_visibility_change(window.into(), Visible);
+    advance(cx, 1, (false, 1));
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("library-header").visible());
+    })
+    .unwrap();
+}

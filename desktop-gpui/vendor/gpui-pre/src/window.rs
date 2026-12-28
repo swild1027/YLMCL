@@ -2739,6 +2739,20 @@ impl Window {
         self.handle
     }
 
+    /// Keep the displayed scene, hitboxes and editor state. Only the
+    /// empty spare frame and reusable scratch space can be discarded.
+    pub fn retire_idle_resources(&mut self, cx: &mut App) {
+        if self.is_window_active() || draw_in_progress() || !self.invalidator.not_drawing() {
+            return;
+        }
+        self.next_frame = Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone()));
+        if let Ok(mut arena) = cx.element_arena.try_borrow_mut() {
+            arena.trim_unused();
+        }
+        cx.event_arena.trim_unused();
+        self.platform_window.retire_idle_resources();
+    }
+
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
     pub fn refresh(&mut self) {
         if self.invalidator.not_drawing() {

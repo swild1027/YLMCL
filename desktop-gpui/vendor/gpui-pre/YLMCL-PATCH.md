@@ -65,3 +65,12 @@ An atlas miss restores pixels without reopening a path. Filters can use
 a temporary view without pinning the original for the image lifetime.
 This trades encoding work on the worker and occasional reconstruction
 for lower residency. Unprofitable snapshots retain the original frame.
+
+
+## Idle scratch storage (HF16)
+
+Window::retire_idle_resources can discard the spare frame while retaining
+the last rendered frame, its scene, input handlers and focus. The shared
+element and event arenas may release overflow chunks only between scopes,
+with no elements left and the allocation cursor back in the first chunk.
+Other platforms inherit a no-op native hook.
