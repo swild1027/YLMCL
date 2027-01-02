@@ -1,0 +1,71 @@
+name: YLMCL feedback summary
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+permissions:
+  issues: write
+concurrency:
+  group: feedback-summary
+  cancel-in-progress: false
+jobs:
+  summarize:
+    if: github.repository == 'swild1027/YLMCL' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validate feedback and update one summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECEIVER: ${{ vars.YLMCL_FEEDBACK_URL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, datetime, urllib.request, urllib.parse
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          client = urllib.request.build_opener(NoRedirect)
+          def request(url, method='GET', payload=None, github=False):
+              headers = {'User-Agent': 'YLMCL-feedback-summary', 'Accept': 'application/json'}
+              if github:
+                  headers['Authorization'] = 'Bearer ' + os.environ['GH_TOKEN']
+              if payload is not None:
+                  headers['Content-Type'] = 'application/json'
+              body = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(url, data=body, method=method, headers=headers)
+              with client.open(req, timeout=20) as res:
+                  return json.loads(res.read(2097152 if github else 65536))
+          base = (os.getenv('RECEIVER') or 'https://ylmcl-feedback.sharplark4096.chatgpt.site').rstrip('/')
+          parsed = urllib.parse.urlsplit(base)
+          if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.query or parsed.fragment:
+              raise ValueError('invalid feedback source')
+          if os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
+              if request(base+'/v1','POST',[0,19,0,0,0]) != {'ok':True,'probe':True}:
+                  raise ValueError('feedback probe failed')
+          packet = request(base+'/summary')
+          rows = packet['rows']
+          if packet['version']!='1.0.1' or type(rows)!=list or len(rows)>40:
+              raise ValueError('unexpected data')
+          kinds = '通用 游戏安装 整合包 导入 资源 模组更新 链接 Java 更新'.split()
+          codes = '无 Java缺失 参数错误 网络失败 站点等待 链接需处理 取消 已提交 安装失败 认证失败 未配置登录 登录被拒 重新登录 登录过期 Xbox限制 无游戏权限 凭据存储 更新失败 其他'.split()
+          hosts = '其他 Mojang资源 Mojang库 Fabric Mojang版本 BMCLAPI Modrinth Forge'.split()
+          reasons = '其他 403 404 429 500 502 503 504 摘要不符 大小不符 超时 连接中断 等待 权限 存储 签名 压缩包'.split()
+          lines = ['启动器 1.0.1 · 近 7 天按 15 分钟合并，同组每个时段仅取首次。公开接口的统计未经身份验证，不能等同于用户数。','','|最近出现 UTC|任务|错误|线索|站点|时段数|失败项峰值|','|---|---|---|---|---|---:|---:|']
+          for r in rows:
+              values = [r[k] for k in ('kind','code','host','reason','amount','windows','last')]
+              if any(type(v)!=int or not 0<=v<=n for v,n in zip(values,[8,18,7,16,64,672,9999999])):
+                  raise ValueError('unexpected field')
+              k,c,h,q,a,n,t=values
+              date=datetime.datetime.fromtimestamp(t*900,datetime.timezone.utc).strftime('%m-%d %H:%M')
+              lines.append(f'|{date}|{kinds[k]}|{codes[c]}|{reasons[q]}|{hosts[h]}|{n}|{a}|')
+          print('Validated groups:',len(rows))
+          title='[自动汇总] 启动器匿名故障反馈 · 1.0.1'
+          api='https://api.github.com/repos/swild1027/YLMCL/issues'
+          existing = next((i for i in request(api+'?creator=github-actions%5Bbot%5D&state=all&per_page=100',github=True) if i['title']==title and i['user']['login']=='github-actions[bot]' and 'pull_request' not in i),None)
+          body='\n'.join(lines) if rows else '最近七天没有收到故障反馈。'
+          if existing:
+              if existing['state']=='open' and existing['body']!=body:
+                  request(api+'/'+str(int(existing['number'])),'PATCH',{'body':body},True)
+          elif rows:
+              request(api,'POST',{'title':title,'body':body},True)
+          PY
