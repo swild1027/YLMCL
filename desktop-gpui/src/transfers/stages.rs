@@ -89,6 +89,13 @@ fn current(task: &Snapshot) -> Option<&Stage> {
             )
         })
         .or_else(|| task.stages.iter().find(|s| s.id == task.phase))
+        .or_else(|| {
+            task.execution.activity.as_ref().and_then(|a| {
+                task.stages
+                    .iter()
+                    .find(|s| s.id == a.phase && s.state == Status::Active)
+            })
+        })
 }
 pub(super) fn headline(task: &Snapshot, cx: &App) -> Div {
     let ink = state_color(task.state, cx);
@@ -101,10 +108,17 @@ pub(super) fn headline(task: &Snapshot, cx: &App) -> Div {
     ) && !super::needs_files(task.state, &task.phase)
     {
         let stage = current(task);
-        let label = stage.map_or_else(
-            || stage_label(task.task_kind(), &task.phase),
-            |s| kind_label(task, s),
-        );
+        let label = if matches!(
+            task.phase.as_str(),
+            "waiting_network" | "waiting_server" | "checking_network"
+        ) {
+            stage_label(task.task_kind(), &task.phase)
+        } else {
+            stage.map_or_else(
+                || stage_label(task.task_kind(), &task.phase),
+                |s| kind_label(task, s),
+            )
+        };
         let mut amount = stage.and_then(stage_amount);
         let mut value = stage.and_then(ratio);
         // A connection is not a zero-throughput download. Once the first
@@ -336,11 +350,14 @@ pub(super) fn steps(task: &Snapshot, cx: &App) -> Option<Div> {
         } else {
             String::new()
         };
-        panel = panel.child(
-            ui::note(format!("正在处理  {}{suffix}", first.name), cx)
-                .truncate()
-                .mb_1(),
-        );
+        let text = if first.role == "pack_file" && task.required_files.is_empty() {
+            task.file_feedback
+                .clone()
+                .unwrap_or_else(|| format!("正在核对  {}{suffix}", first.name))
+        } else {
+            format!("正在处理  {}{suffix}", first.name)
+        };
+        panel = panel.child(ui::note(text, cx).truncate().mb_1());
     }
     for s in rows {
         panel = panel.child(draw_row(task, s, cx));

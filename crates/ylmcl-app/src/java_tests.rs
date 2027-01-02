@@ -82,7 +82,7 @@ async fn public_catalog_installs_java8() {
     let task = service
         .start_download(ylmcl_contract::DownloadRecipe::JavaAuto { major: 8 })
         .unwrap();
-    let runtime: JavaRuntime = service.download_result(&task.task_id).await.unwrap();
+    let runtime: JavaRuntime = service.download_result(&task).await.unwrap();
     assert!(runtime.available);
     assert_eq!(runtime.major, Some(8));
     assert_eq!(runtime.architecture.as_deref(), Some("x86_64"));

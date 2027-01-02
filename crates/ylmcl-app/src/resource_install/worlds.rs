@@ -123,7 +123,7 @@ pub(super) fn matches_world(root: &Path, r: &ResourceReceipt) -> bool {
             == ylmcl_storage::sha1_hex(format!("{}:{}", r.instance_id, r.relative_path).as_bytes())
 }
 
-pub(super) struct WorldWrite {
+pub(crate) struct WorldWrite {
     world: DataPackWorld,
     // Absence is also observed: a running game can create the lock while
     // a download is paused. Never create session.lock on the user's behalf.
@@ -132,7 +132,7 @@ pub(super) struct WorldWrite {
 }
 
 impl WorldWrite {
-    pub(super) fn begin(
+    pub(crate) fn begin(
         dirs: &GameDirs,
         target: &ResourceInstallTarget,
         reviewed: Option<DataPackWorld>,
@@ -169,7 +169,7 @@ impl WorldWrite {
         &self.world
     }
 
-    pub(super) fn recheck(&self, dirs: &GameDirs) -> Result<(), CommandError> {
+    pub(crate) fn recheck(&self, dirs: &GameDirs) -> Result<(), CommandError> {
         let w = &self.world;
         if &DataPackWorld::observe(dirs, &w.instance, &w.folder)? != w {
             return Err(changed());

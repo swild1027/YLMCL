@@ -209,26 +209,17 @@ impl Render for Repair {
             .gap_3()
             .child(crate::intake::form_target(
                 cx,
-                |s, paths: &ExternalPaths, w, cx| {
+                |s, _, cx| {
                     if s.blocked() || s.source.is_some() {
                         return;
                     }
-                    crate::intake::modal_file(
-                        paths,
-                        &s.target.files,
-                        w,
-                        cx,
-                        |s, kind, path, w, cx| {
-                            if s.blocked() || s.source.is_some() {
-                                return;
-                            }
-                            if matches!(kind, ylmcl_app::intake::Kind::Pack(_)) {
-                                s.pick_input(Some(path), cx)
-                            } else {
-                                w.push_notification("请拖入需要核对的整合包。", cx)
-                            }
-                        },
-                    );
+                    crate::intake::receive_file(cx, |s, kind, path, _, cx| {
+                        if s.blocked() || s.source.is_some() || !matches!(kind, ylmcl_app::intake::Kind::Pack(_)) {
+                            return false;
+                        }
+                        s.pick_input(Some(path), cx);
+                        true
+                    });
                 },
             ))
             .child(quiet(

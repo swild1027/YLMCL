@@ -16,6 +16,17 @@ pub(crate) fn icon(glyph: IconName) -> Icon {
     Icon::from(glyph).size(px(17.))
 }
 
+pub(crate) fn status(id: &'static str, text: String, alert: bool, cx: &App) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(if alert { Role::Alert } else { Role::Status })
+        .aria_label(text.clone())
+        .test_support()
+        .text_sm()
+        .text_color(if alert { cx.theme().danger } else { cx.theme().muted_foreground })
+        .child(text)
+}
+
 pub(crate) fn heading(text: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()

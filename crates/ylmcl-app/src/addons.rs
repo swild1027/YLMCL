@@ -1,6 +1,7 @@
 //! A per-root deployment ledger. Readers, selectors and archives are adapters,
 //! not authorities; the only writer is the observed, confirmed transaction.
 mod local;
+pub(crate) use local::PackTree;
 mod transfer;
 pub(crate) use transfer::offers;
 
@@ -288,25 +289,42 @@ fn inspect(root: &Path, path: &str) -> Result<Option<Material>, CommandError> {
 }
 
 fn material(path: &Path) -> Result<Material, CommandError> {
-    use sha2::Digest;
-    use std::io::Read;
     let mut input = fs::File::open(path).map_err(error)?;
-    if input.metadata().map_err(error)?.len() > MAX_BYTES {
+    let expected = input.metadata().map_err(error)?.len();
+    if expected > MAX_BYTES {
         return Err(invalid("单个附加文件或被覆盖文件超过 1 GiB。"));
     }
+    stream_material(
+        &mut input,
+        &mut std::io::sink(),
+        expected,
+        &mut vec![0; 128 * 1024],
+    )
+}
+
+fn stream_material(
+    input: &mut dyn std::io::Read,
+    output: &mut dyn std::io::Write,
+    expected: u64,
+    buffer: &mut [u8],
+) -> Result<Material, CommandError> {
+    use sha2::Digest;
     let mut strong = sha2::Sha256::new();
     let mut compatible = sha1::Sha1::new();
-    let mut buffer = vec![0; 128 * 1024];
     let mut size = 0;
     loop {
-        let bytes = input.read(&mut buffer).map_err(error)?;
+        let bytes = input.read(buffer).map_err(error)?;
         if bytes == 0 {
+            if size != expected {
+                return Err(invalid("文件大小发生了变化，请重新选择。"));
+            }
             break;
         }
         size += bytes as u64;
-        if size > MAX_BYTES {
-            return Err(invalid("读取的文件超过 1 GiB。"));
+        if size > expected {
+            return Err(invalid("读取的内容超过了文件声明的大小。"));
         }
+        output.write_all(&buffer[..bytes]).map_err(error)?;
         strong.update(&buffer[..bytes]);
         compatible.update(&buffer[..bytes]);
     }
@@ -780,7 +798,7 @@ impl AppService {
             let (_guard, _publication) = (guard, publication);
             let input = match input {
                 Some(input) => input,
-                None => local::prepare(request.edit.source())?,
+                None => local::prepare(request.edit.source(), false)?,
             };
             let (old, receipt) = read_ledger(&root)?;
             Ok(plan(&root, &old, receipt, &request, &input, None)?.preview)
@@ -812,7 +830,7 @@ impl AppService {
                 tokio::task::spawn_blocking(move || {
                     let input = match input {
                         Some(input) => input,
-                        None => local::prepare(request.edit.source())?,
+                        None => local::prepare(request.edit.source(), true)?,
                     };
                     let (old, receipt) = read_ledger(&root)?;
                     let decision = plan(&root, &old, receipt, &request, &input, None)?;

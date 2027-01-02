@@ -4,6 +4,48 @@ use super::{
     DownloadExecutionDetails, DownloadKind, DownloadTaskSnapshot, DownloadTaskSummary, Job,
     JobOutcome, Path, StageState, State, TaskFacts, TaskRecord, Value,
 };
+fn wait_phase(wait: &ylmcl_download::NetworkWait) -> &'static str {
+    if wait.server {
+        "waiting_server"
+    } else if wait.until.is_some() {
+        "waiting_network"
+    } else {
+        "checking_network"
+    }
+}
+fn wait_message(wait: &ylmcl_download::NetworkWait) -> String {
+    let count = if wait.files > 1 {
+        format!("，还有 {} 项待重试", wait.files)
+    } else {
+        String::new()
+    };
+    let Some(until) = wait.until else {
+        return format!("正在等待 {} 的连接结果{count}。", wait.host);
+    };
+    let seconds = until
+        .saturating_duration_since(std::time::Instant::now())
+        .as_secs_f64()
+        .ceil() as u64;
+    let reason = if wait.server {
+        "要求稍后再试"
+    } else {
+        "暂时无法连接"
+    };
+    let when = if seconds == 0 {
+        "正在重新连接".to_string()
+    } else {
+        format!("{seconds} 秒后自动重试")
+    };
+    let file = if wait.files == 1 {
+        wait.file
+            .as_ref()
+            .map(|name| format!("「{name}」"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    format!("{} {reason}{count}，{when}{file}。", wait.host)
+}
 impl Job {
     fn project(&self, record: &TaskRecord) -> TaskFacts {
         let stored = &record.facts;
@@ -133,6 +175,11 @@ impl Job {
         if record.live && is_active(record.facts.state) {
             summary.state = self.visible_state(record, None);
             summary.phase = self.phase().into();
+            if summary.state == State::Running && summary.phase != "awaiting_files" {
+                if let Some(wait) = self.cancel.network_wait() {
+                    summary.phase = wait_phase(&wait).into();
+                }
+            }
         }
         summary
     }
@@ -180,6 +227,17 @@ impl Job {
         let mut snapshot = self.project(record).into_snapshot();
         if record.live && is_active(snapshot.state) {
             (snapshot.required_files, snapshot.file_feedback) = self.supplies.snapshot();
+            if snapshot.file_feedback.is_none()
+                && snapshot.required_files.is_empty()
+                && snapshot.state == State::Running
+                && snapshot.task_kind().is_pack()
+                && matches!(
+                    snapshot.phase.as_str(),
+                    "processing_files" | "extracting_overrides"
+                )
+            {
+                snapshot.file_feedback = self.pack_feedback();
+            }
         }
         snapshot.persistence_error = self.persistence_error.lock().unwrap().clone();
         let active = record.live && matches!(snapshot.state, State::Running | State::Paused);
@@ -222,6 +280,17 @@ impl Job {
                 None
             }
         });
+        if controllable
+            && snapshot.state == State::Running
+            && snapshot.phase != "awaiting_files"
+            && snapshot.required_files.is_empty()
+        {
+            if let Some(wait) = self.cancel.network_wait() {
+                snapshot.phase = wait_phase(&wait).into();
+                snapshot.control_reason = Some(wait_message(&wait));
+                snapshot.can_pause = true;
+            }
+        }
         if snapshot.state != State::Succeeded {
             snapshot.result = None;
         }

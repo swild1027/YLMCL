@@ -24,6 +24,7 @@ mod launch_feedback;
 mod launch_flow;
 mod launch_runtime;
 mod log_copy;
+mod report;
 mod modules;
 mod navigation;
 mod notices;
@@ -123,6 +124,9 @@ struct Desktop {
     manage_from: Page,
     library_search: Entity<component::input::InputState>,
     library_rows: player::library::Rows,
+    deleting: Option<player::library::Removal>,
+    #[cfg(windows)]
+    park_after_write: Option<Box<Event>>,
     _library_sub: Subscription,
     discovery: Entity<player::library::discovery::Discovery>,
     _discovery_events: Subscription,
@@ -175,6 +179,22 @@ struct Desktop {
 }
 
 impl Desktop {
+    fn writing_game_files(&self) -> bool {
+        self.deleting.is_some() || self.intake.writing
+    }
+
+    #[cfg(windows)]
+    fn game_write_finished(&mut self, success: bool) {
+        if !success {
+            // Release the waiting sender, keeping the failure visible.
+            self.park_after_write = None;
+        } else if !self.writing_game_files()
+            && let Some(event) = self.park_after_write.take()
+        {
+            let _ = self.send.send(*event);
+        }
+    }
+
     fn new(
         data: PathBuf,
         service: Arc<AppService>,
@@ -262,6 +282,13 @@ impl Desktop {
                             }
                             #[cfg(windows)]
                             Event::Visible(pid, parked, reopen) => {
+                                if this.writing_game_files() {
+                                    this.park_after_write = Some(Box::new(Event::Visible(pid, parked, reopen)));
+                                    let _ = this.window.update(cx, |_, w, cx| {
+                                        w.push_notification("游戏文件正在更新，完成后会自动收起启动器。", cx)
+                                    });
+                                    return;
+                                }
                                 let view = cx.entity();
                                 let window = this.window;
                                 cx.defer(move |cx| {
@@ -288,6 +315,10 @@ impl Desktop {
                             }
                             Event::Stage(stage) => {
                                 this.game_launch.progress(stage);
+                                #[cfg(windows)]
+                                if stage == LaunchStage::WindowReady {
+                                    this.game_idle_changed(cx);
+                                }
                                 this.refresh_launch_controls(cx);
                             }
                             Event::Launch(message) => {
@@ -351,6 +382,8 @@ impl Desktop {
                                 };
                                 this.finish_home_session();
                                 this.game_launch.finish(message);
+                                #[cfg(windows)]
+                                this.game_idle_changed(cx);
                                 this.refresh_launch_controls(cx);
                             }
                         }
@@ -560,6 +593,9 @@ impl Desktop {
             account_trigger: cx.focus_handle(),
             library_search,
             library_rows: player::library::Rows::new(cx),
+            deleting: None,
+            #[cfg(windows)]
+            park_after_write: None,
             _library_sub,
             discovery,
             _discovery_events: discovery_events,
@@ -627,10 +663,7 @@ impl Desktop {
             && let Some(transfers) = &self.transfers
             && rows_changed
         {
-            transfers.update(cx, |t, cx| {
-                t.game_names(shelf);
-                cx.notify()
-            });
+            transfers.update(cx, |t, cx| t.game_names(shelf, cx));
         }
         if let Some(resources) = &self.resources {
             resources.update(cx, |r, cx| r.refresh_browse_context(shelf, cx));
@@ -653,6 +686,14 @@ impl Desktop {
     }
 
     fn bind_window_observers(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.weak_entity();
+        w.on_window_should_close(cx, move |w, cx| {
+            if owner.read_with(cx, |s, _| s.writing_game_files()).unwrap_or(false) {
+                w.push_notification("游戏文件正在更新，请等操作完成后再关闭启动器。", cx);
+                return false;
+            }
+            true
+        });
         #[cfg(windows)]
         self.observe_idle(w, cx);
         self.appearance_sub = Some(cx.observe_window_appearance(w, |s, _, cx| {
@@ -735,7 +776,7 @@ impl Desktop {
             }
             if next == Page::Transfers {
                 if let (Some(view), Some(shelf)) = (&self.transfers, &self.shelf) {
-                    view.update(cx, |t, _| t.game_names(shelf));
+                    view.update(cx, |t, cx| t.game_names(shelf, cx));
                 }
                 let handle = self.window;
                 cx.defer(move |cx| {
@@ -911,7 +952,7 @@ impl Desktop {
         });
     }
     fn install_existing(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.starting_install {
+        if self.starting_install || self.removing(&id) {
             return;
         }
         self.starting_install = true;
@@ -1091,7 +1132,7 @@ impl Desktop {
         w: &Window,
         once: launch_java::Once,
     ) -> Option<String> {
-        if self.game_launch.active() || self.home_selection.is_reading() {
+        if self.removing(&id) || self.game_launch.active() || self.home_selection.is_reading() {
             return None;
         }
         let viewport = w.viewport_size();
@@ -1176,6 +1217,7 @@ impl Workbench {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    report::init();
     // Serve a private Windows picker before GPUI, user data or any service
     // is initialized. Ordinary launches just enable the platform adapter.
     #[cfg(windows)]
@@ -1212,6 +1254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         std::fs::create_dir_all(&data)?;
     }
+    report::profile(&data);
     let args=if std::env::args_os().len()==1 {
         vec!["--data-dir".into(),data.clone().into_os_string()]
     }else{std::env::args_os().skip(1).collect()};
@@ -1275,6 +1318,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         entry::Mode::Player | entry::Mode::Restore(_) => false,
         entry::Mode::Operator => true,
+    };
+    // A change hint only advances an existing wait. It never contacts an
+    // unrelated endpoint or overrides a server's Retry-After.
+    #[cfg(windows)]
+    let _network_events = {
+        use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
+        struct Subscription(i64);
+        impl Drop for Subscription {
+            fn drop(&mut self) {
+                let _ = NetworkInformation::RemoveNetworkStatusChanged(self.0);
+            }
+        }
+        let handler = NetworkStatusChangedEventHandler::new(|_| {
+            AppService::network_changed();
+            Ok(())
+        });
+        NetworkInformation::NetworkStatusChanged(&handler).ok().map(Subscription)
     };
     let shutdown_service = service.clone();
     let selections=server::workspace::SelectionExit::default();

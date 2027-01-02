@@ -2,10 +2,8 @@
 //!
 //! The cooldown shape follows Modrinth's FetchFence: failures are counted
 //! inside a rolling window, four failures put the host into a cooldown, and
-//! every new trip doubles the previous cooldown.  A request is never sent to a
-//! host while it is cooling down; the host returns automatically when the
-//! cooldown expires.  A single success clears the failure memory and the
-//! escalation.
+//! every new trip doubles the previous cooldown. A manual retry can test a
+//! locally inferred outage once. Server deadlines remain authoritative.
 //!
 //! Ranking is deliberately a small, local scoreboard rather than a global
 //! singleton: sources with no history keep their configured order, a host with
@@ -83,6 +81,10 @@ struct HostState {
     failures: Vec<Instant>,
     cooldown_until: Option<Instant>,
     server_deadline: Option<Instant>,
+    recovery: Option<std::sync::Arc<crate::recovery::Site>>,
+    tripped: Option<Instant>,
+    last_probe: Option<Instant>,
+    probe: Option<std::sync::Arc<tokio::sync::Mutex<()>>>,
     level: u32,
     last_success: Option<Instant>,
     success_samples: u32,
@@ -93,7 +95,20 @@ struct HostState {
 }
 
 impl HostState {
+    fn probe_allowed(&self, retry: Instant, now: Instant) -> bool {
+        self.cooldown_until.is_some_and(|until| until > now)
+            && self.tripped.is_some_and(|at| at < retry)
+            && self.server_deadline.is_none_or(|until| until <= now)
+    }
+    fn recent(&self, now: Instant) -> bool {
+        self.last_success
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(300))
+    }
     fn succeeded(&mut self, now: Instant) {
+        if !self.recent(now) {
+            self.success_samples = 0;
+            self.speed_bps = None;
+        }
         self.failures.clear();
         self.last_success = Some(now);
         // Successful in-flight work can disprove a locally inferred outage.
@@ -102,6 +117,10 @@ impl HostState {
             self.cooldown_until = None;
             self.server_deadline = None;
             self.level = 0;
+            self.tripped = None;
+            if let Some(site) = &self.recovery {
+                site.succeeded();
+            }
             self.announced = false;
         }
     }
@@ -160,7 +179,7 @@ impl SourceHealth {
                     now.saturating_duration_since(**stamp) <= self.config.failure_window
                 })
                 .count();
-            let speed_bps = if state.success_samples >= SPEED_SAMPLE_MIN {
+            let speed_bps = if state.recent(now) && state.success_samples >= SPEED_SAMPLE_MIN {
                 state.speed_bps.unwrap_or(UNKNOWN_SPEED_BPS)
             } else {
                 UNKNOWN_SPEED_BPS
@@ -170,7 +189,7 @@ impl SourceHealth {
                 source: source.clone(),
                 cooling,
                 failures,
-                last_success: state.last_success.is_some(),
+                last_success: state.recent(now),
                 speed_bps,
                 cooldown_remaining: state
                     .cooldown_until
@@ -337,6 +356,33 @@ impl SourceHealth {
         out
     }
 
+    pub(crate) fn site(&self, url: &Url) -> std::sync::Arc<crate::recovery::Site> {
+        let mut hosts = self.hosts.lock().unwrap();
+        let state = hosts.entry(url.origin().ascii_serialization()).or_default();
+        let hard = state.server_deadline;
+        state
+            .recovery
+            .get_or_insert_with(|| std::sync::Arc::new(crate::recovery::Site::new(hard)))
+            .clone()
+    }
+
+    /// A later successful transfer is evidence for a bounded recheck,
+    /// provided no server or local deadline still applies to this origin.
+    pub fn recovered_since(&self, source: &str, since: Instant) -> bool {
+        let Some(origin) = origin_of(source) else {
+            return false;
+        };
+        let now = Instant::now();
+        self.hosts
+            .lock()
+            .unwrap()
+            .get(&origin)
+            .is_some_and(|state| {
+                state.last_success.is_some_and(|at| at > since)
+                    && state.cooldown_until.is_none_or(|until| until <= now)
+            })
+    }
+
     /// How long this host still has to cool. None means it is usable now.
     pub fn remaining(&self, source: &Url, now: Instant) -> Option<Duration> {
         self.remaining_origin(&source.origin().ascii_serialization(), now)
@@ -370,6 +416,9 @@ impl SourceHealth {
             .entry(source.origin().ascii_serialization())
             .or_default();
         state.server_deadline = Some(state.server_deadline.map_or(until, |old| old.max(until)));
+        if let Some(site) = &state.recovery {
+            site.defer(state.server_deadline);
+        }
         if state.cooldown_until.is_none_or(|current| until > current) {
             state.announced &= state.cooldown_until.is_some_and(|current| current > now);
             state.cooldown_until = Some(until);
@@ -458,9 +507,52 @@ impl SourceHealth {
             .saturating_mul(1_u64 << exponent)
             .min(self.config.cooldown_cap.as_secs());
         let cooldown = Duration::from_secs(seconds);
+        state.tripped = Some(now);
         state.cooldown_until = Some(now + cooldown);
         state.announced = false;
         Some(cooldown)
+    }
+
+    // Only a player retry begun after a locally inferred outage may test it.
+    // Hold the per-origin gate through the response headers, never through
+    // body delivery. Other files wait here without a connection permit.
+    pub(crate) async fn retry_gate(
+        &self,
+        url: &Url,
+        retry: Instant,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let origin = url.origin().ascii_serialization();
+        let gate = {
+            let mut hosts = self.hosts.lock().unwrap();
+            let state = hosts.get_mut(&origin)?;
+            if !state.probe_allowed(retry, Instant::now()) {
+                return None;
+            }
+            state.probe.get_or_insert_with(Default::default).clone()
+        };
+        let guard = gate.lock_owned().await;
+        let mut hosts = self.hosts.lock().unwrap();
+        let state = hosts.get_mut(&origin)?;
+        let now = Instant::now();
+        if !state.probe_allowed(retry, now)
+            || state.last_probe.is_some_and(|at| {
+                at >= retry || now.saturating_duration_since(at) < Duration::from_secs(2)
+            })
+        {
+            return None;
+        }
+        state.last_probe = Some(now);
+        Some(guard)
+    }
+
+    pub(crate) fn server_wait(&self, origin: &str, now: Instant) -> Option<Duration> {
+        self.hosts
+            .lock()
+            .unwrap()
+            .get(origin)?
+            .server_deadline
+            .filter(|until| *until > now)
+            .map(|until| until.saturating_duration_since(now))
     }
 
     /// A diagnostic snapshot of every host currently cooling down.
@@ -670,6 +762,26 @@ mod tests {
     }
 
     #[test]
+    fn recovery_needs_a_new_success_on_this_origin_and_no_server_deadline() {
+        let h = SourceHealth::new(config());
+        let site = "https://cdn.example.org/one";
+        let other = "https://cdn.example.org:9443/other";
+        let at = Instant::now() - Duration::from_secs(2);
+        h.record_success_at(site, at);
+        h.record_success(other);
+        assert!(!h.recovered_since(site, at));
+        h.record_success("https://cdn.example.org/two");
+        assert!(h.recovered_since(site, at));
+        h.defer(
+            &Url::parse(site).unwrap(),
+            Instant::now(),
+            Duration::from_secs(60),
+        );
+        h.record_success(site);
+        assert!(!h.recovered_since(site, at));
+    }
+
+    #[test]
     fn a_source_without_history_keeps_the_configured_order() {
         let health = SourceHealth::new(config());
         let now = Instant::now();
@@ -698,6 +810,15 @@ mod tests {
         assert_eq!(ranked[0].index, 1);
         assert_eq!(ranked[1].index, 0);
         assert!(ranked[0].speed_bps > ranked[1].speed_bps);
+        let later = now + Duration::from_secs(310);
+        let urls = ranked
+            .into_iter()
+            .rev()
+            .map(|r| r.source)
+            .collect::<Vec<_>>();
+        assert_eq!(health.rank(&urls, later)[0].index, 0);
+        health.record_success_sample(&urls[0], later, Duration::from_secs(1), 10_000);
+        assert_eq!(health.rank(&urls, later)[0].index, 0);
     }
 
     #[test]

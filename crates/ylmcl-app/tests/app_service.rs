@@ -1227,6 +1227,182 @@ async fn a_job_answers_its_terminal_facts_without_any_subscriber() {
     ));
 }
 
+#[cfg(feature = "pack-fixture")]
+mod recovery {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    use tokio::time::{sleep, timeout};
+    use ylmcl_contract::{
+        DownloadAction, DownloadRecipe, DownloadTaskSnapshot, DownloadTaskState as State,
+        UrlDownloadRequest,
+    };
+
+    async fn waiting(app: &AppService, id: &str) -> DownloadTaskSnapshot {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let status = app.download_status(id).unwrap();
+                assert_eq!(status.state, State::Running, "{status:?}");
+                if status.phase == "waiting_network" {
+                    assert!(status.can_pause && status.can_cancel && !status.can_retry);
+                    assert!(status
+                        .control_reason
+                        .as_deref()
+                        .unwrap()
+                        .contains("自动重试"));
+                    return status;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the wait should be visible and controllable")
+    }
+
+    #[tokio::test]
+    async fn required_metadata_and_game_files_resume_in_the_same_install() {
+        for route in ["/version.json", "/client"] {
+            let dir = scratch_game_dir();
+            let server = MockServer::start().await;
+            serve_install(&server, "/client");
+            server.set_status(route, 503, b"down");
+            let app = AppService::new(AppConfig {
+                data_dir: Some(dir.path().join("profile")),
+                ..config(&server)
+            })
+            .unwrap();
+            let game = dir.path().join("game");
+            let start = app.start_install(request(&game)).unwrap();
+            let live = waiting(&app, &start.job_id).await;
+            assert!(live.execution.failed_files.is_empty());
+            assert!(!game
+                .join("versions")
+                .join(VERSION)
+                .join(format!("{VERSION}.jar"))
+                .exists());
+            serve_install(&server, "/client");
+            assert!(app
+                .retry_waiting_download(&live.task_id, &live.execution_id)
+                .unwrap());
+            let outcome = timeout(Duration::from_secs(5), app.wait(&start.job_id))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(outcome, JobOutcome::Succeeded(_)), "{outcome:?}");
+            assert_eq!(
+                std::fs::read(
+                    game.join("versions")
+                        .join(VERSION)
+                        .join(format!("{VERSION}.jar"))
+                )
+                .unwrap(),
+                CLIENT
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn outage_shares_one_probe_respects_pause_and_allows_other_work() {
+        let root = scratch_game_dir();
+        let server = MockServer::start().await;
+        let other = MockServer::start().await;
+        let app = AppService::new(AppConfig {
+            data_dir: Some(root.path().join("profile")),
+            ..config(&server)
+        })
+        .unwrap();
+        let output = root.path().join("files");
+        std::fs::create_dir(&output).unwrap();
+        let start = |s: &MockServer, path: &str| {
+            app.start_download(DownloadRecipe::Url(UrlDownloadRequest {
+                url: Some(s.url(path)),
+                directory: output.clone(),
+                sha1: Some(sha1_hex(CLIENT)),
+            }))
+            .unwrap()
+        };
+        let finish = |t: &DownloadTaskSnapshot| {
+            let id = t.task_id.clone();
+            let app = &app;
+            async move {
+                timeout(Duration::from_secs(4), app.wait_download(&id))
+                    .await
+                    .unwrap()
+                    .unwrap()
+            }
+        };
+        for path in ["/client", "/lib"] {
+            server.set_status(path, 503, b"x");
+        }
+        let first = start(&server, "/client");
+        let second = start(&server, "/lib");
+        waiting(&app, &first.task_id).await;
+        waiting(&app, &second.task_id).await;
+        assert!(app
+            .retry_waiting_download(&first.task_id, "wrong-execution")
+            .is_err());
+        let before = server.payload.load(Ordering::Relaxed);
+        other.set("/healthy", CLIENT);
+        assert_eq!(
+            finish(&start(&other, "/healthy")).await.state,
+            State::Succeeded
+        );
+        other.set("/corrupt", b"wrong");
+        for path in ["/missing", "/corrupt"] {
+            assert_eq!(finish(&start(&other, path)).await.state, State::Failed);
+        }
+        assert_eq!(server.payload.load(Ordering::Relaxed), before);
+        AppService::network_changed();
+        timeout(Duration::from_secs(2), async {
+            while server.payload.load(Ordering::Relaxed) == before {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // Even after the two-second minimum interval, the other waiter
+        // cannot reuse the same connectivity event to issue a second probe.
+        sleep(Duration::from_millis(2200)).await;
+        assert_eq!(server.payload.load(Ordering::Relaxed), before + 1);
+        waiting(&app, &first.task_id).await;
+        waiting(&app, &second.task_id).await;
+        assert!(app
+            .control_download(&first.task_id, DownloadAction::Pause)
+            .unwrap());
+        assert!(!app
+            .retry_waiting_download(&first.task_id, &first.execution_id)
+            .unwrap());
+        server.set("/lib", CLIENT);
+        server.set("/client", CLIENT);
+        AppService::network_changed();
+        let result = finish(&second).await;
+        assert_eq!(result.state, State::Succeeded, "{result:?}");
+        assert_eq!(result.execution_id, second.execution_id);
+        assert_eq!(
+            app.download_status(&first.task_id).unwrap().state,
+            State::Paused
+        );
+        assert_eq!(
+            server.payload.load(Ordering::Relaxed),
+            before + 1 + CLIENT.len() as u64
+        );
+        assert!(app
+            .control_download(&first.task_id, DownloadAction::Cancel)
+            .unwrap());
+        assert_eq!(finish(&first).await.state, State::Cancelled);
+        assert!(!output.join("client").exists());
+        server.set_status("/closing", 503, b"offline");
+        let closing = start(&server, "/closing");
+        waiting(&app, &closing.task_id).await;
+        timeout(Duration::from_secs(3), app.shutdown())
+            .await
+            .unwrap();
+        assert_eq!(
+            app.download_status(&closing.task_id).unwrap().state,
+            State::RequiresResume
+        );
+    }
+}
+
 /// A failed job names what failed and why, and the reason is the same text
 /// the terminal error carries: two fields, one fact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2285,7 +2461,12 @@ mod local_versions {
             })
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);
-        assert!(error.message.contains("shared"), "{error}");
+        assert!(error.message.contains("开启版本隔离"), "{error}");
+        assert!(!mods.join("picked.jar").exists());
+        assert_eq!(
+            std::fs::read(data.path().join("picked.jar")).unwrap(),
+            b"picked"
+        );
         let error = service
             .set_local_mod_enabled(SetLocalModEnabledRequest {
                 instance_id: summary.id.clone(),

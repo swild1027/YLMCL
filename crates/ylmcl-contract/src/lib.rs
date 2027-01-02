@@ -205,13 +205,24 @@ pub struct CommandError {
     pub problem: Option<Box<CommandProblem>>,
 }
 
+type ErrorObserver = fn(&CommandError, &'static std::panic::Location<'static>);
+static ERROR_OBSERVER: std::sync::OnceLock<ErrorObserver> = std::sync::OnceLock::new();
+pub fn observe_errors(observer: ErrorObserver) {
+    let _ = ERROR_OBSERVER.set(observer);
+}
+
 impl CommandError {
+    #[track_caller]
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self {
+        let error = Self {
             code,
             message: message.into(),
             problem: None,
+        };
+        if let Some(observe) = ERROR_OBSERVER.get() {
+            observe(&error, std::panic::Location::caller());
         }
+        error
     }
 
     pub fn with_problem(mut self, problem: CommandProblem) -> Self {
@@ -219,6 +230,7 @@ impl CommandError {
         self
     }
 
+    #[track_caller]
     pub fn invalid_argument(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::InvalidArgument, message)
     }

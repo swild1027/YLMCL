@@ -73,11 +73,11 @@ impl AppService {
         tokio::select! {
             biased;
             _ = &mut cancellation => {
-                self.control_download(&task.task_id, ylmcl_contract::DownloadAction::Cancel)?;
-                let _ = self.download_result::<JavaRuntime>(&task.task_id).await;
+                self.control_download_attempt(&task.task_id, Some(&task.execution_id), ylmcl_contract::DownloadAction::Cancel)?;
+                let _ = self.download_result::<JavaRuntime>(&task).await;
                 Err(crate::source::cancellation_error("while preparing Java"))
             }
-            runtime = self.download_result(&task.task_id) => runtime,
+            runtime = self.download_result(&task) => runtime,
         }
     }
 

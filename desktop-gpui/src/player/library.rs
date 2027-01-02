@@ -1,5 +1,6 @@
 pub(crate) mod discovery;
 mod removal;
+pub(crate) use removal::Removal;
 mod row_view;
 mod rows;
 

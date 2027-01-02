@@ -132,8 +132,10 @@ failure takes the existing device recovery path. Buffer count is unchanged.
 The Windows worker now listens to GPUI's frame waker. Inactive windows
 with no demand for 300 ms suspend the continuous vblank wait. A request,
 activation, size change or gesture unparks the same thread. A 500 ms
-fallback covers device loss and virtual desktop changes. Iconic windows
-do not receive redundant invalidations. Active windows keep normal pacing.
+fallback covers device loss and virtual desktop changes. A quiet timeout
+does not invalidate the surface unless presentability changed or new work
+arrived. A concurrent request retains its wake token. Active windows keep
+normal pacing.
 
 The last presented color frame belongs to the compositor. The idle hook
 drops the cleared-on-every-render depth view only and uses

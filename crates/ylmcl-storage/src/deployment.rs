@@ -54,6 +54,12 @@ pub fn observe_usage(path: &Path) -> io::Result<FileState> {
 }
 pub struct CheckedFile(fs::File);
 
+impl io::Read for CheckedFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        io::Read::read(&mut self.0, buf)
+    }
+}
+
 impl CheckedFile {
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self(file_identity::open(path, true)?))

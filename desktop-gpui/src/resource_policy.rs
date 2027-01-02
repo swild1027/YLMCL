@@ -307,6 +307,8 @@ impl Desktop {
         }
         let scene_visible =
             !parked && matches!(self.page, Page::Player | Page::Manage | Page::Settings);
+        #[cfg(windows)]
+        let scene_visible = scene_visible && !r.idle.hidden_scene;
         if scene_visible {
             r.backdrop_cold = false;
         }

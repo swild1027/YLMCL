@@ -12,6 +12,8 @@
 
 | 玩家做了什么 | 决定行为的地方 | 应保留的验证 |
 | --- | --- | --- |
+| 拖入套件、整合包或游戏资源 | [全局手势](../desktop-gpui/src/intake.rs) · [识别和目标](../crates/ylmcl-app/src/modpack/intake/resources.rs) · [世界](../crates/ylmcl-app/src/resource_install/worlds.rs) | [核对来源、接收游戏和独立可读性](../crates/ylmcl-app/tests/resource_drop.rs) |
+| 预览、确认删除并切换游戏 | [确认范围](../crates/ylmcl-app/src/version_service.rs) · [逐项清理](../crates/ylmcl-app/src/instances/removal.rs) · [游戏行进度](../desktop-gpui/src/player/library/removal.rs) | [变化、占用和相邻实例](../crates/ylmcl-app/tests/local_version_target.rs) · [清理中浏览](../scripts/gpui/delete-instance-replay.mjs) |
 | 点击启动，切回另一张卡片 | [启动与 Java](../crates/ylmcl-app/src/service/launch.rs) · [窗口观察](../desktop-gpui/src/launch_runtime.rs) · [选择](../desktop-gpui/src/player/selection.rs) | 启动失败不会换首页。晚到的成功记录不会抢走刚选的卡片 |
 | 退出后重开，复制出错日志 | [进程记录](../crates/ylmcl-app/src/runtime.rs) · [本次日志](../crates/ylmcl-app/src/instance_service.rs) · [复制过滤](../desktop-gpui/src/log_copy.rs) | 同一根目录两个版本、记录指错文件、文件名正确但内容来自另一次运行 |
 | 登录、中途取消、换账号 | [请求策略](../crates/ylmcl-app/src/service/transport.rs) · [账号入口](../crates/ylmcl-app/src/service/accounts.rs) · [账号写入](../crates/ylmcl-app/src/auth_service.rs) | 倒序返回、关停期间返回、旧角色选择、凭据写入失败。参考[本地身份服务](../crates/ylmcl-app/tests/auth_flow.rs) |

@@ -30,6 +30,7 @@ pub enum VersionRemovalProgress {
 struct VersionDeletion {
     preview: LocalVersionDeletePreview,
     directory: Option<Identity>,
+    manifest: String,
 }
 
 impl VersionDeletion {
@@ -66,10 +67,11 @@ impl VersionDeletion {
             crate::storage_center::protect_removal(instance.data_dir(), &version_dir)?;
         }
         let version_id = instance.runtime_version()?;
+        let manifest = ylmcl_storage::jar_index::file_stamp(&instance.instance_file())
+            .ok_or_else(Self::changed)?;
         let subject = serde_json::to_vec(&(
             "version-removal-v2",
-            ylmcl_storage::jar_index::file_stamp(&instance.instance_file())
-                .ok_or_else(Self::changed)?,
+            &manifest,
             instance.id(),
             &version_id,
             &game_root,
@@ -82,6 +84,7 @@ impl VersionDeletion {
         .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
         Ok(Self {
             directory,
+            manifest,
             preview: LocalVersionDeletePreview {
                 instance_id: instance.id().to_owned(),
                 version_id,
@@ -694,8 +697,8 @@ impl AppService {
         }
         if instance.is_local() {
             instances::delete_local_version(
-                data_dir,
-                &request.instance_id,
+                &instance,
+                &confirmed.manifest,
                 &request.confirmed_path,
                 confirmed.directory.zip(contents.as_ref()),
                 &progress,

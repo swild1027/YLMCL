@@ -753,15 +753,14 @@ impl Render for Addons {
             Mode::Reuse => "从其他实例复用",
         };
         let body = div().flex().flex_col().gap_3()
-            .child(crate::intake::form_target(cx,|s,paths:&ExternalPaths,w,cx|{
+            .child(crate::intake::form_target(cx,|s,_,cx|{
                 if s.busy()||s.source.is_some()||!matches!(s.mode,Mode::Install|Mode::Revise(_)|Mode::Replace(_)){return}
                 let mode=s.mode;
-                crate::intake::modal_file(paths,&s.target.files,w,cx,move|s,k,path,w,cx|{
+                crate::intake::receive_file(cx,move|s,k,path,w,cx|{
                     use ylmcl_app::intake::Kind;
-                    if s.busy()||s.mode!=mode||s.source.is_some(){return}
-                    if matches!(k,Kind::Suite|Kind::Material|Kind::Server|Kind::Game|Kind::Instance){
-                        w.push_notification("请关闭附加内容窗口后拖入此项。",cx);
-                        return;
+                    if s.busy()||s.mode!=mode||s.source.is_some(){return false}
+                    if matches!(k,Kind::Suite|Kind::Pack(_)|Kind::DataPack|Kind::CombinedPack|Kind::Material|Kind::Server|Kind::Game|Kind::Instance){
+                        return false;
                     }
                     if s.mode==Mode::Install && s.name.read(cx).value().is_empty() && s.mapping.read(cx).value().is_empty(){
                         s.receive(path,k,w,cx)
@@ -771,6 +770,7 @@ impl Render for Addons {
                         s.review=None;
                         cx.notify()
                     }
+                    true
                 });
             }))
             .child(quiet("集合越靠上，重叠文件的优先级越高。游戏仍读写普通文件；撤销不覆盖你后来编辑过的内容。", cx))

@@ -912,41 +912,14 @@ impl InstallOrchestrator {
             Ok(_) => return first,
         };
 
-        // If the earliest cooling source returns inside the retry window, wait
-        // it out and replay those files too; otherwise they are skipped below
-        // rather than turned into another round of instant AllSourcesCooling.
-        let mut failures = failures;
-        let wait = failures
-            .iter()
-            .filter_map(|failure| failure.cooling_after)
-            .max();
-        if let Some(wait) = wait {
-            if wait <= self.config.retry_cooldown_limit {
-                let sleep_for = wait + Duration::from_millis(50);
-                tokio::select! {
-                    _ = options.cancel.wait() => return Err(OrchestratorError::Cancelled),
-                    _ = tokio::time::sleep(sleep_for) => {}
-                }
-                if options.cancel.is_cancelled() {
-                    return Err(OrchestratorError::Cancelled);
-                }
-                for failure in &mut failures {
-                    if failure.cooling_after.is_some() {
-                        failure.cooling = false;
-                        failure.cooling_after = None;
-                    }
-                }
-            }
-        }
-
-        // Cooling down is not a failed transfer: replaying a file whose only
-        // source is still cooling would burn another request budget for
-        // nothing. Skip those targets, but report each one and keep them in
-        // the final failure list so the exit code still reflects them.
-        let (blocked, retryable): (Vec<FailedFile>, Vec<FailedFile>) = failures
-            .iter()
-            .cloned()
-            .partition(|failure| failure.cooling);
+        // Each file has its own earliest usable source. The staging queue
+        // parks a cooling file without occupying a worker. Waiting here for
+        // the longest deadline also blocked healthy files and shorter waits.
+        let limit = self.config.retry_cooldown_limit;
+        let (blocked, retryable): (Vec<FailedFile>, Vec<FailedFile>) =
+            failures.iter().cloned().partition(|failure| {
+                failure.cooling && failure.cooling_after.is_none_or(|wait| wait > limit)
+            });
         for failure in &blocked {
             self.emit(
                 &options,
@@ -966,10 +939,7 @@ impl InstallOrchestrator {
         }
 
         let mut second_options = options.clone();
-        // The first round keeps the 60s budget. The replay is the last chance
-        // to save an otherwise complete install, so it may wait out the full
-        // normal cooldown window (2-5 minutes) instead of giving up at 60s.
-        second_options.cooldown_wait_limit = Some(RETRY_COOLDOWN_WAIT_LIMIT);
+        second_options.cooldown_wait_limit = Some(limit);
         second_options.retry_skip = blocked
             .iter()
             .map(|failure| failure.target.clone())
@@ -2422,114 +2392,144 @@ impl InstallOrchestrator {
             let abort = self.download.abort_handle();
             let stopped = options.cancel.wait();
             tokio::pin!(stopped);
-            let mut fetch = |index: usize, cooldown_left: Option<Duration>| {
-                let entry = inventory.items[index].entry.for_download(
-                    inventory.paths,
-                    inventory.assets,
-                    self.config.asset_base_url.as_deref(),
-                );
-                let prepared = preparation.as_mut().and_then(|p| p.take_for(&entry));
-                let picked = prepared.is_none().then(Instant::now);
-                let local = local_files.remove(&entry.id);
-                async move {
-                    if options.cancel.is_cancelled() {
-                        return (index, entry, picked, Err(OrchestratorError::Cancelled));
-                    }
-                    if cooldown_left.is_none() {
-                        let logical_name = inventory.logical_name(entry.id).map(str::to_owned);
-                        self.emit(
-                            options,
-                            InstallEvent::FileStarted {
-                                id: entry.id,
-                                role: entry.role,
-                                target: entry.target.clone(),
-                                total: entry.size,
-                                logical_name,
-                            },
-                        );
-                    }
-                    let fetched = if let Some(blob) = local {
-                        Ok(Fetched {
-                            input: StagingInput::Local(blob),
-                            downloaded_bytes: 0,
-                            source: None,
-                        })
-                    } else if let Some(prepared) = prepared {
-                        match prepared.await {
-                            Ok(result) => {
-                                if let Ok(fetched) = &result {
-                                    if let Some(report) = &fetched.source {
-                                        if report.source_index > 0 {
-                                            self.emit(
-                                                options,
-                                                InstallEvent::FileSource {
-                                                    target: entry.target.clone(),
-                                                    source_index: report.source_index,
-                                                    url: report.source_url.clone(),
-                                                    attempts: report.attempts,
-                                                },
-                                            );
+            let mut parked = ylmcl_download::RecoveryQueue::default();
+            let mut failures_seen = false;
+            let mut resumed = std::collections::VecDeque::<usize>::new();
+            let mut wave = None;
+            let mut fetch =
+                |index: usize,
+                 cooldown_left: Option<Duration>,
+                 probe: Option<ylmcl_download::CancelToken>| {
+                    let entry = inventory.items[index].entry.for_download(
+                        inventory.paths,
+                        inventory.assets,
+                        self.config.asset_base_url.as_deref(),
+                    );
+                    let prepared = preparation.as_mut().and_then(|p| p.take_for(&entry));
+                    let picked = prepared.is_none().then(Instant::now);
+                    let local = local_files.remove(&entry.id);
+                    async move {
+                        if options.cancel.is_cancelled() {
+                            return (index, entry, picked, Err(OrchestratorError::Cancelled));
+                        }
+                        if cooldown_left.is_none() {
+                            let logical_name = inventory.logical_name(entry.id).map(str::to_owned);
+                            self.emit(
+                                options,
+                                InstallEvent::FileStarted {
+                                    id: entry.id,
+                                    role: entry.role,
+                                    target: entry.target.clone(),
+                                    total: entry.size,
+                                    logical_name,
+                                },
+                            );
+                        }
+                        let fetched = if let Some(blob) = local {
+                            Ok(Fetched {
+                                input: StagingInput::Local(blob),
+                                downloaded_bytes: 0,
+                                source: None,
+                            })
+                        } else if let Some(prepared) = prepared {
+                            match prepared.await {
+                                Ok(result) => {
+                                    if let Ok(fetched) = &result {
+                                        if let Some(report) = &fetched.source {
+                                            if report.source_index > 0 {
+                                                self.emit(
+                                                    options,
+                                                    InstallEvent::FileSource {
+                                                        target: entry.target.clone(),
+                                                        source_index: report.source_index,
+                                                        url: report.source_url.clone(),
+                                                        attempts: report.attempts,
+                                                    },
+                                                );
+                                            }
                                         }
                                     }
+                                    result
                                 }
-                                result
+                                Err(error) => {
+                                    Err(OrchestratorError::TaskPanicked(error.to_string()))
+                                }
                             }
-                            Err(error) => Err(OrchestratorError::TaskPanicked(error.to_string())),
-                        }
-                    } else if let Some(path) = self.stage_donor(&entry) {
-                        let cached = if self.local_first
-                            && path
-                                .parent()
-                                .and_then(|p| ylmcl_storage::directory_identity(p).ok().flatten())
-                                .zip(
-                                    ylmcl_storage::directory_identity(&inventory.paths.root)
-                                        .ok()
-                                        .flatten(),
-                                )
-                                .is_some_and(|(a, b)| a.same_volume(b))
-                        {
-                            None
+                        } else if let Some(path) = self.stage_donor(&entry) {
+                            let cached = if self.local_first
+                                && path
+                                    .parent()
+                                    .and_then(|p| {
+                                        ylmcl_storage::directory_identity(p).ok().flatten()
+                                    })
+                                    .zip(
+                                        ylmcl_storage::directory_identity(&inventory.paths.root)
+                                            .ok()
+                                            .flatten(),
+                                    )
+                                    .is_some_and(|(a, b)| a.same_volume(b))
+                            {
+                                None
+                            } else {
+                                self.download
+                                    .verified_cache_hit(cache, entry.sha.as_str(), entry.size)
+                                    .await
+                            };
+                            let input = cached
+                                .map(StagingInput::Cache)
+                                .unwrap_or(StagingInput::Donor(path));
+                            Ok(Fetched {
+                                input,
+                                downloaded_bytes: 0,
+                                source: None,
+                            })
                         } else {
-                            self.download
-                                .verified_cache_hit(cache, entry.sha.as_str(), entry.size)
-                                .await
+                            let probe_options = probe.map(|cancel| InstallOptions {
+                                cancel,
+                                ..options.clone()
+                            });
+                            self.fetch_into_cache(
+                                cache,
+                                &entry,
+                                probe_options.as_ref().unwrap_or(options),
+                                flights,
+                                timing,
+                                cooldown_left,
+                            )
+                            .await
                         };
-                        let input = cached
-                            .map(StagingInput::Cache)
-                            .unwrap_or(StagingInput::Donor(path));
-                        Ok(Fetched {
-                            input,
-                            downloaded_bytes: 0,
-                            source: None,
-                        })
-                    } else {
-                        self.fetch_into_cache(
-                            cache,
-                            &entry,
-                            options,
-                            flights,
-                            timing,
-                            cooldown_left,
-                        )
-                        .await
-                    };
 
-                    (index, entry, picked, fetched)
-                }
-            };
+                        (index, entry, picked, fetched)
+                    }
+                };
             loop {
                 let accepting = !closed.load(Ordering::Relaxed);
                 while accepting && active.len() < level {
-                    let Some((index, cooldown_left)) = queue.next_ready() else {
+                    if let Some(index) = resumed.pop_front() {
+                        active.push(fetch(index, Some(Duration::ZERO), wave.clone()));
+                    } else if let Some((index, cooldown_left)) = queue.next_ready() {
+                        active.push(fetch(index, cooldown_left, None));
+                    } else {
                         break;
-                    };
-                    active.push(fetch(index, cooldown_left));
+                    }
                 }
                 let wake = queue
                     .next_wakeup()
                     .filter(|_| accepting && active.len() < level);
                 if active.is_empty() && wake.is_none() {
-                    break;
+                    if !accepting || parked.is_empty() || failures_seen {
+                        break;
+                    }
+                    // Release the last probe before waiting for another origin.
+                    drop(wave.take());
+                    let ready = tokio::select! {
+                        _ = abort.wait() => return Err(DownloadError::CircuitOpen{url:"install".into()}.into()),
+                        ready = parked.next(&options.cancel) => ready,
+                    };
+                    let (indices, token) = ready.ok_or(OrchestratorError::Cancelled)?;
+                    resumed = indices.into();
+                    wave = Some(token);
+                    continue;
                 }
                 let (index, entry, picked, fetched) = tokio::select! {
                     biased;
@@ -2549,6 +2549,13 @@ impl InstallOrchestrator {
                     queue.defer(index, until, remaining_budget);
                     continue;
                 }
+                if let Err(OrchestratorError::Download(ref error)) = fetched {
+                    if let Some(ticket) = self.download.recovery_ticket(&options.cancel, error) {
+                        parked.park_named(index, ticket, Some(&entry.target));
+                        continue;
+                    }
+                }
+                failures_seen |= fetched.is_err();
                 let item = (entry, picked, fetched);
                 let (ack, wait) = if serial_hook {
                     let (s, r) = tokio::sync::oneshot::channel();

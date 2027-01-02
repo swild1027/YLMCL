@@ -75,7 +75,23 @@ impl Desktop {
         let game = &row.instance;
         let id = &game.id;
         let t = cx.theme();
+        if let Some(removal) = &self.deleting
+            && &removal.id == id
+        {
+            return div().w_full().pb(px(if dense { 4. } else { 9. })).child(
+                ui::row()
+                    .w_full()
+                    .h(px(if dense { 57. } else { 83. }))
+                    .rounded(px(10.))
+                    .bg(t.secondary)
+                    .child(removal.view.clone()),
+            );
+        }
         let busy = self.home_selection.is_reading() || self.game_launch.active();
+        let playing = self.game_launch.game() == Some(id);
+        let browse_only = !playing
+            && !self.home_selection.is_reading()
+            && self.game_launch.stage() == Some(ylmcl_contract::LaunchStage::WindowReady);
         let broken = row.category() == VersionCategory::Broken;
         let unsupported = record
             .issues
@@ -161,7 +177,7 @@ impl Desktop {
                         crate::java::path_text(&game.game_dir)
                     ))
                     .p_0()
-                    .disabled(busy || broken)
+                    .disabled((busy && !browse_only) || broken)
                     .accessibility_label(if row.favorite {
                         format!("{title} · 已收藏")
                     } else {
@@ -176,7 +192,8 @@ impl Desktop {
                             .gap_3()
                             .px(px(14.))
                             .child(
-                                img(row.artwork()).load_on_paint()
+                                img(row.artwork())
+                                    .load_on_paint()
                                     .size(px(if dense { 39. } else { 57. }))
                                     .object_fit(ObjectFit::Contain)
                                     .flex_shrink_0(),
@@ -201,6 +218,7 @@ impl Desktop {
                                                     .min_w_0()
                                                     .truncate()
                                                     .text_size(px(if dense { 15. } else { 17. }))
+                                                    .text_color(t.foreground)
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(title.clone()),
                                             )
@@ -322,13 +340,16 @@ impl Desktop {
                     let title = menu_title.clone();
                     let saves = owner.clone();
                     let game = menu_id.clone();
-                    menu.item(PopupMenuItem::new("世界存档与备份").on_click(move |_, w, cx| {
-                        let saves = saves.clone();
-                        let game = game.clone();
-                        w.defer(cx, move |w, cx| {
-                            let _ = saves.update(cx, |s, cx| s.manage_saves(&game, w, cx));
-                        });
-                    })).item(PopupMenuItem::new("游戏设置").on_click(move |_, w, cx| {
+                    menu.item(
+                        PopupMenuItem::new("世界存档与备份").on_click(move |_, w, cx| {
+                            let saves = saves.clone();
+                            let game = game.clone();
+                            w.defer(cx, move |w, cx| {
+                                let _ = saves.update(cx, |s, cx| s.manage_saves(&game, w, cx));
+                            });
+                        }),
+                    )
+                    .item(PopupMenuItem::new("游戏设置").on_click(move |_, w, cx| {
                         let settings = settings.clone();
                         let id = target.clone();
                         w.defer(cx, move |w, cx| {
@@ -338,7 +359,7 @@ impl Desktop {
                     }))
                     .separator()
                     .item(
-                        PopupMenuItem::new("删除版本…")
+                        PopupMenuItem::new("删除游戏…")
                             .danger()
                             .on_click(move |_, w, cx| {
                                 let remove = remove.clone();

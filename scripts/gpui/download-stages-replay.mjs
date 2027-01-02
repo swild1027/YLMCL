@@ -13,12 +13,20 @@ await mkdir(root);
 process.env.YLMCL_REPLAY_LIBRARY="one";
 const artifacts=Array.from({length:32},(_,i)=>Buffer.alloc(32768,i+1));
 let requests=0;
+const recover=process.argv.includes("--recover");
+let offline=recover;
+let releaseTail;
+const tail=new Promise(resolve=>{releaseTail=resolve;});
 const server=createServer((req,res)=>{
   const data=artifacts[Number(req.url.slice(1))];
   if (!data) return res.writeHead(404).end();
   requests++;
+  if(offline && req.url==="/0") return res.writeHead(503).end();
   res.writeHead(200,{"Content-Length":data.length,"Content-Type":"application/octet-stream"});
-  setTimeout(()=>res.end(data),650);
+  if(req.url==="/0"){
+    res.flushHeaders();
+    tail.then(()=>res.end(data));
+  }else setTimeout(()=>res.end(data),300);
 });
 await new Promise(ok=>server.listen(0,"127.0.0.1",ok));
 let app;
@@ -52,8 +60,40 @@ try {
     await wait("pack-install",true);
     await wait("back-to-tasks");
     await wait("stage-meter-extracting_overrides");
-    await pause(800);
-    await call("screenshot");
+    if(round===1){
+      // No more completions can wake a throttled progress writer.
+      let ready=false;
+      for(let i=0;i<80;i++){
+        const el=(await call("inspect",{limit:100})).elements;
+        if(el.some(e=>e.id==="stage-meter-processing_files"&&e.label.includes("31 / 32"))){
+          ready=true;
+          break;
+        }
+        await pause(150);
+      }
+      if(recover){
+        const retry={by:"label",name:"立即重试",role:"Button"};
+        await call("wait_for",{target:retry,timeout_ms:5000});
+        const current=(await call("inspect",{limit:120})).elements.find(e=>e.id==="task-current-stage");
+        assert(current?.label.includes("等待网络恢复") && current.label.includes("31 / 32"),current?.label);
+        await call("screenshot");
+        const before=requests;
+        offline=false;
+        releaseTail();
+        await call("click",{target:retry});
+        await call("wait_for",{target:id("manage-completed"),timeout_ms:4500});
+        assert.equal(requests,before+1);
+        await call("screenshot");
+        console.log({before,requests,current:current.label});
+        break;
+      }
+      assert(ready,"verified members must not wait for the last transfer to update the count");
+      await call("screenshot");
+      releaseTail();
+    }else{
+      await pause(800);
+      await call("screenshot");
+    }
     for(let i=0;i<100;i++){
       const el=(await call("inspect",{limit:100})).elements;
       if(el.some(x=>x.id==="manage-completed")) break;
@@ -69,9 +109,11 @@ try {
     console.log({round,requests,cacheHits:hits.at(-1)});
     assert.equal(requests,artifacts.length);
   }
-  assert(hits[1]>=artifacts.length);
+  if(!recover) assert(hits[1]>=artifacts.length);
 }finally{
+  releaseTail();
   server.closeAllConnections();server.close();
-  await app?.close();
+  // The two fixture trees contain 6,400 overrides, removed on process exit.
+  await app?.close({exitTimeoutMs:30_000});
   for(const file of owned) await unlink(file);
 }

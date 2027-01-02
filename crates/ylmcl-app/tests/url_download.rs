@@ -95,6 +95,12 @@ impl Server {
                             let body = r#"[{"id":"ver00001","version_number":"1.0"},{"id":"ver00002","version_number":"1.0"}]"#;
                             stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await?;
                         }
+                        "/cut" => {
+                            let seen=counts.fetch_add(1, Ordering::Relaxed);
+                            let body=if seen<3 {&BODY[..5]}else{BODY};
+                            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",BODY.len()).as_bytes()).await?;
+                            stream.write_all(body).await?;
+                        }
                         "/artifact" => {
                             stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", BODY.len()).as_bytes()).await?;
                             stream.write_all(BODY).await?;
@@ -384,6 +390,24 @@ async fn idle_exit_does_not_disturb_a_manually_paused_download() {
         .control_download(&task.task_id, DownloadAction::Resume)
         .unwrap());
     assert_eq!(fx.wait(&task.task_id).await.state, State::Succeeded);
+}
+
+#[tokio::test]
+async fn a_truncated_verified_file_recovers_without_a_user_action() {
+    let fx = Fixture::new().await;
+    let task = fx.start(
+        fx.server.url("/cut"),
+        &fx.output,
+        Some(ylmcl_storage::sha1_hex(BODY)),
+    );
+    let done = tokio::time::timeout(Duration::from_secs(12), fx.app.wait_download(&task.task_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.execution_id, task.execution_id);
+    assert_eq!(done.state, State::Succeeded, "{:?}", done.error);
+    assert_eq!(fx.server.slow_requests.load(Ordering::Relaxed), 4);
+    assert_eq!(std::fs::read(result(done).path).unwrap(), BODY);
 }
 
 #[tokio::test]

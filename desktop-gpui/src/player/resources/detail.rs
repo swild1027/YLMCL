@@ -463,10 +463,10 @@ impl Resources {
         let id = job.clone();
         let attempt = execution.clone();
         let task = self.rt.spawn(async move {
-            let snap = svc.wait_download(&id).await.map_err(|e| e.message)?;
-            if snap.execution_id != attempt {
-                return Err("任务已更新，请核对当前进度。".to_owned());
-            }
+            let snap = svc
+                .wait_download_attempt(&id, Some(&attempt))
+                .await
+                .map_err(|e| e.message)?;
             if snap.state == ylmcl_contract::DownloadTaskState::Cancelled
                 && snap.persistence_error.is_none()
             {

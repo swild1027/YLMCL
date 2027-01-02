@@ -18,6 +18,13 @@ pub enum DownloadError {
         source: reqwest::Error,
     },
 
+    #[error("connection ended while receiving a verified file from {url}")]
+    InterruptedBody {
+        url: String,
+        #[source]
+        source: reqwest::Error,
+    },
+
     #[error("http {status} for {url} after {attempts} attempt(s)")]
     Status {
         url: String,
@@ -97,7 +104,7 @@ fn cooldown_message(sources: &[String], retry_after: &Option<Duration>) -> Strin
 impl DownloadError {
     pub(crate) fn is_retryable(&self) -> bool {
         match self {
-            Self::Http { .. } | Self::NetworkTimeout { .. } => true,
+            Self::Http { .. } | Self::NetworkTimeout { .. } | Self::InterruptedBody { .. } => true,
             Self::Status { status, .. } => {
                 *status == 408 || *status == 429 || *status == 416 || (500..=599).contains(status)
             }

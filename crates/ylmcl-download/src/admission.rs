@@ -20,6 +20,17 @@ pub(crate) struct Admission {
 pub(crate) enum RequestClass {
     Metadata,
     Artifact,
+    Recovery,
+    Background,
+}
+
+impl RequestClass {
+    fn blocked(self, health: &SourceHealth, origin: &str, now: Instant) -> Option<Duration> {
+        match self {
+            Self::Recovery => health.server_wait(origin, now),
+            _ => health.remaining_origin(origin, now),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -151,17 +162,24 @@ impl Active {
         let mut best = None;
         for waiting in &self.waiting {
             let rank = (
+                matches!(
+                    waiting.class,
+                    RequestClass::Recovery | RequestClass::Background
+                ),
                 waiting.class != preferred,
                 waiting.origin == self.last_origin,
                 Some(waiting.task.id) == self.last_task,
             );
             if best.is_some_and(|(prior, _)| prior <= rank)
                 || !self.fits(waiting)
-                || health.remaining_origin(&waiting.origin, now).is_some()
+                || waiting
+                    .class
+                    .blocked(health, &waiting.origin, now)
+                    .is_some()
             {
                 continue;
             }
-            if rank == (false, false, false) {
+            if rank == (false, false, false, false) {
                 return Some(waiting.ticket);
             }
             best = Some((rank, waiting.ticket));
@@ -505,7 +523,7 @@ impl Admission {
             {
                 let mut active = self.active.lock().unwrap();
                 let now = Instant::now();
-                if let Some(delay) = health.remaining_origin(&origin, now) {
+                if let Some(delay) = class.blocked(health, &origin, now) {
                     return Err(delay);
                 }
                 if active.next_ready(health, now) == queued.ticket {
@@ -528,7 +546,9 @@ impl Admission {
                     active.last_task = Some(task.id);
                     active.metadata_streak = match class {
                         RequestClass::Metadata => active.metadata_streak.saturating_add(1),
-                        RequestClass::Artifact => 0,
+                        RequestClass::Artifact
+                        | RequestClass::Recovery
+                        | RequestClass::Background => 0,
                     };
                     let admit_another = active.room_for_waiter();
                     drop(active);

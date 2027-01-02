@@ -62,6 +62,8 @@ struct Release {
     platform: String,
     expires: u64,
     notes: String,
+    #[serde(default)]
+    feedback: Option<String>,
     launcher: Asset,
     suite: Asset,
     protocol: u32,
@@ -229,6 +231,23 @@ fn remember(data: &Path, signed: &Envelope, release: &Release) -> Result<()> {
     }
     write_json_atomic_blocking(path, signed).map_err(err)
 }
+/// Only a current, publisher-signed manifest may select the feedback service.
+pub fn feedback_endpoint(data: &Path) -> Option<String> {
+    let signed: Envelope = read(&directory(data).join("latest.json")).ok()?;
+    let endpoint = signed.verify(&public_key().ok()?, true).ok()?.feedback?;
+    let url = url::Url::parse(&endpoint).ok()?;
+    (url.scheme() == "https"
+        && url.domain().is_some()
+        && url.port().is_none()
+        && url.password().is_none()
+        && url.username().is_empty()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path().ends_with("/v1")
+        && url.as_str() == endpoint)
+        .then_some(endpoint)
+}
+
 fn installed(data: &Path) -> Result<Option<(String, Version)>> {
     suite_install::identity(data)?
         .map(|(id, v)| Ok((id, Version::parse(&v).map_err(err)?)))

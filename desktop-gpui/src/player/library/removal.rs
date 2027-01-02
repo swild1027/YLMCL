@@ -3,6 +3,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Disableable, WindowExt,
         button::{Button, ButtonVariants},
+        notification::Notification,
     },
     prelude::FluentBuilder as _,
     *,
@@ -17,6 +18,16 @@ use ylmcl_contract::{
     DeleteLocalVersionRequest, LocalVersionDeletePreview, LocalVersionDeletePreviewRequest,
 };
 
+pub(crate) struct Removal {
+    pub(super) id: String,
+    pub(super) view: Entity<Activity>,
+}
+
+pub(super) struct Activity {
+    title: String,
+    progress: VersionRemovalProgress,
+}
+
 struct Delete {
     owner: WeakEntity<Desktop>,
     service: Arc<AppService>,
@@ -27,10 +38,9 @@ struct Delete {
     preview: Option<LocalVersionDeletePreview>,
     checking: Option<(LocalVersionDeletePreview, usize)>,
     progress: Option<Task<()>>,
-    writing: Option<VersionRemovalProgress>,
+    submitted: bool,
     cancel: FocusHandle,
     busy: bool,
-    removed: bool,
     error: Option<String>,
 }
 
@@ -42,6 +52,10 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.deleting.is_some() {
+            w.push_notification("上一份游戏还在删除，请等它完成后再删除下一份。", cx);
+            return;
+        }
         if self.page != Page::Library
             || self.starting_install
             || self.game_launch.active()
@@ -49,6 +63,17 @@ impl Desktop {
         {
             return;
         }
+        self.delete_form(id, title, None, w, cx);
+    }
+
+    fn delete_form(
+        &self,
+        id: String,
+        title: String,
+        error: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let owner = cx.weak_entity();
         let form = cx.new(|cx| {
             let mut form = Delete {
@@ -61,41 +86,42 @@ impl Desktop {
                 preview: None,
                 checking: None,
                 progress: None,
-                writing: None,
+                submitted: false,
                 cancel: cx.focus_handle(),
                 busy: false,
-                removed: false,
-                error: None,
+                error,
             };
-            form.inspect(cx);
+            if form.error.is_none() {
+                form.inspect(cx);
+            }
             form
         });
         let restore = w.focused(cx);
         let cancel = form.read(cx).cancel.clone();
-        w.open_dialog(cx, move |d, w, cx| {
-            let can_close = !form.read(cx).busy || form.read(cx).preview.is_none();
+        w.open_dialog(cx, move |d, w, _| {
             let restore = restore.clone();
             let closing = form.clone();
             d.centered()
                 .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
-                .title("删除本机版本")
+                .title("删除游戏")
                 .w((w.viewport_size().width - px(36.)).min(px(565.)))
-                .overlay_closable(can_close)
-                .close_button(can_close)
-                .keyboard(can_close)
                 .child(form.clone())
                 .on_close(move |_, w, cx| {
-                    closing.update(cx, |s, _| s.progress = None);
-                    if !closing.read(cx).removed
-                        && let Some(f) = restore.clone()
-                    {
-                        w.defer(cx, move |w, cx| f.focus(w, cx))
+                    // Closing a preview cancels only the read. A confirmed
+                    // operation lives on its library row until the receipt.
+                    if !closing.read(cx).submitted {
+                        closing.update(cx, |s, _| s.progress = None);
+                        if let Some(f) = restore.clone() {
+                            w.defer(cx, move |w, cx| f.focus(w, cx))
+                        }
                     }
                 })
         });
         cancel.focus(w, cx);
     }
-
+    pub(crate) fn removing(&self, id: &str) -> bool {
+        self.deleting.as_ref().is_some_and(|d| d.id == id)
+    }
     fn deleted_library_row(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         let next = self.library_rows.neighbor(id);
         self.home_selection.removed(id);
@@ -119,7 +145,11 @@ impl Desktop {
         self.library_rows.invalidate();
         self.refresh_player();
         self.discovery.update(cx, |d, cx| d.refresh(cx));
-        if let Some(id) = next {
+        if self.page == Page::Library
+            && !w.has_active_dialog(cx)
+            && !w.has_active_sheet(cx)
+            && let Some(id) = next
+        {
             self.restore_library_focus(id, w, cx);
         }
         cx.notify();
@@ -190,11 +220,37 @@ impl Delete {
         .detach();
     }
 
-    fn remove(&mut self, cx: &mut Context<Self>) {
+    fn remove(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(preview) = self.preview.as_ref() else {
             return;
         };
         if self.busy {
+            return;
+        }
+        let ticket = cx.new(|_| Activity {
+            title: self.title.clone(),
+            progress: VersionRemovalProgress::Checking(0),
+        });
+        if !self
+            .owner
+            .update(cx, |s, cx| {
+                if s.deleting.is_some()
+                    || s.game_launch.active()
+                    || s.starting_install
+                    || s.page != Page::Library
+                {
+                    return false;
+                }
+                s.deleting = Some(Removal {
+                    id: self.id.clone(),
+                    view: ticket.clone(),
+                });
+                cx.notify();
+                true
+            })
+            .unwrap_or(false)
+        {
+            w.push_notification("游戏状态已变化，请重新打开删除确认。", cx);
             return;
         }
         let request = DeleteLocalVersionRequest {
@@ -206,14 +262,15 @@ impl Delete {
         self.error = None;
         cx.notify();
         let service = self.service.clone();
-        self.writing = Some(VersionRemovalProgress::Checking(0));
-        let (tx, mut rx) = tokio::sync::watch::channel(self.writing);
-        self.progress = Some(cx.spawn(async move |form, cx| {
+        self.submitted = true;
+        let (tx, mut rx) = tokio::sync::watch::channel(VersionRemovalProgress::Checking(0));
+        let activity = ticket.downgrade();
+        cx.spawn(async move |_, cx| {
             while rx.changed().await.is_ok() {
                 let state = *rx.borrow_and_update();
-                if form
+                if activity
                     .update(cx, |s, cx| {
-                        s.writing = state;
+                        s.progress = state;
                         cx.notify();
                     })
                     .is_err()
@@ -221,7 +278,8 @@ impl Delete {
                     break;
                 }
             }
-        }));
+        })
+        .detach();
         let job = self.files.run(move || {
             let last = Cell::new(Instant::now());
             service.delete_local_version_with_progress(request, |state| {
@@ -229,41 +287,110 @@ impl Delete {
                     || last.get().elapsed() >= Duration::from_millis(120)
                 {
                     last.set(Instant::now());
-                    let _ = tx.send(Some(state));
+                    let _ = tx.send(state);
                 }
             })
         });
         let window = self.window;
         let owner = self.owner.clone();
-        cx.spawn(
-            async move |form, cx| match job.await.and_then(|r| r.map_err(|e| e.message)) {
-                Ok(receipt) => {
-                    let _ = form.update(cx, |s, _| s.removed = true);
-                    let _ = window.update(cx, |_, w, cx| {
-                        w.close_dialog(cx);
-                        let _ = owner.update(cx, |s, cx| {
-                            s.deleted_library_row(&receipt.instance_id, w, cx)
-                        });
-                    });
-                }
-                Err(e) => {
-                    let _ = form.update(cx, |s, cx| {
-                        s.progress = None;
-                        s.writing = None;
-                        s.busy = false;
-                        s.preview = None;
-                        s.error = Some(e);
-                        cx.notify();
-                    });
-                }
-            },
-        )
+        w.close_dialog(cx);
+        cx.spawn(async move |_, cx| {
+            let result = job.await.and_then(|r| r.map_err(|e| e.message));
+            let _ = window.update(cx, |_, w, cx| {
+                let _ = owner.update(cx, |s, cx| {
+                    if s.deleting.as_ref().is_none_or(|d| d.view != ticket) {
+                        return;
+                    }
+                    let removal = s.deleting.take().unwrap();
+                    #[cfg(windows)]
+                    s.game_write_finished(result.is_ok());
+                    let name = ticket.read(cx).title.clone();
+                    match result {
+                        Ok(receipt) => {
+                            s.deleted_library_row(&receipt.instance_id, w, cx);
+                            let text = if receipt.directory_deleted {
+                                format!("已删除「{name}」")
+                            } else {
+                                format!("已移除「{name}」的登记")
+                            };
+                            w.push_notification(
+                                Notification::success(text).placement(Anchor::BottomRight),
+                                cx,
+                            );
+                        }
+                        Err(e) => {
+                            // A partial removal can leave the game damaged.
+                            // Refresh the real library and never dismiss a
+                            // different dialog the player may have opened.
+                            s.refresh_player();
+                            if s.page == Page::Library
+                                && !w.has_active_dialog(cx)
+                                && !w.has_active_sheet(cx)
+                            {
+                                s.delete_form(removal.id, name, Some(e), w, cx);
+                            } else {
+                                w.push_notification(
+                                    Notification::warning(e)
+                                        .title(format!("「{name}」未能完成删除"))
+                                        .autohide(false),
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
         .detach();
     }
 }
 
+impl Render for Activity {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = match self.progress {
+            VersionRemovalProgress::Checking(0) => "正在核对文件…".to_string(),
+            VersionRemovalProgress::Checking(n) => format!("正在核对 · 已检查 {n} 项"),
+            VersionRemovalProgress::Removing { removed, total } if removed == total => {
+                "正在清理登记…".to_string()
+            }
+            VersionRemovalProgress::Removing { removed, total } => {
+                format!("正在删除 · {removed} / {total} 项")
+            }
+        };
+        let t = cx.theme();
+        crate::ui::row()
+            .w_full()
+            .px_4()
+            .gap_3()
+            .child(
+                crate::ui::icon(gpui_kit::assets::IconName::Trash).text_color(t.muted_foreground),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title.clone()),
+            )
+            .child(
+                div()
+                    .id("library-delete-progress")
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label(label.clone())
+                    .text_color(t.muted_foreground)
+                    .text_sm()
+                    .child(label),
+            )
+    }
+}
 impl Render for Delete {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.submitted {
+            return div();
+        }
         let t = cx.theme();
         let mut content = div()
             .id("delete-scope-scroll")
@@ -288,7 +415,7 @@ impl Render for Delete {
             let scope = if !target.version_dir_exists {
                 "版本目录已不存在，只会移除登记。"
             } else if target.managed {
-                "确认后将永久删除这份游戏，包括存档、模组和配置。"
+                "会永久删除这份游戏，包括存档、模组和配置。确认后可在游戏库查看进度。"
             } else {
                 "确认后将永久删除这个版本目录及其中的文件，并移除登记。"
             };
@@ -343,25 +470,13 @@ impl Render for Delete {
                 .text_sm()
                 .child(e.clone())
         }));
-        let status = match self.writing {
-            Some(VersionRemovalProgress::Checking(n)) if n > 0 => {
-                Some(format!("最后核对 · 已检查 {n} 项"))
+        let status = self.checking.as_ref().map(|(_, n)| {
+            if *n == 0 {
+                "正在核对文件…".to_string()
+            } else {
+                format!("正在核对 · 已检查 {n} 项")
             }
-            Some(VersionRemovalProgress::Checking(_)) => Some("正在做最后核对…".to_owned()),
-            Some(VersionRemovalProgress::Removing { removed, total }) if removed == total => {
-                Some("正在清理登记…".to_owned())
-            }
-            Some(VersionRemovalProgress::Removing { removed, total }) => {
-                Some(format!("正在删除 · {removed} / {total} 项"))
-            }
-            None => self.checking.as_ref().map(|(_, n)| {
-                if *n == 0 {
-                    "正在核对文件…".to_string()
-                } else {
-                    format!("正在核对 · 已检查 {n} 项")
-                }
-            }),
-        };
+        });
         // Keep the cancel target stationary from the very first frame.
         // The destructive action cannot receive focus or clicks until reviewed.
         let ready = self.preview.is_some() && !self.busy;
@@ -392,7 +507,6 @@ impl Render for Delete {
                             .track_focus(&self.cancel)
                             .outline()
                             .label("取消")
-                            .disabled(self.writing.is_some())
                             .on_click(cx.listener(|s, _, w, cx| {
                                 s.progress = None;
                                 w.close_dialog(cx)
@@ -415,20 +529,19 @@ impl Render for Delete {
                                 Button::new("confirm-library-delete")
                                     .w(px(120.))
                                     .danger()
-                                    .label(match self.writing {
-                                        Some(VersionRemovalProgress::Checking(_)) => "最后核对中",
-                                        Some(_) => "正在删除…",
-                                        None if self
+                                    .label(
+                                        if self
                                             .preview
                                             .as_ref()
-                                            .is_some_and(|p| !p.version_dir_exists) =>
+                                            .is_some_and(|p| !p.version_dir_exists)
                                         {
                                             "仅移除登记"
-                                        }
-                                        None => "确认删除版本",
-                                    })
+                                        } else {
+                                            "永久删除"
+                                        },
+                                    )
                                     .disabled(!ready)
-                                    .on_click(cx.listener(|s, _, _, cx| s.remove(cx))),
+                                    .on_click(cx.listener(|s, _, w, cx| s.remove(w, cx))),
                             )
                         }
                     }),

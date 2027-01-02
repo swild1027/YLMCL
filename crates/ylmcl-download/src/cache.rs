@@ -413,13 +413,9 @@ impl DownloadManager {
         keep_resumable_parts: bool,
     ) -> Result<(CachedArtifact, Option<DownloadReport>), DownloadError> {
         let (path, report) = self
-            .fill_cache(
-                cache.root(),
-                spec,
-                options,
-                lock_timeout,
-                keep_resumable_parts,
-            )
+            .retry_file(options, |opts| {
+                self.fill_cache(cache.root(), spec, opts, lock_timeout, keep_resumable_parts)
+            })
             .await?;
         if report.is_none() {
             self.cache_hits
@@ -472,7 +468,8 @@ impl DownloadManager {
                 }
             }
             let mut pending = CancelledParts(target, options.cancel.clone());
-            let result = self.download(spec, target, options).await;
+            let max = options.max_bytes;
+            let result = self.download_once(spec, target, options, max, None).await;
             if result.is_ok() || matches!(result, Err(DownloadError::InitialCooldown { .. })) {
                 pending.1 = None;
             }
@@ -502,7 +499,8 @@ impl DownloadManager {
             options.defer_initial_cooldown = false;
             unfinished.0 = Some(target);
         }
-        let result = self.download(spec, target, options).await;
+        let max = options.max_bytes;
+        let result = self.download_once(spec, target, options, max, None).await;
         if result.is_ok() {
             unfinished.0 = None;
         } else if unfinished.0.is_none()

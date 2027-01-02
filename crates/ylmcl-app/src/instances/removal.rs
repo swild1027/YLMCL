@@ -11,7 +11,6 @@ use std::{
 use ylmcl_contract::CommandError;
 use ylmcl_storage::{
     deployment::{CheckedFile, Identity},
-    directory_identity,
     jar_index::file_stamp,
 };
 
@@ -39,52 +38,14 @@ pub(crate) fn check_registration(instance: &LoadedInstance) -> Result<()> {
     Ok(())
 }
 
-/// Claim the settings writer and stage any necessary change before touching
-/// game data. Lock contention, an unreadable document or a full profile
-/// volume must fail here, not after the saves have gone.
-pub(super) struct SelectionUpdate {
-    _lease: ylmcl_storage::FileLease,
-    pending: Option<(PathBuf, String, tempfile::NamedTempFile)>,
-}
+/// Probe the settings writer and stage a possible change before touching
+/// game data. Release the writer during the slow file pass.
+pub(super) struct SelectionUpdate(Option<tempfile::NamedTempFile>);
 
 impl SelectionUpdate {
     pub(super) fn prepare(instance: &LoadedInstance) -> Result<Self> {
-        use std::io::Write;
-        let data = instance.data_dir();
-        let mut update = Self {
-            _lease: super::launcher_lease(data)?,
-            pending: None,
-        };
-        let path = super::launcher_file(data);
-        let fail = |e| storage_error(&path, "prepare selection", e);
-        let before = if path.try_exists().map_err(fail)? {
-            Some(stamp(&path)?)
-        } else {
-            None
-        };
-        if let Some(mut document) = super::read_launcher_document(data)? {
-            if document.selected_instance_id.as_deref() == Some(instance.id()) {
-                let metadata = fs::symlink_metadata(&path).map_err(fail)?;
-                if is_link(&metadata) || !metadata.is_file() {
-                    return Err(changed());
-                }
-                check_removable(&path, &metadata)?;
-                document.selected_instance_id = None;
-                let mut staged = tempfile::NamedTempFile::new_in(data).map_err(fail)?;
-                staged
-                    .write_all(
-                        &serde_json::to_vec_pretty(&document)
-                            .map_err(|e| storage_error(&path, "encode", e))?,
-                    )
-                    .map_err(fail)?;
-                staged.as_file().sync_all().map_err(fail)?;
-                let expected = before.ok_or_else(changed)?;
-                if stamp(&path)? != expected {
-                    return Err(changed());
-                }
-                update.pending = Some((path, expected, staged));
-            }
-        }
+        let _lease = super::launcher_lease(instance.data_dir())?;
+        let update = Self(Self::stage(instance, None)?);
         if instance.is_local() {
             for entry in [&instance.dir, &instance.instance_file()] {
                 check_removable(
@@ -97,18 +58,87 @@ impl SelectionUpdate {
         Ok(update)
     }
 
-    pub(super) fn publish(&mut self) -> Result<()> {
-        if let Some((path, expected, staged)) = self.pending.take() {
-            if stamp(&path)? != expected {
-                return Err(invalid_argument(
-                    "清理期间启动器设置已改变。已保留新设置，请核对游戏目录和登记。",
-                ));
-            }
+    // Called under the settings lease before and after the disk pass. A
+    // different selection needs no write. Other preferences may have changed
+    // since preflight, so only reuse the stage if its actual bytes still fit.
+    fn stage(
+        instance: &LoadedInstance,
+        previous: Option<tempfile::NamedTempFile>,
+    ) -> Result<Option<tempfile::NamedTempFile>> {
+        use std::io::{Read, Write};
+        let data = instance.data_dir();
+        let path = super::launcher_file(data);
+        let fail = |e| storage_error(&path, "prepare selection", e);
+        let before = path
+            .try_exists()
+            .map_err(fail)?
+            .then(|| stamp(&path))
+            .transpose()?;
+        let Some(mut document) = super::read_launcher_document(data)? else {
+            return Ok(None);
+        };
+        if document.selected_instance_id.as_deref() != Some(instance.id()) {
+            return Ok(None);
+        }
+        let metadata = fs::symlink_metadata(&path).map_err(fail)?;
+        if is_link(&metadata) || !metadata.is_file() {
+            return Err(changed());
+        }
+        check_removable(&path, &metadata)?;
+        document.selected_instance_id = None;
+        let bytes =
+            serde_json::to_vec_pretty(&document).map_err(|e| storage_error(&path, "encode", e))?;
+        let reusable = previous.filter(|temp| {
+            let mut old = Vec::with_capacity(bytes.len());
+            temp.reopen()
+                .and_then(|f| f.take(bytes.len() as u64 + 1).read_to_end(&mut old))
+                .is_ok()
+                && old == bytes
+        });
+        let staged = if let Some(file) = reusable {
+            file
+        } else {
+            let mut file = tempfile::NamedTempFile::new_in(data).map_err(fail)?;
+            file.write_all(&bytes).map_err(fail)?;
+            file.as_file().sync_all().map_err(fail)?;
+            file
+        };
+        if Some(stamp(&path)?) != before {
+            return Err(changed());
+        }
+        Ok(Some(staged))
+    }
+
+    pub(super) fn finish(self, instance: &LoadedInstance, manifest: &str) -> Result<()> {
+        let data = instance.data_dir();
+        let _lease = super::launcher_lease(data)?;
+        let file = instance.instance_file();
+        if stamp(&file)? != manifest {
+            return Err(changed());
+        }
+        if let Some(staged) = Self::stage(instance, self.0)? {
+            let path = super::launcher_file(data);
             ylmcl_storage::atomic::publish_replacing_file(staged, &path)
                 .map_err(|e| storage_error(&path, "save selection", e))?;
         }
-        Ok(())
+        unlink_reviewed(&file, manifest)
     }
+}
+
+fn unlink_reviewed(path: &Path, expected: &str) -> Result<()> {
+    let fail = |e| storage_error(path, "delete", e);
+    #[cfg(windows)]
+    if !ylmcl_storage::jar_index::unlink_reviewed(path, expected).map_err(fail)? {
+        return Err(changed());
+    }
+    #[cfg(not(windows))]
+    {
+        if stamp(path)? != expected {
+            return Err(changed());
+        }
+        fs::remove_file(path).map_err(fail)?;
+    }
+    Ok(())
 }
 
 struct Folder {
@@ -133,8 +163,9 @@ pub(crate) struct Inventory {
     pub(crate) digest: String,
 }
 
+#[cfg(not(windows))]
 fn identity(dir: &Path) -> Result<Identity> {
-    directory_identity(dir)
+    ylmcl_storage::directory_identity(dir)
         .map_err(|e| storage_error(dir, "inspect", e))?
         .ok_or_else(changed)
 }
@@ -413,6 +444,67 @@ impl Inventory {
         ))
     }
 
+    /// Only the reviewed registration, its game folder and the held lease may
+    /// remain. An arriving save or manual note must leave the game findable.
+    pub(super) fn finish_registration(
+        &self,
+        instance: &LoadedInstance,
+        selection: SelectionUpdate,
+    ) -> Result<()> {
+        let root = &instance.dir;
+        #[cfg(windows)]
+        let mut pins = Vec::with_capacity(2);
+        let mut manifest = None;
+        let mut game_seen = false;
+        for folder in self.folders.iter().filter(|f| self.retain_dir(f)) {
+            let dir = root.join(&folder.relative);
+            let fail = |e| storage_error(&dir, "inspect", e);
+            #[cfg(windows)]
+            let live = {
+                let (hold, id) = ylmcl_storage::pin_directory(&dir, false).map_err(fail)?;
+                pins.push(hold);
+                id
+            };
+            #[cfg(not(windows))]
+            let live = identity(&dir)?;
+            if live != folder.identity {
+                return Err(changed());
+            }
+            let game = !folder.relative.as_os_str().is_empty();
+            if game {
+                game_seen = true;
+            } else {
+                manifest = folder
+                    .files
+                    .iter()
+                    .find(|(name, _)| name == INSTANCE_FILE)
+                    .map(|(_, s)| s);
+            }
+            let mut count = 0;
+            for item in fs::read_dir(&dir).map_err(fail)? {
+                let entry = item.map_err(fail)?;
+                let name = entry.file_name();
+                let meta = entry.metadata().map_err(fail)?;
+                let known = if game {
+                    name == ".ylmcl-runtime.lock" && meta.is_file() && meta.len() == 0
+                } else {
+                    (name == INSTANCE_FILE && meta.is_file()) || (name == "game" && meta.is_dir())
+                };
+                if !known || is_link(&meta) {
+                    return Err(changed());
+                }
+                count += 1;
+            }
+            if count != (if game { 1 } else { 2 }) {
+                return Err(changed());
+            }
+        }
+        if !game_seen {
+            return Err(changed());
+        }
+        selection.finish(instance, manifest.ok_or_else(changed)?)
+    }
+
     pub(crate) fn remove(&self, root: &Path) -> Result<()> {
         self.remove_with_progress(root, &|_, _| {})
     }
@@ -460,7 +552,12 @@ impl Inventory {
         progress(removed, total);
         for folder in self.folders.iter().rev() {
             let dir = checked_removal_path(root, &folder.relative)?;
-            if identity(&dir)? != folder.identity {
+            #[cfg(windows)]
+            let (hold, id) = ylmcl_storage::pin_directory(&dir, false)
+                .map_err(|e| storage_error(&dir, "inspect", e))?;
+            #[cfg(not(windows))]
+            let id = identity(&dir)?;
+            if id != folder.identity {
                 return Err(changed());
             }
             for (name, key) in &folder.files {
@@ -470,25 +567,26 @@ impl Inventory {
                 {
                     continue;
                 }
-                let path = checked_removal_path(&dir, Path::new(name))?;
-                if let Some(expected) = duplicates.get(key) {
+                #[cfg(windows)]
+                let path = dir.join(name);
+                #[cfg(not(windows))]
+                let path = checked_under(&dir, Path::new(name))?;
+                let current;
+                let observed = if let Some(expected) = duplicates.get(key) {
+                    current = stamp(&path)?;
                     if Self::linked_file(&path)? != *expected {
                         return Err(changed());
                     }
+                    &current
                 } else {
-                    #[cfg(windows)]
-                    let live =
-                        ylmcl_storage::jar_index::removal_stamp(&path, true).ok_or_else(changed)?;
-                    #[cfg(not(windows))]
-                    let live = stamp(&path)?;
-                    if live != *key {
-                        return Err(changed());
-                    }
-                }
-                fs::remove_file(&path).map_err(|e| storage_error(&path, "delete", e))?;
+                    key
+                };
+                unlink_reviewed(&path, observed)?;
                 removed += 1;
                 progress(removed, total);
             }
+            #[cfg(windows)]
+            drop(hold);
             if !self.retain_dir(folder) {
                 fs::remove_dir(&dir).map_err(|e| storage_error(&dir, "delete", e))?;
                 removed += 1;

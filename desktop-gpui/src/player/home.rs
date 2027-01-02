@@ -370,7 +370,10 @@ impl Desktop {
         let installed = item.installed;
         let task = self.badge.installation(&id);
         let locked = self.game_launch.active() && task.is_none();
-        let label = if locked {
+        let removing=self.removing(&id);
+        let label = if removing {
+            "正在删除…"
+        } else if locked {
             match (
                 self.game_launch.game() == Some(&id),
                 self.home_selection.window_seen,
@@ -422,7 +425,7 @@ impl Desktop {
             .when(!locked && !installed && task.is_none(), |b| {
                 b.tooltip("先准备游戏文件。如有上次中断的安装，会先打开它供你确认。")
             })
-            .disabled(locked || self.home_selection.is_reading() || self.starting_install)
+            .disabled(removing || locked || self.home_selection.is_reading() || self.starting_install)
             .on_click(cx.listener(move |s, _, w, cx| {
                 if let Some((task, _)) = &task {
                     s.browse_focus = w.focused(cx);

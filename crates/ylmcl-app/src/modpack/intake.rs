@@ -8,6 +8,11 @@ use std::{
     path::{Component, Path},
 };
 
+mod compatibility;
+mod resources;
+pub use compatibility::{Advice, Compatibility};
+pub use resources::{DropDestination, GameResource, LocalInput};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pack {
     Modrinth,
@@ -38,6 +43,8 @@ pub enum Kind {
     Game,
     Folder,
     ResourcePack,
+    DataPack,
+    CombinedPack,
     Shaders,
     Addons,
     Archive,
@@ -66,9 +73,7 @@ pub(super) fn distribution(json: &Value) -> Option<Pack> {
 
 // This deliberately follows import_local's precedence. A pack can also
 // contain saves or bundled assets. No extraction, URL resolution or JVM.
-fn archive(path: &Path, jar: bool) -> Result<Kind, String> {
-    let mut z =
-        PackArchive::open(path).map_err(|_| "无法读取压缩文件。请检查它是否已下载完整。")?;
+fn archive(z: &mut PackArchive, jar: bool) -> Result<Kind, String> {
     if z.has_duplicate_names() {
         return Err("压缩包内有重名文件，请核对来源。".into());
     }
@@ -76,7 +81,8 @@ fn archive(path: &Path, jar: bool) -> Result<Kind, String> {
     let mut packwiz = false;
     let mut client = false;
     let mut worlds = 0;
-    let mut pack_assets = false;
+    let mut pack_root = None;
+    let mut multiple_roots = false;
     let mut shaders = false;
     let mut addons = false;
     let mut plugin = false;
@@ -110,10 +116,17 @@ fn archive(path: &Path, jar: bool) -> Result<Kind, String> {
             "mmc-pack.json" => prism = true,
             "pack.toml" => packwiz = true,
             "level.dat" if name.matches('/').count() <= 1 => worlds += 1,
-            "pack.mcmeta" if name.matches('/').count() <= 1 => pack_assets = true,
+            "pack.mcmeta" if !jar && name.matches('/').count() <= 1 => {
+                let prefix = &name[..name.len() - leaf.len()];
+                multiple_roots |= pack_root.replace(prefix.to_owned()).is_some();
+            }
             _ => {}
         }
-        if name.starts_with("shaders/") {
+        if name.starts_with("shaders/")
+            || name
+                .split_once('/')
+                .is_some_and(|(_, p)| p.starts_with("shaders/"))
+        {
             shaders = true;
         }
         if name.starts_with("mods/")
@@ -176,15 +189,34 @@ fn archive(path: &Path, jar: bool) -> Result<Kind, String> {
         Kind::World
     } else if worlds > 1 {
         Kind::History
+    } else if let Some(root) = pack_root {
+        if multiple_roots {
+            return Err("压缩包里有多份资源，请把各个包分开拖入。".into());
+        }
+        let contains = |directory: &str| {
+            z.entry_names().any(|entry| {
+                entry
+                    .strip_prefix(&root)
+                    .is_some_and(|p| p.starts_with(directory))
+            })
+        };
+        pack_kind(contains("data/"), contains("assets/"), contains("shaders/"))
     } else if shaders {
         Kind::Shaders
-    } else if pack_assets {
-        Kind::ResourcePack
     } else if addons {
         Kind::Addons
     } else {
         Kind::Archive
     })
+}
+
+fn pack_kind(data: bool, assets: bool, shaders: bool) -> Kind {
+    match (data, assets, shaders) {
+        (true, true, _) => Kind::CombinedPack,
+        (true, false, _) => Kind::DataPack,
+        (false, false, true) => Kind::Shaders,
+        _ => Kind::ResourcePack,
+    }
 }
 
 fn json_input(path: &Path) -> Result<Kind, String> {
@@ -242,7 +274,7 @@ fn directory(root: &Path) -> Kind {
     {
         Kind::Game
     } else if has("pack.mcmeta", false) {
-        Kind::ResourcePack
+        pack_kind(has("data", true), has("assets", true), has("shaders", true))
     } else if has("shaders", true) {
         Kind::Shaders
     } else if has("config", false) && has("snapshots", true) && has("data", true) {
@@ -257,6 +289,17 @@ fn directory(root: &Path) -> Kind {
 /// Complete classification only after the OS drop. A drag-over never reads
 /// user files. In particular a dropped executable is never probed by running it.
 pub fn identify(path: &Path) -> Result<Kind, String> {
+    classify(path, |jar| archive(&mut open_zip(path)?, jar))
+}
+
+fn open_zip(path: &Path) -> Result<PackArchive, String> {
+    PackArchive::open(path).map_err(|_| "无法读取压缩文件。请检查它是否已下载完整。".into())
+}
+
+fn classify(
+    path: &Path,
+    inspect_zip: impl FnOnce(bool) -> Result<Kind, String>,
+) -> Result<Kind, String> {
     if !local_absolute(path)
         || path.components().any(|c| matches!(c, Component::ParentDir))
         || path.to_str().is_none()
@@ -301,7 +344,7 @@ pub fn identify(path: &Path) -> Result<Kind, String> {
         return Ok(Kind::Media);
     }
     match ext.as_str() {
-        "zip" | "mrpack" | "jar" => archive(path, ext == "jar"),
+        "zip" | "mrpack" | "jar" => inspect_zip(ext == "jar"),
         "json" if m.len() > 32 * 1024 * 1024 => Err("清单超过 32 MiB。".into()),
         "json" => json_input(path),
         "png" if header.starts_with(b"\x89PNG\r\n\x1a\n") && &header[12..16] == b"IHDR" => {

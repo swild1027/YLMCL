@@ -1216,3 +1216,129 @@ fn preflight_refusal_never_emits_removal_and_unlinks_advance_one_at_a_time() {
     assert_eq!(counts, vec![(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]);
     assert!(!row.game_dir.exists());
 }
+
+fn reviewed_removal(app: &AppService, id: &str) -> DeleteLocalVersionRequest {
+    let preview = app
+        .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+            instance_id: id.to_owned(),
+        })
+        .unwrap();
+    DeleteLocalVersionRequest {
+        instance_id: preview.instance_id,
+        confirmed_path: preview.version_dir,
+        confirmation: preview.confirmation,
+    }
+}
+
+#[test]
+fn cleaning_one_game_does_not_lock_or_revert_a_new_choice() {
+    use ylmcl_app::VersionRemovalProgress::Removing;
+    let temp = test_root();
+    let app = AppService::new(config(temp.path().join("profile"))).unwrap();
+    let old = app
+        .create_instance(CreateInstanceRequest::new("old", "1.20.1"))
+        .unwrap();
+    let next = app
+        .create_instance(CreateInstanceRequest::new("next", "1.20.1"))
+        .unwrap();
+    fs::write(old.game_dir.join("options.txt"), b"old").unwrap();
+    fs::write(next.game_dir.join("options.txt"), b"new").unwrap();
+    assert_eq!(
+        app.launcher_state().unwrap().selected_instance_id.as_ref(),
+        Some(&old.id)
+    );
+    app.delete_local_version_with_progress(reviewed_removal(&app, &old.id), |event| {
+        if matches!(event, Removing { removed: 0, .. }) {
+            let state = app
+                .select_instance(SelectInstanceRequest {
+                    instance_id: next.id.clone(),
+                })
+                .unwrap();
+            assert_eq!(state.selected_instance_id.as_ref(), Some(&next.id));
+        }
+    })
+    .unwrap();
+    assert!(!old.game_dir.exists());
+    assert_eq!(
+        app.launcher_state().unwrap().selected_instance_id,
+        Some(next.id)
+    );
+    assert_eq!(fs::read(next.game_dir.join("options.txt")).unwrap(), b"new");
+}
+
+#[test]
+fn changing_settings_during_deletion_keeps_the_edit_and_finishes_unregistering() {
+    use ylmcl_app::VersionRemovalProgress::Removing;
+    use ylmcl_contract::SetLauncherIsolationRequest;
+    let temp = test_root();
+    let app = AppService::new(config(temp.path().join("profile"))).unwrap();
+    let old = app
+        .create_instance(CreateInstanceRequest::new("old", "1.20.1"))
+        .unwrap();
+    fs::write(old.game_dir.join("options.txt"), b"old").unwrap();
+    let request = reviewed_removal(&app, &old.id);
+    app.delete_local_version_with_progress(request, |event| {
+        if matches!(event, Removing { removed: 0, .. }) {
+            let current = app
+                .set_launcher_isolation_policy(SetLauncherIsolationRequest {
+                    policy: IsolationPolicy::ModCapable,
+                })
+                .unwrap();
+            assert_eq!(current.selected_instance_id.as_ref(), Some(&old.id));
+        }
+    })
+    .unwrap();
+    assert!(!old.game_dir.parent().unwrap().exists());
+    let latest = app.launcher_state().unwrap();
+    assert_eq!(latest.isolation_policy, IsolationPolicy::ModCapable);
+    assert!(latest.selected_instance_id.is_none());
+}
+
+#[test]
+fn cleaning_rechecks_replaced_and_late_files_before_forgetting_the_game() {
+    use ylmcl_app::VersionRemovalProgress::Removing;
+    for (file, at) in [
+        ("options.txt", 0),
+        ("instance.json", 1),
+        ("new-world", 1),
+        ("new-note", 1),
+    ] {
+        let temp = test_root();
+        let app = AppService::new(config(temp.path().join("profile"))).unwrap();
+        let game = app
+            .create_instance(CreateInstanceRequest::new("personal", "1.20.1"))
+            .unwrap();
+        let dir = game.game_dir.parent().unwrap();
+        let manifest = dir.join("instance.json");
+        let data = fs::read(&manifest).unwrap();
+        let original = game.game_dir.join("options.txt");
+        fs::write(&original, b"old").unwrap();
+        let target = if matches!(file, "instance.json" | "new-note") {
+            dir
+        } else {
+            &game.game_dir
+        }
+        .join(file);
+        let new = if file == "instance.json" {
+            data.as_slice()
+        } else {
+            b"new"
+        };
+        let request = reviewed_removal(&app, &game.id);
+        let result = app.delete_local_version_with_progress(request, |event| {
+            if matches!(event, Removing { removed,.. } if removed==at) {
+                if target.exists() {
+                    fs::rename(&target, temp.path().join("previous")).unwrap();
+                }
+                fs::write(&target, new).unwrap();
+            }
+        });
+        assert!(result.is_err(), "{file}");
+        assert_eq!(fs::read(&target).unwrap(), new);
+        assert_eq!(fs::read(&manifest).unwrap(), data);
+        assert_eq!(
+            app.launcher_state().unwrap().selected_instance_id,
+            Some(game.id)
+        );
+    }
+}

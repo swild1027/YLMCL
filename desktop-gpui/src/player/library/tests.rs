@@ -580,8 +580,7 @@ async fn virtual_library_delete_confirms_the_exact_directory_and_preserves_its_n
     for confirm in [false, true] {
         cx.update_window(window.into(), |_, w, cx| {
             w.click(actions.clone(), cx);
-            // From the first option (or no selection), Up wraps to the
-            // last actionable entry: "删除版本…".
+            // Up wraps to the last action, “删除游戏…”.
             w.press("up", cx);
             w.press("enter", cx);
         })
@@ -999,8 +998,10 @@ fn idle_release_cancels_on_focus_and_runs_only_once_after_work(cx: &mut TestAppC
         .unwrap();
     let row = record(&app, "Demo".into());
     let selected = row.instance.id.clone();
+    let neighbor = record(&app, "Other".into());
+    let other = neighbor.instance.id.clone();
     let shelf = Shelf {
-        rows: Arc::new(vec![row]),
+        rows: Arc::new(vec![row, neighbor]),
         selected: Some(selected.clone()),
         accounts: app.accounts().map_err(|e| e.message),
         login: Ok(None),
@@ -1022,18 +1023,64 @@ fn idle_release_cancels_on_focus_and_runs_only_once_after_work(cx: &mut TestAppC
         });
     };
     cx.simulate_window_visibility_change(window.into(), Hidden);
-    advance(cx, 15, (false, 0));
+    advance(cx, 15, (false, 0, false));
     cx.simulate_window_visibility_change(window.into(), Visible);
-    advance(cx, 200, (false, 0));
+    advance(cx, 200, (false, 0, false));
     cx.simulate_window_visibility_change(window.into(), Hidden);
-    advance(cx, 31, (true, 0));
+    advance(cx, 31, (true, 0, false));
     desktop.update(cx, |s, _| s.starting_install = true);
-    advance(cx, 150, (true, 0));
+    advance(cx, 150, (true, 0, false));
     desktop.update(cx, |s, _| s.starting_install = false);
-    advance(cx, 61, (true, 1));
-    advance(cx, 600, (true, 1));
+    advance(cx, 61, (true, 1, false));
+    advance(cx, 600, (true, 1, false));
     cx.simulate_window_visibility_change(window.into(), Visible);
-    advance(cx, 1, (false, 1));
+    advance(cx, 1, (false, 1, false));
+    // Waiting for a window remains a real launch. Only the observed
+    // WindowReady transition can put a retained launcher in game standby.
+    use ylmcl_contract::LaunchStage::{WaitingForWindow, WindowReady};
+    desktop.update(cx, |s, _| {
+        assert!(s.game_launch.begin(selected.clone(), "retained".into()));
+        s.game_launch.progress(WaitingForWindow);
+    });
+    cx.simulate_window_visibility_change(window.into(), Hidden);
+    advance(cx, 31, (true, 1, false));
+    advance(cx, 150, (true, 1, false));
+    desktop.update(cx, |s, cx| {
+        s.game_launch.progress(WindowReady);
+        s.game_idle_changed(cx);
+    });
+    advance(cx, 5, (true, 1, true));
+    advance(cx, 9, (true, 2, true));
+    cx.simulate_window_visibility_change(window.into(), Visible);
+    advance(cx, 1, (false, 2, false));
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let target: SharedString = format!("choose-{selected}").into();
+        let next: SharedString = format!("choose-{other}").into();
+        let launch: SharedString = format!("library-play:{other}").into();
+        assert_eq!(w.find(target).disabled(), Some(true));
+        assert_ne!(w.find(next).disabled(), Some(true));
+        assert_eq!(w.find(launch).disabled(), Some(true));
+    })
+    .unwrap();
+    cx.simulate_window_visibility_change(window.into(), Hidden);
+    advance(cx, 2, (false, 2, false));
+    cx.simulate_window_visibility_change(window.into(), Visible);
+    advance(cx, 40, (false, 2, false));
+    cx.simulate_window_visibility_change(window.into(), Hidden);
+    advance(cx, 5, (true, 2, true));
+    desktop.update(cx, |s, _| s.starting_install = true);
+    advance(cx, 9, (true, 2, true));
+    desktop.update(cx, |s, _| s.starting_install = false);
+    advance(cx, 11, (true, 3, true));
+    desktop.update(cx, |s, cx| {
+        assert!(s.game_launch.active());
+        s.game_launch.finish("已退出".into());
+        s.game_idle_changed(cx);
+    });
+    advance(cx, 601, (true, 3, true));
+    cx.simulate_window_visibility_change(window.into(), Visible);
+    advance(cx, 1, (false, 3, false));
     cx.update_window(window.into(), |_, w, cx| {
         w.render_frame(cx);
         assert!(w.find("library-header").visible());

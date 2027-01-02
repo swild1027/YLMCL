@@ -92,7 +92,7 @@ async fn prism_preview_and_copy_report_only_enabled_setting_types() {
             .start_download(DownloadRecipe::PreparePrismCopy(p.request.unwrap()))
             .unwrap();
         let reply = app
-            .download_result::<ImportModpackResponse>(&task.task_id)
+            .download_result::<ImportModpackResponse>(&task)
             .await
             .unwrap();
         assert_eq!(reply.launch_notice.as_ref(), p.warnings.first());
@@ -123,7 +123,7 @@ async fn prism_copy_is_reviewed_separate_and_exportable_without_either_launcher(
     let recipe = DownloadRecipe::PreparePrismCopy(request);
     let task = app.start_download(recipe).unwrap();
     let reply = app
-        .download_result::<ImportModpackResponse>(&task.task_id)
+        .download_result::<ImportModpackResponse>(&task)
         .await
         .unwrap();
     let result = app.download_status(&task.task_id).unwrap();
@@ -216,7 +216,7 @@ async fn prism_copy_refuses_drift_until_a_fresh_review() {
         .start_download(DownloadRecipe::PreparePrismCopy(plan))
         .unwrap();
     let message = app
-        .download_result::<ImportModpackResponse>(&task.task_id)
+        .download_result::<ImportModpackResponse>(&task)
         .await
         .unwrap_err()
         .message;
@@ -235,7 +235,7 @@ async fn prism_copy_refuses_drift_until_a_fresh_review() {
     );
     let retried = app.retry_download(&task.task_id).unwrap();
     assert!(app
-        .download_result::<ImportModpackResponse>(&retried.task_id)
+        .download_result::<ImportModpackResponse>(&retried)
         .await
         .is_err());
     assert!(app.list_instances().unwrap().instances.is_empty());
@@ -244,7 +244,7 @@ async fn prism_copy_refuses_drift_until_a_fresh_review() {
         .start_download(DownloadRecipe::PreparePrismCopy(plan))
         .unwrap();
     let reply = app
-        .download_result::<ImportModpackResponse>(&task.task_id)
+        .download_result::<ImportModpackResponse>(&task)
         .await
         .unwrap();
     assert_eq!(

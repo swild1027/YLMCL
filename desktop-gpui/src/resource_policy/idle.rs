@@ -3,22 +3,31 @@
 use super::{Desktop, Mode};
 use gpui_kit::{App, Context, Subscription, Task, Window};
 use std::time::Duration;
+use ylmcl_contract::LaunchStage;
 
 #[derive(Default)]
 pub(super) struct Idle {
     observers: Option<[Subscription; 2]>,
     timer: Option<Task<()>>,
+    playing: bool,
+    yielded: bool,
     pub(super) cold: bool,
+    pub(super) hidden_scene: bool,
     #[cfg(test)]
     yields: std::cell::Cell<u32>,
 }
 
 impl Mode {
-    fn idle_delays(self) -> (Duration, Duration) {
-        let (cool, standby) = match self {
-            Self::Economy => (10, 60),
-            Self::Balanced => (30, 180),
-            Self::Performance => (180, 600),
+    fn idle_delays(self, playing: bool) -> (Duration, Duration) {
+        let (cool, standby) = match (playing, self) {
+            // A confirmed game window is different from a launcher
+            // temporarily losing focus while the JVM is starting up.
+            (true, Self::Economy) => (2, 6),
+            (true, Self::Balanced) => (4, 12),
+            (true, Self::Performance) => (10, 30),
+            (false, Self::Economy) => (10, 60),
+            (false, Self::Balanced) => (30, 180),
+            (false, Self::Performance) => (180, 600),
         };
         (
             Duration::from_secs(cool),
@@ -29,8 +38,9 @@ impl Mode {
 
 impl Desktop {
     #[cfg(all(test, feature = "headless-ui"))]
-    pub(crate) fn idle_status(&self) -> (bool, u32) {
-        (self.retention.idle.cold, self.retention.idle.yields.get())
+    pub(crate) fn idle_status(&self) -> (bool, u32, bool) {
+        let idle = &self.retention.idle;
+        (idle.cold, idle.yields.get(), idle.hidden_scene)
     }
 
     pub(crate) fn observe_idle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -41,7 +51,38 @@ impl Desktop {
         self.idle_changed(w, cx);
     }
 
+    /// The launcher may have lost focus long before WindowReady, so the
+    /// activation observer alone cannot accelerate an existing idle timer.
+    pub(crate) fn game_idle_changed(&self, cx: &mut Context<Self>) {
+        let window = self.window;
+        let owner = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, w, cx| {
+                let _ = owner.update(cx, |s, cx| s.idle_changed(w, cx));
+            });
+        });
+    }
+
+    fn playing(&self) -> bool {
+        self.game_launch.stage() == Some(LaunchStage::WindowReady)
+    }
+
+    // A launcher visible on a second monitor still needs its scene. Only
+    // discard a hidden game's reproducible backdrop. A visibility change can
+    // arrive after the idle timer has already fired, in either direction.
+    fn update_hidden_scene(&mut self, w: &mut Window) -> bool {
+        let idle = &self.retention.idle;
+        let hide = !w.is_visible() && (idle.hidden_scene || (self.playing() && idle.cold));
+        let previous = std::mem::replace(&mut self.retention.idle.hidden_scene, hide);
+        if previous && !hide {
+            // Rebuild the view before reusing any old atlas references.
+            w.refresh();
+        }
+        hide != previous
+    }
+
     fn idle_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.update_hidden_scene(w);
         if w.is_window_active() && w.is_visible() {
             self.cancel_idle();
             if std::mem::take(&mut self.retention.idle.cold) {
@@ -49,11 +90,16 @@ impl Desktop {
             }
             return;
         }
-        if self.retention.idle.timer.is_some() {
+        if changed {
+            self.manage_resources(false, cx);
+        }
+        let playing = self.playing();
+        let idle = &mut self.retention.idle;
+        if idle.yielded || (idle.timer.is_some() && idle.playing == playing) {
             return;
         }
-
-        let (cool, standby) = Mode::selected(cx).idle_delays();
+        idle.playing = playing;
+        let (cool, standby) = Mode::selected(cx).idle_delays(playing);
         let executor = cx.background_executor().clone();
         self.retention.idle.timer = Some(cx.spawn_in(w, async move |view, cx| {
             executor.timer(cool).await;
@@ -63,6 +109,7 @@ impl Desktop {
                 }
                 view.update(cx, |s, cx| {
                     s.retention.idle.cold = true;
+                    s.update_hidden_scene(w);
                     s.manage_resources(false, cx);
                     w.retire_idle_resources(cx);
                 })
@@ -80,9 +127,14 @@ impl Desktop {
                     let Some(owner) = view.upgrade() else {
                         return false;
                     };
-                    if owner.read(cx).background_busy(cx) {
+                    let desktop = owner.read(cx);
+                    if desktop.playing() != playing {
+                        return false;
+                    }
+                    if desktop.background_busy(cx) {
                         return true;
                     }
+                    owner.update(cx, |s, _| s.retention.idle.yielded = true);
                     // A real release already ran on the previous deadline.
                     // Never repeat this operation within one idle interval.
                     #[cfg(not(test))]
@@ -97,18 +149,24 @@ impl Desktop {
                 if !matches!(defer, Ok(true)) {
                     break;
                 }
-                executor.timer(Duration::from_secs(60)).await;
+                executor
+                    .timer(Duration::from_secs(if playing { 10 } else { 60 }))
+                    .await;
             }
         }));
     }
 
     pub(crate) fn cancel_idle(&mut self) {
         self.retention.idle.timer = None;
+        self.retention.idle.yielded = false;
+        self.retention.idle.hidden_scene = false;
     }
 
     fn background_busy(&self, cx: &App) -> bool {
         self.starting_install
-            || self.game_launch.active()
+            || self.deleting.is_some()
+            || (self.game_launch.active() && !self.playing())
+            || self.intake.pending()
             || self.music.read(cx).busy_for_idle()
             || self.service.background_work_is_running()
     }
@@ -146,7 +204,10 @@ mod tests {
     fn retention_precedes_residency_and_respects_preferences() {
         let mut last = Duration::ZERO;
         for mode in Mode::ALL {
-            let (cold, delay) = mode.idle_delays();
+            let (cold, delay) = mode.idle_delays(false);
+            let (game, after) = mode.idle_delays(true);
+            assert!(game > Duration::ZERO && after > Duration::ZERO);
+            assert!(game + after < cold + delay);
             assert!(cold > Duration::ZERO && delay > Duration::ZERO);
             assert!(cold + delay > last);
             last = cold + delay;

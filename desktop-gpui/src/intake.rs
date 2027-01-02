@@ -1,7 +1,10 @@
 //! One shell-wide handoff for Windows file drops. Hover handles only OS-provided
 //! names. A later drop has its own generation and never bypasses a modal.
 mod choices;
+mod deferred;
+pub(crate) use deferred::receive_file;
 mod migration;
+mod resources;
 mod routes;
 use crate::{Desktop, Page, ui};
 use gpui_kit::{
@@ -41,12 +44,19 @@ pub(super) struct State {
     pack_files: bool,
     sequence: u64,
     checking: bool,
-    awaiting_games: Option<(Kind, PathBuf)>,
+    awaiting_games: Option<Pending>,
+    pub(super) writing: bool,
+    deferred: Option<deferred::Offered>,
+    recognizing_global: bool,
+}
+enum Pending {
+    Ordinary(Kind, PathBuf),
+    Resources(resources::Group),
 }
 impl State {
-    #[cfg(all(windows, feature = "ui-replay"))]
+    #[cfg(windows)]
     pub(crate) fn pending(&self) -> bool {
-        self.checking
+        self.checking || self.writing || self.recognizing_global
     }
 
     pub(super) fn reset(&mut self) {
@@ -97,24 +107,60 @@ pub(crate) fn label(format: Pack) -> &'static str {
     }
 }
 
-fn inspect(paths: Vec<PathBuf>) -> std::result::Result<(Kind, Vec<PathBuf>), String> {
+enum Input {
+    General(Kind, Vec<PathBuf>),
+    Resources(resources::Group),
+    Supply(Vec<PathBuf>),
+}
+
+fn inspect(
+    paths: Vec<PathBuf>,
+    waiting: bool,
+    operator: bool,
+) -> std::result::Result<Input, String> {
     hint(&paths)?;
+    // A task waiting for a file cannot swallow a signed suite or a complete
+    // distribution. Raw JAR fragments still go to its hash-based verifier.
+    if waiting {
+        for path in &paths {
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+                && let Ok(kind @ (Kind::Suite | Kind::Pack(_))) = intake::identify(path)
+            {
+                if paths.len() != 1 {
+                    return Err("请把整合包或套件单独拖入。".into());
+                }
+                return Ok(Input::General(kind, paths));
+            }
+        }
+        return Ok(Input::Supply(paths));
+    }
     let mut kind = None;
+    let mut resources = Vec::new();
     for p in &paths {
-        let mut next = intake::identify(p)?;
+        let input = intake::LocalInput::probe(p)?;
+        let mut next = input.kind();
         if paths.len() > 1 && next == Kind::Skin {
             next = Kind::Image;
         }
         if paths.len() > 1
-            && (!matches!(next, Kind::Image | Kind::Music) || kind.is_some_and(|k| k != next))
+            && (!(matches!(next, Kind::Image | Kind::Music) || next.game_resource() && !operator)
+                || kind.is_some_and(|k| k != next))
         {
-            return Err(
-                "支持一次添加多张图片或多首音乐。其他内容请逐项拖入，以便分别确认去向。".into(),
-            );
+            return Err("请按类型分开拖入。可以一起添加多个同类游戏资源、图片或音乐。".into());
+        }
+        if next.game_resource() && !(operator && next == Kind::Mod) {
+            resources.push(input.into_game_resource()?);
         }
         kind = Some(next);
     }
-    Ok((kind.ok_or("没有文件")?, paths))
+    let kind = kind.ok_or("没有文件")?;
+    if !resources.is_empty() {
+        resources::Group::new(kind, resources).map(Input::Resources)
+    } else {
+        Ok(Input::General(kind, paths))
+    }
 }
 /// Use the capture phase for file gestures. Inputs, title controls and
 /// exiting overlays may consume ordinary mouse-up events during bubbling.
@@ -132,7 +178,7 @@ fn receiver<V: 'static>(
                 if phase != DispatchPhase::Capture
                     || event.button != MouseButton::Left
                     || !cx.has_active_drag()
-                    || w.has_active_dialog(cx) != dialog
+                    || (dialog && !w.has_active_dialog(cx))
                 {
                     return;
                 }
@@ -154,52 +200,31 @@ fn receiver<V: 'static>(
 }
 pub(crate) fn form_target<V: 'static>(
     cx: &Context<V>,
-    accept: impl Fn(&mut V, &ExternalPaths, &mut Window, &mut Context<V>) + 'static,
+    accept: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> impl IntoElement {
-    receiver(cx, true, move |s, files, w, cx| {
-        accept(s, files, w, cx);
+    receiver(cx, true, move |s, _, w, cx| {
+        accept(s, w, cx);
         true
     })
 }
-
-/// A form that is already open can opt in to a compatible drop. The form
-/// keeps its existing path and owns the decision to accept a replacement.
-pub(crate) fn modal_file<V: 'static>(
-    paths: &ExternalPaths,
-    files: &crate::file_work::FileWork,
-    w: &mut Window,
-    cx: &mut Context<V>,
-    deliver: impl FnOnce(&mut V, Kind, PathBuf, &mut Window, &mut Context<V>) + 'static,
-) {
-    let [path] = paths.paths() else {
-        w.push_notification("请只拖入一个文件或目录。", cx);
-        return;
-    };
-    let source = path.clone();
-    let win = w.window_handle();
-    let task = files.run(move || intake::identify(&source).map(|k| (k, source)));
-    cx.spawn(async move |view, cx| {
-        let result = task.await.and_then(|v| v);
-        let _ = win.update(cx, |_, w, cx| {
-            if !w.has_active_dialog(cx) {
-                return;
-            }
-            let _ = view.update(cx, |s, cx| match result {
-                Ok((k, path)) => deliver(s, k, path, w, cx),
-                Err(e) => w.push_notification(e, cx),
-            });
-        });
-    })
-    .detach();
-}
-
-fn overlay(hint: Hint, supply: bool, cx: &App) -> impl IntoElement {
+fn overlay(hint: Hint, supply: bool, in_game: bool, cx: &App) -> impl IntoElement {
     let t = cx.theme();
     let (title, body, color, icon) = match hint {
-        Ok(()) if supply => ("松开以核对整合包文件","只接收与这次安装完全匹配的文件，原件保留",t.primary,IconName::Package),
+        Ok(()) if supply => (
+            "松开以识别文件",
+            "补件会核对来源，完整整合包和套件会单独识别",
+            t.primary,
+            IconName::Package,
+        ),
+        Ok(()) if in_game => (
+            "松开以识别并导入",
+            "匹配的游戏资源直接添加到这份游戏。版本不符会先提醒，数据包要选择存档。",
+            t.primary,
+            IconName::Package,
+        ),
         Ok(()) => (
             "松开以识别内容",
-            "可拖入整合包、服主套件、游戏目录、模组、世界和个人资料",
+            "整合包和服主套件会单独识别。模组、资源包、光影和数据包会先让你选游戏。",
             t.primary,
             IconName::Package,
         ),
@@ -251,7 +276,11 @@ impl Desktop {
                         && !w.has_active_sheet(cx)
                         && event.bounds.contains(&event.event.position);
                     let next = inside.then(|| hint(event.drag(cx).paths()));
-                    let pack_files = inside && s.page == Page::Transfers && s.transfers.as_ref().is_some_and(|t|t.read(cx).takes_pack_files(event.drag(cx).paths()));
+                    let pack_files = inside
+                        && s.page == Page::Transfers
+                        && s.transfers
+                            .as_ref()
+                            .is_some_and(|t| t.read(cx).takes_pack_files(event.drag(cx).paths()));
                     if s.intake.hover != next || s.intake.pack_files != pack_files {
                         s.intake.pack_files = pack_files;
                         s.intake.hover = next;
@@ -265,43 +294,51 @@ impl Desktop {
                 }
             }))
             .child(receiver(cx, false, |s, paths, w, cx| {
-                if w.has_active_sheet(cx) {
-                    if !s.modules.read(cx).accepts_drop() {
-                        return false;
-                    }
-                    if let [path] = paths.paths() {
-                        s.modules.update(cx, |p, cx| p.review(path.clone(), cx))
-                    } else {
-                        w.push_notification("请一次拖入一个套件 ZIP。", cx)
-                    }
-                } else {
-                    match hint(paths.paths()) {
-                        Ok(()) if s.page==Page::Transfers && s.transfers.as_ref().is_some_and(|t|t.read(cx).takes_pack_files(paths.paths())) => {
-                            if let Some(t)=&s.transfers { t.update(cx,|p,cx|p.drop_pack_files(paths.paths(),cx)); }
-                        }
-                        Ok(()) => s.inspect_drop(paths.paths().to_vec(), w, cx),
-                        Err(e) => w.push_notification(e, cx),
-                    }
+                // A success toast belongs to the previous gesture. Never
+                // leave it over a new target picker or compatibility warning.
+                w.remove_notification::<resources::DropNotice>(cx);
+                if w.has_active_dialog(cx)
+                    || w.has_active_sheet(cx)
+                    || s.intake.writing
+                    || s.intake.checking
+                {
+                    s.recognize_deferred(paths.paths(), w, cx);
+                    // A form can still opt into this gesture, without doing a second read.
+                    return !w.has_active_dialog(cx);
+                }
+                match hint(paths.paths()) {
+                    Ok(()) => s.inspect_drop(paths.paths().to_vec(), w, cx),
+                    Err(e) => w.push_notification(e, cx),
                 }
                 s.intake.hover = None;
                 cx.notify();
                 true
             }))
-            .children(tip.map(|v| overlay(v, self.intake.pack_files, cx)))
-            .when(self.intake.checking && tip.is_none(), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(px(52.))
-                        .right(px(25.))
-                        .px_3()
-                        .py_2()
-                        .rounded(px(9.))
-                        .bg(cx.theme().secondary)
-                        .text_sm()
-                        .child("正在识别本地文件…"),
-                )
-            })
+            .children(self.deferred_card(cx))
+            .children(
+                tip.map(|v| overlay(v, self.intake.pack_files, self.page == Page::Manage, cx)),
+            )
+            .when(
+                (self.intake.checking || self.intake.writing) && tip.is_none(),
+                |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(52.))
+                            .right(px(25.))
+                            .px_3()
+                            .py_2()
+                            .rounded(px(9.))
+                            .bg(cx.theme().secondary)
+                            .text_sm()
+                            .child(if self.intake.writing {
+                                "正在导入游戏资源…"
+                            } else {
+                                "正在识别本地文件…"
+                            }),
+                    )
+                },
+            )
     }
 
     fn inspect_drop(&mut self, paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) {
@@ -309,50 +346,55 @@ impl Desktop {
             w.push_notification("上一份文件还在识别，请稍后再拖入。", cx);
             return;
         }
-        self.intake.checking = true;
-        let generation = self.intake.sequence;
-        let window = w.window_handle();
-        let task = self.files.run(move || inspect(paths));
-        cx.spawn(async move |owner, cx| {
-            let found = task.await.and_then(|v| v);
-            let _ = window.update(cx, |_, w, cx| {
-                owner.update(cx, |s, cx| {
-                    if generation != s.intake.sequence {
-                        return;
+        self.intake.sequence = self.intake.sequence.wrapping_add(1);
+        let waiting = self
+            .transfers
+            .as_ref()
+            .filter(|_| self.page == Page::Transfers)
+            .map(|t| t.read(cx))
+            .filter(|t| t.takes_pack_files(&paths))
+            .and_then(|t| t.waiting_pack())
+            .map(|p| (p.task_id.clone(), p.execution_id.clone()));
+        let supply = waiting.is_some();
+        let operator = self.page == Page::Operator;
+        self.read_drop(
+            move || inspect(paths, supply, operator),
+            move |s, input, w, cx| match input {
+                Input::Resources(group) => s.game_resources(group, w, cx),
+                Input::Supply(paths) => {
+                    if let Some(view) = &s.transfers
+                        && let Some((id, exec)) = &waiting
+                        && view
+                            .read(cx)
+                            .waiting_pack()
+                            .is_some_and(|d| d.task_id == *id && d.execution_id == *exec)
+                    {
+                        view.update(cx, |t, cx| t.drop_pack_files(&paths, cx));
+                    } else {
+                        w.push_notification("补件任务已经变化，未提交文件。", cx);
                     }
-                    s.intake.checking = false;
-                    cx.notify();
-                    if w.has_active_dialog(cx) || w.has_active_sheet(cx) {
-                        w.push_notification("请处理当前窗口后重新拖入。", cx);
-                        return;
+                }
+                Input::General(kind, paths) => match kind {
+                    Kind::Suite | Kind::Pack(_) => s.open_package(kind, paths[0].clone(), w, cx),
+                    Kind::Server => s.server_folder(paths[0].clone(), w, cx),
+                    Kind::Game | Kind::Instance => {
+                        s.find_dropped_game(paths[0].clone(), kind == Kind::Instance, w, cx)
                     }
-                    let (kind, paths) = match found {
-                        Ok(v) => v,
-                        Err(e) => {
-                            w.push_notification(e, cx);
-                            return;
-                        }
-                    };
-                    match kind {
-                        Kind::Suite => {
-                            crate::modules::Modules::dropped(&s.modules, paths[0].clone(), w, cx)
-                        }
-                        Kind::Pack(format) => s.import_with_hint(
-                            paths[0].display().to_string(),
-                            Some(label(format)),
-                            w,
-                            cx,
-                        ),
-                        Kind::Server => s.server_folder(paths[0].clone(), w, cx),
-                        Kind::Game | Kind::Instance => {
-                            s.find_dropped_game(paths[0].clone(), kind == Kind::Instance, w, cx)
-                        }
-                        _ => s.route_files(kind, paths, w, cx),
-                    }
-                })
-            });
-        })
-        .detach();
+                    _ => s.route_files(kind, paths, w, cx),
+                },
+            },
+            w,
+            cx,
+        );
+    }
+    fn open_package(&mut self, kind: Kind, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+        match kind {
+            Kind::Suite => crate::modules::Modules::dropped(&self.modules, path, w, cx),
+            Kind::Pack(format) => {
+                self.import_with_hint(path.display().to_string(), Some(label(format)), w, cx)
+            }
+            _ => unreachable!("only a global package can be resumed"),
+        }
     }
 
     fn enter_player(&mut self, w: &mut Window, cx: &mut Context<Self>) {

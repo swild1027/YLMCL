@@ -101,3 +101,35 @@ Windows，普通权限，隔离桌面，真实窗口客户区 1880 × 1200，144
 持续后台满 1、3、10 分钟时检查一次。下载、启动、安装或播放音乐期间延后，忙时每分钟复查。通过 [EmptyWorkingSet](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-emptyworkingset) 仅请求 Windows 移出本进程可移出的驻留页。每轮至多一次。不会设置工作集硬上限，也不操作游戏、服务器或其他进程。移出的内存仍可能占用提交额度，重新访问会产生[缺页](https://learn.microsoft.com/en-us/windows/win32/memory/working-set)。必须单列私有工作集、私有提交、恢复延迟和缺页计数。该策略优先后台让出物理驻留，不能把工作集降幅当成对象释放量。
 
 复核时在独立资料中分别跑普通后台和最小化，至少跨过两个计时点。记录运行版本、焦点、客户区、工作集、私有提交、句柄、CPU 和回到原页面后的响应。半小时观察不要用瞬间谷值替代。开发回放检查资源分档和恢复，虚拟时钟测试覆盖提前切回、安装中推迟及一次性触发。不得对玩家进程执行实验性清空。
+
+## 1.0 HF17 · 游戏运行和日常操作
+
+### 取舍
+
+- [HMCL 的游戏会话](https://github.com/HMCL-dev/HMCL/blob/c3895cccc701f6b47e6471a6e05d95735bd42356/HMCL/src/main/java/org/jackhuang/hmcl/game/LauncherHelper.java#L944-L970)与 [ATLauncher 的退出处理](https://github.com/ATLauncher/ATLauncher/blob/085a0253b9f9a4bfcf0b7c543803d17a3cad1cc2/src/main/java/com/atlauncher/data/Instance.java#L1071-L1126)区分运行期窗口与退出后工作。YLMCL 保留已有的三种选择，按[实际观察到的游戏窗口](../GPUI-GAME-LIFECYCLE.md)决定何时回收。保留窗口时可以随时切回。关闭工作台后仍需记载运行结果的路径由现有监控器接手。
+- [Prism 的实例删除](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e340238f6966c5f343d2ecd05712079fbc/launcher/InstanceList.cpp#L370-L414)有回收和恢复路径，[Modrinth 的移除流程](https://github.com/modrinth/code/blob/40db6f53103793ff08b8b725e09094a7091bba91/packages/app-lib/src/state/instances/commands/remove_instance.rs#L7-L42)区分登记与磁盘目录。此处的永久删除仍须核对实际范围和最后一项登记。Windows 在同一个非跟随文件句柄上核对身份并[提交删除](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle)。归还窗口交互和磁盘完成分别计时。删除中重新选择其他游戏，回执不得重置选择或离开新页面。
+- [Prism 的反向依赖](https://github.com/PrismLauncher/PrismLauncher/blob/40dc36e340238f6966c5f343d2ecd05712079fbc/launcher/minecraft/mod/ModFolderModel.cpp#L303-L356)和 [HMCL 的模组列表](https://github.com/HMCL-dev/HMCL/blob/c3895cccc701f6b47e6471a6e05d95735bd42356/HMCL/src/main/java/org/jackhuang/hmcl/ui/instances/ModListPage.java#L418-L432)可用于核对停用一批模组时的影响。按批次完成后的实际提供者判断，执行前要重新评估。[PCL 社区版](https://github.com/PCL-Community/PCL-CE/blob/33d33e641a5a869d2f7c46595f1dfe67a583f86d/PCL.Launcher.Core/LocalComp/Loader.cs#L266-L304)和 [XMCL](https://github.com/Voxelum/x-minecraft-launcher/blob/bea3fe0a35446df83e8b2a334d936d2f0cccd8a6/xmcl-runtime/instance/InstanceModsService.ts#L25-L57)提供识别与写入范围的对照。拖入时分开看类型、游戏版本、加载器和目标身份，未知情况及光影包见[兼容提示](../GPUI-INSTANCE-DETAIL.md#兼容提示的依据)。
+
+### 可复验的结果与边界
+
+Windows 本机 NTFS，Release 构建，各量级各四对，以旧新、新旧交替次序测量各自中位数。实例与包用隔离生成的小文件，耗时含检查和提交，排除样本准备与计时后的内容核验。
+
+| 操作 | 对照耗时 | 调整后耗时 | 验收 |
+| --- | ---: | ---: | --- |
+| 选中并删除 3,652 文件的游戏 | 3.04 秒 | 2.26 秒 | 4 对都缩短 |
+| 选中并删除 24,000 文件的游戏 | 13.62 秒 | 10.25 秒 | 3 对缩短，另 1 对慢 0.62 秒 |
+| 4,097 项资源文件夹整理为 ZIP | 7.07 秒 | 0.95 秒 | 4 对都缩短 |
+| 同内容的 ZIP 多包一层目录 | 6.11 秒 | 0.24 秒 | 4 对都缩短 |
+| 原本可直接用的 ZIP | 21.52 毫秒 | 20.38 毫秒 | 原字节复制，差异小 |
+
+[删除样本](../../crates/ylmcl-app/tests/remove_player_instance.rs)对照 HF16，含预览、提交复核、删除和登记收尾。删除后的邻居文件及当前选择另外验证。永久删除中途失败可能已移除部分文件，须如实展示剩余问题，不能承诺整批回滚。桌面等待时序另见[原生回放](../GPUI-UI-REPLAY.md)。
+
+资源导入对照本轮新增拖放功能的早期实现。4,096 个 1 KiB 文件加一份元数据，从读取来源到安装返回。原实现先在临时目录展开文件，再逐个打开写入包。当前[本地来源读取](../../crates/ylmcl-app/src/addons/local.rs)在核对时不写输出，提交时流式构造标准 ZIP，复查名称与内容后发布。文件夹场景的进程逻辑写入量从 9,121,810 降到 733,106 字节，最终包同为 683,942 字节。独立用 Java 17 的 ZipFile 和 ZipInputStream 核对所有成员。不可按进程写请求推算设备物理写入或永久节约的空间。
+
+游戏另用隔离的 Minecraft 1.20.1 演示世界测量。记录实际世界渲染后 [Window.swapBuffers](https://maven.fabricmc.net/docs/yarn-1.20.1+build.10/net/minecraft/client/util/Window.html) 的返回间隔，要求全段有玩家、世界和[世界绘制](https://maven.fabricmc.net/docs/yarn-1.20.1+build.10/net/minecraft/client/render/GameRenderer.html)，没有菜单、覆盖层或暂停。固定同一个 JVM，窗口出现后第 30–90 秒在后台保留启动器，第 95 秒正常关闭，第 100–160 秒再次统计，核对相同进程的创建时间和正常退出。另用独立 Java AWT 窗口测试启动器的显存与切回。分开记录工作集、提交、CPU 时间、帧间隔和卡顿次数，注明内存压力和固定先后顺序。私有桌面不能代表显示器最终呈现、大型整合包、光影和玩家移动的表现。
+
+### 同一时钟刻度内改写模组
+
+在本机生成 512 份短文件，写入同长度新内容并恢复修改时间。直接改写有 91/256 次，经过另一个硬链接有 71/256 次，文件标识、长度、修改时间和 NTFS 变化时间全部相同。按名称和按打开句柄查询得到的字段一致。[Windows 文件时间](https://learn.microsoft.com/en-us/windows/win32/sysinfo/file-times)不能作为内容证明。原缓存测试独立运行 96 次，有 3 次返回旧描述。
+
+[描述缓存](../../crates/ylmcl-storage/src/jar_index.rs)对刚发生变化的小文件补读内容，对超过 1 MiB 的近期文件直接读取模组信息，不额外通读大型 JAR。普通时间戳留 64 毫秒，全秒时间戳留 2 秒，未来时间同样按未稳定处理。这个窗口用于筛选是否需要额外核对，没有让线程等待。跨过窗口可能补读一次。范围仅限展示缓存，不能代替写入时核对文件、目录和收据。没有要求开启 NTFS 日志、读取卷或安装驻留服务。新增固定住相同时间与标识的测试，另在本机连续运行整组 6 项缓存用例 220 轮通过。

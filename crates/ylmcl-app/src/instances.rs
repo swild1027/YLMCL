@@ -959,14 +959,14 @@ pub(crate) fn local_delete_path(instance: &LoadedInstance) -> Result<PathBuf, Co
 }
 
 pub(crate) fn delete_local_version(
-    data_dir: &Path,
-    id: &str,
+    instance: &LoadedInstance,
+    manifest: &str,
     confirmed_path: &Path,
     expected: Option<(ylmcl_storage::deployment::Identity, &removal::Inventory)>,
     progress: &dyn Fn(usize, usize),
 ) -> Result<(), CommandError> {
-    let registry = find(data_dir, id)?;
-    let instance = registry.find(id).expect("instance found in registry");
+    let data_dir = instance.data_dir();
+    let id = instance.id();
     let version_dir = local_delete_path(instance)?;
     if version_dir != confirmed_path {
         return Err(invalid_argument(
@@ -984,7 +984,7 @@ pub(crate) fn delete_local_version(
             "the local registration is outside its expected directory",
         ));
     }
-    let mut selection = removal::SelectionUpdate::prepare(instance)?;
+    let selection = removal::SelectionUpdate::prepare(instance)?;
     // Registration-only never enters the version tree, even if
     // another program puts a directory back at this name.
     if let Some((expected, files)) = expected {
@@ -1022,10 +1022,8 @@ pub(crate) fn delete_local_version(
         }
         files.remove_with_progress(&target, progress)?;
     }
-    selection.publish()?;
     removal::check_registration(instance)?;
-    let file = registration.join(INSTANCE_FILE);
-    fs::remove_file(&file).map_err(|error| storage_error(&file, "delete", error))?;
+    selection.finish(instance, manifest)?;
     fs::remove_dir(&registration).map_err(|error| storage_error(&registration, "delete", error))
 }
 
@@ -1066,11 +1064,9 @@ pub(crate) fn remove_managed_version_contents(
             "the confirmed managed instance directory has changed",
         ));
     }
-    let manifest = registration.join(INSTANCE_FILE);
-    let mut selection = removal::SelectionUpdate::prepare(instance)?;
+    let selection = removal::SelectionUpdate::prepare(instance)?;
     files.remove_with_progress(&registration, progress)?;
-    selection.publish()?;
-    fs::remove_file(&manifest).map_err(|error| storage_error(&manifest, "delete", error))
+    files.finish_registration(instance, selection)
 }
 
 /// A late player file, alternate layout, changed identity or pending recovery
@@ -1420,12 +1416,6 @@ fn initialize_selection(data_dir: &Path, id: &str) {
             }
         });
     }
-}
-
-fn write_launcher_selection(data_dir: &Path, selected: Option<&str>) -> Result<(), CommandError> {
-    update_launcher_document(data_dir, |document| {
-        document.selected_instance_id = selected.map(str::to_string);
-    })
 }
 
 fn write_launcher_policy(data_dir: &Path, policy: IsolationPolicy) -> Result<(), CommandError> {
@@ -1893,10 +1883,12 @@ pub(crate) fn select(
     data_dir: &Path,
     request: SelectInstanceRequest,
 ) -> Result<LauncherStateDto, CommandError> {
-    // Validate the target under the caller's metadata guard. No need to
-    // construct a one-item registry and read the selection a second time.
-    let target = load(data_dir, &request.instance_id)?;
-    write_launcher_selection(data_dir, Some(target.id()))?;
+    // Validate under the same short writer lease used to retire a registration.
+    try_update_launcher_document(data_dir, |document| {
+        let target = load(data_dir, &request.instance_id)?;
+        document.selected_instance_id = Some(target.id().to_owned());
+        Ok(())
+    })?;
     load_launcher_state(data_dir)
 }
 

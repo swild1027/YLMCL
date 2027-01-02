@@ -160,7 +160,10 @@ impl Panel {
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
                 match r {
-                    Err(e) => s.message = e,
+                    Err(e) => {
+                        crate::report::update_error(&e);
+                        s.message = e
+                    }
                     Ok(offer) => {
                         let available = offer.available();
                         s.downloaded = false;
@@ -308,6 +311,17 @@ impl Render for Panel {
                     .child("官方服主套件"),
             );
         }
+        body = body
+            .child(
+                crate::ui::row()
+                    .flex_wrap()
+                    .child(crate::report::quick(None))
+                    .child(crate::report::button(None)),
+            )
+            .child(crate::ui::note(
+                "一键反馈只发送最近的故障分类和站点代号，按类公开汇总，不发送日志原文。",
+                cx,
+            ));
         if let Some(note) = &self.startup_note {
             body = body.child(div().text_sm().child(note.clone()));
         }

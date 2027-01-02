@@ -180,7 +180,12 @@ fn open_saved_window(cx: &mut App) {
             v.bind_window_observers(window, cx);
             v.manage_resources(false, cx);
             if v.page == super::Page::Transfers && let Some(t) = &v.transfers {
-                t.update(cx, |t, cx| t.resume(cx));
+                t.update(cx, |t, cx| {
+                    if let Some(shelf) = &v.shelf {
+                        t.game_names(shelf, cx);
+                    }
+                    t.resume(cx)
+                });
             }
             if let Some(s) = &v.settings_page {
                 s.update(cx, |s, cx| s.rebind(cx));

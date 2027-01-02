@@ -335,10 +335,15 @@ impl Render for Panel {
                         cx.listener(move |s, i, _, cx| s.save(Change::Window(policies[*i]), cx)),
                     ),
             )
-            .child(crate::view::subdued(
-                "启动游戏不会打断正在进行的下载或安装。即使关闭窗口，任务也会继续，完成后再按所选方式处理启动器。",
-                cx,
-            ))
+            .child(crate::ui::note(match prefs.launch_window {
+                LaunchWindow::KeepOpen => "可以随时切回。游戏运行时，启动器会自动让出闲置内存。",
+                LaunchWindow::ExitWhenReady => "后台占用最低。启动器退出后不会继续收集游戏输出，也无法记录退出原因。",
+                LaunchWindow::RestoreAfterGame => "玩游戏时只留一个小程序记录运行情况。退出游戏后，启动器会自动打开。",
+            },cx))
+            .child(crate::view::subdued(match prefs.launch_window {
+                LaunchWindow::KeepOpen => "想少占内存又保留游戏日志，可以选「游戏结束后恢复启动器」。",
+                _ => "正在下载或安装的内容会继续处理，任务完成后启动器才会退出。",
+            }, cx))
             .child(crate::ui::row().mt_3().pt_4().border_t_1().border_color(cx.theme().border)
                 .child(crate::ui::section("资源使用"))
                 .child(crate::ui::explain("retention-guide","资源使用","选择启动器和服主管理器在切页后保留多少内容。","保留更多内容可以加快返回。自动特效也会随档位调整，想分开设置可前往外观。游戏本身的内存由启动设置决定。",cx)))

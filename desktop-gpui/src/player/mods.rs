@@ -15,12 +15,11 @@ use std::{
     sync::Arc,
 };
 use tokio::runtime::Handle;
-use ylmcl_app::AppService;
+use ylmcl_app::{AppService, ModReview};
 use ylmcl_contract::{
     CheckModUpdatesRequest, CheckModUpdatesResponse, DownloadRecipe, DownloadTaskSnapshot,
-    DownloadTaskState, InstallLocalModRequest, ListLocalModsRequest,
-    ListLocalModsResponse, LocalModRow, ModUpdateApplyRequest, ModUpdateApplyResponse,
-    ModUpdateRow, ModUpdateState, RemoveLocalModRequest,
+    DownloadTaskState, ListLocalModsResponse, LocalModRow, ModUpdateApplyRequest,
+    ModUpdateApplyResponse, ModUpdateRow, ModUpdateState, RemoveLocalModRequest,
 };
 
 #[cfg(all(test, feature = "headless-ui"))]
@@ -70,19 +69,39 @@ const FILTERS: [Filter; 4] = [
 
 struct Inventory {
     listing: ListLocalModsResponse,
+    review: Arc<ModReview>,
     shared: bool,
     updates_allowed: Result<bool, String>,
 }
 fn inventory(svc: &AppService, id: &str) -> Result<Inventory, String> {
-    let observed = svc.mod_inventory(id).map_err(|e| e.message)?;
+    let (observed, review) = svc.review_mod_inventory(id).map_err(|e| e.message)?;
     Ok(Inventory {
         listing: observed.listing,
+        review: Arc::new(review),
         shared: observed.shared,
         updates_allowed: observed.updates_allowed.map_err(|e| e.message),
     })
 }
+type Rows = Vec<(String, String)>;
+
+struct Power {
+    rows: Rows,
+    enabled: bool,
+    impact: Vec<ylmcl_app::ModImpact>,
+}
+
+impl Power {
+    fn new(rows: Rows, enabled: bool) -> Self {
+        Self {
+            rows,
+            enabled,
+            impact: Vec::new(),
+        }
+    }
+}
+
 enum Change {
-    Power(Vec<(String, String)>, bool),
+    Power(Power),
     Import(PathBuf),
     Remove {
         row_id: String,
@@ -91,158 +110,110 @@ enum Change {
     },
 }
 
-fn same_observed_file(row: &LocalModRow, expected: &LocalModRow) -> bool {
-    row.row_id == expected.row_id
-        && row.disk_path == expected.disk_path
-        && row.size_bytes == expected.size_bytes
-        && row.receipt_id == expected.receipt_id
-        && row.file_id == expected.file_id
-        && row.sha1 == expected.sha1
+#[derive(Default)]
+struct Feedback {
+    undo: Option<(Box<ModReview>, bool)>,
+    failed: Vec<ylmcl_contract::VersionPoolIssue>,
 }
 
-fn has_observed_file(svc: &AppService, id: &str, expected: &LocalModRow) -> Result<bool, String> {
-    let listed = svc
-        .list_local_mods(ListLocalModsRequest {
-            instance_id: id.into(),
-        })
-        .map_err(|e| e.message)?;
-    Ok(listed
-        .rows
-        .iter()
-        .any(|row| same_observed_file(row, expected)))
+enum ResultView {
+    Confirm(Power),
+    Finished(Result<String, String>, Feedback),
 }
 
-fn with_dependency_warnings(message: String, warnings: impl IntoIterator<Item = String>) -> String {
+fn with_dependency_warnings(
+    mut message: String,
+    warnings: impl IntoIterator<Item = String>,
+) -> String {
     let unique: std::collections::BTreeSet<_> = warnings.into_iter().collect();
-    if unique.is_empty() {
-        return message;
+    if let Some(first) = unique.first() {
+        message.push('\n');
+        message.push_str(first);
+        if unique.len() > 1 {
+            message.push_str(&format!(" 另有 {} 项依赖需要核对。", unique.len() - 1));
+        }
     }
-    let total = unique.len();
-    let details = unique.into_iter().take(3).collect::<Vec<_>>().join(
-        "
-",
-    );
-    let more = if total > 3 {
-        format!(
-            "
-另有 {} 项依赖待核验。",
-            total - 3
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        "{message}
-依赖待核验：
-{details}{more}"
-    )
+    message
 }
 
 fn modify(
     s: &AppService,
     id: &str,
-    location: &std::path::Path,
+    review: &ModReview,
     change: Change,
-) -> Result<String, String> {
-    if !matches!(&change, Change::Power(..)) {
-        let resolved = s.instance_directories(id).map_err(|e| e.message)?;
-        if resolved.shared_writable_dir || resolved.writable_dir.join("mods") != location {
-            return Err("此实例的 Mod 目录已变化或当前为共享目录，未写入。请刷新核对。".into());
-        }
-    }
-    match change {
-        Change::Power(rows, enabled) => {
-            let ids: Vec<_> = rows.iter().map(|(row, _name)| row.clone()).collect();
-            let names: std::collections::HashMap<_, _> = rows.into_iter().collect();
-            let report = s
-                .set_local_mods_enabled(id, Some(location), &ids, enabled)
-                .map_err(|problem| problem.message)?;
-            let mut failed = Vec::new();
-            let mut succeeded = 0;
+) -> Result<ResultView, String> {
+    use ylmcl_app::ModToggleDecision;
+    let mut feedback = Feedback::default();
+    let message = match change {
+        Change::Power(mut action) => {
+            let ids: Vec<_> = action.rows.iter().map(|(id, _)| id.clone()).collect();
+            let enabled = action.enabled;
+            let report = match s
+                .toggle_reviewed_mods(review, &ids, enabled, Some(&action.impact))
+                .map_err(|e| e.message)?
+            {
+                ModToggleDecision::Confirm(impact) => {
+                    action.impact = impact;
+                    return Ok(ResultView::Confirm(action));
+                }
+                ModToggleDecision::Applied(report, undo) => {
+                    feedback.undo = undo.map(|snapshot| (snapshot, !enabled));
+                    report
+                }
+            };
+            let names: HashMap<_, _> = action.rows.into_iter().collect();
             let mut warnings = Vec::new();
+            let mut succeeded = 0;
             for outcome in report.outcomes {
                 match outcome.result {
                     Ok(notes) => {
                         succeeded += 1;
                         warnings.extend(notes);
                     }
-                    Err(problem) => {
-                        let name = names.get(&outcome.row_id).unwrap_or(&outcome.row_id);
-                        failed.push(format!("{name}：{}", problem.message));
-                    }
+                    Err(e) => feedback.failed.push(ylmcl_contract::VersionPoolIssue {
+                        path: names.get(&outcome.row_id).unwrap_or(&outcome.row_id).into(),
+                        message: e.message,
+                    }),
                 }
             }
             let label = if enabled { "启用" } else { "停用" };
+            let count = feedback.failed.len();
+            let mut text = match (succeeded, count) {
+                (0, _) => format!("{count} 个模组未能{label}。"),
+                (_, 0) => format!("已{label} {succeeded} 个模组。"),
+                _ => format!("已{label} {succeeded} 项，{count} 项未完成。"),
+            };
             if let Some(error) = report.intent_error {
-                let details = failed
-                    .iter()
-                    .take(3)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                return Err(with_dependency_warnings(
-                    format!(
-                        "已确认{label} {succeeded} 项，{} 项未完成；意图记录尚未结算：{}\n{details}",
-                        failed.len(),
-                        error.message
-                    ),
-                    warnings,
+                text.push_str(&format!(
+                    "\n整合包未能记录这次更改，请先核对文件。{}",
+                    error.message
                 ));
-            }
-            if failed.is_empty() {
-                Ok(with_dependency_warnings(
-                    format!("{succeeded} 个 Mod 已处于{label}状态。"),
-                    warnings,
-                ))
+                Err(text)
+            } else if let Some(first) = feedback.failed.first() {
+                text.push_str(&format!("\n{}　{}", first.path.display(), first.message));
+                Err(with_dependency_warnings(text, warnings))
             } else {
-                let total = failed.len();
-                let first = failed.into_iter().take(3).collect::<Vec<_>>().join("\n");
-                let summary = if succeeded == 0 {
-                    format!("未能{label}所选的 {total} 项。")
-                } else {
-                    format!("已确认{label} {succeeded} 项，{total} 项未完成。")
-                };
-                Err(with_dependency_warnings(
-                    format!("{summary}\n{first}"),
-                    warnings,
-                ))
+                Ok(with_dependency_warnings(text, warnings))
             }
         }
-        Change::Import(path) => {
-            let row = s
-                .install_local_mod(InstallLocalModRequest {
-                    instance_id: id.into(),
-                    path,
-                    overwrite: false,
-                })
-                .map_err(|e| e.message)?;
-            Ok(format!("已安装 {}。", row.file_name))
-        }
+        Change::Import(path) => s
+            .install_reviewed_local_mod(review, path, None)
+            .map(|row| format!("已添加 {}。", row.file_name))
+            .map_err(|e| e.message),
         Change::Remove {
             row_id,
             name,
             confirmation,
-        } => {
-            let result = s
-                .remove_local_mod(RemoveLocalModRequest {
-                    instance_id: id.into(),
-                    row_id,
-                    confirmation,
-                })
-                .map_err(|e| e.message)?;
-            Ok(with_dependency_warnings(
-                format!("已删除 {name}。"),
-                result.dependency_warnings,
-            ))
-        }
-    }
-}
-
-fn active(state: DownloadTaskState) -> bool {
-    matches!(
-        state,
-        DownloadTaskState::Running | DownloadTaskState::Paused | DownloadTaskState::Cancelling
-    )
+        } => s
+            .remove_local_mod(RemoveLocalModRequest {
+                instance_id: id.into(),
+                row_id,
+                confirmation,
+            })
+            .map(|r| with_dependency_warnings(format!("已删除 {name}。"), r.dependency_warnings))
+            .map_err(|e| e.message),
+    };
+    Ok(ResultView::Finished(message, feedback))
 }
 
 pub(super) enum Navigate {
@@ -266,11 +237,15 @@ pub(super) struct ModDesk {
     visible_rows: Vec<usize>,
     filtered_counts: [usize; 4],
     selected: HashSet<String>,
+    // Checked, visible rows by current state. Only list/filter/selection
+    // changes invalidate these counts, never hover or artwork delivery.
+    selected_counts: [usize; 2],
     filter: Filter,
+    scope: u64,
     scroll: UniformListScrollHandle,
     busy: bool,
-    pending: Option<DownloadTaskSnapshot>,
-    dropped: Option<PathBuf>,
+    confirm: Option<Power>,
+    feedback: Feedback,
     last_task: Option<String>,
     notice: Option<String>,
     error: Option<String>,
@@ -287,8 +262,7 @@ impl ModDesk {
         cx: &mut Context<Self>,
     ) -> Self {
         let art = crate::catalog_art::shared(runtime.clone(), cx);
-        let query =
-            cx.new(|cx| InputState::new(w, cx).placeholder("搜索名称、文件、描述或 Mod ID"));
+        let query = cx.new(|cx| InputState::new(w, cx).placeholder("搜索模组、文件名或 ID"));
         let _query = cx.subscribe(&query, |s: &mut Self, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 s.index(true, cx);
@@ -311,11 +285,13 @@ impl ModDesk {
             visible_rows: Vec::new(),
             filtered_counts: [0; 4],
             selected: HashSet::new(),
+            selected_counts: [0; 2],
             filter: Filter::All,
+            scope: 0,
             scroll: UniformListScrollHandle::new(),
             busy: false,
-            pending: None,
-            dropped: None,
+            confirm: None,
+            feedback: Feedback::default(),
             last_task: None,
             notice: None,
             error: None,
@@ -323,11 +299,20 @@ impl ModDesk {
         s.reload(cx);
         s
     }
-    fn blocked(&self) -> bool {
-        self.busy || self.pending.as_ref().is_some_and(|p| active(p.state))
+    pub(super) fn blocked(&self) -> bool {
+        self.busy || self.confirm.is_some()
     }
     fn writable(&self) -> bool {
-        self.listing.as_ref().is_some_and(|s| !s.shared)
+        self.listing
+            .as_ref()
+            .is_some_and(|s| !s.shared && s.updates_allowed.is_ok())
+    }
+    fn review(&self) -> Arc<ModReview> {
+        self.listing
+            .as_ref()
+            .expect("displayed inventory")
+            .review
+            .clone()
     }
     fn updates_allowed(&self) -> bool {
         self.listing
@@ -340,6 +325,8 @@ impl ModDesk {
         }
         self.busy = true;
         self.error = None;
+        self.notice = None;
+        self.feedback = Feedback::default();
         let svc = self.service.clone();
         let id = self.id.clone();
         let task = self.files.run(move || inventory(&svc, &id));
@@ -361,15 +348,37 @@ impl ModDesk {
         }
         match result {
             Ok(next) => {
-                let ids: HashSet<_> = next.listing.rows.iter().map(|row| &row.row_id).collect();
-                self.selected.retain(|id| ids.contains(id));
+                if self.feedback.undo.as_ref().is_some_and(|(review, _)| {
+                    review
+                        .row_ids()
+                        .any(|id| !review.same_row(&next.review, id))
+                }) {
+                    self.feedback.undo = None;
+                    self.error = Some(
+                        "更改后文件又有变化，已刷新列表。请核对当前状态，无法直接撤销。".into(),
+                    );
+                    self.notice = None;
+                }
+                let count = self.selected.len();
+                self.selected.retain(|id| {
+                    self.listing
+                        .as_ref()
+                        .is_some_and(|old| old.review.same_row(&next.review, id))
+                });
+                if self.notice.is_none() && self.error.is_none() && self.selected.len() != count {
+                    self.notice = Some(format!(
+                        "{} 项已变化或移出列表，已取消勾选。",
+                        count - self.selected.len()
+                    ));
+                }
                 self.listing = Some(next);
             }
             Err(e) => {
                 self.listing = None;
+                self.feedback.undo = None;
                 self.selected.clear();
-                self.error = Some(match self.error.take() {
-                    Some(old) => format!("{old}\n重新读取：{e}"),
+                self.error = Some(match self.error.take().or(self.notice.take()) {
+                    Some(old) => format!("{old}\n列表未能刷新，请重试。{e}"),
                     None => e,
                 });
             }
@@ -381,7 +390,12 @@ impl ModDesk {
         let q = text.trim().to_lowercase();
         self.visible_rows.clear();
         self.filtered_counts = [0; 4];
+        self.selected_counts = [0; 2];
         if reset_scroll {
+            self.scope += 1;
+            if self.confirm.take().is_some() {
+                self.notice = Some("筛选已改变，刚才的停用操作已取消。".into());
+            }
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         let Some(inventory) = &self.listing else {
@@ -415,11 +429,24 @@ impl ModDesk {
                 }
             }
         }
+        self.count_selected();
     }
     fn visible_snapshot(&self) -> impl Iterator<Item = &LocalModRow> {
         self.visible_rows
             .iter()
             .filter_map(|&i| self.listing.as_ref()?.listing.rows.get(i))
+    }
+    fn count_selected(&mut self) {
+        if self.selected.is_empty() {
+            self.selected_counts = [0; 2];
+            return;
+        }
+        self.selected_counts = self.visible_snapshot().fold([0; 2], |mut counts, row| {
+            if self.selected.contains(&row.row_id) {
+                counts[usize::from(row.enabled)] += 1;
+            }
+            counts
+        });
     }
     fn change(&mut self, what: Change, cx: &mut Context<Self>) {
         if self.blocked() || !self.writable() {
@@ -428,21 +455,32 @@ impl ModDesk {
         self.busy = true;
         self.dispatch_change(what, cx);
     }
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        let (Some(list), Some((review, enabled))) = (&self.listing, &self.feedback.undo) else {
+            return;
+        };
+        let rows = list
+            .listing
+            .rows
+            .iter()
+            .filter(|r| review.same_row(&list.review, &r.row_id))
+            .map(|r| (r.row_id.clone(), r.file_name.clone()))
+            .collect::<Vec<_>>();
+        if rows.len() == review.row_ids().count() {
+            self.change(Change::Power(Power::new(rows, *enabled)), cx);
+        }
+    }
     fn dispatch_change(&mut self, what: Change, cx: &mut Context<Self>) {
         self.notice = None;
         self.error = None;
         let svc = self.service.clone();
         let id = self.id.clone();
-        let location = self
-            .listing
-            .as_ref()
-            .expect("checked writable")
-            .listing
-            .mods_dir
-            .clone();
+        let review = self.review();
+        let scope = self.scope;
         let task = self.files.run(move || {
-            let changed = modify(&svc, &id, &location, what);
-            let latest = inventory(&svc, &id);
+            let changed = modify(&svc, &id, &review, what)
+                .unwrap_or_else(|error| ResultView::Finished(Err(error), Feedback::default()));
+            let latest = matches!(changed, ResultView::Finished(..)).then(|| inventory(&svc, &id));
             (changed, latest)
         });
         cx.spawn(async move |view, cx| {
@@ -450,12 +488,19 @@ impl ModDesk {
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
                 match result {
-                    Ok((change, latest)) => {
+                    Ok((ResultView::Confirm(action), _)) if s.scope == scope => {
+                        s.confirm = Some(action)
+                    }
+                    Ok((ResultView::Confirm(_), _)) => {
+                        s.notice = Some("筛选已改变，刚才的停用操作已取消。".into());
+                    }
+                    Ok((ResultView::Finished(change, feedback), latest)) => {
+                        s.feedback = feedback;
                         match change {
                             Ok(note) => s.notice = Some(note),
                             Err(e) => s.error = Some(e),
                         }
-                        s.accept(latest, cx);
+                        s.accept(latest.expect("reread after a change"), cx);
                     }
                     Err(e) => s.accept(Err(e), cx),
                 }
@@ -464,10 +509,6 @@ impl ModDesk {
         })
         .detach();
         cx.notify();
-    }
-    pub(super) fn review_drop(&mut self,path:PathBuf,cx:&mut Context<Self>){
-        self.dropped=Some(path);
-        cx.notify()
     }
     fn choose_jar(&mut self, cx: &mut Context<Self>) {
         if self.blocked() || !self.writable() {
@@ -478,7 +519,7 @@ impl ModDesk {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择一份 .jar Mod 文件".into()),
+            prompt: Some("选择要添加的模组文件（.jar）".into()),
         });
         cx.spawn(async move |view, cx| {
             let result = file
@@ -502,34 +543,20 @@ impl ModDesk {
         cx.notify();
     }
     fn folder(&mut self, row_id: Option<String>, cx: &mut Context<Self>) {
-        let id = self.id.clone();
+        let Some(inventory) = &self.listing else {
+            return;
+        };
+        let review = inventory.review.clone();
         let svc = self.service.clone();
+        let folder = row_id.is_none();
         let task = self.files.run(move || {
-            let path = match row_id {
-                Some(row_id) => svc
-                    .list_local_mods(ListLocalModsRequest { instance_id: id })
-                    .map_err(|e| e.message)?
-                    .rows
-                    .into_iter()
-                    .find(|r| r.row_id == row_id)
-                    .map(|r| r.disk_path)
-                    .ok_or_else(|| "这份 Mod 已不在当前列表，请刷新。".to_owned())?,
-                None => svc
-                    .instance_directories(&id)
-                    .map_err(|e| e.message)?
-                    .writable_dir
-                    .join("mods"),
-            };
-            if path.exists() {
-                Ok(path)
-            } else {
-                Err("文件或目录不存在，请刷新列表。".to_owned())
-            }
+            svc.reviewed_mod_location(&review, row_id.as_deref())
+                .map_err(|e| e.message)
         });
         cx.spawn(async move |view, cx| {
             let r = task.await.and_then(|r| r);
             let _ = view.update(cx, |s, cx| match r {
-                Ok(path) if path.is_dir() => cx.open_with_system(&path),
+                Ok(path) if folder => cx.open_with_system(&path),
                 Ok(path) => cx.reveal_path(&path),
                 Err(e) => {
                     s.error = Some(e);
@@ -546,6 +573,7 @@ impl ModDesk {
         self.busy = true;
         self.error = None;
         self.notice = None;
+        self.feedback.failed.clear();
         let svc = self.service.clone();
         let id = self.id.clone();
         let task = self.runtime.spawn(async move {
@@ -596,37 +624,59 @@ impl ModDesk {
     fn apply_update(
         &mut self,
         request: ModUpdateApplyRequest,
-        expected: LocalModRow,
+        review: Arc<ModReview>,
         cx: &mut Context<Self>,
     ) {
         if self.blocked()
             || !self.writable()
             || !self.updates_allowed()
             || request.instance_id != self.id
+            || !Arc::ptr_eq(&review, &self.review())
         {
             return;
         }
         self.busy = true;
         self.error = None;
         self.notice = None;
+        self.feedback = Feedback::default();
         let svc = self.service.clone();
+        let expected = request.clone();
         let task = self.files.run(move || {
-            if !has_observed_file(&svc, &request.instance_id, &expected)? {
-                return Err("已安装的 Mod 在确认前已变化。重新检查后再更新。".into());
-            }
+            svc.reviewed_mod_location(&review, Some(&request.row_id))
+                .map_err(|e| e.message)?;
             svc.start_download(DownloadRecipe::ModUpdate(request))
                 .map_err(|e| e.message)
         });
         cx.spawn(async move |view, cx| {
-            let r = task.await.and_then(|r| r);
+            let result = match task.await.and_then(|r| r) {
+                Ok(started) => {
+                    let Ok(wait) = view.update(cx, |s, cx| {
+                        s.last_task = Some(started.task_id.clone());
+                        s.notice = Some("更新已提交，可在下载任务里查看进度。".into());
+                        cx.notify();
+                        let svc = s.service.clone();
+                        s.runtime.spawn(async move {
+                            let item = svc
+                                .wait_download_attempt(
+                                    &started.task_id,
+                                    Some(&started.execution_id),
+                                )
+                                .await
+                                .map_err(|e| e.message)?;
+                            update_result(item, &expected)
+                        })
+                    }) else {
+                        return;
+                    };
+                    wait.await.map_err(|e| e.to_string()).and_then(|r| r)
+                }
+                Err(e) => Err(e),
+            };
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
-                match r {
-                    Ok(snapshot) => {
-                        s.last_task = Some(snapshot.task_id.clone());
-                        s.notice = Some("已提交更新任务，可在下载任务里查看或控制。".into());
-                        s.follow_update(snapshot, cx);
-                    }
+                s.reload(cx);
+                match result {
+                    Ok(note) => s.notice = Some(note),
                     Err(e) => s.error = Some(e),
                 }
                 cx.notify();
@@ -635,58 +685,44 @@ impl ModDesk {
         .detach();
         cx.notify();
     }
-    fn follow_update(&mut self, snapshot: DownloadTaskSnapshot, cx: &mut Context<Self>) {
-        if !active(snapshot.state) {
-            self.finish_update(Ok(snapshot), cx);
-            return;
-        }
-        let svc = self.service.clone();
-        let id = snapshot.task_id.clone();
-        self.pending = Some(snapshot);
-        let task = self
-            .runtime
-            .spawn(async move { svc.wait_download(&id).await });
-        cx.spawn(async move |view, cx| {
-            let r = task
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.message));
-            let _ = view.update(cx, |s, cx| s.finish_update(r, cx));
-        })
-        .detach();
-    }
-    fn finish_update(&mut self, r: Result<DownloadTaskSnapshot, String>, cx: &mut Context<Self>) {
-        self.pending = None;
-        match r {
-            Ok(item) if item.state == DownloadTaskState::Succeeded => {
-                self.reload(cx);
-                let warnings = item
-                    .result
-                    .and_then(|v| serde_json::from_value::<ModUpdateApplyResponse>(v).ok())
-                    .map(|v| v.row.dependency_warnings)
-                    .unwrap_or_default();
-                self.notice = Some(with_dependency_warnings(
-                    "Mod 更新已完成。".into(),
-                    warnings,
-                ));
-            }
-            Ok(item) => {
-                self.notice = Some(format!(
-                    "更新任务：{}。",
-                    match item.state {
-                        DownloadTaskState::Failed => "未完成，请在任务记录查看原因",
-                        DownloadTaskState::Cancelled => "已取消",
-                        DownloadTaskState::RequiresResume => "需要在任务记录继续",
-                        _ => "请在任务记录查看",
-                    }
-                ))
-            }
-            Err(e) => self.error = Some(e),
-        }
-        cx.notify();
-    }
 }
 
+fn update_result(
+    item: DownloadTaskSnapshot,
+    request: &ModUpdateApplyRequest,
+) -> Result<String, String> {
+    match item.state {
+        DownloadTaskState::Cancelled => return Ok("已取消更新。".into()),
+        DownloadTaskState::RequiresResume => return Ok("更新已中断，可在下载任务中继续。".into()),
+        DownloadTaskState::Failed => return Err("更新失败，请在下载任务中查看原因。".into()),
+        DownloadTaskState::Succeeded => {}
+        _ => return Err("未能确认更新结果，请查看下载任务。".into()),
+    }
+    let response = item
+        .result
+        .and_then(|v| serde_json::from_value::<ModUpdateApplyResponse>(v).ok())
+        .filter(|r| {
+            r.instance_id == request.instance_id
+                && r.row.row_id == request.row_id
+                && r.row.managed
+                && r.row.source_id.as_ref() == Some(&request.source_id)
+                && r.row.project_id.as_ref() == Some(&request.project_id)
+                && r.row.version_id.as_ref() == Some(&request.version_id)
+                && r.row.file_id.as_ref() == Some(&request.file_id)
+                && r.row
+                    .sha1
+                    .as_ref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(&request.expected_sha1))
+        })
+        .ok_or("未能核对更新后的模组，请先检查本地版本。")?;
+    if item.persistence_error.is_some() {
+        return Err("模组已更新，但任务记录未能保存。请先核对本地版本。".into());
+    }
+    Ok(with_dependency_warnings(
+        format!("已更新「{}」。", response.row.metadata.name),
+        response.row.dependency_warnings,
+    ))
+}
 fn update_request(
     id: &str,
     row: &LocalModRow,

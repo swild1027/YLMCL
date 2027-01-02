@@ -1,8 +1,12 @@
 use super::*;
-use gpui_kit::{assets::IconName, component::Icon};
+use crate::ui::status;
+use gpui_kit::{
+    assets::IconName,
+    component::{Icon, switch::Switch},
+};
 use std::ops::Range;
 
-const ROW_HEIGHT: f32 = 68.0;
+const ROW_HEIGHT: f32 = 60.0;
 
 fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -29,77 +33,207 @@ fn heading(text: impl Into<SharedString>) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
 }
-fn status(id: &'static str, text: String, alert: bool, cx: &App) -> impl IntoElement {
-    div()
-        .id(id)
-        .role(if alert { Role::Alert } else { Role::Status })
-        .aria_label(text.clone())
-        .test_support()
-        .text_sm()
-        .text_color(if alert {
-            cx.theme().danger
-        } else {
-            cx.theme().muted_foreground
-        })
-        .child(text)
-}
-
 impl ModDesk {
-    fn show_issues(&self, w: &mut Window, cx: &mut App) {
-        let Some(list) = &self.listing else { return };
-        let lines = Arc::new(list.listing.issues.clone());
+    fn impact_panel(&self, action: &Power, cx: &mut Context<Self>) -> Div {
+        let affected = &action.impact;
+        let first = &affected[0];
+        let name = |file: &str| {
+            self.listing
+                .as_ref()
+                .and_then(|i| i.listing.rows.iter().find(|row| row.file_name == file))
+                .map(|r| r.metadata.name.clone())
+                .unwrap_or_else(|| file.to_owned())
+        };
+        let text = format!(
+            "「{}」需要「{}」。停用后，游戏可能无法启动。",
+            name(&first.dependent),
+            name(&first.provider)
+        );
+        let count = action.rows.len();
+        crate::ui::panel(cx)
+            .gap_2()
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(crate::ui::icon(IconName::TriangleAlert))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if count == 1 {
+                                "还有模组需要它"
+                            } else {
+                                "停用这些模组会影响其他模组"
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("mod-impact-details")
+                            .ghost()
+                            .label(format!("查看 {} 条依赖", affected.len()))
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let Some(action) = &s.confirm else { return };
+                                let lines = action
+                                    .impact
+                                    .iter()
+                                    .map(|a| ylmcl_contract::VersionPoolIssue {
+                                        path: a.dependent.clone().into(),
+                                        message: format!(
+                                            "需要 {} 提供的 {}",
+                                            a.provider, a.dependency
+                                        ),
+                                    })
+                                    .collect();
+                                Self::show_issues(lines, "停用后可能受影响的模组", w, cx)
+                            })),
+                    ),
+            )
+            .child(status("mod-impact", text, false, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("mod-impact-proceed")
+                            .outline()
+                            .label(format!("仍然停用 {count} 项"))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if let Some(action) = s.confirm.take() {
+                                    s.change(Change::Power(action), cx);
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("mod-impact-cancel")
+                            .primary()
+                            .label("保持原样")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.confirm = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn feedback_bar(&self, cx: &mut Context<Self>) -> Div {
+        let mut bar = div().flex().items_center().gap_2().w_full().min_w_0();
+        if let Some(error) = &self.error {
+            bar = bar.child(div().flex_1().min_w_0().child(status(
+                "mods-error",
+                error.clone(),
+                true,
+                cx,
+            )));
+        } else if let Some(note) = &self.notice {
+            bar = bar.child(div().flex_1().min_w_0().child(status(
+                "mods-notice",
+                note.clone(),
+                false,
+                cx,
+            )));
+        }
+        if let Some((review, enabled)) = &self.feedback.undo {
+            let label = if *enabled { "停用" } else { "启用" };
+            bar = bar.child(
+                Button::new("undo-mod-toggle")
+                    .outline()
+                    .icon(crate::ui::icon(IconName::RotateCcw))
+                    .label(format!("撤销{label} · {}", review.row_ids().count()))
+                    .disabled(self.blocked() || !self.writable())
+                    .on_click(cx.listener(|s, _, _, cx| s.undo(cx))),
+            );
+        }
+        if !self.feedback.failed.is_empty() {
+            bar = bar.child(
+                Button::new("mod-change-failures")
+                    .outline()
+                    .label("查看原因")
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        Self::show_issues(s.feedback.failed.clone(), "未完成的模组", w, cx)
+                    })),
+            );
+        }
+        if let Some(i) = &self.listing
+            && !i.listing.issues.is_empty()
+        {
+            bar = bar.child(
+                Button::new("mod-read-issues")
+                    .ghost()
+                    .icon(crate::ui::icon(IconName::TriangleAlert))
+                    .label(format!("{} 项需核对", i.listing.issues.len()))
+                    .tooltip("查看受影响的文件和具体原因")
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if let Some(i) = &s.listing {
+                            Self::show_issues(i.listing.issues.clone(), "需要核对的模组", w, cx)
+                        }
+                    })),
+            );
+        }
+        bar
+    }
+
+    fn show_issues(
+        lines: Vec<ylmcl_contract::VersionPoolIssue>,
+        title: &'static str,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let lines = Arc::new(lines);
         w.open_dialog(cx, move |d, _, cx| {
             let lines = lines.clone();
             let n = lines.len();
             let color = cx.theme().muted_foreground;
-            d.title(format!("需要核对的模组信息 · {n} 项"))
-                .w(px(628.))
-                .child(
-                    uniform_list("mod-issues-list", n, move |range, _, _| {
-                        range
-                            .map(|i| {
-                                let issue = &lines[i];
-                                let name = issue
-                                    .path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .to_string();
-                                let detail = format!("{}\n{}", issue.path.display(), issue.message);
-                                div()
-                                    .id(("mod-issue", i))
-                                    .test_support()
-                                    .role(Role::Group)
-                                    .aria_label(format!("{name} · {}", issue_text(&issue.message)))
-                                    .w_full()
-                                    .h(px(67.))
-                                    .flex()
-                                    .flex_col()
-                                    .justify_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_sm()
-                                            .text_color(color)
-                                            .child(issue_text(&issue.message).to_string()),
-                                    )
-                                    .tooltip(move |w, cx| {
-                                        component::tooltip::Tooltip::new(detail.clone())
-                                            .build(w, cx)
-                                    })
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .w_full()
-                    .h(px(67. * n.min(5) as f32)),
-                )
+            d.title(format!("{title} · {n} 项")).w(px(628.)).child(
+                uniform_list("mod-issues-list", n, move |range, _, _| {
+                    range
+                        .map(|i| {
+                            let issue = &lines[i];
+                            let name = issue
+                                .path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string();
+                            let detail = format!("{}\n{}", issue.path.display(), issue.message);
+                            div()
+                                .id(("mod-issue", i))
+                                .test_support()
+                                .role(Role::Group)
+                                .aria_label(format!("{name} · {}", issue_text(&issue.message)))
+                                .w_full()
+                                .h(px(67.))
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(color)
+                                        .child(issue_text(&issue.message).to_string()),
+                                )
+                                .tooltip(move |w, cx| {
+                                    component::tooltip::Tooltip::new(detail.clone()).build(w, cx)
+                                })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .w_full()
+                .h(px(67. * n.min(5) as f32)),
+            )
         });
     }
     fn filter_strip(&self, cx: &mut Context<Self>) -> Div {
@@ -133,7 +267,7 @@ impl ModDesk {
             .child(
                 Button::new("check-mod-updates")
                     .outline()
-                    .label("检查兼容更新")
+                    .label("检查更新")
                     .disabled(
                         self.blocked()
                             || !self.updates_allowed()
@@ -146,57 +280,79 @@ impl ModDesk {
             )
     }
     fn bulk(&self, cx: &mut Context<Self>) -> Div {
-        let visible = self
-            .visible_snapshot()
-            .filter(|r| self.selected.contains(&r.row_id))
-            .collect::<Vec<_>>();
-        let all = !self.visible_rows.is_empty() && visible.len() == self.visible_rows.len();
+        if !self.writable() {
+            return div();
+        }
+        let [off, on] = self.selected_counts;
+        let visible = off + on;
+        let hidden = self.selected.len() - visible;
+        let all = visible != 0 && visible == self.visible_rows.len();
         let blocked = self.blocked();
         let mut pane = div().flex().flex_wrap().gap_2().items_center().child(
             Checkbox::new("select-visible-mods")
                 .checked(all)
-                .indeterminate(!all && !visible.is_empty())
-                .label(if all {
-                    "取消全选"
+                .indeterminate(!all && visible > 0)
+                .label(if visible == 0 {
+                    "全选筛选结果".into()
                 } else {
-                    "全选筛选结果"
+                    format!("已选 {visible} 项")
                 })
                 .disabled(blocked || self.visible_rows.is_empty())
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    let ids = s
-                        .visible_snapshot()
-                        .map(|r| r.row_id.clone())
-                        .collect::<Vec<_>>();
-                    if all {
-                        for id in ids {
-                            s.selected.remove(&id);
+                    if let Some(i) = &s.listing {
+                        for &ix in &s.visible_rows {
+                            let id = &i.listing.rows[ix].row_id;
+                            if all {
+                                s.selected.remove(id);
+                            } else {
+                                s.selected.insert(id.clone());
+                            }
                         }
-                    } else {
-                        s.selected.extend(ids);
+                        s.count_selected();
+                        cx.notify();
                     }
-                    cx.notify();
                 })),
         );
-        if !visible.is_empty() && self.writable() {
-            pane = pane.child(muted(format!("已选 {} 项", visible.len()), cx));
-            for (id, label, enable) in [
-                ("enable-selected-mods", "启用所选", true),
-                ("disable-selected-mods", "停用所选", false),
+        if hidden > 0 {
+            pane = pane.child(
+                Button::new("clear-hidden-mods")
+                    .ghost()
+                    .label(format!("取消勾选隐藏的 {hidden} 项"))
+                    .tooltip("批量启停只影响当前筛选结果，隐藏项会保持原样")
+                    .accessibility_label(format!("取消勾选筛选外的 {hidden} 项"))
+                    .disabled(blocked)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.selected = s
+                            .visible_snapshot()
+                            .filter(|row| s.selected.contains(&row.row_id))
+                            .map(|row| row.row_id.clone())
+                            .collect();
+                        cx.notify();
+                    })),
+            );
+        }
+        if visible > 0 {
+            for (id, label, enable, count) in [
+                ("enable-selected-mods", "启用", true, off),
+                ("disable-selected-mods", "停用", false, on),
             ] {
-                let disabled = blocked || visible.iter().all(|r| r.enabled == enable);
+                if count == 0 {
+                    continue;
+                }
                 pane = pane.child(
                     Button::new(id)
                         .outline()
-                        .label(label)
-                        .disabled(disabled)
+                        .label(format!("{label} {count} 项"))
+                        .tooltip(format!("只{label}当前筛选中需要改变的 {count} 项"))
+                        .disabled(blocked)
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            let rows = s
+                            let rows: Vec<_> = s
                                 .visible_snapshot()
                                 .filter(|r| r.enabled != enable && s.selected.contains(&r.row_id))
                                 .map(|r| (r.row_id.clone(), r.file_name.clone()))
-                                .collect::<Vec<_>>();
+                                .collect();
                             if !rows.is_empty() {
-                                s.change(Change::Power(rows, enable), cx);
+                                s.change(Change::Power(Power::new(rows, enable)), cx);
                             }
                         })),
                 );
@@ -284,12 +440,12 @@ impl ModDesk {
             .border_b_1()
             .border_color(cx.theme().border)
             .hover(|s| s.bg(cx.theme().muted.opacity(0.48)))
-            .when(picked, |d| d.bg(cx.theme().accent))
+            .when(picked, |d| d.bg(cx.theme().primary.opacity(0.075)))
             .child(
                 Checkbox::new(SharedString::from(format!("select-mod:{id}")))
                     .aria_label(format!("选择 {}", row.metadata.name))
                     .checked(picked)
-                    .disabled(self.blocked())
+                    .disabled(self.blocked() || !self.writable())
                     .on_click(cx.listener({
                         let id = id.clone();
                         move |s, v, _, cx| {
@@ -298,6 +454,7 @@ impl ModDesk {
                             } else {
                                 s.selected.remove(&id);
                             }
+                            s.count_selected();
                             cx.notify();
                         }
                     })),
@@ -353,9 +510,24 @@ impl ModDesk {
             );
         }
         main.child(
-            Button::new(SharedString::from(format!("mod-{id}")))
-                .outline()
-                .label(if enabled { "停用" } else { "启用" })
+            div()
+                .flex_shrink_0()
+                .text_sm()
+                .text_color(if enabled {
+                    cx.theme().primary
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .child(if enabled { "已启用" } else { "已停用" }),
+        )
+        .child(
+            Switch::new(SharedString::from(format!("mod-{id}")))
+                .checked(enabled)
+                .tooltip(if enabled {
+                    "停用这个模组"
+                } else {
+                    "启用这个模组"
+                })
                 .accessibility_label(format!(
                     "{} {}",
                     if enabled { "停用" } else { "启用" },
@@ -364,13 +536,16 @@ impl ModDesk {
                 .disabled(self.blocked() || !self.writable())
                 .on_click(cx.listener({
                     let entry = (id.clone(), row.file_name.clone());
-                    move |s, _, _, cx| s.change(Change::Power(vec![entry.clone()], !enabled), cx)
+                    move |s, checked: &bool, _, cx| {
+                        s.change(Change::Power(Power::new(vec![entry.clone()], *checked)), cx)
+                    }
                 })),
         )
         .child(
             Button::new(SharedString::from(format!("details-mod:{id}")))
-                .outline()
+                .ghost()
                 .label("详情")
+                .disabled(self.blocked())
                 .accessibility_label(format!("查看 {} 的详情", row.metadata.name))
                 .on_click(cx.listener({
                     let row = row.clone();
@@ -544,12 +719,12 @@ impl ModDesk {
         self.error = None;
         cx.notify();
         let service = self.service.clone();
-        let id = self.id.clone();
+        let review = self.review();
         let row_id = row.row_id.clone();
         let window = w.window_handle();
         let preview = self
             .files
-            .run(move || service.local_mod_remove_preview(&id, &row_id));
+            .run(move || service.reviewed_mod_remove_preview(&review, &row_id));
         cx.spawn(async move |owner, cx| {
             let preview = preview.await.and_then(|r| r.map_err(|e| e.message));
             let _ = window.update(cx, |_, w, cx| {
@@ -700,10 +875,11 @@ impl ModDesk {
             return;
         }
         let request = verified.expect("verified before showing confirmation");
+        let review = self.review();
         w.open_alert_dialog(cx, move |d, _, _| {
             let owner = owner.clone();
             let request = request.clone();
-            let row = row.clone();
+            let review = review.clone();
             d.confirm()
                 .centered()
                 .title(title.clone())
@@ -714,8 +890,7 @@ impl ModDesk {
                 .cancel_text("返回 Mod 列表")
                 .on_ok(move |_, _, cx| {
                     let request = request.clone();
-                    let expected = row.clone();
-                    let _ = owner.update(cx, |s, cx| s.apply_update(request, expected, cx));
+                    let _ = owner.update(cx, |s, cx| s.apply_update(request, review.clone(), cx));
                     true
                 })
         });
@@ -734,10 +909,6 @@ fn update_label(state: ModUpdateState) -> &'static str {
 impl Render for ModDesk {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.blocked();
-        let count = self
-            .listing
-            .as_ref()
-            .map(|i| format!("{} 个文件", i.listing.rows.len()));
         let show = self.visible_rows.len();
         let list = uniform_list(
             "local-mods-rows",
@@ -763,114 +934,18 @@ impl Render for ModDesk {
             .gap_3()
             .w_full()
             .min_w_0()
-            .children(self.dropped.as_ref().map(|path| {
-                let path = path.clone();
-                crate::ui::panel(cx)
-                    .gap_2()
-                    .child(
-                        div().font_weight(FontWeight::SEMIBOLD).truncate().child(
-                            path.file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned(),
-                        ),
-                    )
-                    .child(crate::ui::note(
-                        "仅安装可信来源的模组。启动游戏时，模组将能以你的权限运行。",
-                        cx,
-                    ))
-                    .child(
-                        crate::ui::row()
-                            .child(
-                                Button::new("drop-mod-install")
-                                    .primary()
-                                    .label("确认添加模组")
-                                    .disabled(busy || !self.writable())
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        if !s.blocked()
-                                            && s.writable()
-                                            && s.dropped.as_ref() == Some(&path)
-                                        {
-                                            s.dropped = None;
-                                            s.change(Change::Import(path.clone()), cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new("drop-mod-cancel")
-                                    .ghost()
-                                    .label("取消")
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.dropped = None;
-                                        cx.notify()
-                                    })),
-                            ),
-                    )
-            }))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(crate::ui::section("模组"))
-                    .children(count.map(|v| muted(v, cx)))
-                    .children(
-                        self.listing
-                            .as_ref()
-                            .filter(|i| !i.listing.issues.is_empty())
-                            .map(|i| {
-                                Button::new("mod-read-issues").outline()
-                            .icon(crate::ui::icon(IconName::TriangleAlert))
-                            .label(format!("{} 项需核对",i.listing.issues.len()))
-                            .tooltip("查看受影响的文件和具体原因。介绍读取失败不代表模组无法使用。")
-                            .on_click(cx.listener(|s,_,w,cx|s.show_issues(w,cx)))
-                            }),
-                    )
-                    .child(div().flex_1())
                     .child(
-                        Button::new("open-player-server-declaration")
-                            .outline()
-                            .tooltip("对照服主提供的要求，找出缺少的模组和版本差异。不会更改游戏。")
-                            .label("核对入服声明…")
-                            .disabled(self.pending.as_ref().is_some_and(|task| active(task.state)))
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                super::super::checklist::open(
-                                    super::super::checklist::Target {
-                                        id: s.id.clone(),
-                                        name: None,
-                                        directory: s.data.clone(),
-                                        service: s.service.clone(),
-                                        files: s.files.clone(),
-                                    },
-                                    super::super::checklist::Purpose::Declaration,
-                                    w,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new("browse-instance-mods")
-                            .primary()
-                            .icon(crate::ui::icon(IconName::Compass))
-                            .label("查找适配 Mod")
-                            .disabled(busy || !self.writable())
-                            .on_click(
-                                cx.listener(|s, _, _, cx| cx.emit(Navigate::Browse(s.id.clone()))),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div().flex_1().min_w(px(180.)).child(
+                        div().flex_1().min_w(px(196.)).child(
                             Input::new(&self.query)
                                 .id("local-mod-query")
-                                .aria_label("搜索 Mod")
+                                .aria_label("搜索模组")
+                                .cleanable(true)
                                 .prefix(crate::ui::icon(IconName::Search)),
                         ),
                     )
@@ -878,32 +953,66 @@ impl Render for ModDesk {
                         Button::new("open-local-mods")
                             .ghost()
                             .icon(crate::ui::icon(IconName::FolderOpen))
-                            .when_some(self.listing.as_ref(), |b, i| {
-                                b.tooltip(i.listing.mods_dir.display().to_string())
-                            })
-                            .label("打开文件夹")
+                            .accessibility_label("打开模组文件夹")
+                            .tooltip("打开模组文件夹")
                             .disabled(self.listing.is_none())
                             .on_click(cx.listener(|s, _, _, cx| s.folder(None, cx))),
                     )
                     .child(
+                        Button::new("refresh-mods")
+                            .ghost()
+                            .icon(crate::ui::icon(IconName::RefreshCw))
+                            .accessibility_label("刷新模组列表")
+                            .tooltip("重新读取本地文件")
+                            .disabled(busy)
+                            .on_click(cx.listener(|s, _, _, cx| s.reload(cx))),
+                    )
+                    .child(
+                        Button::new("open-player-server-declaration")
+                            .ghost()
+                            .tooltip("检查加入服务器需要的模组和版本")
+                            .label("入服核对")
+                            .disabled(busy)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                use super::super::checklist::{self, Purpose, Target};
+                                checklist::open(
+                                    Target {
+                                        id: s.id.clone(),
+                                        name: None,
+                                        directory: s.data.clone(),
+                                        service: s.service.clone(),
+                                        files: s.files.clone(),
+                                    },
+                                    Purpose::Declaration,
+                                    w,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
                         Button::new("import-local-mod")
                             .outline()
-                            .label("从文件安装")
+                            .label("从文件添加")
                             .disabled(busy || !self.writable())
                             .on_click(cx.listener(|s, _, _, cx| s.choose_jar(cx))),
                     )
                     .child(
-                        Button::new("refresh-mods")
-                            .ghost()
-                            .label("刷新")
-                            .disabled(busy)
-                            .on_click(cx.listener(|s, _, _, cx| s.reload(cx))),
+                        Button::new("browse-instance-mods")
+                            .primary()
+                            .icon(crate::ui::icon(IconName::Compass))
+                            .label("查找模组")
+                            .tooltip("查找适合这个游戏版本的模组")
+                            .disabled(busy || !self.writable())
+                            .on_click(
+                                cx.listener(|s, _, _, cx| cx.emit(Navigate::Browse(s.id.clone()))),
+                            ),
                     ),
             )
             .children(self.listing.as_ref().filter(|i| i.shared).map(|_| {
                 status(
                     "mods-shared",
-                    "此版本使用共享 Mod 目录。开启实例隔离后即可管理此版本文件。".into(),
+                    "多个游戏版本共用这个模组文件夹。开启版本隔离后，就能单独管理这里的模组。"
+                        .into(),
                     false,
                     cx,
                 )
@@ -915,7 +1024,7 @@ impl Render for ModDesk {
                     .map(|i| {
                         muted(
                             match &i.updates_allowed {
-                                Ok(false) => "此实例设置已禁止检查和应用 Mod 更新。".into(),
+                                Ok(false) => "此版本已关闭模组更新。".into(),
                                 Err(e) => format!("未能读取实例更新设置：{e}"),
                                 _ => String::new(),
                             },
@@ -923,15 +1032,24 @@ impl Render for ModDesk {
                         )
                     }),
             )
-            .children(
-                self.notice
-                    .clone()
-                    .map(|e| status("mods-notice", e, false, cx)),
+            .when(
+                self.listing
+                    .as_ref()
+                    .is_some_and(|i| !i.listing.rows.is_empty()),
+                |d| d.child(self.filter_strip(cx)),
             )
-            .children(
-                self.error
-                    .clone()
-                    .map(|e| status("mods-error", e, true, cx)),
+            .children(self.confirm.as_ref().map(|p| self.impact_panel(p, cx)))
+            .when(
+                self.confirm.is_none()
+                    && (self.notice.is_some()
+                        || self.error.is_some()
+                        || !self.feedback.failed.is_empty()
+                        || self.feedback.undo.is_some()
+                        || self
+                            .listing
+                            .as_ref()
+                            .is_some_and(|i| !i.listing.issues.is_empty())),
+                |d| d.child(self.feedback_bar(cx)),
             )
             .children(self.last_task.as_ref().map(|job| {
                 div().flex().child(
@@ -944,22 +1062,16 @@ impl Render for ModDesk {
                         })),
                 )
             }))
-            .when(
-                self.listing
-                    .as_ref()
-                    .is_some_and(|i| !i.listing.rows.is_empty()),
-                |d| d.child(self.filter_strip(cx)),
-            )
             .when(show > 0, |d| d.child(list))
             .when(show == 0, |d| {
                 let text = match &self.listing {
-                    None if busy => "正在读取本地 Mod…",
-                    None => "未读取到本地 Mod。",
+                    None if busy => "正在读取本地模组…",
+                    None => "没能读取模组列表，请点击刷新重试。",
                     Some(_) if self.filter == Filter::Updates && self.updates.is_none() => {
                         "检查兼容更新后可在这里查看结果。"
                     }
-                    Some(i) if i.listing.rows.is_empty() => "这个版本还没有安装 Mod。",
-                    Some(_) => "当前筛选下没有 Mod。",
+                    Some(i) if i.listing.rows.is_empty() => "这个版本还没有安装模组",
+                    Some(_) => "没有符合条件的模组",
                 };
                 let empty = self
                     .listing

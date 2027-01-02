@@ -115,7 +115,10 @@ impl Desktop {
                     "drop-choose-player",
                     "添加到玩家游戏",
                     "选择接收模组的游戏",
-                    move |s, w, cx| s.choose_game(Kind::Mod, path.clone(), w, cx),
+                    move |s, w, cx| {
+                        s.enter_player(w, cx);
+                        s.inspect_drop(vec![path.clone()], w, cx)
+                    },
                 ));
                 self.choose_drop(
                     "这个 JAR 用在哪里？",
@@ -126,14 +129,19 @@ impl Desktop {
                     cx,
                 );
             }
+            Kind::World | Kind::Addons | Kind::Selection | Kind::Checklist => {
+                self.choose_game(kind, path, w, cx)
+            }
             Kind::Mod
-            | Kind::World
             | Kind::Shaders
+            | Kind::DataPack
+            | Kind::CombinedPack
             | Kind::ResourcePack
-            | Kind::Addons
-            | Kind::Selection
-            | Kind::Checklist => self.choose_game(kind, path, w, cx),
-            Kind::Server | Kind::Game | Kind::Instance | Kind::Suite | Kind::Pack(_) => {
+            | Kind::Server
+            | Kind::Game
+            | Kind::Instance
+            | Kind::Suite
+            | Kind::Pack(_) => {
                 unreachable!("directly routed by the shell")
             }
         }
@@ -342,7 +350,7 @@ impl Desktop {
     }
 
     pub(crate) fn continue_file_drop(&mut self, cx: &mut Context<Self>) {
-        let Some((kind, path)) = self.intake.awaiting_games.take() else {
+        let Some(pending) = self.intake.awaiting_games.take() else {
             return;
         };
         self.intake.checking = false;
@@ -360,15 +368,24 @@ impl Desktop {
                         w.push_notification("暂时无法读取游戏库，请刷新后再试。", cx);
                         return;
                     }
-                    s.choose_game(kind, path, w, cx);
+                    match pending {
+                        Pending::Ordinary(kind, path) => s.choose_game(kind, path, w, cx),
+                        Pending::Resources(group) => s.game_resources(group, w, cx),
+                    }
                 });
             });
         });
     }
-    fn choose_game(&mut self, kind: Kind, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_game(
+        &mut self,
+        kind: Kind,
+        path: PathBuf,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.enter_player(w, cx);
         if self.shelf.is_none() {
-            self.intake.awaiting_games = Some((kind, path));
+            self.intake.awaiting_games = Some(Pending::Ordinary(kind, path));
             self.intake.checking = true;
             if !self.home_selection.is_reading() {
                 self.refresh_player()
@@ -377,9 +394,6 @@ impl Desktop {
             return;
         }
         let title = match kind {
-            Kind::Mod => "添加模组到哪份游戏？",
-            Kind::ResourcePack => "添加资源包到哪份游戏？",
-            Kind::Shaders => "添加光影到哪份游戏？",
             Kind::World => "把世界导入哪份游戏？",
             Kind::Checklist => "与哪份游戏对单？",
             Kind::Selection => "在哪份游戏中打开导出方案？",
@@ -465,7 +479,7 @@ impl Desktop {
             );
         }
     }
-    fn deliver_to_game(
+    pub(super) fn deliver_to_game(
         &mut self,
         id: &str,
         kind: Kind,
@@ -514,69 +528,48 @@ impl Desktop {
             return;
         }
         let data = self.data.clone();
-        let job = self.files.run(move || crate::server::fleet(&data));
-        let window = w.window_handle();
-        let seq = self.intake.sequence;
-        self.intake.checking = true;
-        cx.notify();
-        cx.spawn(async move |owner, cx| {
-            let result = job.await.and_then(|v| v);
-            let _ = window.update(cx, |_, w, cx| {
-                owner.update(cx, |s, cx| {
-                    if s.intake.sequence != seq {
-                        return;
-                    }
-                    s.intake.checking = false;
-                    cx.notify();
-                    if w.has_active_dialog(cx) || w.has_active_sheet(cx) {
-                        return;
-                    }
-                    let rows = match result {
-                        Ok(v) => v,
-                        Err(e) => {
-                            w.push_notification(e, cx);
-                            return;
-                        }
-                    };
-                    let mut list = vec![];
-                    for (i, r) in rows
-                        .into_iter()
-                        .filter(|r| r.provider.is_none())
-                        .enumerate()
-                    {
-                        let p = path.clone();
-                        let id = r.id;
-                        list.push(Choice::new(
-                            format!("drop-local-server-{i}"),
-                            r.name,
-                            r.root,
-                            move |s, w, cx| {
-                                if s.page != Page::Operator {
-                                    s.open_operator(w, cx)
-                                }
-                                if let Some(op) = &s.operator {
-                                    op.update(cx, |op, cx| {
-                                        op.choose_extension_target(id.clone(), p.clone(), cx)
-                                    })
-                                }
-                            },
-                        ));
-                    }
-                    if list.is_empty() {
-                        w.push_notification("还没有本机服务端。请先接入服务器，再添加扩展。", cx);
-                        return;
-                    }
-                    s.choose_drop(
-                        "选择本机服务器",
-                        filename(&path),
-                        "核对目标后可将扩展加入维护草稿，不会立即加载。",
-                        list,
-                        w,
-                        cx,
-                    );
-                })
-            });
-        })
-        .detach();
+        self.read_drop(
+            move || crate::server::fleet(&data),
+            move |s, rows, w, cx| {
+                let mut list = vec![];
+                for (i, r) in rows
+                    .into_iter()
+                    .filter(|r| r.provider.is_none())
+                    .enumerate()
+                {
+                    let p = path.clone();
+                    let id = r.id;
+                    list.push(Choice::new(
+                        format!("drop-local-server-{i}"),
+                        r.name,
+                        r.root,
+                        move |s, w, cx| {
+                            if s.page != Page::Operator {
+                                s.open_operator(w, cx)
+                            }
+                            if let Some(op) = &s.operator {
+                                op.update(cx, |op, cx| {
+                                    op.choose_extension_target(id.clone(), p.clone(), cx)
+                                })
+                            }
+                        },
+                    ));
+                }
+                if list.is_empty() {
+                    w.push_notification("还没有本机服务端。请先接入服务器，再添加扩展。", cx);
+                    return;
+                }
+                s.choose_drop(
+                    "选择本机服务器",
+                    filename(&path),
+                    "核对目标后可将扩展加入维护草稿，不会立即加载。",
+                    list,
+                    w,
+                    cx,
+                );
+            },
+            w,
+            cx,
+        );
     }
 }

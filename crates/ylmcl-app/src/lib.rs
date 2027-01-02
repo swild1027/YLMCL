@@ -76,7 +76,10 @@ mod server_hangar;
 pub use cache_maintenance::{CacheCleanup, CacheCleanupResult, CacheReview, SharedCacheReview};
 pub use modpack::{intake, PackMaterialUsage};
 mod mods;
-pub use mods::{ModBatchReport, ModInventory, ModToggleOutcome};
+pub use mods::{
+    ModBatchReport, ModImpact, ModImportPreview, ModInventory, ModReview, ModToggleDecision,
+    ModToggleOutcome,
+};
 mod player;
 pub use player::world_management as saves;
 pub use ylmcl_history as history;

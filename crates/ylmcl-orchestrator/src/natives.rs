@@ -51,41 +51,54 @@ pub fn materialize_launch_natives(
     destination: &Path,
     archives: &[ylmcl_core::LaunchNativeArchive],
 ) -> Result<(), OrchestratorError> {
-    use std::fs;
-    if archives.is_empty() || destination.is_dir() {
+    if archives.is_empty() {
         return Ok(());
     }
-    let cache = destination
-        .parent()
-        .and_then(Path::parent)
-        .expect("launch natives are inside the game cache");
-    let staging = cache.join("natives-launch-staging").join(
-        destination
-            .file_name()
-            .expect("launch natives have a version directory"),
-    );
-    let failed = |path: &Path, reason: String| OrchestratorError::Natives {
-        archive: path.to_path_buf(),
-        reason,
-    };
-    if staging.is_dir() {
-        fs::remove_dir_all(&staging).map_err(|error| failed(&staging, error.to_string()))?;
-    }
+    let fail = |reason: std::io::Error| natives_error(destination, reason);
     let parent = destination
         .parent()
-        .expect("launch natives have a parent directory");
-    fs::create_dir_all(parent).map_err(|error| failed(parent, error.to_string()))?;
-    fs::create_dir_all(&staging).map_err(|error| failed(&staging, error.to_string()))?;
+        .ok_or_else(|| natives_error(destination, "无效的本地库路径"))?;
+    let cache = parent
+        .parent()
+        .ok_or_else(|| natives_error(destination, "缺少缓存目录"))?;
+    // Neither a link nor a same-name file counts as an existing cache.
+    // Rebuilding is deliberately limited to missing directories. Preserve
+    // manually changed trees and other operations' staging directories.
+    #[cfg(windows)]
+    let mut guards = Vec::with_capacity(2);
+    for dir in [cache, parent] {
+        if ylmcl_storage::directory_identity(dir)
+            .map_err(fail)?
+            .is_none()
+        {
+            std::fs::create_dir(dir).map_err(fail)?;
+        }
+        #[cfg(windows)]
+        guards.push(ylmcl_storage::pin_directory(dir, false).map_err(fail)?.0);
+    }
+    if ylmcl_storage::directory_identity(destination)
+        .map_err(fail)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let temp = tempfile::Builder::new()
+        .prefix(".launch-")
+        .tempdir_in(parent)
+        .map_err(fail)?;
     for archive in archives {
         crate::zip::extract_file(
             &archive.path,
-            &staging,
+            temp.path(),
             &archive.excludes,
             archive.sha1.as_deref(),
         )
-        .map_err(|error| failed(&archive.path, error))?;
+        .map_err(|error| natives_error(&archive.path, error))?;
     }
-    fs::rename(&staging, destination).map_err(|error| failed(destination, error.to_string()))
+    ylmcl_storage::atomic::rename_noclobber_blocking(temp.path(), destination)
+        .map_err(|error| natives_error(destination, error))?;
+    let _ = temp.keep();
+    Ok(())
 }
 
 /// One pending natives swap. Absolute paths, because recovery runs from the
@@ -681,6 +694,46 @@ fn unix_nanos() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_launch_cache_is_rebuilt_as_a_whole_without_overwriting_existing_data() {
+        use std::{fs, io::Write};
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let unrelated = cache.join("natives-launch-staging/demo");
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::write(unrelated.join("sentinel"), b"keep").unwrap();
+        let destination = cache.join("natives/demo");
+        let path = dir.path().join("library.jar");
+        let mut file = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        file.start_file(
+            "windows/x64/test.dll",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        file.write_all(b"fixture").unwrap();
+        file.finish().unwrap();
+        let archive = ylmcl_core::LaunchNativeArchive {
+            sha1: Some(sha1_hex(&fs::read(&path).unwrap())),
+            excludes: vec![],
+            path,
+        };
+        let mut bad = archive.clone();
+        bad.sha1 = Some("0".repeat(40));
+        assert!(materialize_launch_natives(&destination, &[archive.clone(), bad]).is_err());
+        assert!(!destination.exists());
+        assert_eq!(
+            fs::read_dir(destination.parent().unwrap()).unwrap().count(),
+            0
+        );
+        materialize_launch_natives(&destination, std::slice::from_ref(&archive)).unwrap();
+        let dll = destination.join("windows/x64/test.dll");
+        assert_eq!(fs::read(&dll).unwrap(), b"fixture");
+        fs::write(&dll, b"manual").unwrap();
+        materialize_launch_natives(&destination, &[archive]).unwrap();
+        assert_eq!(fs::read(dll).unwrap(), b"manual");
+        assert_eq!(fs::read(unrelated.join("sentinel")).unwrap(), b"keep");
+    }
 
     struct Fixture {
         root: PathBuf,

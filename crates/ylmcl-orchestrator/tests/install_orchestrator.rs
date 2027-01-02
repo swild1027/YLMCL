@@ -4467,6 +4467,79 @@ async fn a_retry_round_skips_files_still_waiting_for_a_long_cooldown() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn one_long_deadline_does_not_suppress_a_short_retry() {
+    for mixed in [false, true] {
+        let (_dir, root, home) = temp_root();
+        let slow = MockServer::start().await;
+        let quick = MockServer::start().await;
+        let mut plan = base_plan(
+            &root,
+            &home,
+            planned(
+                FileRole::ClientJar,
+                TargetRoot::GameDir,
+                "client.jar",
+                &quick.url("/one"),
+                b"one",
+            ),
+        );
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            "two.jar",
+            &slow.url("/two"),
+            b"two",
+        ));
+        let mut config = OrchestratorConfig::default();
+        config.download.max_attempts = 1;
+        config.download.cooldown_wait_limit = Duration::from_millis(50);
+        config.retry_cooldown_limit = Duration::from_secs(3);
+        config.max_concurrency = 2;
+        let health = SourceHealthConfig {
+            failure_threshold: 1,
+            cooldown_base: Duration::from_secs(6),
+            cooldown_spread: Duration::ZERO,
+            ..Default::default()
+        };
+        let manager = DownloadManager::with_health(config.download.clone(), health).unwrap();
+        let now = Instant::now();
+        manager
+            .health()
+            .record_failure(&quick.url("/one"), now - Duration::from_secs(5));
+        manager.health().record_failure(
+            &slow.url("/two"),
+            if mixed {
+                now
+            } else {
+                now - Duration::from_secs(5)
+            },
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        let outcome = InstallOrchestrator::new(manager, FakeSidecars::failing(), config)
+            .install_with_retry(
+                InstallInput {
+                    plan,
+                    instance: instance(),
+                },
+                InstallOptions {
+                    progress: Some(tx),
+                    ..InstallOptions::default()
+                },
+            )
+            .await;
+        let mut skips = 0;
+        while let Ok(e) = rx.try_recv() {
+            if matches!(e, InstallEvent::RetrySkipped { .. }) {
+                skips += 1
+            }
+        }
+        assert_eq!(skips, usize::from(mixed));
+        assert_eq!(quick.hits("/one"), 1);
+        assert_eq!(outcome.is_ok(), !mixed);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_retry_round_waits_out_a_short_cooldown_and_saves_the_files() {
     // The first round keeps its 60s budget, so a cooldown longer than that is
     // the replay round's job. This test seeds a one second cooldown and shrinks

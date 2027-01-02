@@ -10,6 +10,21 @@ pub(crate) struct GameDirs {
     pub shared: bool,
 }
 
+/// The destination has already been published. Reporting a pre-write failure
+/// here would invite a blind retry or an unsafe rollback over a later edit.
+pub(crate) fn verify_published_import(
+    check: impl FnOnce() -> Result<(), CommandError>,
+) -> Result<(), CommandError> {
+    check().map_err(|error| CommandError {
+        code: ylmcl_contract::ErrorCode::Committed,
+        message: format!(
+            "文件已写入，最后核对未完成。请先检查游戏文件夹，避免重复添加。{}",
+            error.message
+        ),
+        ..error
+    })
+}
+
 impl GameDirs {
     pub(crate) fn load(data: &Path, id: &str) -> Result<Self, CommandError> {
         Self::for_instance(&instances::load(data, id)?)
@@ -29,7 +44,7 @@ impl GameDirs {
     pub(crate) fn require_isolation(&self) -> Result<(), CommandError> {
         if self.shared {
             return Err(CommandError::invalid_argument(format!(
-                "{} is a shared external version directory; Mod/resource writes need a version-owned isolated directory",
+                "多个游戏可能共用这个文件夹。请先开启版本隔离，再添加模组或资源。\n{}",
                 self.writable.display()
             )));
         }

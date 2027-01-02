@@ -88,6 +88,7 @@ pub(crate) struct Job {
     finished: AtomicBool,
     pub(crate) delivery: Mutex<()>,
     pub(crate) task_lease: Mutex<Option<ylmcl_storage::FileLease>>,
+    pub(crate) installer_digest: Mutex<Option<crate::source::InstallerDigest>>,
     pub(crate) scope_guard: Mutex<Option<crate::runtime::GameWriteGuard>>,
     control: AtomicU8,
     terminal: watch::Sender<Option<Terminal>>,
@@ -148,6 +149,7 @@ struct ActiveFile {
     target: PathBuf,
     role: &'static str,
     logical_name: Option<String>,
+    transfer: Option<ylmcl_download::TransferMeter>,
 }
 
 struct Activity {
@@ -204,6 +206,7 @@ impl Job {
             finished: AtomicBool::new(false),
             delivery: Mutex::new(()),
             task_lease: Mutex::new(None),
+            installer_digest: Mutex::new(None),
             scope_guard: Mutex::new(None),
             control: AtomicU8::new(ControlMode::Open as u8),
             terminal,
@@ -256,11 +259,76 @@ impl Job {
         }
     }
 
+    pub(crate) fn start_pack_file(
+        &self,
+        index: usize,
+        target: PathBuf,
+        meter: ylmcl_download::TransferMeter,
+    ) {
+        self.activity.lock().unwrap().active_files.insert(
+            index,
+            ActiveFile {
+                target,
+                role: "pack_file",
+                logical_name: None,
+                transfer: Some(meter),
+            },
+        );
+    }
+    pub(crate) fn finish_pack_file(&self, index: usize) {
+        self.activity.lock().unwrap().active_files.remove(&index);
+    }
+    pub(crate) fn pack_failure(&self, target: &std::path::Path, error: &CommandError) {
+        let mut failed = self.failed_files.lock().unwrap();
+        if failed.files.len() < MAX_FAILED_FILES {
+            failed.files.push(FailedFile {
+                path: target.display().to_string(),
+                message: error.message.clone(),
+            });
+        } else {
+            failed.dropped = failed.dropped.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn pack_feedback(&self) -> Option<String> {
+        let activity = self.activity.lock().unwrap();
+        let mut waiting: Option<(std::time::Duration, &PathBuf)> = None;
+        for file in activity.active_files.values() {
+            let transfer = file.transfer.as_ref()?;
+            if let Some(left) = transfer.remaining() {
+                if waiting.is_none_or(|(prior, _)| left < prior) {
+                    waiting = Some((left, &file.target));
+                }
+                continue;
+            }
+            let Some((host, speed)) = transfer.sample() else {
+                continue;
+            };
+            let speed = match speed {
+                None => "正在连接".to_string(),
+                Some(0) => "等待数据".to_string(),
+                Some(n) if n >= 1024 * 1024 => format!("{:.1} MiB/s", n as f64 / 1048576.),
+                Some(n) if n >= 1024 => format!("{:.1} KiB/s", n as f64 / 1024.),
+                Some(n) => format!("{n} B/s"),
+            };
+            let name = file.target.file_name()?.to_string_lossy();
+            return Some(format!("{speed} · {host} · {name}"));
+        }
+        waiting.map(|(left, target)| {
+            format!(
+                "等待下载源恢复，约 {} 秒后自动继续 · {}",
+                left.as_secs_f64().ceil() as u64,
+                target.file_name().unwrap_or_default().to_string_lossy()
+            )
+        })
+    }
+
     pub(crate) fn activity(&self) -> InstallActivity {
         let activity = self.activity.lock().unwrap();
         InstallActivity {
             paused: self.cancel.is_paused(),
-            can_pause: self.control_mode() == ControlMode::Open && allows_pause(activity.phase),
+            can_pause: self.control_mode() == ControlMode::Open
+                && (allows_pause(activity.phase) || self.cancel.network_wait().is_some()),
             title: self.title.clone(),
             phase: activity.phase.into(),
             reached_phases: activity
@@ -353,6 +421,7 @@ impl Job {
                             target: target.clone(),
                             role: role_name(*role),
                             logical_name: logical_name.clone(),
+                            transfer: None,
                         },
                     );
                 }
@@ -529,7 +598,7 @@ impl Job {
         if self.finished.load(Ordering::Acquire) || self.control_mode() != ControlMode::Open {
             return false;
         }
-        if paused && !allows_pause(self.phase()) {
+        if paused && !allows_pause(self.phase()) && self.cancel.network_wait().is_none() {
             return false;
         }
         let changed = self.cancel.is_paused() != paused;

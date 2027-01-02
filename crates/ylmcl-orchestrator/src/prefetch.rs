@@ -367,7 +367,8 @@ impl InstallOrchestrator {
                 cache,
                 spec,
                 ylmcl_download::DownloadOptions {
-                    cancel: Some(cancel.clone()),
+                    // Speculative work must yield to required files, even during an outage.
+                    cancel: Some(cancel.bounded()),
                     cooldown_wait_limit,
                     defer_initial_cooldown: !matches!(kind, EarlyKind::Metadata)
                         && self.config.between_files_delay.is_none(),

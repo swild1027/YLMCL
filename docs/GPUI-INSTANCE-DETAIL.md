@@ -8,11 +8,30 @@
 
 ## 拖放导入与恢复草稿
 
-在玩家工作区可拖入一个 `.mrpack`、整合包 `.zip` 或分发清单 `.json`。拖动时提示是否能导入；松手只把普通文件路径带到原生导入确认，仍要明确点「导入并安装」才建立任务。多项、相对路径、链接地址、设备路径和不支持的扩展名不提交。服主工作区没有这个入口。
+把文件拖到窗口再松开即可识别。文件名用来展示，类型、兼容提示和写入目标分别判断。识别器只看本机文件，拒绝链接、设备路径和有冲突的包结构。
 
-确认窗打开后，不重复接收窗口级拖放，免得换包时把正在确认的路径和输入一起换掉。要换文件，用确认窗里的「选择文件」或修改路径；取消文件选择留住原文件。更换路径保留输入的实例名，只清除与旧包绑定的估算和留存选择。取消导入不建立任务。
+| 拖进来的内容 | 在首页、游戏库等页面 | 在一份游戏的管理页 |
+| --- | --- | --- |
+| 服主套件、整合包和分发清单 | 直接打开对应核对页。套件须通过签名校验，整合包确认后才建立任务 | 同样走全局入口 |
+| 模组、资源包 | 先列出匹配的游戏，其余标记为待核对或不匹配。首页卡片不代表目标 | 匹配时直接添加，不匹配或无法判断时解释原因 |
+| 数据包 | 先选游戏，再选世界 | 仍需选择实际接收的世界。不会写进其他存档 |
+| 光影包 | 选游戏，跳过通用资源包版本比对 | 直接添加，提示如何在游戏中启用 |
 
-**验证。** GPUI Kit 无头向实际窗口分派平台文件拖放事件，验证拖离清提示、错误类型不打开确认、有效文件只预填、确认窗里的第二次拖放不改草稿、文件选择的取消与更换均保留应有字段、取消导入无下载任务及历史记录。同一批测试以回环服务让微软设备码请求失败，再重试和取消，已保存的离线身份及账号列表不变。两项通过，执行 1.18 秒（不含编译），锁定 Release 构建通过；没有登录真实账号或验证 Explorer 的真实拖放。证据在仓外 `lab/diagnostics/runs/gpui-native-pilot/import-drop-recovery/`。
+配套表单可以接收它支持的内容。另一个套件或整合包拖到已打开的对话框上，识别后可在左下角继续核对或忽略，不丢失当前草稿。需要换包时可使用表单里的文件选择器。取消文件选择保留原路径，更换路径保留自填的游戏名，并清除旧包的估算和留存选择。服主工作台的 JAR 还要区分本机服务端扩展和玩家模组。补件页的普通 JAR、ZIP 走原任务的内容校验，完整套件和整合包单独处理。
+
+一次最多 100 项，同类游戏资源可以一起拖入。含资源和数据的包需先选用途。单独的文件夹或多包了一层文件夹的 ZIP 会整理成根目录正确的标准 ZIP，原本可用的包按原字节复制。保留来源。已停用文件、同名目标、已有管理记录和正在使用的游戏仍受保护。「仍然导入」只跳过兼容提示。只完成部分文件时，显示成功数和未完成的文件，保留可核对的原因。
+
+### 兼容提示的依据
+
+- 模组按 [Fabric 声明](https://wiki.fabricmc.net/documentation%3Afabric_mod_json)、[版本表达式](https://github.com/FabricMC/fabric-loader/blob/cb9523bc29ef775c50b6aef5e43bc56927cd8e67/src/main/java/net/fabricmc/loader/impl/util/version/VersionPredicateParser.java)、[Forge 依赖](https://docs.minecraftforge.net/en/1.20.x/gettingstarted/modfiles/)等元数据读取可识别的游戏、加载器和运行端条件。未声明、复杂或不支持的条件需玩家核对。即使能匹配也不能保证其他依赖都已安装。
+- [资源包格式](https://minecraft.wiki/w/Resource_pack_version)与数据包格式分开查。早期正式版按 [Mojang 版本清单](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json)核对编号，1.14 起参考 [mcmeta 版本表](https://github.com/misode/mcmeta/blob/9c21358fc037157af15c05b7dc73484f2e6cfa2b/versions/data.json)。[1.20.2](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-20-2) 开始识别兼容区间，老版本只读单一格式。[1.21.9](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-9) 开始使用主、次版本上下界，跨代包还要保留旧字段。仅按[已收录的正式版](../crates/ylmcl-app/src/modpack/intake/compatibility.rs)给出包格式匹配，未知快照不套用临近版本。
+- 光影包没有统一的向下兼容承诺。[Iris 必需特性](https://shaders.properties/current/reference/shadersproperties/flags/)和 [OptiFine 的环境宏](https://github.com/sp614x/optifine/blob/9aafa1920bb78621b2636b014ac99fdd666c07ce/OptiFineDoc/doc/shaders.txt#L729-L740)都可能影响运行。复制完成后仍需在游戏中选择并检查效果。
+
+### 从游戏库删除
+
+先检查并展示实际范围。外部登记与完整受管实例的删除范围不同，登记已失效时只解除登记。确认后，游戏行展示核对和清理进度，可继续浏览其他游戏。收尾成功才移出游戏库。中途失败可能已有部分文件删除，保留未核对的新文件及仍可用的登记。不要把文件数走完当作删除成功。
+
+[桌面回放](GPUI-UI-REPLAY.md#拖入本机文件)覆盖全局入口、弹窗、警告、部分完成和切到另一份游戏的情形。[资源写入测试](../crates/ylmcl-app/tests/resource_drop.rs)核对原件、目标、替换和普通 ZIP 独立读取。[删除测试](../crates/ylmcl-app/tests/local_version_target.rs)核对同名版本、其他游戏、存档与设置变化。
 
 ## 缺 Java 后继续启动
 

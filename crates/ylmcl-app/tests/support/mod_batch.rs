@@ -40,6 +40,67 @@ fn rows(app: &AppService, id: &str, names: &[&str]) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn a_changed_or_duplicate_receipt_never_authorizes_a_different_mod() {
+    let (_source, directory, app, id, receipt_id) = installed_fixture().await;
+    let receipts = directory.path().join("data/acquisition/receipts");
+    let record = receipts.join(format!("{receipt_id}.json"));
+    let (list, review) = app.review_mod_inventory(&id).unwrap();
+    let row = &list.listing.rows[0];
+    assert_eq!(row.receipt_id.as_deref(), Some(receipt_id.as_str()));
+    let mut receipt = app
+        .list_installed_resources(&id)
+        .unwrap()
+        .receipts
+        .remove(0);
+    receipt.installed_unix_ms += 1;
+    let changed = serde_json::to_vec(&receipt).unwrap();
+    std::fs::write(&record, &changed).unwrap();
+    let ids = [row.row_id.clone()];
+    assert!(app
+        .toggle_reviewed_mods(&review, &ids, false, None)
+        .unwrap()
+        .into_report()
+        .unwrap()
+        .outcomes[0]
+        .result
+        .is_err());
+    assert!(app.reviewed_mod_remove_preview(&review, &ids[0]).is_err());
+    assert_eq!(std::fs::read(&record).unwrap(), changed);
+    receipt.receipt_id = "a".repeat(40);
+    let duplicate = receipts.join(format!("{}.json", receipt.receipt_id));
+    std::fs::write(&duplicate, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    let (fresh, next) = app.review_mod_inventory(&id).unwrap();
+    assert!(!fresh.listing.rows[0].managed);
+    assert!(fresh
+        .listing
+        .issues
+        .iter()
+        .any(|issue| issue.message.contains("多份安装记录")));
+    assert!(app
+        .toggle_reviewed_mods(&next, &ids, false, None)
+        .unwrap()
+        .into_report()
+        .unwrap()
+        .outcomes[0]
+        .result
+        .is_err());
+    assert!(app.local_mod_remove_preview(&id, &ids[0]).is_err());
+    assert!(app
+        .set_local_mod_enabled(ylmcl_contract::SetLocalModEnabledRequest {
+            instance_id: id,
+            row_id: ids[0].clone(),
+            enabled: false
+        })
+        .is_err());
+    assert_eq!(std::fs::read(&row.disk_path).unwrap(), b"managed content");
+    assert_eq!(std::fs::read(&record).unwrap(), changed);
+    assert_eq!(
+        std::fs::read(duplicate).unwrap(),
+        serde_json::to_vec(&receipt).unwrap()
+    );
+}
+
+#[tokio::test]
 async fn the_same_final_set_preserves_a_required_chain_in_either_selection_order() {
     for names in [
         ["example-mod.jar", "dependent.jar"],

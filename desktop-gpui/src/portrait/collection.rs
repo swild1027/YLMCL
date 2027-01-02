@@ -2,14 +2,13 @@
 //! No catalogue I/O runs during ordinary play or pointer motion.
 use super::{Portrait, Skin, retire_image};
 use crate::{
-    file_work::FileWork,
     picker::{self, Choice, Confirm, Field, Picker},
     ui,
 };
 use gpui_kit::{
     base::TestSupportExt as _,
     component::{
-        ActiveTheme, Disableable, WindowExt,
+        ActiveTheme, Disableable,
         button::{Button, ButtonVariants},
         input::{Input, InputState},
     },

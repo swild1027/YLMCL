@@ -35,6 +35,14 @@ impl Job {
             .cloned()
     }
 
+    pub(crate) fn installing_pack(&self) -> bool {
+        self.task_record.lock().unwrap().as_ref().is_some_and(|r| {
+            matches!(
+                r.recipe,
+                DownloadRecipe::ImportPack(_) | DownloadRecipe::OnlinePack(_)
+            )
+        })
+    }
     pub(crate) fn pinned_cache(&self) -> Option<Option<PathBuf>> {
         self.task_record
             .lock()

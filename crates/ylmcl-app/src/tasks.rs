@@ -259,6 +259,22 @@ struct TaskIndex {
     order: std::collections::BTreeSet<(u64, Arc<str>)>,
 }
 
+#[derive(Default)]
+struct HistoryFilter<'a> {
+    states: &'a [State],
+    query: String,
+    games: &'a [String],
+}
+
+impl HistoryFilter<'_> {
+    fn matches(&self, state: State, title: &str, instance: Option<&String>) -> bool {
+        (self.states.is_empty() || self.states.contains(&state))
+            && (self.query.is_empty()
+                || title.to_lowercase().contains(&self.query)
+                || instance.is_some_and(|id| self.games.contains(id)))
+    }
+}
+
 impl TaskIndex {
     fn get(&self, id: &str) -> Option<&TaskEntry> {
         self.by_id.get(id)
@@ -286,13 +302,18 @@ impl TaskIndex {
         }
     }
 
-    fn page(&self, offset: usize, count: usize) -> (Vec<DownloadTaskSummary>, Option<usize>) {
+    fn page(
+        &self,
+        offset: usize,
+        count: usize,
+        filter: &HistoryFilter<'_>,
+    ) -> (Vec<DownloadTaskSummary>, Option<usize>) {
         let mut history = self
             .order
             .iter()
             .rev()
             .map(|(_, id)| &self.by_id[id])
-            .filter(|entry| entry.in_history())
+            .filter(|entry| entry.in_history(filter))
             .skip(offset);
         let page = history
             .by_ref()
@@ -315,6 +336,32 @@ enum TaskEntry {
 }
 
 impl TaskEntry {
+    // A task id survives a retry. Check the attempt on the entry we actually
+    // consume, never via a separate UI snapshot followed by another lookup.
+    fn require_attempt(&self, expected: Option<&str>) -> Result<(), CommandError> {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let current = |record: &TaskRecord| record.facts.execution_id == expected;
+        let matches = match self {
+            Self::Stored(record) => current(record),
+            Self::Succeeded { summary, .. } => summary.execution_id == expected,
+            Self::Live(job) => job
+                .task_record
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(current),
+        };
+        if matches {
+            Ok(())
+        } else {
+            Err(CommandError::invalid_argument(
+                "任务已经重新开始。请核对最新进度后再操作。",
+            ))
+        }
+    }
+
     fn is_install_for(&self, instance: &str) -> bool {
         let matches = |record: &TaskRecord| {
             record.facts.instance_id.as_deref() == Some(instance)
@@ -352,7 +399,10 @@ impl TaskEntry {
         }
     }
 
-    fn in_history(&self) -> bool {
+    fn in_history(&self, filter: &HistoryFilter<'_>) -> bool {
+        let matches = |r: &TaskRecord| {
+            filter.matches(r.facts.state, &r.facts.title, r.facts.instance_id.as_ref())
+        };
         match self {
             Self::Live(job) => {
                 let record = job.task_record.lock().unwrap();
@@ -363,8 +413,12 @@ impl TaskEntry {
                     && !(record.facts.state == State::Cancelled
                         && record.cancel_requested
                         && record.path.is_none())
+                    && matches(record)
             }
-            Self::Stored(_) | Self::Succeeded { .. } => true,
+            Self::Stored(record) => matches(record),
+            Self::Succeeded { summary, .. } => {
+                filter.matches(summary.state, &summary.title, summary.instance_id.as_ref())
+            }
         }
     }
 
@@ -468,6 +522,7 @@ impl Default for ActiveTasks {
 
 impl ActiveTasks {
     fn register(self: &Arc<Self>, job: &Arc<Job>) {
+        job.cancel.enable_recovery();
         *job.task_observers.lock().unwrap() = Arc::downgrade(self);
         self.state
             .lock()
@@ -691,6 +746,12 @@ impl Tasks {
         self.entry(id)?.job()
     }
 
+    fn attempt(&self, id: &str, expected: Option<&str>) -> Result<TaskEntry, CommandError> {
+        let entry = self.entry(id)?;
+        entry.require_attempt(expected)?;
+        Ok(entry)
+    }
+
     fn entry(&self, id: &str) -> Result<TaskEntry, CommandError> {
         if self.history_issues.get().is_none() {
             if let Some(entry) = self.jobs.lock().unwrap().get(id).cloned() {
@@ -871,12 +932,17 @@ impl Tasks {
         .then_some(snapshot.task_id)
     }
 
-    fn retry(&self, id: &str) -> Result<(Arc<Job>, DownloadRecipe), CommandError> {
+    fn retry(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+    ) -> Result<(Arc<Job>, DownloadRecipe), CommandError> {
         self.history();
         let mut jobs = self.jobs.lock().unwrap();
         let entry = jobs
             .get(id)
             .ok_or_else(|| CommandError::invalid_argument("unknown task"))?;
+        entry.require_attempt(expected)?;
         if matches!(entry, TaskEntry::Succeeded { .. }) {
             return Err(CommandError::invalid_argument("当前任务不可重新执行。"));
         }
@@ -958,6 +1024,7 @@ impl Tasks {
     fn dismiss(
         &self,
         id: &str,
+        expected: Option<&str>,
         config: &crate::AppConfig,
         coordination: &crate::runtime::SharedCoordination,
     ) -> Result<(), CommandError> {
@@ -966,6 +1033,7 @@ impl Tasks {
         let entry = jobs
             .get(id)
             .ok_or_else(|| CommandError::invalid_argument("unknown task"))?;
+        entry.require_attempt(expected)?;
         let (job, path, execution) = match entry {
             TaskEntry::Succeeded { summary, path, .. } => (
                 Arc::new(Job::new(id.into(), PathBuf::new(), summary.title.clone())),
@@ -1148,19 +1216,49 @@ impl AppService {
         offset: usize,
         limit: usize,
     ) -> ylmcl_contract::DownloadTaskPage {
-        self.history_range(offset, limit.clamp(1, 50))
+        self.history_range(offset, limit.clamp(1, 50), &HistoryFilter::default())
     }
 
     /// The desktop app displays the loaded pages as one snapshot. Read the
     /// prefix under the same registry lock, not as several independent pages.
     pub fn download_history_prefix(&self, pages: usize) -> ylmcl_contract::DownloadTaskPage {
-        self.history_range(0, pages.max(1).saturating_mul(50))
+        self.history_range(
+            0,
+            pages.max(1).saturating_mul(50),
+            &HistoryFilter::default(),
+        )
     }
 
-    fn history_range(&self, offset: usize, count: usize) -> ylmcl_contract::DownloadTaskPage {
+    /// Search every recorded summary before paging. A title search may also
+    /// match display names on the current shelf. No receipt bodies are opened.
+    pub fn search_download_history(
+        &self,
+        offset: usize,
+        limit: usize,
+        states: &[State],
+        text: &str,
+        matching_games: &[String],
+    ) -> ylmcl_contract::DownloadTaskPage {
+        self.history_range(
+            offset,
+            limit.clamp(1, 50),
+            &HistoryFilter {
+                states,
+                query: text.trim().to_lowercase(),
+                games: matching_games,
+            },
+        )
+    }
+
+    fn history_range(
+        &self,
+        offset: usize,
+        count: usize,
+        filter: &HistoryFilter<'_>,
+    ) -> ylmcl_contract::DownloadTaskPage {
         let issues = self.tasks.history().to_vec();
         let jobs = self.tasks.jobs.lock().unwrap();
-        let (tasks, next_offset) = jobs.page(offset, count);
+        let (tasks, next_offset) = jobs.page(offset, count, filter);
         ylmcl_contract::DownloadTaskPage {
             next_offset,
             tasks,
@@ -1185,9 +1283,17 @@ impl AppService {
 
     pub(crate) async fn download_result<T: serde::de::DeserializeOwned>(
         &self,
-        id: &str,
+        started: &DownloadTaskSnapshot,
     ) -> Result<T, CommandError> {
-        let job = self.tasks.get(id)?;
+        let job = self
+            .tasks
+            .attempt(&started.task_id, Some(&started.execution_id))?
+            .job()?;
+        if !job.is_live() && !job.is_finished() {
+            return Err(CommandError::invalid_argument(
+                "任务已经中断，请在下载任务中核对进度。",
+            ));
+        }
         match job.wait().await {
             JobOutcome::Completed(result) => {
                 T::deserialize(result.as_ref()).map_err(|e| error(e.to_string()))
@@ -1282,7 +1388,14 @@ impl AppService {
         self.tasks.entry(id)?.snapshot()
     }
     pub async fn wait_download(&self, id: &str) -> Result<DownloadTaskSnapshot, CommandError> {
-        let entry = self.tasks.entry(id)?;
+        self.wait_download_attempt(id, None).await
+    }
+    pub async fn wait_download_attempt(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+    ) -> Result<DownloadTaskSnapshot, CommandError> {
+        let entry = self.tasks.attempt(id, expected)?;
         if let TaskEntry::Live(job) = &entry {
             if job.is_live() {
                 job.wait().await;
@@ -1291,6 +1404,49 @@ impl AppService {
         entry.snapshot()
     }
     pub fn dismiss_download(&self, id: &str) -> Result<(), CommandError> {
-        self.tasks.dismiss(id, &self.config, &self.coordination)
+        self.dismiss_download_attempt(id, None)
+    }
+    pub fn dismiss_download_attempt(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+    ) -> Result<(), CommandError> {
+        self.tasks
+            .dismiss(id, expected, &self.config, &self.coordination)
+    }
+
+    /// A hint alone cannot clear server limits or start a new attempt.
+    pub fn network_changed() {
+        ylmcl_download::network_changed();
+    }
+
+    pub fn retry_waiting_download(&self, id: &str, execution: &str) -> Result<bool, CommandError> {
+        let job = self.tasks.attempt(id, Some(execution))?.job()?;
+        if !job.is_live()
+            || job.is_finished()
+            || job.cancel.is_cancelled()
+            || job.cancel.is_paused()
+        {
+            return Ok(false);
+        }
+        Ok(job.cancel.nudge_network())
+    }
+
+    pub fn control_download_attempt(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+        action: ylmcl_contract::DownloadAction,
+    ) -> Result<bool, CommandError> {
+        use ylmcl_contract::DownloadAction;
+        let job = self.tasks.attempt(id, expected)?.job()?;
+        if job.is_finished() || !job.is_live() {
+            return Ok(false);
+        }
+        Ok(match action {
+            DownloadAction::Cancel => job.request_cancel(),
+            DownloadAction::Pause => job.set_paused(true),
+            DownloadAction::Resume => job.set_paused(false),
+        })
     }
 }

@@ -34,11 +34,16 @@ function asset({version,url},{size,sha256}){
   assert.equal(new URL(url).href,url);
   return {version,size,sha256,url};
 }
+if(spec.feedback!==undefined){
+  const target=new URL(spec.feedback);
+  assert.ok(target.protocol==='https:' && target.hostname && !target.username && !target.password &&
+    !target.search && !target.hash && !target.port && target.pathname.endsWith('/v1') && target.href===spec.feedback);
+}
 const payload=JSON.stringify({schema:1,product:spec.product,platform:'windows-x64',protocol:1,
   notes:spec.notes,expires:spec.expires,launcher:asset(spec.launcher,pair),suite:asset(spec.suite,suite),
   launcher_sha256:pair.inventory['ylmcl-gpui.exe'].sha256,
   supervisor_sha256:pair.inventory['ylmcl-session-supervisor.exe'].sha256,
-  min_launcher:spec.min_launcher,min_suite:spec.min_suite});
+  min_launcher:spec.min_launcher,min_suite:spec.min_suite,feedback:spec.feedback});
 let result=payload;
 if(command==='seal'){
   const signature=readFileSync(signatureFile);

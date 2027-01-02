@@ -211,9 +211,11 @@ impl AppService {
                 let resumable = record
                     .job_id
                     .as_deref()
-                    .filter(|id| self.download_status(id).is_ok_and(|task| task.can_retry));
-                let id = if let Some(id) = resumable {
-                    self.retry_download(id)?.task_id
+                    .and_then(|id| self.download_status(id).ok())
+                    .filter(|task| task.can_retry);
+                let id = if let Some(task) = resumable {
+                    self.retry_download_attempt(&task.task_id, Some(&task.execution_id))?
+                        .task_id
                 } else {
                     self.start_install_for(&request, &record.instance_id)?
                         .job_id

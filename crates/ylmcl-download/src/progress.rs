@@ -3,6 +3,70 @@ use tokio::sync::{mpsc, watch};
 
 use crate::manager::DownloadProgress;
 
+// Progress for one logical file. A transfer updates an atomic counter;
+// calculating rates and formatting them belongs to the reader.
+#[derive(Default, Clone)]
+pub struct TransferMeter(std::sync::Arc<Sample>);
+struct Route {
+    host: String,
+    last: std::time::Instant,
+    previous: u64,
+    speed: Option<u64>,
+}
+
+#[derive(Default)]
+struct Sample {
+    received: std::sync::atomic::AtomicU64,
+    route: std::sync::Mutex<Option<Route>>,
+    waiting: std::sync::Mutex<Option<std::time::Instant>>,
+}
+impl TransferMeter {
+    pub(crate) fn connecting(&self, url: &reqwest::Url) {
+        *self.0.waiting.lock().unwrap() = None;
+        self.0
+            .received
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        *self.0.route.lock().unwrap() = Some(Route {
+            host: url.host_str().unwrap_or_default().to_owned(),
+            last: std::time::Instant::now(),
+            previous: 0,
+            speed: None,
+        });
+    }
+    pub(crate) fn waiting(&self, until: std::time::Instant) {
+        *self.0.waiting.lock().unwrap() = Some(until);
+    }
+    pub(crate) fn received(&self, n: u64) {
+        self.0
+            .received
+            .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn remaining(&self) -> Option<std::time::Duration> {
+        self.0
+            .waiting
+            .lock()
+            .unwrap()
+            .map(|t| t.saturating_duration_since(std::time::Instant::now()))
+    }
+    pub fn sample(&self) -> Option<(String, Option<u64>)> {
+        let mut guard = self.0.route.lock().unwrap();
+        let Route {
+            host,
+            last,
+            previous,
+            speed,
+        } = guard.as_mut()?;
+        let elapsed = last.elapsed();
+        if elapsed.as_millis() >= 750 {
+            let count = self.0.received.load(std::sync::atomic::Ordering::Relaxed);
+            *speed = Some((count.saturating_sub(*previous) as f64 / elapsed.as_secs_f64()) as u64);
+            *previous = count;
+            *last = std::time::Instant::now();
+        }
+        Some((host.clone(), *speed))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DownloadProgressObserver(Delivery);
 

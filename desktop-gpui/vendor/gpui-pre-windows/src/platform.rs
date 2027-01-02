@@ -531,7 +531,8 @@ impl WindowsPlatform {
                     };
                     for hwnd in all_windows.read().iter() {
                         let presentable = is_window_presentable(hwnd.as_raw());
-                        if hwnd.presentable.swap(presentable, Ordering::Relaxed) != presentable {
+                        let changed = hwnd.presentable.swap(presentable, Ordering::Relaxed) != presentable;
+                        if changed {
                             unsafe {
                                 PostMessageW(
                                     Some(hwnd.as_raw()),
@@ -541,6 +542,13 @@ impl WindowsPlatform {
                                 )
                             }
                             .log_err();
+                        }
+                        // A quiet background timeout is a visibility and device
+                        // check, not a repaint request. FrameDemand wakes us on
+                        // dirty views, queued callbacks, input, restore or resize.
+                        // A concurrent publication keeps its unpark token.
+                        if sleep && !changed && !hwnd.pending.load(Ordering::Acquire) {
+                            continue;
                         }
                         if let Some(signal_at) = signal_at {
                             if presentable {

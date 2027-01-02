@@ -380,18 +380,18 @@ impl Render for Import {
             .flex()
             .flex_col()
             .gap_3()
-            .child(crate::intake::form_target(cx,|s,paths:&ExternalPaths,w,cx|{
+            .child(crate::intake::form_target(cx,|s,_,cx|{
                 if s.busy||s.picking||!s.path(cx).as_os_str().is_empty(){return}
                 let revision=s.revision;
-                crate::intake::modal_file(paths,&s.files,w,cx,move|s,kind,path,w,cx|{
-                    if s.busy||s.picking||s.revision!=revision||!s.path(cx).as_os_str().is_empty(){return}
-                    if let ylmcl_app::intake::Kind::Pack(pack)=kind{
-                        s.path.update(cx,|p,cx|p.set_value(path.display().to_string(),w,cx));
-                        s.edit_path=false;
-                        s.recognized=Some((path,crate::intake::label(pack)));
-                        s.path_changed(cx);
-                    }else{s.error=Some("这里接受整合包。其他内容请关闭此窗口后再拖入。".to_owned());}
+                crate::intake::receive_file(cx,move|s,kind,path,w,cx|{
+                    if s.busy||s.picking||s.revision!=revision||!s.path(cx).as_os_str().is_empty(){return false}
+                    let ylmcl_app::intake::Kind::Pack(pack)=kind else {return false};
+                    s.path.update(cx,|p,cx|p.set_value(path.display().to_string(),w,cx));
+                    s.edit_path=false;
+                    s.recognized=Some((path,crate::intake::label(pack)));
+                    s.path_changed(cx);
                     cx.notify();
+                    true
                 })
             }))
             .child(crate::ui::row().gap_2().p_3().bg(cx.theme().secondary).rounded(px(12.))

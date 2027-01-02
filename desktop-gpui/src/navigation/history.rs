@@ -236,6 +236,17 @@ impl Desktop {
             self.trail.forward.pop_back()
         };
         let Some(v) = item else { return };
+        if let Surface::Editor { editor, .. } = &v.surface
+            && self.removing(editor.instance_id(cx))
+        {
+            if back {
+                self.trail.back.push_back(v)
+            } else {
+                self.trail.forward.push_back(v)
+            }
+            w.push_notification("这份游戏正在删除，请稍后再试。", cx);
+            return;
+        }
         let return_instance = if self.page == Page::Manage && v.page == Page::Library {
             self.manager
                 .as_ref()

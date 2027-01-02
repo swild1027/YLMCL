@@ -27,7 +27,7 @@ use crate::game_files::GameDirs;
 use ylmcl_contract::CommandProblem;
 mod worlds;
 pub use worlds::DataPackWorld;
-use worlds::WorldWrite;
+pub(crate) use worlds::WorldWrite;
 
 impl AppService {
     /// Names are for display only. Never send an error string to the OS.
@@ -588,7 +588,7 @@ impl AppService {
         request: ResourceInstallRequest,
     ) -> Result<ResourceInstallResponse, CommandError> {
         let task = self.start_download(ylmcl_contract::DownloadRecipe::Resource(request))?;
-        self.download_result(&task.task_id).await
+        self.download_result(&task).await
     }
 
     pub(crate) async fn run_resource_install(
@@ -1647,7 +1647,7 @@ impl AppService {
                     "Mod 文件位置已变化，未删除。请重新检查。",
                 ));
             }
-            crate::mods::require_mod_removal_identity(path, id)?;
+            crate::mods::require_mod_identity(path, id)?;
         }
         if let Some(guard) = &world {
             guard.recheck(&dirs)?;
@@ -1775,7 +1775,7 @@ impl AppService {
     ) -> Result<ImportModpackResponse, CommandError> {
         let task =
             self.start_download(ylmcl_contract::DownloadRecipe::PrepareOnlinePack(request))?;
-        self.download_result(&task.task_id).await
+        self.download_result(&task).await
     }
 
     pub(crate) async fn resolve_pack_release(

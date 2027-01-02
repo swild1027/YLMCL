@@ -1040,7 +1040,7 @@ async fn populate(
         PackFormat::CurseForge(_, needs) => needs.as_slice(),
         _ => &[],
     };
-    let transfers = plan
+    let mut transfers = plan
         .files
         .iter()
         .filter(|file| needs.is_empty() || !file.downloads.is_empty())
@@ -1050,6 +1050,13 @@ async fn populate(
             Ok((file, checksum))
         })
         .collect::<Result<Vec<_>, CommandError>>()?;
+    // For disjoint pack members, give larger bodies a head start. The
+    // manifest and overlay order are untouched.
+    if transfers.len() >= 16
+        && matches!(source, PackFormat::Modrinth(_) | PackFormat::CurseForge(..))
+    {
+        transfers.sort_by_key(|(file, _)| std::cmp::Reverse(file.size.unwrap_or(0)));
+    }
     let installed = service
         .installed_artifact_sources(
             transfers.iter().map(|(_, checksum)| checksum.clone()),
@@ -1069,7 +1076,6 @@ async fn populate(
         None
     };
     let total = plan.files.len();
-    let started = std::sync::atomic::AtomicBool::new(false);
     let interim = std::sync::atomic::AtomicUsize::new(0);
     let archives = overrides.archives;
     // A validated transfer targets one final path. Later component
@@ -1199,132 +1205,157 @@ async fn populate(
             });
         }
         use ylmcl_download::file_batch::{self, Attempt, BatchError};
+        let mut parked = ylmcl_download::RecoveryQueue::default();
         let mut completed = 0;
         let mut verified_files = std::collections::BTreeMap::new();
-        let mut last_report = std::time::Instant::now();
-        file_batch::run(
-            transfers.len(),
-            download.work_window(),
-            &token,
-            |index, budget, token| {
-                let (file, checksum) = &transfers[index];
-                let checksum = checksum.clone();
-                let download = download.clone();
-                let cache = cache.clone();
-                let game_dir = game_dir.to_path_buf();
-                let target = game_dir.join(&file.path);
-                let size = file.size;
-                let proof_path = record_files.then(|| file.path.clone());
-                let sources = file.downloads.clone();
-                let installed = installed.clone();
-                async move {
-                    if !token.ready().await {
-                        return Err(cancellation_error("before downloading pack file"));
-                    }
-                    if std::fs::metadata(&target).is_ok_and(|meta| {
-                        meta.is_file() && size.is_none_or(|expected| expected == meta.len())
-                    }) {
-                        if let Ok(actual) =
-                            ylmcl_storage::hash_file(&target, checksum.algorithm).await
-                        {
-                            if actual.value == checksum.value {
-                                return Ok::<_, CommandError>(Attempt::Complete(
-                                    proof_path
-                                        .zip(size)
-                                        .map(|(path, size)| (path, (size, actual.sha1))),
-                                ));
-                            }
+        let start_file = |index: usize, budget, token: ylmcl_download::CancelToken| {
+            let (file, checksum) = &transfers[index];
+            let checksum = checksum.clone();
+            let mut download = download.clone();
+            let cache = cache.clone();
+            let target = game_dir.join(&file.path);
+            job.start_pack_file(index, target.clone(), download.begin_pack_file());
+            let size = file.size;
+            let proof_path = record_files.then(|| file.path.clone());
+            let sources = file.downloads.clone();
+            let installed = installed.clone();
+            let work = async move {
+                if !token.ready().await {
+                    return Err(cancellation_error("before downloading pack file"));
+                }
+                if std::fs::metadata(&target).is_ok_and(|meta| {
+                    meta.is_file() && size.is_none_or(|expected| expected == meta.len())
+                }) {
+                    if let Ok(actual) = ylmcl_storage::hash_file(&target, checksum.algorithm).await
+                    {
+                        if actual.value == checksum.value {
+                            let proof = proof_path
+                                .zip(size)
+                                .map(|(path, size)| (path, (size, actual.sha1)));
+                            return Ok::<_, CommandError>(Attempt::Complete((index, Ok(proof))));
                         }
                     }
-                    if sources.is_empty() {
-                        return Err(CommandError::invalid_argument(format!(
+                }
+                if sources.is_empty() {
+                    return Err(CommandError::invalid_argument(format!(
                         "整合包内文件 {} 的校验失败，且清单未提供补全地址。请重新下载完整整合包。",
                         target.display(),
                     )));
+                }
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| {
+                        CommandError::new(
+                            ErrorCode::InstallFailed,
+                            format!("cannot create {}: {error}", parent.display()),
+                        )
+                    })?;
+                }
+                let known_sha = (checksum.algorithm == ylmcl_storage::HashAlgorithm::Sha1)
+                    .then(|| checksum.value.clone());
+                let spec = DownloadSpec::with_checksum(sources, checksum, size);
+                let options = DownloadOptions {
+                    cancel: Some(token.clone()),
+                    defer_initial_cooldown: true,
+                    cooldown_wait_limit: budget,
+                    installed_artifacts: installed,
+                    ..Default::default()
+                };
+                let result = if let Some(cache) = cache {
+                    download
+                        .copy_cached(
+                            &cache,
+                            &spec,
+                            &target,
+                            options,
+                            cache_lock_timeout,
+                            keep_resumable_parts,
+                        )
+                        .await
+                } else {
+                    download.download(&spec, &target, options).await.map(|_| ())
+                };
+                if let Err(error) = &result {
+                    if let Some(ticket) = download.recovery_ticket(&token, error) {
+                        return Ok(Attempt::Complete((index, Err(ticket))));
                     }
-                    if let Some(parent) = target.parent() {
-                        std::fs::create_dir_all(parent).map_err(|error| {
-                            CommandError::new(
-                                ErrorCode::InstallFailed,
-                                format!("cannot create {}: {error}", parent.display()),
-                            )
-                        })?;
+                }
+                Attempt::from_download(result.map(|()| {
+                    let proof = proof_path
+                        .zip(size)
+                        .zip(known_sha)
+                        .map(|((path, size), sha)| (path, (size, sha)));
+                    (index, Ok(proof))
+                }))
+                .map_err(|error| match error {
+                    DownloadError::Cancelled { .. } => {
+                        cancellation_error("while downloading a pack file")
                     }
-                    let known_sha = (checksum.algorithm == ylmcl_storage::HashAlgorithm::Sha1)
-                        .then(|| checksum.value.clone());
-                    let spec = DownloadSpec::with_checksum(sources, checksum, size);
-                    let options = DownloadOptions {
-                        cancel: Some(token),
-                        defer_initial_cooldown: true,
-                        cooldown_wait_limit: budget,
-                        installed_artifacts: installed,
-                        ..Default::default()
-                    };
-                    let result = if let Some(cache) = cache {
-                        download
-                            .copy_cached(
-                                &cache,
-                                &spec,
-                                &target,
-                                options,
-                                cache_lock_timeout,
-                                keep_resumable_parts,
-                            )
-                            .await
-                    } else {
-                        download.download(&spec, &target, options).await.map(|_| ())
-                    };
-                    Attempt::from_download(result.map(|()| {
-                        proof_path
-                            .zip(size)
-                            .zip(known_sha)
-                            .map(|((path, size), sha)| (path, (size, sha)))
-                    }))
-                    .map_err(|error| match error {
-                        DownloadError::Cancelled { .. } => {
-                            cancellation_error("while downloading a pack file")
+                    other => crate::download_problem::pack_file(&target, &other),
+                })
+            };
+            async move { work.await.map_err(|error| (index, error)) }
+        };
+        // Drain healthy work before parking. A probe only re-enters the
+        // ordinary per-file path, never the importer or publication step.
+        let mut retry: Option<Vec<usize>> = None;
+        let mut wave = token.clone();
+        loop {
+            file_batch::run(
+                retry.as_ref().map_or(transfers.len(), Vec::len),
+                download.work_window(),
+                &wave,
+                |slot, budget, token| match &retry {
+                    Some(files) => start_file(files[slot], Some(std::time::Duration::ZERO), token),
+                    None => start_file(slot, budget, token),
+                },
+                |(index, result)| {
+                    job.finish_pack_file(index);
+                    let proof = match result {
+                        Ok(proof) => proof,
+                        Err(ticket) => {
+                            parked.park_named(
+                                index,
+                                ticket,
+                                Some(std::path::Path::new(&transfers[index].0.path)),
+                            );
+                            return;
                         }
-                        other => crate::download_problem::download(
-                            CommandError::new(
-                                ErrorCode::InstallFailed,
-                                format!("cannot download pack file {}: {other}", target.display()),
-                            ),
-                            &other,
-                        ),
-                    })
-                }
-            },
-            |proof| {
-                if let Some((path, verified)) = proof {
-                    verified_files.insert(path, verified);
-                }
-                completed += 1;
-                if completed == 1 || completed == total || last_report.elapsed().as_millis() >= 200
-                {
-                    if pending.is_none() || started.load(std::sync::atomic::Ordering::Relaxed) {
-                        job.import_update(&PackImportUpdate::ProcessingFiles { completed, total });
-                    } else {
-                        job.stage_count(
-                            "processing_files",
-                            completed as u64,
-                            total as u64,
-                            "files",
-                        );
-                        interim.store(completed, std::sync::atomic::Ordering::Relaxed);
+                    };
+                    if let Some((path, verified)) = proof {
+                        verified_files.insert(path, verified);
                     }
-                    last_report = std::time::Instant::now();
+                    completed += 1;
+                    // The reader samples this in-memory counter. Throttling
+                    // the writer can freeze it until a slow last file ends.
+                    job.stage_count("processing_files", completed as u64, total as u64, "files");
+                    interim.store(completed, std::sync::atomic::Ordering::Relaxed);
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                BatchError::File((index, error)) => {
+                    if error.code != ErrorCode::Cancelled {
+                        job.pack_failure(std::path::Path::new(&transfers[index].0.path), &error);
+                    }
+                    error
                 }
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            BatchError::File(error) => error,
-            BatchError::Cancelled => cancellation_error("while downloading pack files"),
-            BatchError::Worker(error) => CommandError::new(
-                ErrorCode::InstallFailed,
-                format!("pack download task failed: {error}"),
-            ),
-        })?;
+                BatchError::Cancelled => cancellation_error("while downloading pack files"),
+                BatchError::Worker(error) => CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("pack download task failed: {error}"),
+                ),
+            })?;
+            drop(wave);
+            if parked.is_empty() {
+                break;
+            }
+            let (indices, next) = parked
+                .next(&token)
+                .await
+                .ok_or_else(|| cancellation_error("while waiting for pack sources"))?;
+            retry = Some(indices);
+            wave = next;
+        }
         Ok::<_, CommandError>(verified_files)
     };
 
@@ -1340,18 +1371,48 @@ async fn populate(
         )
         .await
     };
-    let ((overrides_count, extracted, prism_identities), (verified_files, remaining)) =
+    let prepare_files = async {
         if pending.is_some() {
             overlap::join(Box::pin(extract), Box::pin(files), &token, || {
-                started.store(true, std::sync::atomic::Ordering::Relaxed);
                 job.import_update(&PackImportUpdate::ProcessingFiles {
                     completed: interim.load(std::sync::atomic::Ordering::Relaxed),
                     total,
                 });
             })
-            .await?
+            .await
         } else {
-            (extract.await?, files.await?)
+            Ok((extract.await?, files.await?))
+        }
+    };
+    let ((overrides_count, extracted, prism_identities), (verified_files, remaining)) =
+        if let Some(cache) = cache.as_ref().filter(|_| {
+            needs.is_empty()
+                && transfers.len() >= 16
+                && download.work_window() > 1
+                && job.installing_pack()
+                && matches!(source, PackFormat::Modrinth(_) | PackFormat::CurseForge(..))
+        }) {
+            let prime_cancel = token.child().bounded();
+            let prime = crate::source::prime_installer(
+                &service.config,
+                job,
+                &download,
+                plan,
+                cache,
+                &prime_cancel,
+            );
+            tokio::pin!(prime, prepare_files);
+            tokio::select! {
+                biased;
+                result = &mut prepare_files => {
+                    prime_cancel.cancel();
+                    prime.await;
+                    result?
+                }
+                _ = &mut prime => prepare_files.await?,
+            }
+        } else {
+            prepare_files.await?
         };
     if !needs.is_empty() {
         Box::pin(delivery.wait(remaining, total)).await?;

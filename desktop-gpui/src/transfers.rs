@@ -1,5 +1,6 @@
 //! A projection of the engine's live and persisted tasks. Leaving this page
 //! drops observation, not the download. Never infer success from file presence.
+mod history;
 mod issue;
 pub(crate) use issue::resource_summary;
 mod launch;
@@ -293,6 +294,7 @@ fn show_download_completions(
 
 struct SnapshotPage {
     active: Vec<Summary>,
+    scope: history::Scope,
     history: Vec<Summary>,
     more: bool,
     issues: Vec<String>,
@@ -310,6 +312,19 @@ fn needs_tick(active: &[Summary], selected: Option<&str>, origins: bool) -> bool
     })
 }
 
+// A slow checkpoint for one attempt must not disable an unrelated task.
+struct PendingAction {
+    task: String,
+    execution: String,
+    label: &'static str,
+}
+
+impl PendingAction {
+    fn key(&self) -> (&str, &str) {
+        (&self.task, &self.execution)
+    }
+}
+
 pub struct Transfers {
     game_labels: std::collections::HashMap<String, String>,
     service: Arc<AppService>,
@@ -319,12 +334,13 @@ pub struct Transfers {
     pending_game: Option<TaskNav>,
     scroll: ScrollHandle,
     list_offset: Point<Pixels>,
-    pages: usize,
+    scope: history::Scope,
+    search: Option<(Entity<component::input::InputState>, Subscription)>,
     visible: bool,
     serial: u64,
     read_busy: bool,
     dirty: bool,
-    action_busy: bool,
+    actions: Vec<PendingAction>,
     note: Option<String>,
     origins: crate::disclosure::Disclosure,
     stage_fold: crate::disclosure::Disclosure,
@@ -340,7 +356,7 @@ pub struct Transfers {
     pub(crate) detail_reads: u64,
 }
 impl Transfers {
-    pub(crate) fn game_names(&mut self, shelf: &crate::player::Shelf) {
+    pub(crate) fn game_names(&mut self, shelf: &crate::player::Shelf, cx: &mut Context<Self>) {
         self.game_labels.clear();
         self.game_labels.extend(
             shelf
@@ -348,6 +364,10 @@ impl Transfers {
                 .iter()
                 .map(|row| (row.instance.id.clone(), row.display_name())),
         );
+        if self.scope.match_games(&self.game_labels) {
+            self.read(cx);
+        }
+        cx.notify();
     }
     fn label(&self, title: &str, id: Option<&str>) -> String {
         task_label(
@@ -366,12 +386,13 @@ impl Transfers {
             pending_game: None,
             scroll,
             list_offset: point(px(0.), px(0.)),
-            pages: 1,
+            scope: history::Scope::default(),
+            search: None,
             visible: false,
             serial: 0,
             read_busy: false,
             dirty: false,
-            action_busy: false,
+            actions: Vec::new(),
             note: None,
             origins: Default::default(),
             stage_fold: Default::default(),
@@ -396,8 +417,11 @@ impl Transfers {
         let mut bytes = (p.active.capacity() + p.history.capacity()) * size_of::<Summary>()
             + p.origins.capacity() * size_of::<ylmcl_contract::DownloadOriginActivity>();
         for task in p.active.iter().chain(&p.history) {
-            bytes += task.task_id.capacity() + task.execution_id.capacity() + task.title.capacity()
-                + task.kind.capacity() + task.phase.capacity()
+            bytes += task.task_id.capacity()
+                + task.execution_id.capacity()
+                + task.title.capacity()
+                + task.kind.capacity()
+                + task.phase.capacity()
                 + task.instance_id.as_ref().map_or(0, String::capacity);
         }
         if let Some(Ok(detail)) = &p.detail {
@@ -420,6 +444,11 @@ impl Transfers {
     pub(crate) fn leave(&mut self) {
         // Rebuilt from the current shelf on every entry.
         self.game_labels = Default::default();
+        self.search = None;
+        self.stop_observing();
+    }
+
+    fn stop_observing(&mut self) {
         if self.pending_game.take().is_some() {
             self.note = None;
         }
@@ -461,7 +490,9 @@ impl Transfers {
     pub(crate) fn resume(&mut self, cx: &mut Context<Self>) {
         // A control request can fail while the window is parked. Resubscribing
         // to progress must not acknowledge that result on the user's behalf.
-        self.leave();
+        // set_page has just supplied the current display names. Restart the
+        // subscription without throwing away what the shelf handed us.
+        self.stop_observing();
         if let Some(page) = &mut self.page {
             page.detail = None;
         }
@@ -494,10 +525,14 @@ impl Transfers {
         let serial = self.serial;
         let svc = self.service.clone();
         let id = self.selected.clone();
-        let pages = self.pages;
+        let scope = self.scope.clone();
         // History only needs a new snapshot when the engine revision or
         // requested count changes. Detail progress can change independently.
-        let known = self.page.as_ref().map(|p| p.history_revision);
+        let known = self
+            .page
+            .as_ref()
+            .filter(|p| p.scope == scope)
+            .map(|p| p.history_revision);
         let show_origins = self.origins.open();
         let receipt = self
             .page
@@ -508,7 +543,7 @@ impl Transfers {
             let live = svc.active_downloads();
             let history_revision = live.revision;
             let history = if known != Some(history_revision) {
-                let history = svc.download_history_prefix(pages);
+                let history = scope.load(&svc);
                 Some((
                     history.tasks,
                     history.next_offset.is_some(),
@@ -529,7 +564,16 @@ impl Transfers {
             } else {
                 vec![]
             };
-            (live, history, history_revision, detail, id, origins, reuse)
+            (
+                live,
+                history,
+                history_revision,
+                scope,
+                detail,
+                id,
+                origins,
+                reuse,
+            )
         });
         cx.spawn(async move |view, cx| {
             let r = task.await;
@@ -537,7 +581,20 @@ impl Transfers {
                 if s.serial == serial && s.visible {
                     s.read_busy = false;
                     match r {
-                        Ok((live, history, history_revision, detail, id, origins, reuse)) => {
+                        Ok((
+                            live,
+                            history,
+                            history_revision,
+                            scope,
+                            detail,
+                            id,
+                            origins,
+                            reuse,
+                        )) => {
+                            if scope != s.scope {
+                                s.read(cx);
+                                return;
+                            }
                             #[cfg(all(windows, feature = "ui-replay"))]
                             {
                                 s.reads += 1;
@@ -555,6 +612,11 @@ impl Transfers {
                             // Membership may change between the two snapshots.
                             // Show each task once until the next engine notification.
                             history.retain(|h| !live.tasks.iter().any(|t| t.task_id == h.task_id));
+                            if history.is_empty() && !more && scope.offset > 0 {
+                                s.scope.offset = 0;
+                                s.read(cx);
+                                return;
+                            }
                             if s.selected == id
                                 && detail.as_ref().is_some_and(|r| {
                                     r.as_ref().is_ok_and(|d| {
@@ -574,6 +636,7 @@ impl Transfers {
                             }
                             s.page = Some(SnapshotPage {
                                 origins,
+                                scope,
                                 active: live.tasks,
                                 history_revision,
                                 history,
@@ -669,6 +732,35 @@ impl Transfers {
             .then_some((detail.task_id.as_str(), detail.execution_id.as_str()))
     }
 
+    fn action_pending(&self) -> Option<&'static str> {
+        let selected = self.active_attempt()?;
+        self.actions
+            .iter()
+            .find(|p| p.key() == selected)
+            .map(|p| p.label)
+    }
+
+    fn begin_action(&mut self, id: &str, execution: &str, label: &'static str) -> bool {
+        if self.active_attempt() != Some((id, execution)) || self.action_pending().is_some() {
+            return false;
+        }
+        self.note = None;
+        self.actions.push(PendingAction {
+            task: id.to_owned(),
+            execution: execution.to_owned(),
+            label,
+        });
+        true
+    }
+
+    fn end_action(&mut self, target: (&str, &str)) -> bool {
+        self.actions.retain(|p| p.key() != target);
+        self.selected.as_deref() == Some(target.0)
+            && self
+                .active_attempt()
+                .is_none_or(|current| current == target)
+    }
+
     fn check_receipt(&mut self, r: ylmcl_contract::ResourceReceipt, cx: &mut Context<Self>) {
         let Some((task_id, execution_id)) = self.active_attempt() else {
             return;
@@ -711,37 +803,37 @@ impl Transfers {
     }
 
     fn dismiss(&mut self, id: String, exec: String, cx: &mut Context<Self>) {
-        if self.action_busy || !self.confirming(&id, &exec) {
+        if !self.confirming(&id, &exec) || !self.begin_action(&id, &exec, "正在移除记录…") {
             return;
         }
         let svc = self.service.clone();
-        self.action_busy = true;
-        let target = id.clone();
+        let target = (id.clone(), exec.clone());
         let task = self.runtime.spawn_blocking(move || {
-            let snap = svc.download_status(&id).map_err(|e| e.message)?;
-            if snap.execution_id != exec {
-                return Err("任务执行已变化，请刷新后重试。".into());
-            }
-            svc.dismiss_download(&id).map_err(|e| e.message)
+            svc.dismiss_download_attempt(&id, Some(&exec))
+                .map_err(|e| e.message)
         });
         cx.spawn(async move |v, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = v.update(cx, |s, cx| {
-                s.action_busy = false;
-                s.finish_dismiss(&target, r, cx);
+                s.finish_dismiss((&target.0, &target.1), r, cx);
                 cx.notify()
             });
         })
         .detach();
         cx.notify()
     }
-    fn finish_dismiss(&mut self, target: &str, result: Result<(), String>, cx: &mut Context<Self>) {
+    fn finish_dismiss(
+        &mut self,
+        target: (&str, &str),
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
         // The disk can finish after the player has opened another receipt.
         // Never reset its confirmation, note or scroll position.
         if result.is_ok() {
-            cx.emit(TaskNav::Retired(target.to_owned()));
+            cx.emit(TaskNav::Retired(target.0.to_owned()));
         }
-        if self.selected.as_deref() != Some(target) {
+        if !self.end_action(target) {
             if result.is_ok() && self.visible {
                 self.read(cx);
             }
@@ -753,7 +845,10 @@ impl Transfers {
                 self.page = None;
                 self.select(None, cx);
             }
-            Err(e) => self.note = Some(e),
+            Err(e) => {
+                self.note = Some(e);
+                self.read(cx);
+            }
         }
     }
 
@@ -762,43 +857,51 @@ impl Transfers {
         id: String,
         execution: String,
         action: Option<DownloadAction>,
+        wake: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.action_busy || self.selected.as_ref() != Some(&id) {
+        let label = match action {
+            None if wake => "正在重新连接…",
+            Some(DownloadAction::Cancel) => "正在取消…",
+            Some(DownloadAction::Pause) => "正在暂停…",
+            Some(DownloadAction::Resume) => "正在恢复…",
+            None => "正在重新提交…",
+        };
+        if !self.begin_action(&id, &execution, label) {
             return;
         }
-        self.action_busy = true;
         let svc = self.service.clone();
-        let target = id.clone();
-        let task = self.runtime.spawn_blocking(move || {
-            let current = svc.download_status(&id).map_err(|e| e.message)?;
-            if current.execution_id != execution {
-                return Err("任务已经进入下一次尝试，请刷新后重试".into());
-            }
-            match action {
-                Some(action) => match svc.control_download(&id, action).map_err(|e| e.message)? {
-                    true => Ok(None),
-                    false => Err("此阶段已不能执行该操作，请查看最新状态".to_owned()),
-                },
-                None => svc
-                    .retry_download(&id)
-                    .map(|job| match job.task_kind() {
-                        Kind::Install | Kind::Pack | Kind::PackImport => {
-                            Some(TaskNav::Observe(job.task_id))
-                        }
-                        Kind::Resource => {
-                            Some(TaskNav::ResourceRetry(job.task_id, job.execution_id))
-                        }
-                        _ => None,
-                    })
-                    .map_err(|e| e.message),
-            }
+        let target = (id.clone(), execution.clone());
+        let task = self.runtime.spawn_blocking(move || match action {
+            Some(action) => match svc
+                .control_download_attempt(&id, Some(&execution), action)
+                .map_err(|e| e.message)?
+            {
+                true => Ok(None),
+                false => Err("此阶段已不能执行该操作，请查看最新状态".to_owned()),
+            },
+            None if wake => match svc
+                .retry_waiting_download(&id, &execution)
+                .map_err(|e| e.message)?
+            {
+                true => Ok(None),
+                false => Err("等待状态已经变化，请查看最新进度。".into()),
+            },
+            None => svc
+                .retry_download_attempt(&id, Some(&execution))
+                .map(|job| match job.task_kind() {
+                    Kind::Install | Kind::Pack | Kind::PackImport => {
+                        Some(TaskNav::Observe(job.task_id))
+                    }
+                    Kind::Resource => Some(TaskNav::ResourceRetry(job.task_id, job.execution_id)),
+                    _ => None,
+                })
+                .map_err(|e| e.message),
         });
         cx.spawn(async move |view, cx| {
             let r = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
-                s.action_busy = false;
-                if s.selected.as_ref() == Some(&target) {
+                if s.end_action((&target.0, &target.1)) {
                     s.note = r.as_ref().err().cloned()
                 }
                 if let Ok(Some(event)) = r {
@@ -949,8 +1052,8 @@ mod parked_tests {
                 assert!(s.pending_game.is_none());
                 s.confirm_remove = Some(("newer".into(), "current".into()));
                 s.note = Some("newer".into());
-                s.finish_dismiss("older", Ok(()), cx);
-                s.finish_dismiss("older", Err("older".into()), cx);
+                s.finish_dismiss(("older", "before"), Ok(()), cx);
+                s.finish_dismiss(("older", "before"), Err("older".into()), cx);
                 assert_eq!(s.selected.as_deref(), Some("newer"));
                 assert!(s.confirming("newer", "current"));
                 assert_eq!(s.note.as_deref(), Some("newer"));
@@ -962,6 +1065,49 @@ mod parked_tests {
                 assert!(s.pending_game.is_none());
                 assert!(s.note.is_none());
                 assert!(s.confirm_remove.is_none());
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn checkpoint_only_disables_its_own_attempt(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let service = Arc::new(AppService::new(Default::default()).unwrap());
+        cx.update(|cx| {
+            let view = cx.new(|_| Transfers::new(service, runtime.handle().clone(), Default::default()));
+            view.update(cx, |s, cx| {
+                let show = |s: &mut Transfers, task: &str, execution: &str| {
+                    s.selected = Some(task.into());
+                    let detail: super::Snapshot = serde_json::from_value(serde_json::json!({
+                        "task_id":task, "execution_id":execution, "execution":ylmcl_contract::DownloadExecutionDetails::default(),
+                        "attempt":1, "kind":"pack", "title":task, "state":"running", "phase":"awaiting_files",
+                        "created_unix_ms":0, "updated_unix_ms":0, "stages":[], "network_bytes":0, "total_bytes_complete":false,
+                        "can_pause":false, "can_resume":false, "can_cancel":true, "can_retry":false, "previous_attempts":[]
+                    })).unwrap();
+                    s.page = Some(super::SnapshotPage{
+                        active:vec![],scope:Default::default(),history:vec![],more:false,issues:vec![],
+                        detail:Some(Ok(detail)),history_revision:0,origins:vec![],
+                    });
+                };
+                show(s, "a", "old");
+                assert!(s.begin_action("a", "old", "cancel"));
+                assert!(!s.begin_action("a", "old", "again"));
+                show(s, "b", "other");
+                assert!(s.action_pending().is_none());
+                assert!(!s.begin_action("a", "old", "stale"));
+                assert!(s.begin_action("b", "other", "pause"));
+                show(s, "a", "new");
+                assert!(s.action_pending().is_none());
+                assert!(s.begin_action("a", "new", "new cancel"));
+                s.note = Some("new note".into());
+                s.finish_dismiss(("a", "old"), Err("stale".into()), cx);
+                assert_eq!(s.note.as_deref(), Some("new note"));
+                assert_eq!(s.action_pending(), Some("new cancel"));
+                assert!(s.end_action(("a", "new")));
+                show(s, "b", "other");
+                assert_eq!(s.action_pending(), Some("pause"));
+                assert!(s.end_action(("b", "other")));
+                assert!(s.actions.is_empty());
             });
         });
     }
@@ -1046,6 +1192,9 @@ fn received_time(ms: u64) -> Option<String> {
 
 impl Render for Transfers {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.selected.is_none() && self.search.is_none() {
+            self.init_search(w, cx);
+        }
         let t = cx.theme();
         let back = if self.selected.is_some() {
             Button::new("back-to-tasks")
@@ -1098,7 +1247,10 @@ impl Render for Transfers {
             } else {
                 state_color(detail.state, cx)
             };
-            let blurb = if pending {
+            let action = self.action_pending();
+            let blurb = if let Some(label) = action {
+                label
+            } else if pending {
                 "待补齐文件"
             } else if detail.state == State::Succeeded {
                 completion_title(detail.task_kind())
@@ -1156,7 +1308,7 @@ impl Render for Transfers {
                 body = body.child(ui::note(e.clone(), cx))
             }
             if self.waiting_pack().is_some() {
-                body = body.child(Self::supply_panel(detail, cx));
+                body = body.child(Self::supply_panel(detail, action.is_some(), cx));
             }
             let pack = detail.task_kind().is_pack();
             let recovery = pack_recovery(
@@ -1166,7 +1318,14 @@ impl Render for Transfers {
                 detail.instance_id.is_some(),
             );
             let recover_import = recovery.is_some() && detail.instance_id.is_none();
-            let retry_label = recovery.unwrap_or("重试任务");
+            let wake = detail.state == State::Running
+                && detail.phase == "waiting_network"
+                && detail.can_cancel;
+            let retry_label = if wake {
+                "立即重试"
+            } else {
+                recovery.unwrap_or("重试任务")
+            };
             let mut controls = ui::row().flex_wrap();
             if detail.state == State::Failed
                 && detail.task_kind() == Kind::Resource
@@ -1182,7 +1341,7 @@ impl Render for Transfers {
                 (detail.can_pause, "暂停", Some(DownloadAction::Pause)),
                 (detail.can_resume, "继续", Some(DownloadAction::Resume)),
                 (detail.can_cancel, "取消任务", Some(DownloadAction::Cancel)),
-                (detail.can_retry, retry_label, None),
+                (detail.can_retry || wake, retry_label, None),
             ] {
                 if allowed {
                     let id = detail.task_id.clone();
@@ -1191,9 +1350,9 @@ impl Render for Transfers {
                         Button::new(label)
                             .outline()
                             .label(label)
-                            .disabled(self.action_busy)
+                            .disabled(self.action_pending().is_some())
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.act(id.clone(), exec.clone(), action, cx)
+                                s.act(id.clone(), exec.clone(), action, wake, cx)
                             })),
                     )
                 }
@@ -1398,9 +1557,9 @@ impl Render for Transfers {
                             Button::new("check-receipt")
                                 .outline()
                                 .label("核对文件收据")
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.check_receipt(r.clone(), cx)
-                                })),
+                                .on_click(
+                                    cx.listener(move |s, _, _, cx| s.check_receipt(r.clone(), cx)),
+                                ),
                         ),
                     );
             }
@@ -1410,7 +1569,12 @@ impl Render for Transfers {
             {
                 body = body.child(ui::section("正在处理的文件"));
                 for f in &a.current_files {
-                    body = body.child(format!("{} · {}", f.role, f.name))
+                    let role = if f.role == "pack_file" {
+                        "整合包"
+                    } else {
+                        &f.role
+                    };
+                    body = body.child(format!("{role} · {}", f.name))
                 }
             }
             if terminal {
@@ -1431,7 +1595,7 @@ impl Render for Transfers {
                             } else {
                                 "移除任务记录"
                             })
-                            .disabled(self.action_busy)
+                            .disabled(action.is_some())
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.confirm_remove = Some((task.clone(), execution.clone()));
                                 cx.notify()
@@ -1458,6 +1622,7 @@ impl Render for Transfers {
                                 Button::new("keep-task")
                                     .outline()
                                     .label("保留记录")
+                                    .disabled(action.is_some())
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.confirm_remove = None;
                                         cx.notify()
@@ -1467,7 +1632,7 @@ impl Render for Transfers {
                                 Button::new("confirm-remove-task")
                                     .danger()
                                     .label(if recover_import { "确认放弃导入" } else { "确认移除记录" })
-                                    .disabled(self.action_busy)
+                                    .disabled(action.is_some())
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         s.dismiss(id.clone(), exec.clone(), cx)
                                     })),
@@ -1620,7 +1785,9 @@ impl Render for Transfers {
             }
         } else {
             let pending = page.active.iter().filter(|t| waiting(t)).count();
-            if page.active.is_empty() && page.history.is_empty() {
+            let has_history =
+                !page.history.is_empty() || !self.scope.initial() || self.scope != page.scope;
+            if page.active.is_empty() && !has_history && page.issues.is_empty() {
                 body = body.child(
                     ui::panel(cx)
                         .py_6()
@@ -1661,7 +1828,6 @@ impl Render for Transfers {
             for (label, rows, count, needs_input) in [
                 ("待补齐文件", &page.active, pending, true),
                 ("进行中", &page.active, page.active.len() - pending, false),
-                ("任务历史", &page.history, page.history.len(), false),
             ] {
                 if count == 0 {
                     continue;
@@ -1682,94 +1848,21 @@ impl Render for Transfers {
                             r.child(ui::note("补齐后会自动继续安装。", cx))
                         }),
                 );
-                for task in rows.iter().filter(|t| waiting(t) == needs_input) {
-                    let id = task.task_id.clone();
-                    let title = self.label(&task.title, task.instance_id.as_deref());
-                    let (ink, status) = if needs_input {
-                        (waiting_ink(cx), "去补齐")
-                    } else {
-                        (
-                            state_color(task.state, cx),
-                            task_activity(task.state, task.task_kind(), &task.phase),
-                        )
-                    };
-                    body = body.child(
-                        Button::new(SharedString::from(format!("task-{id}")))
-                            .ghost()
-                            .accessibility_label(format!("查看任务：{title} · {status}"))
-                            .tooltip(format!("{title} · {status}"))
-                            .w_full()
-                            .h(px(68.))
-                            .rounded(px(12.))
-                            .bg(if needs_input {
-                                ink.opacity(0.09)
-                            } else {
-                                t.secondary
-                            })
-                            .child(
-                                ui::row()
-                                    .w_full()
-                                    .gap_4()
-                                    .px_1()
-                                    .child(
-                                        div()
-                                            .size(px(40.))
-                                            .flex_shrink_0()
-                                            .rounded(px(10.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .bg(ink.opacity(0.095))
-                                            .child(
-                                                component::Icon::from(kind_icon(task.task_kind()))
-                                                    .size(px(19.))
-                                                    .text_color(ink),
-                                            ),
-                                    )
-                                    .child(
-                                        ui::column()
-                                            .flex_1()
-                                            .gap(px(2.))
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .truncate()
-                                                    .text_size(px(15.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(title),
-                                            )
-                                            .children(
-                                                received_time(task.created_unix_ms)
-                                                    .map(|v| ui::note(v, cx)),
-                                            ),
-                                    )
-                                    .child(ui::tag(status, ink))
-                                    .child(
-                                        ui::icon(Glyph::ChevronRight)
-                                            .text_color(t.muted_foreground),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                clear_download_notice(w, cx);
-                                s.select(Some(id.clone()), cx);
-                            })),
-                    );
-                }
+                body = body.children(
+                    rows.iter()
+                        .filter(|t| waiting(t) == needs_input)
+                        .map(|t| self.task_row(t, cx)),
+                );
             }
-            if page.more {
-                body = body.child(
-                    Button::new("older-tasks")
-                        .outline()
-                        .label("更多历史任务")
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.pages += 1;
-                            s.page = None;
-                            s.serial += 1;
-                            s.read_busy = false;
-                            s.read(cx);
-                            cx.notify()
-                        })),
-                )
+            if has_history {
+                body = body.child(self.history_controls(page, cx));
+                if self.scope != page.scope {
+                    body = body.child(ui::note("正在查找任务…", cx));
+                } else if page.history.is_empty() {
+                    body = body.child(self.no_matches(cx));
+                } else {
+                    body = body.children(page.history.iter().map(|task| self.task_row(task, cx)));
+                }
             }
             for msg in &page.issues {
                 body = body.child(

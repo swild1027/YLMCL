@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui;
+use crate::ui::{self, status};
 use gpui_kit::assets::IconName;
 use gpui_kit::{
     component::{
@@ -9,21 +9,6 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 use ylmcl_contract::VersionScanState;
-
-fn status(id: &'static str, text: String, alert: bool, cx: &App) -> impl IntoElement {
-    div()
-        .id(id)
-        .role(if alert { Role::Alert } else { Role::Status })
-        .aria_label(text.clone())
-        .test_support()
-        .text_sm()
-        .text_color(if alert {
-            cx.theme().danger
-        } else {
-            cx.theme().muted_foreground
-        })
-        .child(text)
-}
 
 impl Discovery {
     fn scan_tools(&self, cx: &Context<Self>) -> Div {

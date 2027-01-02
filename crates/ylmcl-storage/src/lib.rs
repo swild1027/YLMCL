@@ -8,14 +8,29 @@
 //! same-volume temporary files, SHA-1 verification, atomic replacement, JSON
 //! transactions, and crash-recoverable install transactions.
 
+static OBSERVER: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+pub fn observe_diagnostics(observer: fn(&str)) {
+    let _ = OBSERVER.set(observer);
+}
+#[doc(hidden)]
+pub fn emit_diagnostic(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    if let Some(observe) = OBSERVER.get() {
+        let message = args.to_string();
+        observe(&message);
+        let _ = writeln!(std::io::stderr().lock(), "{message}");
+    } else {
+        let _ = writeln!(std::io::stderr().lock(), "{args}");
+    }
+}
+
 /// Emit optional host diagnostics without making console availability part of
 /// a file/transfer transaction. Keep business errors and durable receipts on
 /// their normal channels. In particular a GUI may inherit a closed stderr pipe.
 #[macro_export]
 macro_rules! diagnostic {
     ($($arg:tt)*) => {{
-        use ::std::io::Write as _;
-        let _ = ::std::writeln!(::std::io::stderr().lock(), $($arg)*);
+        $crate::emit_diagnostic(::std::format_args!($($arg)*));
     }};
 }
 

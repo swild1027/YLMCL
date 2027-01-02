@@ -11,17 +11,7 @@ impl AppService {
         id: &str,
         action: ylmcl_contract::DownloadAction,
     ) -> Result<bool, CommandError> {
-        use ylmcl_contract::DownloadAction;
-        let job = self.tasks.get(id)?;
-        if job.is_finished() || !job.is_live() {
-            return Ok(false);
-        }
-        match action {
-            DownloadAction::Cancel => Ok(job.request_cancel()),
-            DownloadAction::Pause | DownloadAction::Resume => {
-                Ok(job.set_paused(matches!(action, DownloadAction::Pause)))
-            }
-        }
+        self.control_download_attempt(id, None, action)
     }
 
     /// Ask the running job to stop. `cancelled: false` means the job had

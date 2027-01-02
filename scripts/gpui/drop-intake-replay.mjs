@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { crc32, deflateSync } from "node:zlib";
 import { u16, u32, zip } from "./sample-zip.mjs";
-import { mkdir, writeFile, readFile, realpath, rm, copyFile, lstat } from "node:fs/promises";
+import { mkdir, writeFile, readFile, readdir, realpath, rm, copyFile, lstat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { startReplay } from "./agent-client.mjs";
 
@@ -14,6 +14,7 @@ assert(binary && output && ["player", "operator", "mcdr", "write", "extra"].incl
 const profile = ["operator","mcdr"].includes(mode) ? "operator" : "player";
 const root = resolve(output);
 await mkdir(root);
+process.env.TEMP = process.env.TMP = root;
 process.env.APPDATA = join(root, "data");
 await mkdir(process.env.APPDATA);
 for (const k of [
@@ -71,6 +72,8 @@ const capture = async (key) => {
 const enter = (...names) => call("file_drop", { action: "enter", names });
 const release = () => call("file_drop", { action: "submit" });
 const drop = async (...names) => {
+  // Let a just-dismissed GPUI dialog finish leaving the hit-test tree.
+  await pause(320);
   if (names.length === 1) {
     const r = await call("file_drop", { action: "shell", names });
     assert.equal(r.shell_copy, true);
@@ -307,7 +310,11 @@ async function verifyPacks() {
     assert.equal((await status()).intake.tasks, 0);
     await click("pack-cancel");
     await wait("pack-install", true);
-    await pause(120);
+    await pause(340);
+    if(file === packs[0][0]) {
+      await click("drop-dismiss-global");
+      await wait("drop-resume-global", true);
+    }
   }
   for (const files of [["冲突.zip"], ["坏包.zip"], ["模组.jar", "屏幕.png"]]) {
     await drop(...files);
@@ -360,28 +367,29 @@ async function player() {
   await capture("07-world");
   await click("cancel-world");
   await drop("模组.jar");
-  await wait("drop-game-0");
-  await click("drop-game-0");
-  await wait("drop-mod-install");
+  await wait("drop-resource-warning");
+  assert(!(await all()).some(c=>c.id==="drop-game-0"));
   await capture("08-mod");
-  await click("drop-mod-cancel");
+  await click("drop-cancel-resource");
   await drop("方块.zip");
-  await wait("drop-game-0");
-  await click("drop-game-0");
+  await wait("drop-resource-warning");
+  await click("drop-advanced");
   await wait("simple-pack-review");
   await capture("09-resource");
   await click("addon-customize");
   await wait("addon-pick-file");
   await capture("09-resource-options");
   await escape();
+  await click("back-instance");
   await drop("天光.zip");
   await wait("drop-game-0");
-  await click("drop-game-0");
-  await wait("simple-pack-review");
+  assert.equal((await all()).filter(c=>c.id?.startsWith("drop-game-")).length,3);
   await capture("09-shader");
-  await escape();
+  await click("local-drop-dismiss");
+  await pause(360);
   await drop("对单.json");
   await wait("drop-game-0");
+  await pause(350);
   await click("drop-game-0");
   await wait("friend-checklist-result");
   await capture("10-checklist");
@@ -402,13 +410,17 @@ async function writeActions() {
   await wait("locate-world-result");
   await capture("world-committed");
   await drop("模组.jar");
-  await click("drop-game-0");
-  await wait("drop-mod-install");
-  await click("drop-mod-install");
-  await wait("mods-notice");
+  await wait("drop-resource-warning");
+  await click("drop-install-anyway");
+  await pause(410);
+  const profile=(await readdir(root)).find(n=>n.startsWith("ylmcl-ui-replay-"));
+  const chosen=(await call("inspect",{query:"player-stage"})).managed;
+  assert(/^i-[a-f0-9-]+$/.test(chosen));
+  assert.deepEqual(await readFile(join(root,profile,"instances",chosen,"game/mods/模组.jar")),await readFile(join(files,"模组.jar")));
   await capture("mod-committed");
   await drop("方块.zip");
-  await click("drop-game-0");
+  await wait("drop-resource-warning");
+  await click("drop-advanced");
   await wait("simple-pack-review");
   await capture("resource-confirm");
   await click("addon-apply");

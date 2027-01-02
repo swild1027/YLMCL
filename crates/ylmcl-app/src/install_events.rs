@@ -804,6 +804,7 @@ pub(crate) fn install_error(error: OrchestratorError) -> CommandError {
         OrchestratorError::Download(download) => match download {
             DownloadError::AllSourcesCooling { .. } => ErrorCode::SourceCooling,
             DownloadError::Http { .. }
+            | DownloadError::InterruptedBody { .. }
             | DownloadError::NetworkTimeout { .. }
             | DownloadError::Status { .. } => ErrorCode::NetworkFailed,
             _ => ErrorCode::InstallFailed,

@@ -29,6 +29,8 @@ pub mod materials;
 pub mod mirror;
 mod progress;
 mod rate;
+mod recovery;
+pub use recovery::{network_changed, NetworkWait, RecoveryQueue, RetryTicket};
 
 pub use adaptive::{
     AdaptiveConfig, ConcurrencyAction, ConcurrencyDecision, ConcurrencyReport, WindowMetrics,
@@ -43,4 +45,6 @@ pub use manager::{
     PART_META_SUFFIX, PART_SUFFIX,
 };
 pub use mirror::{expand_sources, mirror_url, DownloadSourceMode, BMCLAPI_BASE};
-pub use progress::{download_progress_channel, DownloadProgressObserver, DownloadProgressReceiver};
+pub use progress::{
+    download_progress_channel, DownloadProgressObserver, DownloadProgressReceiver, TransferMeter,
+};

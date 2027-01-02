@@ -100,29 +100,23 @@ impl Portrait {
             .pt_2()
             .px_4()
             .pb_3()
-            .child(crate::intake::form_target(cx, move |s, paths, w, cx| {
+            .child(crate::intake::form_target(cx, move |s, _, cx| {
                 if s.changing_skin()
                     || s.picker_open
                     || s.collection
                         .as_ref()
                         .is_none_or(|b| b.draft.is_some() || b.reading)
                 {
-                    w.push_notification("请先保存或取消正在试穿的皮肤。", cx);
                     return;
                 }
-                let work = FileWork::Tokio(s.runtime.clone());
-                crate::intake::modal_file(paths, &work, w, cx, move |s, kind, path, w, cx| {
-                    if s.collection_epoch != epoch {
-                        return;
+                crate::intake::receive_file(cx, move |s, kind, path, _, cx| {
+                    if s.collection_epoch != epoch || s.changing_skin() || s.picker_open
+                        || s.collection.as_ref().is_none_or(|b| b.draft.is_some() || b.reading)
+                        || !matches!(kind, ylmcl_app::intake::Kind::Skin | ylmcl_app::intake::Kind::Image) {
+                        return false;
                     }
-                    if matches!(
-                        kind,
-                        ylmcl_app::intake::Kind::Skin | ylmcl_app::intake::Kind::Image
-                    ) {
-                        s.import_to_collection(path, cx);
-                    } else {
-                        w.push_notification("衣柜只接受 PNG 皮肤。", cx)
-                    }
+                    s.import_to_collection(path, cx);
+                    true
                 })
             }))
             .child(bar)

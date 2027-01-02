@@ -147,7 +147,7 @@ impl Fixture {
         }
         let games: &[(&str, &str)] = match variant.as_str() {
             "empty" | "recovery" | "forge-flow" => &[],
-            "installed" | "worlds" => &[
+            "installed" | "worlds" | "resource-drop" => &[
                 ("云杉溪谷", "1.21.1"),
                 ("日落群岛", "1.20.1"),
                 ("极地列车", "1.21.1"),
@@ -161,6 +161,13 @@ impl Fixture {
                 ),
             ],
             "one" | "storage" => &[("云杉溪谷", "1.21.1")],
+            "task-history" => &[
+                ("白桦林远征", "1.21.1"), ("星空铁路", "1.20.1"), ("白桦林建造", "1.21.1"),
+                ("旅行背包", "1.21.1"), ("北方农场", "1.21.1"), ("村庄漫游", "1.21.1"),
+                ("海风小镇", "1.21.1"), ("雪峰步道", "1.21.1"), ("地下铁道", "1.21.1"),
+                ("空岛挑战", "1.21.1"), ("南方森林", "1.21.1"), ("雨后山谷", "1.21.1"),
+                ("月光营地", "1.21.1"), ("节日小屋", "1.21.1"),
+            ],
             _ => &[
                 ("林间生存 · 回放样本", "1.21.1"),
                 ("岛屿建筑 · 回放样本", "1.20.1"),
@@ -168,11 +175,19 @@ impl Fixture {
         };
         let mut selected = None;
         for &(name, version) in games {
+            let mut request = CreateInstanceRequest::new(name, version);
+            if variant == "resource-drop" && name == "日落群岛" {
+                request.components.push(ylmcl_contract::InstanceComponent {
+                    id: "fabric".into(),
+                    version: "0.16.10".into(),
+                    source: None,
+                });
+            }
             let item = service
-                .create_instance(CreateInstanceRequest::new(name, version))
+                .create_instance(request)
                 .map_err(|e| io::Error::other(e.message))?;
-            if selected.is_none()
-                && matches!(variant.as_str(), "installed" | "twins" | "one" | "storage" | "worlds")
+            if variant == "task-history" || (selected.is_none()
+                && matches!(variant.as_str(), "installed" | "twins" | "one" | "storage" | "worlds" | "resource-drop"))
             {
                 // Full installer and task registry, loopback files, no game classes.
                 let _runtime = runtime.enter();
@@ -189,7 +204,7 @@ impl Fixture {
                     ))
                     .into());
                 }
-                if variant == "installed" {
+                if matches!(variant.as_str(), "installed" | "resource-drop") {
                     for folder in ["Snowcap", "Snowcap Copy"] {
                         let dir = item.game_dir.join("saves").join(folder);
                         std::fs::create_dir_all(&dir)?;
@@ -231,7 +246,7 @@ impl Fixture {
         }
         if matches!(
             variant.as_str(),
-            "empty" | "recovery" | "installed" | "twins" | "one" | "storage" | "worlds" | "forge-flow"
+            "empty" | "recovery" | "installed" | "twins" | "one" | "storage" | "worlds" | "forge-flow" | "resource-drop"
         ) {
             return Ok(Self {
                 service,

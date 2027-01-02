@@ -169,7 +169,14 @@ node scripts/gpui/drop-intake-replay.mjs <exe> <新目录> player
 node scripts/gpui/drop-intake-replay.mjs <exe> <新目录> write
 node scripts/gpui/drop-intake-replay.mjs <exe> <新目录> operator <本机测试签名套件.zip>
 node scripts/gpui/drop-intake-replay.mjs <exe> <新目录> extra <本机测试签名套件.zip>
+node scripts/gpui/resource-drop-replay.mjs <exe> <新目录> compact
+node scripts/gpui/resource-drop-replay.mjs <exe> <新目录> light
+node scripts/gpui/delete-instance-replay.mjs <exe> <新目录> light 6300
+node scripts/gpui/mod-desk-replay.mjs <exe> <新目录> compact
+node scripts/gpui/task-history-replay.mjs <exe> <新目录> light
 ```
+
+资源回放核对候选排序、加载器要求、原件变化、覆盖保护、存档选择及同一批中部分成功。删除回放在清理期间打开另一份游戏，再检查所处页面和相邻游戏文件。界面恢复与磁盘结束分别计时，脚本时间含等待、轮询和截图开销。模组回放检查依赖提醒和撤销，任务回放检查历史翻页、游戏名筛选和从详情返回。
 
 `file_drop` 的 `action` 可为 `enter`、`submit`、`cancel` 或 `shell`。只接收该回放目录下带测试标记的 `drop-samples` 内的文件名。前三者使用 GPUI 窗内事件，可以观察拖入而不松手、取消和批量选择。最后一种由 Windows Shell 创建单项文件数据对象，在同一 GUI 线程上调用本窗口注册的 OLE 接收器。回放不触碰系统剪贴板，不移动系统鼠标。它未验证资源管理器到启动器的物理手势、跨进程权限差异和窗口管理器行为。
 

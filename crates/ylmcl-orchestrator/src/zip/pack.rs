@@ -380,19 +380,37 @@ impl PackArchive {
             .ok_or_else(|| format!("zip entry {name} not found"))
     }
 
+    /// Read an ordinary member without writing a temporary file. Bound both
+    /// the header and the actual decompressed stream, including a CRC read.
+    pub fn visit_member(
+        &mut self,
+        name: &str,
+        consume: impl FnOnce(&mut dyn Read, u64) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let index = self
+            .member_index(name)
+            .ok_or_else(|| format!("zip entry {name} not found"))?;
+        let entry = self.zip.by_index(index).map_err(|e| e.to_string())?;
+        let size = entry.size();
+        if entry.enclosed_name().is_none()
+            || entry.is_symlink()
+            || !entry.is_file()
+            || size > MAX_UNPACKED_BYTES
+        {
+            return Err(format!("unsafe zip entry: {name}"));
+        }
+        let mut reader = entry.take(size + 1);
+        consume(&mut reader, size)?;
+        if reader.limit() != 1 || reader.read(&mut [0]).map_err(|e| e.to_string())? != 0 {
+            return Err(format!("uncompressed size mismatch for {name}"));
+        }
+        Ok(())
+    }
+
     /// Stream a single verified archive member into caller-owned private staging.
     pub fn copy_member(&mut self, name: &str, target: &Path, limit: u64) -> Result<(), String> {
         let index = self
-            .zip
-            .index_for_name_raw(name.as_bytes())
-            .or_else(|| {
-                self.zip.file_names_raw().position(|raw| {
-                    raw.iter()
-                        .copied()
-                        .map(|byte| if byte == b'\\' { b'/' } else { byte })
-                        .eq(name.bytes())
-                })
-            })
+            .member_index(name)
             .ok_or_else(|| format!("zip entry {name} not found"))?;
         let mut remaining = limit.min(MAX_UNPACKED_BYTES);
         copy_entry(

@@ -108,6 +108,27 @@ async fn run_pack(cancel: bool) {
     tokio::time::timeout(Duration::from_secs(8), healthy.notified())
         .await
         .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let live = app.download_status(&task.task_id).unwrap();
+            if live.phase == "waiting_server" {
+                let reason = live.control_reason.as_deref().unwrap();
+                assert!(
+                    reason.contains("6 项") && reason.contains("自动重试"),
+                    "{reason}"
+                );
+                assert!(live.can_pause && live.can_cancel && !live.can_retry);
+                assert!(!app
+                    .retry_waiting_download(&task.task_id, &task.execution_id)
+                    .unwrap());
+                AppService::network_changed();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("cooling files must remain visible");
     if cancel {
         assert!(app
             .control_download(&task.task_id, DownloadAction::Cancel)

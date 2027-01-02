@@ -20,18 +20,22 @@ use ylmcl_contract::{
     ModUpdateApplyRequest, ModUpdateApplyResponse, ModUpdateCandidate, ModUpdateRow,
     ModUpdateState, PageRequest, RemoveLocalModRequest, RemoveLocalModResponse, ResourceFile,
     ResourceFilesRequest, ResourceHandleRequest, ResourceInstallRequest, ResourceReceipt,
-    ResourceSetEnabledRequest, ResourceSource, SetLocalModEnabledRequest, VersionPoolIssue,
+    ResourceSource, SetLocalModEnabledRequest, VersionPoolIssue,
 };
 use ylmcl_orchestrator::zip::PackArchive;
 use ylmcl_storage::{
     deployment::{CheckedFile, Identity},
-    hash_bytes, sha1_hex, HashAlgorithm,
+    hash_bytes,
+    jar_index::{JarIndex, JarObservation},
+    sha1_hex, HashAlgorithm,
 };
 
 use crate::{resource_install, resource_source, runtime, AppService};
 
 mod batch;
-pub use batch::{ModBatchReport, ModToggleOutcome};
+mod review;
+pub use batch::{ModBatchReport, ModImpact, ModToggleDecision, ModToggleOutcome};
+pub use review::{ModImportPreview, ModReview};
 
 const MAX_METADATA_BYTES: usize = 1024 * 1024;
 const METADATA_ENTRIES: &[&str] = &[
@@ -47,7 +51,7 @@ const METADATA_ENTRIES: &[&str] = &[
 fn storage_error(path: &Path, action: &str, error: impl std::fmt::Display) -> CommandError {
     CommandError::new(
         ErrorCode::InstallFailed,
-        format!("cannot {action} {}: {error}", path.display()),
+        format!("无法{action}“{}”。{error}", path.display()),
     )
 }
 
@@ -430,17 +434,24 @@ fn collect_disk_rows(mods_dir: &Path) -> Result<DiskRows, CommandError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok((Vec::new(), issues))
         }
-        Err(error) => return Err(storage_error(mods_dir, "read", error)),
+        Err(error) => return Err(storage_error(mods_dir, "读取", error)),
     };
     let mut rows = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
+    for entry in entries {
+        let entry = entry.map_err(|e| storage_error(mods_dir, "读取", e))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| storage_error(&entry.path(), "检查", e))?;
         if !file_type.is_file() {
             continue;
         }
-        let mut base = entry.file_name().to_string_lossy().into_owned();
+        let Ok(mut base) = entry.file_name().into_string() else {
+            issues.push(VersionPoolIssue {
+                path: entry.path(),
+                message: "文件名无法准确显示，未将它作为可操作的模组。".into(),
+            });
+            continue;
+        };
         let enabled = !base
             .as_bytes()
             .last_chunk::<9>()
@@ -469,9 +480,18 @@ fn collect_disk_rows(mods_dir: &Path) -> Result<DiskRows, CommandError> {
         };
         rows.push((base, row));
     }
-    // Stable sort also preserves read_dir's last-file-wins behavior when a
-    // case-sensitive filesystem has several spellings of the disabled suffix.
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.sort_unstable_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.disabled.is_some().cmp(&b.1.disabled.is_some()))
+    });
+    if let Some(pair) = rows.windows(2).find(|pair| {
+        pair[0].0 == pair[1].0 && pair[0].1.disabled.is_some() && pair[1].1.disabled.is_some()
+    }) {
+        return Err(invalid_argument(format!(
+            "{} 有多份停用文件，请在模组文件夹中核对后刷新。",
+            pair[0].0
+        )));
+    }
     rows.dedup_by(|(base, next), (previous, row)| {
         if base != previous {
             return false;
@@ -485,9 +505,7 @@ fn collect_disk_rows(mods_dir: &Path) -> Result<DiskRows, CommandError> {
         if let (Some(active), Some(_)) = (&row.active, &row.disabled) {
             issues.push(VersionPoolIssue {
                 path: active.clone(),
-                message: format!(
-                    "{base} 同时存在启用和停用副本。请核对后移走不需要的一份；不会自动覆盖。"
-                ),
+                message: format!("{base} 同时有启用和停用两份文件。保留需要的一份，再刷新列表。"),
             });
         }
         true
@@ -511,6 +529,7 @@ fn describe_row(
         enabled,
         receipt,
         description,
+        None,
     )
 }
 
@@ -534,8 +553,12 @@ fn row_with_description(
     enabled: bool,
     receipt: Option<&ResourceReceipt>,
     description: (LocalModMetadata, Vec<ModIssue>),
+    observation: Option<&JarObservation>,
 ) -> LocalModRow {
-    let size_bytes = display_size(path).unwrap_or(0);
+    let size_bytes = observation
+        .map(JarObservation::size_bytes)
+        .or_else(|| display_size(path))
+        .unwrap_or(0);
     let (metadata, issues) = description;
     LocalModRow {
         row_id: row_id(&relative_path),
@@ -578,79 +601,12 @@ pub(crate) fn collect_rows_with(
     observed: Option<&[ResourceReceipt]>,
 ) -> Result<ListLocalModsResponse, CommandError> {
     let dirs = crate::game_files::GameDirs::load(data_dir, instance_id)?;
-    collect_in_dirs(data_dir, instance_id, use_index, observed, dirs)
+    collect_in_dirs(data_dir, instance_id, use_index, observed, dirs, None)
 }
 
-fn collect_in_dirs(
-    data_dir: &Path,
-    instance_id: &str,
-    use_index: bool,
-    observed: Option<&[ResourceReceipt]>,
-    dirs: crate::game_files::GameDirs,
-) -> Result<ListLocalModsResponse, CommandError> {
-    let root = dirs.root;
-    let writable = dirs.writable;
-    let mods_dir = writable.join("mods");
-    let (disk, mut issues) = collect_disk_rows(&mods_dir)?;
-    let cache = (use_index && disk.len() >= 16)
-        .then(|| ylmcl_storage::jar_index::JarIndex::open(&data_dir.join("cache/jars")))
-        .flatten();
-    let mut receipts = match observed {
-        Some(all) => all
-            .iter()
-            .filter(|r| is_mod_receipt(r))
-            .map(|r| (r.relative_path.to_ascii_lowercase(), r.clone()))
-            .collect(),
-        None => mod_receipts(data_dir, instance_id, &root),
-    };
-    let prefix = relative_mods_prefix(&root, &writable);
-    let inputs: Vec<_> = disk
-        .into_iter()
-        .map(|(base, files)| {
-            let relative_path = format!("{prefix}{base}");
-            let receipt = if receipts.is_empty() {
-                None
-            } else {
-                receipts.remove(&relative_path.to_ascii_lowercase())
-            };
-            (base, files, relative_path, receipt)
-        })
-        .collect();
-    let describe = |(base, files, relative_path, receipt): (
-        String,
-        DiskRow,
-        String,
-        Option<ResourceReceipt>,
-    )| {
-        let active = files.active.is_some();
-        let path = files.active.or(files.disabled).expect("a row has a file");
-        let read = || read_jar_metadata(data_dir, &path, &base);
-        let description = match cache.as_ref() {
-            None => read(),
-            Some(index) => index
-                .describe(
-                    &path,
-                    "player-mod-v3",
-                    |(meta, issues): &(LocalModMetadata, Vec<ModIssue>)| {
-                        issues.is_empty()
-                            && meta.icon_digest.as_ref().is_none_or(|hash| {
-                                display_size(&data_dir.join("cache/rasters").join(hash)).is_some()
-                            })
-                    },
-                    || Ok::<_, std::convert::Infallible>(read()),
-                )
-                .unwrap_or_else(|never| match never {}),
-        };
-        row_with_description(
-            relative_path,
-            base,
-            &path,
-            active,
-            receipt.as_ref(),
-            description,
-        )
-    };
-    // All simultaneous listings share this cap. Small lists stay on the caller.
+// Both description reads and advisory dependency reads share this limit.
+// Small lists stay on the caller. Neither path spawns a pool per operation.
+fn jar_readers(count: usize) -> Option<&'static rayon::ThreadPool> {
     static READERS: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| {
         let threads = std::thread::available_parallelism().ok()?.get().min(4);
         if threads < 2 {
@@ -661,23 +617,123 @@ fn collect_in_dirs(
             .build()
             .ok()
     });
-    let readers = (inputs.len() >= 64).then(|| READERS.as_ref()).flatten();
-    let rows: Vec<_> = match readers {
+    (count >= 64).then(|| READERS.as_ref()).flatten()
+}
+
+fn collect_in_dirs(
+    data_dir: &Path,
+    instance_id: &str,
+    use_index: bool,
+    observed: Option<&[ResourceReceipt]>,
+    dirs: crate::game_files::GameDirs,
+    review: Option<&mut ModReview>,
+) -> Result<ListLocalModsResponse, CommandError> {
+    let root = dirs.root;
+    let writable = dirs.writable;
+    let mods_dir = writable.join("mods");
+    let (disk, mut issues) = collect_disk_rows(&mods_dir)?;
+    let cache = (use_index && disk.len() >= 16)
+        .then(|| JarIndex::open(&data_dir.join("cache/jars")))
+        .flatten();
+    let mut receipts = match observed {
+        Some(all) => index_receipts(all.iter().cloned()),
+        None => mod_receipts(data_dir, instance_id, &root),
+    };
+    for (path, _) in receipts.iter().filter(|(_, r)| r.is_none()) {
+        issues.push(VersionPoolIssue {
+            path: root.join(path),
+            message: "多份安装记录指向此文件。核对记录后再更改模组。".into(),
+        });
+    }
+    let prefix = relative_mods_prefix(&root, &writable);
+    let inputs: Vec<_> = disk
+        .into_iter()
+        .map(|(base, files)| {
+            let relative_path = format!("{prefix}{base}");
+            let receipt = (!receipts.is_empty())
+                .then(|| receipts.remove(&relative_path.to_ascii_lowercase()))
+                .flatten();
+            let certain = !matches!(receipt, Some(None))
+                && (files.active.is_none() || files.disabled.is_none());
+            (base, files, relative_path, receipt.flatten(), certain)
+        })
+        .collect();
+    let reviewing = review.is_some();
+    let describe = |(base, files, relative_path, receipt, certain): (
+        String,
+        DiskRow,
+        String,
+        Option<ResourceReceipt>,
+        bool,
+    )| {
+        let active = files.active.is_some();
+        let path = files.active.or(files.disabled).expect("a row has a file");
+        let read = || read_jar_metadata(data_dir, &path, &base);
+        let (description, observation) = match cache.as_ref() {
+            None if !reviewing => (read(), None),
+            None => {
+                let before = JarObservation::read(&path);
+                let value = read();
+                (
+                    value,
+                    before.filter(|o| JarObservation::read(&path).as_ref() == Some(o)),
+                )
+            }
+            Some(index) => index
+                .describe_observed(
+                    &path,
+                    "player-mod-v3",
+                    |(meta, issues): &(LocalModMetadata, Vec<ModIssue>)| {
+                        issues.is_empty()
+                            && meta.icon_digest.as_ref().is_none_or(|hash| {
+                                hash.len() == 40
+                                    && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                                    && display_size(&data_dir.join("cache/rasters").join(hash))
+                                        .is_some()
+                            })
+                    },
+                    || Ok::<_, std::convert::Infallible>(read()),
+                )
+                .unwrap_or_else(|never| match never {}),
+        };
+        let row = row_with_description(
+            relative_path,
+            base,
+            &path,
+            active,
+            receipt.as_ref(),
+            description,
+            observation.as_ref(),
+        );
+        let seen = observation
+            .filter(|_| reviewing && certain)
+            .map(|o| review::Seen::new(o, active, receipt.as_ref()));
+        (row, seen)
+    };
+    let described: Vec<_> = match jar_readers(inputs.len()) {
         Some(pool) => pool.install(|| inputs.into_par_iter().map(describe).collect()),
         None => inputs.into_iter().map(describe).collect(),
     };
-    for row in &rows {
-        issues.extend(row.issues.iter().map(|issue| VersionPoolIssue {
-            path: row.disk_path.clone(),
-            message: format!("{}: {}", issue.code.as_str(), issue.message),
-        }));
-    }
-    for receipt in receipts.into_values() {
+    let mut review = review;
+    let rows = described
+        .into_iter()
+        .map(|(row, seen)| {
+            if let (Some(review), Some(seen)) = (&mut review, seen) {
+                review.rows.insert(row.row_id.clone(), seen);
+            }
+            issues.extend(row.issues.iter().map(|issue| VersionPoolIssue {
+                path: row.disk_path.clone(),
+                message: format!("{}: {}", issue.code.as_str(), issue.message),
+            }));
+            row
+        })
+        .collect();
+    for receipt in receipts.into_values().flatten() {
         issues.push(VersionPoolIssue {
             path: mods_dir.join(&receipt.file_name),
             message: format!(
-                "managed receipt {} has no matching file; it was not listed",
-                receipt.receipt_id
+                "找不到安装记录对应的文件“{}”，请核对模组文件夹。",
+                receipt.file_name
             ),
         });
     }
@@ -747,12 +803,15 @@ fn local_removal_warnings(
 ) -> Result<Vec<String>, CommandError> {
     let instance = crate::instances::load(data, id)?;
     let disk = collect_disk_rows(&writable.join("mods"))?.0;
-    Ok(
-        batch::LocalDependencies::observe(&instance, &relative_mods_prefix(root, writable), &disk)
-            .warnings(&[row].into_iter().collect())
-            .remove(row)
-            .unwrap_or_default(),
+    Ok(batch::LocalDependencies::observe(
+        data,
+        &instance,
+        &relative_mods_prefix(root, writable),
+        &disk,
     )
+    .warnings(&[row].into_iter().collect())
+    .remove(row)
+    .unwrap_or_default())
 }
 
 fn inspect_mod_removal(
@@ -772,23 +831,18 @@ fn inspect_mod_removal(
     let writable = dirs
         .writable
         .canonicalize()
-        .map_err(|e| storage_error(&dirs.writable, "inspect", e))?;
+        .map_err(|e| storage_error(&dirs.writable, "检查", e))?;
     if mods_dir
         .canonicalize()
-        .map_err(|e| storage_error(&mods_dir, "inspect", e))?
+        .map_err(|e| storage_error(&mods_dir, "检查", e))?
         != writable.join("mods")
     {
         return Err(invalid_argument("Mod 目录已重定向，不能确认删除范围。"));
     }
-    let mut file = CheckedFile::open(&path).map_err(|e| storage_error(&path, "inspect", e))?;
-    let state = file
-        .state()
-        .map_err(|e| storage_error(&path, "inspect", e))?;
-    let (sha1, strong) = file
-        .digest()
-        .map_err(|e| storage_error(&path, "verify", e))?;
-    let receipt =
-        mod_receipts(data, instance_id, &dirs.root).remove(&relative_path.to_ascii_lowercase());
+    let mut file = CheckedFile::open(&path).map_err(|e| storage_error(&path, "检查", e))?;
+    let state = file.state().map_err(|e| storage_error(&path, "检查", e))?;
+    let (sha1, strong) = file.digest().map_err(|e| storage_error(&path, "核对", e))?;
+    let receipt = unique_mod_receipt(data, instance_id, &dirs.root, &relative_path)?;
     let dependency_warnings = if enabled {
         local_removal_warnings(data, instance_id, row_id, &dirs.root, &dirs.writable)?
     } else {
@@ -822,68 +876,57 @@ fn inspect_mod_removal(
     })
 }
 
-pub(crate) fn require_mod_removal_identity(
-    path: &Path,
-    identity: Identity,
-) -> Result<(), CommandError> {
+pub(crate) fn require_mod_identity(path: &Path, identity: Identity) -> Result<(), CommandError> {
     let seen = CheckedFile::open(path)
         .and_then(|f| f.state())
-        .map_err(|e| storage_error(path, "verify deletion target", e))?;
+        .map_err(|e| storage_error(path, "核对所选文件", e))?;
     if seen.id != identity {
-        return Err(invalid_argument(
-            "Mod 文件已被替换，未删除它。请刷新后重新确认。",
-        ));
+        return Err(invalid_argument("模组文件已被替换，请刷新后重新确认。"));
     }
     Ok(())
-}
-
-fn current_row(
-    data_dir: &Path,
-    instance_id: &str,
-    relative_path: &str,
-) -> Result<LocalModRow, CommandError> {
-    let dirs = crate::game_files::GameDirs::load(data_dir, instance_id)?;
-    let found = resolve_row(&dirs.root, &dirs.writable, &row_id(relative_path))?;
-    let receipt =
-        mod_receipts(data_dir, instance_id, &dirs.root).remove(&relative_path.to_ascii_lowercase());
-    Ok(describe_resolved_row(
-        data_dir,
-        relative_path,
-        found,
-        receipt.as_ref(),
-    ))
-}
-
-fn describe_resolved_row(
-    data_dir: &Path,
-    relative_path: &str,
-    found: ResolvedRow,
-    receipt: Option<&ResourceReceipt>,
-) -> LocalModRow {
-    let active = found.disk.active.as_deref();
-    let path = active
-        .or(found.disk.disabled.as_deref())
-        .expect("found row has a file");
-    describe_row(
-        data_dir,
-        relative_path.to_owned(),
-        found.base,
-        path,
-        active.is_some(),
-        receipt,
-    )
 }
 
 fn mod_receipts(
     data_dir: &Path,
     instance_id: &str,
     root: &Path,
-) -> BTreeMap<String, ResourceReceipt> {
-    resource_install::instance_receipts(data_dir, instance_id, root)
+) -> BTreeMap<String, Option<ResourceReceipt>> {
+    index_receipts(resource_install::instance_receipts(data_dir, instance_id, root).into_iter())
+}
+
+fn index_receipts(
+    receipts: impl Iterator<Item = ResourceReceipt>,
+) -> BTreeMap<String, Option<ResourceReceipt>> {
+    let mut slots = BTreeMap::new();
+    for receipt in receipts.filter(is_mod_receipt) {
+        slots
+            .entry(receipt.relative_path.to_ascii_lowercase())
+            .and_modify(|r| *r = None)
+            .or_insert(Some(receipt));
+    }
+    slots
+}
+
+fn unique_mod_receipt(
+    data: &Path,
+    id: &str,
+    root: &Path,
+    relative: &str,
+) -> Result<Option<ResourceReceipt>, CommandError> {
+    let mut found = resource_install::instance_receipts(data, id, root)
         .into_iter()
-        .filter(is_mod_receipt)
-        .map(|receipt| (receipt.relative_path.to_ascii_lowercase(), receipt))
-        .collect()
+        .filter(|r| is_mod_receipt(r) && r.relative_path.eq_ignore_ascii_case(relative));
+    let first = found.next();
+    if found.next().is_some()
+        || first
+            .as_ref()
+            .is_some_and(|r| !cfg!(windows) && r.relative_path != relative)
+    {
+        return Err(invalid_argument(
+            "该模组的安装记录不唯一，未修改文件。请核对后刷新。",
+        ));
+    }
+    Ok(first)
 }
 
 fn ensure_mod_updates_allowed(data_dir: &Path, instance_id: &str) -> Result<(), CommandError> {
@@ -899,7 +942,7 @@ fn ensure_mod_updates_allowed(data_dir: &Path, instance_id: &str) -> Result<(), 
 async fn ensure_managed_bytes(path: &Path, receipt: &ResourceReceipt) -> Result<(), CommandError> {
     let sha1 = ylmcl_storage::sha1_file(path)
         .await
-        .map_err(|error| storage_error(path, "verify installed Mod", error))?;
+        .map_err(|error| storage_error(path, "核对已安装的模组", error))?;
     if !sha1.eq_ignore_ascii_case(&receipt.sha1) {
         return Err(invalid_argument(format!(
             "{} no longer matches the installed Mod receipt; the file was left in place",
@@ -925,10 +968,19 @@ impl AppService {
     /// List against one resolved layout. Keep the independent post-scan
     /// check because a player can change isolation while JARs are open.
     pub fn mod_inventory(&self, id: &str) -> Result<ModInventory, CommandError> {
+        let dirs = crate::game_files::GameDirs::load(self.require_data_dir()?, id)?;
+        self.inventory_in_dirs(id, dirs, None)
+    }
+
+    fn inventory_in_dirs(
+        &self,
+        id: &str,
+        dirs: crate::game_files::GameDirs,
+        review: Option<&mut ModReview>,
+    ) -> Result<ModInventory, CommandError> {
         let data = self.require_data_dir()?;
-        let dirs = crate::game_files::GameDirs::load(data, id)?;
         let shared = dirs.shared;
-        let listing = collect_in_dirs(data, id, true, None, dirs)?;
+        let listing = collect_in_dirs(data, id, true, None, dirs, review)?;
         let updates_allowed = match crate::instances::load(data, id) {
             Ok(instance) => {
                 let now = crate::game_files::GameDirs::for_instance(&instance)?;
@@ -948,117 +1000,7 @@ impl AppService {
         })
     }
 
-    /// Enable or disable one row. A managed row goes through the existing
-    /// resource rules (dependency guard + receipt); a player file is renamed
-    /// in place. Returns the row as it exists after the operation.
-    pub fn set_local_mod_enabled(
-        &self,
-        request: SetLocalModEnabledRequest,
-    ) -> Result<LocalModRow, CommandError> {
-        let instance = self.instance(&request.instance_id)?;
-        let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
-        let guard = runtime::GameWriteGuard::acquire(
-            &self.coordination,
-            scope,
-            runtime::BusyOwner::Config("mod-toggle".into()),
-        )?;
-        self.set_local_mod_enabled_locked(request, &guard)
-    }
-    pub(crate) fn set_local_mod_enabled_locked(
-        &self,
-        request: SetLocalModEnabledRequest,
-        guard: &runtime::GameWriteGuard,
-    ) -> Result<LocalModRow, CommandError> {
-        let data_dir = self.require_data_dir()?;
-        let dirs = crate::game_files::GameDirs::for_write(data_dir, &request.instance_id, guard)?;
-        let root = dirs.root;
-        let writable = dirs.writable;
-        let resolved = resolve_row(&root, &writable, &request.row_id)?;
-        let relative = relative_path(&root, &writable, &resolved.base);
-        // Use the observed spelling when the suffix was changed externally.
-        let mods = writable.join("mods");
-        let active = resolved
-            .disk
-            .active
-            .unwrap_or_else(|| mods.join(&resolved.base));
-        let disabled = resolved
-            .disk
-            .disabled
-            .unwrap_or_else(|| mods.join(format!("{}.disabled", resolved.base)));
-        let observed = resource_install::observe_resource_slot(&active, &disabled)?
-            .ok_or_else(|| invalid_argument("Mod 文件已缺失，请刷新列表。"))?;
-        let mut local = if observed && !request.enabled {
-            local_removal_warnings(
-                data_dir,
-                &request.instance_id,
-                &request.row_id,
-                &root,
-                &writable,
-            )?
-        } else {
-            Vec::new()
-        };
-        let receipt = mod_receipts(data_dir, &request.instance_id, &root)
-            .remove(&relative.to_ascii_lowercase());
-        let choice = crate::modpack::pack_intent::prepare(
-            data_dir,
-            &request.instance_id,
-            &root,
-            &relative,
-            if request.enabled {
-                crate::modpack::pack_intent::Choice::Keep
-            } else {
-                crate::modpack::pack_intent::Choice::Disabled
-            },
-        )?;
-
-        if let Some(receipt) = receipt {
-            let updated = self.set_resource_enabled_locked(
-                ResourceSetEnabledRequest {
-                    instance_id: request.instance_id.clone(),
-                    receipt_id: receipt.receipt_id,
-                    enabled: request.enabled,
-                },
-                guard,
-                None,
-            )?;
-            // Return the actual row observed by this entry point rather than silently
-            // substituting the desired flag or a stale receipt.
-            let found = resolve_row(&root, &writable, &request.row_id)?;
-            let receipt = (is_mod_receipt(&updated)
-                && updated.relative_path.eq_ignore_ascii_case(&relative))
-            .then_some(&updated.receipt);
-            if found.disk.active.is_some() != request.enabled
-                || found.disk.disabled.is_some() == request.enabled
-            {
-                return Err(invalid_argument("未确认 Mod 的启用状态，请刷新后检查。"));
-            }
-            let mut row = describe_resolved_row(data_dir, &relative, found, receipt);
-            row.dependency_warnings = updated.dependency_warnings;
-            row.dependency_warnings.append(&mut local);
-            if let Some(choice) = choice {
-                choice.settle()?;
-            }
-            return Ok(row);
-        }
-
-        resource_install::set_resource_slot(&active, &disabled, observed, request.enabled)?;
-        if let Some(choice) = choice {
-            choice.settle()?;
-        }
-        let mut row = describe_row(
-            data_dir,
-            relative,
-            resolved.base,
-            if request.enabled { &active } else { &disabled },
-            request.enabled,
-            None,
-        );
-        row.dependency_warnings = local;
-        Ok(row)
-    }
-
-    /// Read only the selected JAR, not all Mod contents.
+    /// Describe just the selected file, with a content-bound deletion confirmation.
     pub fn local_mod_remove_preview(
         &self,
         instance_id: &str,
@@ -1101,15 +1043,15 @@ impl AppService {
             self.remove_resource_locked(
                 &ResourceHandleRequest {
                     instance_id: request.instance_id.clone(),
-                    receipt_id: receipt.receipt_id,
+                    receipt_id: receipt.receipt_id.clone(),
                 },
                 &guard,
                 Some((path, observed.identity, &observed.sha1)),
-                None,
+                Some(&receipt),
             )?
         } else {
-            require_mod_removal_identity(path, observed.identity)?;
-            fs::remove_file(path).map_err(|error| storage_error(path, "remove", error))?;
+            require_mod_identity(path, observed.identity)?;
+            fs::remove_file(path).map_err(|error| storage_error(path, "删除", error))?;
             Vec::new()
         };
         dependency_warnings.extend(observed.preview.dependency_warnings);
@@ -1133,35 +1075,69 @@ impl AppService {
         &self,
         request: InstallLocalModRequest,
     ) -> Result<LocalModRow, CommandError> {
+        self.install_local_mod_at(request, None, None, None)
+    }
+
+    pub fn install_reviewed_local_mod(
+        &self,
+        review: &ModReview,
+        path: PathBuf,
+        preview: Option<&ModImportPreview>,
+    ) -> Result<LocalModRow, CommandError> {
+        self.install_local_mod_at(
+            InstallLocalModRequest {
+                instance_id: review.instance_id.clone(),
+                path,
+                overwrite: false,
+            },
+            Some(review),
+            preview,
+            None,
+        )
+    }
+
+    pub(crate) fn install_local_mod_at(
+        &self,
+        request: InstallLocalModRequest,
+        review: Option<&ModReview>,
+        preview: Option<&ModImportPreview>,
+        expected: Option<&crate::intake::DropDestination>,
+    ) -> Result<LocalModRow, CommandError> {
         let data_dir = self.require_data_dir()?;
         let instance = self.instance(&request.instance_id)?;
         let source = &request.path;
         let metadata = fs::metadata(source).map_err(|error| {
-            invalid_argument(format!("cannot access {}: {error}", source.display()))
+            invalid_argument(format!("无法读取“{}”。{error}", source.display()))
         })?;
         if !metadata.is_file() {
             return Err(invalid_argument(format!(
-                "{} is not a file",
+                "“{}”不是文件，请选择一个 .jar 文件。",
                 source.display()
             )));
         }
         let source_name = source
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid_argument("the selected file has no usable name"))?;
-        if !source_name.to_lowercase().ends_with(".jar") {
-            return Err(invalid_argument(
-                "only .jar files can be installed as local Mods",
-            ));
+            .ok_or_else(|| invalid_argument("无法识别文件名，请重命名后再添加。"))?;
+        if !source_name
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(b".jar"))
+        {
+            return Err(invalid_argument("请选择 .jar 格式的模组文件。"));
         }
         let file_name = resource_source::safe_file_name(source_name)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("mod-install".to_string());
         let guard = runtime::GameWriteGuard::acquire(&self.coordination, scope, owner)?;
         let dirs = crate::game_files::GameDirs::for_write(data_dir, &request.instance_id, &guard)?;
-        let root = dirs.root;
-        let writable = dirs.writable;
-        let mods_dir = crate::player::checked_under(&writable, Path::new("mods"))?;
+        let mods_dir = dirs.checked_path(Path::new("mods"))?;
+        if let Some(target) = expected {
+            target.check(self, &dirs)?;
+        }
+        if let Some(review) = review {
+            review.check_directory(&mods_dir)?;
+        }
         let enabled_destination = mods_dir.join(&file_name);
         let disabled_destination = mods_dir.join(format!("{file_name}.disabled"));
         let observed =
@@ -1170,58 +1146,149 @@ impl AppService {
         let disabled = observed == Some(false);
         if (enabled || disabled) && !request.overwrite {
             return Err(invalid_argument(format!(
-                "{file_name} already exists in the Mod directory; choose a different file or allow replacing it"
+                "模组文件夹中已有 {file_name}，原文件已保留。请核对后再添加。"
             )));
         }
         let destination = if disabled {
-            disabled_destination
+            &disabled_destination
         } else {
-            enabled_destination
+            &enabled_destination
         };
-        fs::create_dir_all(&mods_dir).map_err(|error| storage_error(&mods_dir, "create", error))?;
+        let prior = observed
+            .map(|_| {
+                JarObservation::read(destination)
+                    .ok_or_else(|| invalid_argument("无法确认要替换的模组，请刷新列表。"))
+            })
+            .transpose()?;
+        let root = &dirs.root;
+        let writable = &dirs.writable;
+        let relative_path = relative_path(root, writable, &file_name);
+        let receipt = unique_mod_receipt(data_dir, &request.instance_id, root, &relative_path)?;
+        if expected.is_some()
+            && (receipt.is_some()
+                || crate::addons::claims(root)?
+                    .1
+                    .contains(&relative_path.to_lowercase()))
+        {
+            return Err(invalid_argument(
+                "同名模组已有管理记录。请先核对原来的模组，或换个文件名。",
+            ));
+        }
+        if let Some(r) = &receipt {
+            resource_install::check_slot(&dirs, r)?;
+        }
+        fs::create_dir_all(&mods_dir).map_err(|error| storage_error(&mods_dir, "创建", error))?;
+        dirs.checked_path(Path::new("mods"))?;
+        #[cfg(windows)]
+        let (_pinned, directory_id) = ylmcl_storage::pin_directory(&mods_dir, false)
+            .map_err(|e| storage_error(&mods_dir, "确认文件夹", e))?;
+        #[cfg(not(windows))]
+        let directory_id = ylmcl_storage::directory_identity(&mods_dir)
+            .map_err(|e| storage_error(&mods_dir, "检查", e))?
+            .ok_or_else(|| invalid_argument("模组目录已变化，请重新选择。"))?;
+        if let Some(review) = review {
+            review.check_created_directory(directory_id)?;
+        }
         let mut staged = tempfile::NamedTempFile::new_in(&mods_dir)
-            .map_err(|error| storage_error(&mods_dir, "stage replacement", error))?;
-        let mut input =
-            fs::File::open(source).map_err(|error| storage_error(source, "open", error))?;
-        std::io::copy(&mut input, staged.as_file_mut())
-            .map_err(|error| storage_error(staged.path(), "copy", error))?;
+            .map_err(|error| storage_error(&mods_dir, "在这个文件夹中暂存文件", error))?;
+        if let Some(preview) = preview {
+            preview.copy_checked(source, staged.as_file_mut())?;
+        } else {
+            let selected = JarObservation::read(source)
+                .ok_or_else(|| invalid_argument("无法确认所选的模组，请选择本地 .jar 文件。"))?;
+            let mut input =
+                fs::File::open(source).map_err(|error| storage_error(source, "打开", error))?;
+            std::io::copy(&mut input, staged.as_file_mut())
+                .map_err(|error| storage_error(staged.path(), "复制文件到", error))?;
+            if !selected.still_matches(source) {
+                return Err(invalid_argument(
+                    "复制期间源文件发生变化，未添加。请重新选择。",
+                ));
+            }
+        }
         staged
             .as_file()
             .sync_all()
-            .map_err(|error| storage_error(staged.path(), "sync", error))?;
-        drop(input);
+            .map_err(|error| storage_error(staged.path(), "保存", error))?;
         let staged = staged.into_temp_path();
-        let relative_path = relative_path(&root, &writable, &file_name);
+        let object = CheckedFile::open(&staged).map_err(|e| storage_error(&staged, "核对", e))?;
+        let identity = object
+            .state()
+            .map_err(|e| storage_error(&staged, "核对文件", e))?
+            .id;
+        let verify_slot = || -> Result<(), CommandError> {
+            if let Some(target) = expected {
+                target.check_after_creation(self, &dirs)?;
+            }
+            if ylmcl_storage::directory_identity(&dirs.checked_path(Path::new("mods"))?)
+                .map_err(|e| storage_error(&mods_dir, "检查", e))?
+                != Some(directory_id)
+                || resource_install::observe_resource_slot(
+                    &enabled_destination,
+                    &disabled_destination,
+                )? != observed
+                || prior
+                    .as_ref()
+                    .is_some_and(|file| !file.still_matches(destination))
+            {
+                return Err(invalid_argument(
+                    "添加期间模组目录或目标文件发生变化，请刷新后重试。",
+                ));
+            }
+            Ok(())
+        };
+        verify_slot()?;
         let choice = if !enabled && !disabled {
             crate::modpack::pack_intent::reinstall(
                 data_dir,
                 &request.instance_id,
-                &root,
+                root,
                 &relative_path,
                 &staged,
             )?
         } else {
             None
         };
-        if request.overwrite {
-            if enabled || disabled {
-                crate::managed_sharing::remember_local_replacement(
-                    data_dir,
-                    &request.instance_id,
-                    &writable,
-                    &relative_path,
-                )?;
-            }
-            ylmcl_storage::atomic::publish_staged_blocking(staged, &destination)
-                .map_err(|error| storage_error(&destination, "publish", error))?;
+        if request.overwrite && observed.is_some() {
+            crate::managed_sharing::remember_local_replacement(
+                data_dir,
+                &request.instance_id,
+                writable,
+                &relative_path,
+            )?;
+            verify_slot()?;
+            require_mod_identity(&staged, identity)?;
+            ylmcl_storage::atomic::publish_staged_blocking(staged, destination)
+                .map_err(|error| storage_error(destination, "添加文件到", error))?;
         } else {
-            ylmcl_storage::atomic::publish_new_path(staged, &destination)
-                .map_err(|error| storage_error(&destination, "publish", error))?;
+            verify_slot()?;
+            require_mod_identity(&staged, identity)?;
+            ylmcl_storage::atomic::publish_new_path(staged, destination)
+                .map_err(|error| storage_error(destination, "添加文件到", error))?;
         }
-        if let Some(choice) = choice {
-            choice.settle()?;
-        }
-        current_row(data_dir, &request.instance_id, &relative_path)
+        crate::game_files::verify_published_import(|| {
+            if let Some(choice) = choice {
+                choice.settle()?;
+            }
+            if let Some(target) = expected {
+                target.check_after_creation(self, &dirs)?;
+            }
+            require_mod_identity(destination, identity)?;
+            if resource_install::observe_resource_slot(&enabled_destination, &disabled_destination)?
+                != Some(!disabled)
+            {
+                return Err(invalid_argument("模组文件夹又出现了同名文件。"));
+            }
+            Ok(())
+        })?;
+        Ok(describe_row(
+            data_dir,
+            relative_path,
+            file_name,
+            destination,
+            !disabled,
+            receipt.as_ref(),
+        ))
     }
 
     /// Check source-confirmed rows for a newer compatible release. Local rows
@@ -1241,7 +1308,7 @@ impl AppService {
         let prefix = relative_mods_prefix(&dirs.root, &dirs.writable);
         for (base, _) in disk {
             let relative = format!("{prefix}{base}");
-            let Some(receipt) = receipts.get(&relative.to_ascii_lowercase()) else {
+            let Some(Some(receipt)) = receipts.get(&relative.to_ascii_lowercase()) else {
                 unverified_rows += 1;
                 continue;
             };
@@ -1317,7 +1384,7 @@ impl AppService {
         request: ModUpdateApplyRequest,
     ) -> Result<ModUpdateApplyResponse, CommandError> {
         let task = self.start_download(ylmcl_contract::DownloadRecipe::ModUpdate(request))?;
-        self.download_result(&task.task_id).await
+        self.download_result(&task).await
     }
 
     pub(crate) fn bind_mod_update(
@@ -1329,8 +1396,7 @@ impl AppService {
             let dirs = crate::game_files::GameDirs::load(data, &request.instance_id)?;
             let row = resolve_row(&dirs.root, &dirs.writable, &request.row_id)?;
             let relative = relative_path(&dirs.root, &dirs.writable, &row.base);
-            let receipt = mod_receipts(data, &request.instance_id, &dirs.root)
-                .remove(&relative.to_ascii_lowercase())
+            let receipt = unique_mod_receipt(data, &request.instance_id, &dirs.root, &relative)?
                 .ok_or_else(|| invalid_argument("缺少安装记录，请重新检查更新"))?;
             request.confirmed_from = Some((receipt.file_id, receipt.sha1));
         }
@@ -1363,12 +1429,17 @@ impl AppService {
         let relative = relative_path(&dirs.root, &dirs.writable, &row.base);
         let receipts =
             resource_install::instance_receipts(data_dir, &request.instance_id, &dirs.root);
-        let old = receipts
-            .iter()
-            .find(|receipt| {
-                receipt.relative_path.eq_ignore_ascii_case(&relative) && is_mod_receipt(receipt)
-            })
+        let mut matching = receipts.iter().filter(|receipt| {
+            receipt.relative_path.eq_ignore_ascii_case(&relative) && is_mod_receipt(receipt)
+        });
+        let old = matching
+            .next()
             .ok_or_else(|| invalid_argument("this Mod has no verified source receipt"))?;
+        if matching.next().is_some() || (!cfg!(windows) && old.relative_path != relative) {
+            return Err(invalid_argument(
+                "该模组的安装记录不唯一，未更新。请核对后刷新。",
+            ));
+        }
         resource_install::check_slot(&dirs, old)?;
         if old.source_id != request.source_id || old.project_id != request.project_id {
             return Err(invalid_argument(

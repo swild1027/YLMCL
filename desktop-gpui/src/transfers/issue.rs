@@ -119,7 +119,10 @@ impl Transfers {
         cx.spawn(async move |view, cx| {
             let result = work.await;
             let _ = view.update(cx, |s, cx| {
-                if !s.visible || s.action_busy || s.active_attempt() != Some((&check.0, &check.1)) {
+                if !s.visible
+                    || s.action_pending().is_some()
+                    || s.active_attempt() != Some((&check.0, &check.1))
+                {
                     return;
                 }
                 match result {
@@ -143,7 +146,7 @@ impl Transfers {
             .outline()
             .icon(ui::icon(Glyph::FolderOpen))
             .label("打开文件夹")
-            .disabled(self.action_busy)
+            .disabled(self.action_pending().is_some())
             .on_click(cx.listener(|s, _, _, cx| s.open_conflict_folder(cx)))
     }
 
@@ -166,30 +169,33 @@ impl Transfers {
         let expanded = self.error_details.as_ref().is_some_and(|(task, attempt)| {
             task == &detail.task_id && attempt == &detail.execution_id
         });
-        let actions = controls.child(
-            Button::new("task-error-details")
-                .ghost()
-                .aria_expanded(expanded)
-                .icon(ui::icon(if expanded {
-                    Glyph::ChevronDown
-                } else {
-                    Glyph::ChevronRight
-                }))
-                .label(if expanded {
-                    "收起技术详情"
-                } else {
-                    "查看技术详情"
-                })
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.error_details = if expanded {
-                        None
+        let actions = controls
+            .child(crate::report::quick(Some(detail)))
+            .child(crate::report::button(Some(detail)))
+            .child(
+                Button::new("task-error-details")
+                    .ghost()
+                    .aria_expanded(expanded)
+                    .icon(ui::icon(if expanded {
+                        Glyph::ChevronDown
                     } else {
-                        s.active_attempt()
-                            .map(|(id, exec)| (id.to_owned(), exec.to_owned()))
-                    };
-                    cx.notify();
-                })),
-        );
+                        Glyph::ChevronRight
+                    }))
+                    .label(if expanded {
+                        "收起技术详情"
+                    } else {
+                        "查看技术详情"
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.error_details = if expanded {
+                            None
+                        } else {
+                            s.active_attempt()
+                                .map(|(id, exec)| (id.to_owned(), exec.to_owned()))
+                        };
+                        cx.notify();
+                    })),
+            );
         let mut panel = ui::column()
             .p_4()
             .gap_2()
@@ -226,7 +232,21 @@ impl Transfers {
                     cx,
                 ))
             })
-            .child(actions.mt_1());
+            .when(!detail.execution.failed_files.is_empty(), |p| {
+                p.child(ui::note(
+                    format!(
+                        "有 {} 个文件未完成。可在「诊断与反馈」查看每个文件的原因。",
+                        detail.execution.failed_files.len() as u64
+                            + detail.execution.failed_files_dropped
+                    ),
+                    cx,
+                ))
+            })
+            .child(actions.mt_1())
+            .child(ui::note(
+                "一键反馈只发送故障分类、站点代号和失败数量，按类公开汇总，不发送日志原文。",
+                cx,
+            ));
         if expanded {
             let mut text = error
                 .map(|e| format!("{} · {}", e.code.as_str(), e.message))

@@ -62,13 +62,14 @@ fn history_index_preserves_ties_and_tracks_replacement_and_dismissal() {
     for (id, stamp) in [("a", 4), ("b", 4), ("c", 2), ("d", 3)] {
         jobs.insert(id.into(), finished(id, stamp));
     }
-    let (page, next) = jobs.page(0, 2);
+    let filter = HistoryFilter::default();
+    let (page, next) = jobs.page(0, 2, &filter);
     assert_eq!(
         page.iter().map(|t| t.task_id.as_str()).collect::<Vec<_>>(),
         ["b", "a"]
     );
     assert_eq!(next, Some(2));
-    let (page, next) = jobs.page(2, 2);
+    let (page, next) = jobs.page(2, 2, &filter);
     assert_eq!(
         page.iter().map(|t| t.task_id.as_str()).collect::<Vec<_>>(),
         ["d", "c"]
@@ -76,13 +77,55 @@ fn history_index_preserves_ties_and_tracks_replacement_and_dismissal() {
     assert_eq!(next, None);
     jobs.insert("c".into(), finished("c", 5));
     jobs.remove("b");
-    let (page, next) = jobs.page(0, 50);
+    let (page, next) = jobs.page(0, 50, &filter);
     assert_eq!(
         page.iter().map(|t| t.task_id.as_str()).collect::<Vec<_>>(),
         ["c", "a", "d"]
     );
     assert_eq!(next, None);
-    assert!(jobs.page(usize::MAX, 50).0.is_empty());
+    assert!(jobs.page(usize::MAX, 50, &filter).0.is_empty());
+}
+
+#[test]
+fn history_filters_before_paging_without_loading_any_receipts() {
+    let service = AppService::new(crate::AppConfig::default()).unwrap();
+    {
+        let mut jobs = service.tasks.jobs.lock().unwrap();
+        for i in 0..125 {
+            let id = format!("t-{i}");
+            jobs.insert(
+                id.clone(),
+                TaskEntry::Succeeded {
+                    summary: DownloadTaskSummary {
+                        task_id: id,
+                        execution_id: i.to_string(),
+                        kind: "install".into(),
+                        title: format!("SkyBlock {i}"),
+                        instance_id: Some(format!("game-{i}")),
+                        created_unix_ms: i,
+                        state: State::Succeeded,
+                        phase: "done".into(),
+                    },
+                    path: PathBuf::from("intentionally-missing-receipt"),
+                    completed_here: false,
+                },
+            );
+        }
+    }
+    let matching = ["game-1".to_owned(), "game-2".to_owned()];
+    let query =
+        |offset| service.search_download_history(offset, 1, &[State::Succeeded], "山谷", &matching);
+    assert_eq!(query(0).tasks[0].task_id, "t-2");
+    assert_eq!(query(0).next_offset, Some(1));
+    assert_eq!(query(1).tasks[0].task_id, "t-1");
+    assert_eq!(query(1).next_offset, None);
+    assert!(service
+        .search_download_history(0, 10, &[State::Failed], "", &[])
+        .tasks
+        .is_empty());
+    let newest = service.search_download_history(0, 2, &[], " skyblock 12 ", &[]);
+    assert_eq!(newest.tasks[0].task_id, "t-124");
+    assert_eq!(newest.next_offset, Some(2));
 }
 
 #[test]
@@ -145,13 +188,85 @@ fn dismissing_a_stale_attempt_keeps_the_new_execution() {
     let job = register(dir.path(), &first.tasks);
     job.finish(JobOutcome::Failed(error("first attempt")));
     let second = AppService::new(config).unwrap();
-    let (retried, _) = second.tasks.retry(&job.id).unwrap();
+    let (retried, _) = second.tasks.retry(&job.id, None).unwrap();
     retried.finish(completed(json!({"fixture": "second result"})).unwrap());
     assert!(first.dismiss_download(&job.id).is_err());
     let current = first.download_status(&job.id).unwrap();
     assert_eq!(current.attempt, 2);
     assert_eq!(current.state, State::Succeeded);
     first.dismiss_download(&job.id).unwrap();
+}
+
+#[tokio::test]
+async fn stale_buttons_and_waiters_cannot_follow_a_retry_in_the_same_window() {
+    use ylmcl_contract::DownloadAction;
+    let dir = tempfile::tempdir().unwrap();
+    let app = AppService::new(crate::AppConfig {
+        data_dir: Some(dir.path().into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let first = register(dir.path(), &app.tasks);
+    let id = &first.id;
+    first.finish(JobOutcome::Failed(error("attempt one")));
+    let displayed = first.task_snapshot();
+    let old = Some(displayed.execution_id.as_str());
+    let (second, _) = app.tasks.retry(id, old).unwrap();
+    let current = second.task_snapshot();
+    assert_ne!(displayed.execution_id, current.execution_id);
+    for action in [
+        DownloadAction::Pause,
+        DownloadAction::Resume,
+        DownloadAction::Cancel,
+    ] {
+        assert!(app.control_download_attempt(id, old, action).is_err());
+        assert_eq!(second.task_snapshot().state, State::Running);
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        assert!(app.wait_download_attempt(id, old).await.is_err());
+        assert!(app.download_result::<Value>(&displayed).await.is_err());
+    })
+    .await
+    .expect("a waiter for a superseded attempt must not wait for the new job");
+    second.finish(JobOutcome::Failed(error("attempt two")));
+    assert!(app.retry_download_attempt(id, old).is_err());
+    assert!(app.dismiss_download_attempt(id, old).is_err());
+    let now = Some(current.execution_id.as_str());
+    assert_eq!(app.wait_download_attempt(id, now).await.unwrap().attempt, 2);
+    let reopened = AppService::new(crate::AppConfig {
+        data_dir: Some(dir.path().into()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(reopened.dismiss_download_attempt(id, old).is_err());
+    assert_eq!(reopened.download_status(id).unwrap().attempt, 2);
+    reopened.dismiss_download_attempt(id, now).unwrap();
+    assert!(reopened.download_status(id).is_err());
+}
+
+#[tokio::test]
+async fn an_old_button_does_not_retire_a_new_success_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = AppService::new(crate::AppConfig {
+        data_dir: Some(dir.path().into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let first = register(dir.path(), &app.tasks);
+    let id = &first.id;
+    first.finish(JobOutcome::Failed(error("attempt one")));
+    let old = first.task_snapshot().execution_id;
+    let (second, _) = app.tasks.retry(id, Some(&old)).unwrap();
+    let current = second.task_snapshot();
+    second.finish(completed(json!({"generation":2})).unwrap());
+    app.tasks.release_completed_result(&second);
+    assert!(app.dismiss_download_attempt(id, Some(&old)).is_err());
+    assert_eq!(
+        app.download_result::<Value>(&current).await.unwrap(),
+        json!({"generation":2})
+    );
+    app.dismiss_download_attempt(id, Some(&current.execution_id))
+        .unwrap();
 }
 
 #[test]
@@ -202,7 +317,10 @@ async fn completed_receipts_are_released_and_can_still_be_read_or_waited_for() {
     assert!(weak_job.upgrade().is_none());
     assert_eq!(service.wait(&id).await.unwrap(), outcome);
     assert_eq!(
-        service.download_result::<Value>(&id).await.unwrap(),
+        service
+            .download_result::<Value>(&service.download_status(&id).unwrap())
+            .await
+            .unwrap(),
         receipt
     );
     assert_eq!(
@@ -348,7 +466,7 @@ fn retry_rechecks_the_terminal_decision_even_with_the_same_execution_id() {
         record.facts.result = Some(Arc::new(json!({"authoritative":true})));
         ylmcl_storage::write_atomic_blocking(path, &serde_json::to_vec(&record).unwrap()).unwrap();
     }
-    assert!(observer.retry(&job.id).is_err());
+    assert!(observer.retry(&job.id, None).is_err());
     let current = observer.get(&job.id).unwrap().task_snapshot();
     assert_eq!(current.state, State::Succeeded);
     assert_eq!(current.execution_id, record.facts.execution_id);
@@ -362,12 +480,17 @@ fn stale_retry_refreshes_the_stored_history_before_another_request() {
     let job = register(dir.path(), &owner);
     job.finish(JobOutcome::Failed(error("first")));
     let observer = Tasks::load(Some(dir.path())).unwrap();
-    let (retry, _) = owner.retry(&job.id).unwrap();
+    let (retry, _) = owner.retry(&job.id, None).unwrap();
     retry.finish(JobOutcome::Failed(error("second")));
-    assert!(observer.retry(&job.id).is_err());
+    assert!(observer.retry(&job.id, None).is_err());
     assert_eq!(observer.get(&job.id).unwrap().task_snapshot().attempt, 2);
     assert_eq!(
-        observer.retry(&job.id).unwrap().0.task_snapshot().attempt,
+        observer
+            .retry(&job.id, None)
+            .unwrap()
+            .0
+            .task_snapshot()
+            .attempt,
         3
     );
 }
@@ -381,11 +504,11 @@ fn a_second_service_cannot_resume_or_discard_an_active_writer() {
     let observed = observer.get(&job.id).unwrap();
     assert_eq!(observed.task_snapshot().state, State::Running);
     assert!(!observed.task_snapshot().can_retry);
-    assert!(observer.retry(&job.id).is_err());
+    assert!(observer.retry(&job.id, None).is_err());
     assert!(acquire_record_lease(&observed).is_err());
     job.finish(JobOutcome::Failed(error("owner settled")));
     assert_eq!(observed.task_snapshot().state, State::Failed);
-    let (retry, _) = observer.retry(&job.id).unwrap();
+    let (retry, _) = observer.retry(&job.id, None).unwrap();
     assert_eq!(retry.task_snapshot().attempt, 2);
     assert!(acquire_record_lease(&job).is_err());
 }
@@ -523,7 +646,7 @@ fn interrupted_recipes_create_a_new_execution_and_keep_the_visible_identity() {
             install.then(|| job.id.clone())
         );
         assert_eq!(recovered.interrupted_install("a-different-copy"), None);
-        let (retried, restored_recipe) = recovered.retry(&job.id).unwrap();
+        let (retried, restored_recipe) = recovered.retry(&job.id, None).unwrap();
         assert!(recovered.interrupted_install("fixture").is_none());
         let after = retried.task_snapshot();
         assert_eq!(
@@ -618,7 +741,7 @@ fn old_attempts_cannot_overwrite_a_retry_and_full_progress_is_not_commit() {
     let tasks = Tasks::default();
     let failed = register(dir.path(), &tasks);
     failed.finish(JobOutcome::Failed(error("fixture failure")));
-    let (retry, _) = tasks.retry(&failed.id).unwrap();
+    let (retry, _) = tasks.retry(&failed.id, None).unwrap();
     let current = retry.task_snapshot();
     failed.finish(completed(json!({"late":true})).unwrap());
     retry.record(&InstallEvent::Planned {

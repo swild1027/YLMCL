@@ -29,7 +29,7 @@ impl AppService {
         request: ImportModpackRequest,
     ) -> Result<ImportModpackResponse, CommandError> {
         let task = self.start_download(ylmcl_contract::DownloadRecipe::PreparePack(request))?;
-        self.download_result(&task.task_id).await
+        self.download_result(&task).await
     }
 
     /// Accept one install job and return its id immediately. Call

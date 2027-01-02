@@ -263,7 +263,8 @@ async fn unreadable_files_have_one_entry_and_leave_the_first_rows_aligned(cx: &m
     .unwrap();
     cx.wait_for(window.into(), Duration::from_secs(4), |w, _| {
         w.try_find(("mod-issue", 0usize)).is_some_and(|item| {
-            item.label().is_some_and(|text| text.contains(".jar") && text.contains("无法读取"))
+            item.label()
+                .is_some_and(|text| text.contains(".jar") && text.contains("无法读取"))
         })
     })
     .await;
@@ -303,7 +304,7 @@ async fn batch_disable_reports_only_the_rows_reaching_the_requested_state(cx: &m
     cx.wait_for(window.into(), duration, |w, _| {
         w.try_find("mods-error").is_some_and(|b| {
             b.label().is_some_and(|label| {
-                label.contains("已确认停用 1 项，1 项未完成") && label.contains("both.jar")
+                label.contains("已停用 1 项，1 项未完成") && label.contains("both.jar")
             })
         })
     })

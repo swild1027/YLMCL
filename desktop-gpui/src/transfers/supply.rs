@@ -36,6 +36,11 @@ impl Transfers {
         paths: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        if self.action_pending().is_some() {
+            self.note = Some("正在处理这次操作，尚未接收文件。".into());
+            cx.notify();
+            return;
+        }
         let service = self.service.clone();
         let target = (id.clone(), execution.clone());
         let task = self.runtime.spawn_blocking(move || {
@@ -46,7 +51,9 @@ impl Transfers {
         cx.spawn(async move |view, cx| {
             let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
-                if s.active_attempt() != Some((&target.0, &target.1)) {
+                if s.active_attempt() != Some((&target.0, &target.1))
+                    || s.action_pending().is_some()
+                {
                     return;
                 }
                 s.note = result.err();
@@ -91,7 +98,7 @@ impl Transfers {
         })
         .detach()
     }
-    pub(super) fn supply_panel(d: &Snapshot, cx: &mut Context<Self>) -> Div {
+    pub(super) fn supply_panel(d: &Snapshot, busy: bool, cx: &mut Context<Self>) -> Div {
         let ink = waiting_ink(cx);
         let heading = format!("还需补齐 {} 个文件", d.required_files.len());
         let mut panel = ui::panel(cx)
@@ -120,6 +127,7 @@ impl Transfers {
                             .outline()
                             .icon(ui::icon(Glyph::FolderOpen))
                             .label("选择文件…")
+                            .disabled(busy)
                             .on_click(cx.listener(|s, _, _, cx| s.pick_files(cx))),
                     ),
             )

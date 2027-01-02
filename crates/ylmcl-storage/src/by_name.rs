@@ -100,21 +100,25 @@ fn query(path: &Path) -> Option<Basic> {
     Some(info)
 }
 
-pub(crate) fn stamp(path: &Path) -> Option<String> {
+pub(crate) fn stamp(path: &Path) -> Option<crate::jar_index::JarObservation> {
     let f = query(path)?;
     if f.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         return None;
     }
     // Match the existing BY_HANDLE_FILE_INFORMATION field widths exactly.
-    Some(format!(
-        "{}:{}:{}:{}:{}:{}:{}",
-        f.volume as u32,
-        f.id >> 32,
-        f.id as u32,
-        f.size >> 32,
-        f.size as u32,
+    Some(crate::jar_index::JarObservation::new(
+        f.size as u64,
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}",
+            f.volume as u32,
+            f.id >> 32,
+            f.id as u32,
+            f.size >> 32,
+            f.size as u32,
+            f.changed,
+            f.written
+        ),
         f.changed,
-        f.written
     ))
 }
 
@@ -180,7 +184,8 @@ mod tests {
             std::fs::write(&other, contents).unwrap();
             let handle = crate::jar_index::file_stamp(&file).unwrap();
             if let Some(fast) = stamp(&file) {
-                assert_eq!(handle, fast);
+                assert_eq!(handle, fast.key());
+                assert_eq!(fast.size_bytes(), contents.len() as u64);
             }
             assert_eq!(
                 crate::jar_index::removal_stamp(&file, false),

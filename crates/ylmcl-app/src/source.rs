@@ -122,16 +122,49 @@ async fn fetch_metadata(
     max_bytes: usize,
     cancel: &CancelToken,
 ) -> Result<Vec<u8>, CommandError> {
-    download
-        .fetch_bytes(url, max_bytes, cancel)
-        .await
-        .map_err(|error| {
-            if matches!(error, DownloadError::Cancelled { .. }) {
-                cancellation_error("while fetching metadata")
-            } else {
-                CommandError::new(ErrorCode::NetworkFailed, error.to_string())
+    let result = download.fetch_bytes(url, max_bytes, cancel).await;
+    // A short, interruptible retry for the small authority document.
+    // Never substitute an unverified digest or retry an explicit server delay.
+    let result = match result {
+        Err(
+            DownloadError::Http { .. }
+            | DownloadError::NetworkTimeout { .. }
+            | DownloadError::Status {
+                status: 408 | 500 | 502 | 503 | 504,
+                retry_after: None,
+                ..
+            },
+        ) if url.ends_with(".sha1") => {
+            tokio::select! {
+                _ = cancel.wait() => return Err(cancellation_error("before retrying installer checksum")),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(350)) => {}
             }
-        })
+            download.fetch_bytes(url, max_bytes, cancel).await
+        }
+        other => other,
+    };
+    let mut parked = ylmcl_download::RecoveryQueue::default();
+    let mut result = result;
+    while let Err(error) = &result {
+        let Some(ticket) = download.recovery_ticket(cancel, error) else {
+            break;
+        };
+        parked.park(0, ticket);
+        let (_, probe) = parked
+            .next(cancel)
+            .await
+            .ok_or_else(|| cancellation_error("waiting for installer checksum"))?;
+        result = download.fetch_bytes(url, max_bytes, &probe).await;
+    }
+    result.map_err(|error| {
+        if matches!(error, DownloadError::Cancelled { .. }) {
+            cancellation_error("while fetching metadata")
+        } else if url.ends_with(".sha1") {
+            crate::download_problem::pack_file(std::path::Path::new("安装器校验文件"), &error)
+        } else {
+            CommandError::new(ErrorCode::NetworkFailed, error.to_string())
+        }
+    })
 }
 
 /// Browsing can use mirrors. Never use this list as an install authority.
@@ -173,26 +206,46 @@ async fn fetch_json_verified_preferred(
     cancel: &CancelToken,
 ) -> Result<Value, CommandError> {
     check_cancel(cancel, "before fetching version metadata")?;
+    let candidates = install_candidates(url, preference, expected_sha1);
     let mut last_error = None;
-    for candidate in install_candidates(url, preference, expected_sha1) {
-        let result = fetch_metadata(
-            download,
-            &candidate,
-            crate::metadata::MAX_METADATA_BYTES,
-            cancel,
-        )
-        .await
-        .and_then(|bytes| crate::metadata::parse_version_json(&bytes, &candidate, expected_sha1));
-        match result {
-            Ok(value) => return Ok(value),
-            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
-            Err(error) => {
-                last_error = Some(CommandError::new(
-                    error.code,
-                    format!("{candidate}: {}", error.message),
-                ))
+    let mut parked = ylmcl_download::RecoveryQueue::default();
+    let mut indices: Vec<usize> = (0..candidates.len()).collect();
+    let mut wave = cancel.clone();
+    loop {
+        for index in indices {
+            let candidate = &candidates[index];
+            let bytes = match download
+                .fetch_bytes(candidate, crate::metadata::MAX_METADATA_BYTES, &wave)
+                .await
+            {
+                Ok(bytes) => bytes,
+                Err(DownloadError::Cancelled { .. }) => {
+                    return Err(cancellation_error("while fetching metadata"))
+                }
+                Err(error) => {
+                    if let Some(ticket) = download.recovery_ticket(&wave, &error) {
+                        parked.park(index, ticket);
+                    }
+                    last_error = Some(CommandError::new(
+                        ErrorCode::NetworkFailed,
+                        error.to_string(),
+                    ));
+                    continue;
+                }
+            };
+            match crate::metadata::parse_version_json(&bytes, candidate, expected_sha1) {
+                Ok(value) => return Ok(value),
+                Err(error) => last_error = Some(error),
             }
         }
+        drop(wave);
+        if parked.is_empty() {
+            break;
+        }
+        (indices, wave) = parked
+            .next(cancel)
+            .await
+            .ok_or_else(|| cancellation_error("waiting for version metadata"))?;
     }
     Err(last_error.unwrap_or_else(|| {
         CommandError::new(
@@ -578,6 +631,73 @@ pub(crate) fn legacy_forge_document(
     Ok(Some((root_id, version, jar, sha1)))
 }
 
+const MAX_INSTALLER_BYTES: u64 = 32 * 1024 * 1024;
+
+pub(crate) struct InstallerDigest {
+    url: String,
+    finished: std::time::Instant,
+    result: Result<String, CommandError>,
+}
+
+async fn installer_digest(
+    download: &DownloadManager,
+    url: &str,
+    cancel: &CancelToken,
+) -> Result<String, CommandError> {
+    let sidecar = fetch_metadata(download, &format!("{url}.sha1"), 1024 * 1024, cancel).await?;
+    let text = std::str::from_utf8(&sidecar)
+        .map_err(|e| CommandError::new(ErrorCode::NetworkFailed, e.to_string()))?;
+    validate_sha1(text)
+}
+
+// While the pack owns the foreground, only prime the shared cache. No
+// processor, instance write, version change or new trust root is allowed.
+pub(crate) async fn prime_installer(
+    config: &AppConfig,
+    job: &crate::job::Job,
+    download: &DownloadManager,
+    plan: &ylmcl_core::modrinth::ModpackPlan,
+    cache: &std::path::Path,
+    cancel: &CancelToken,
+) -> Option<()> {
+    let component = plan.loader.as_ref()?;
+    let kind = match component.id.as_str() {
+        FORGE_COMPONENT => LoaderKind::Forge,
+        NEOFORGE_COMPONENT => LoaderKind::NeoForge,
+        _ => return None,
+    };
+    let url = installer_jar_url(config, kind, &plan.minecraft, &component.version).ok()?;
+    let result = installer_digest(download, &url, cancel).await;
+    if cancel.is_cancelled() {
+        return None;
+    }
+    *job.installer_digest.lock().unwrap() = Some(InstallerDigest {
+        url: url.clone(),
+        finished: std::time::Instant::now(),
+        result: result.clone(),
+    });
+    let digest = result.ok()?;
+    let cache = ylmcl_download::hold_cache_use(cache, cancel).await.ok()?;
+    let spec = ylmcl_download::DownloadSpec::new([url], digest, None);
+    let options = ylmcl_download::DownloadOptions {
+        cancel: Some(cancel.clone()),
+        max_bytes: Some(MAX_INSTALLER_BYTES),
+        cooldown_wait_limit: Some(std::time::Duration::ZERO),
+        ..Default::default()
+    };
+    download
+        .cache_artifact(
+            &cache,
+            &spec,
+            options,
+            config.cache_lock_timeout,
+            config.keep_resumable_parts,
+        )
+        .await
+        .ok()?;
+    Some(())
+}
+
 async fn resolve_installer(
     config: &AppConfig,
     request: InstallerSourceRequest<'_>,
@@ -618,11 +738,21 @@ async fn resolve_installer(
         Some(value) => validate_sha1(value)?,
         None => {
             check_cancel(cancel, "before fetching the installer")?;
-            let sidecar_url = format!("{url}.sha1");
-            let sidecar = fetch_metadata(download, &sidecar_url, 1024 * 1024, cancel).await?;
-            let sidecar = String::from_utf8(sidecar)
-                .map_err(|error| CommandError::new(ErrorCode::NetworkFailed, error.to_string()))?;
-            validate_sha1(&sidecar)?
+            let early = job.installer_digest.lock().unwrap().take();
+            match early {
+                // A transient error near the handoff has already had its retry.
+                // Recheck an older failure in case the origin has recovered.
+                Some(early)
+                    if early.url == url
+                        && (early.result.is_ok()
+                            || (!cancel.recovery_enabled()
+                                && early.finished.elapsed()
+                                    < std::time::Duration::from_secs(2))) =>
+                {
+                    early.result?
+                }
+                _ => installer_digest(download, &url, cancel).await?,
+            }
         }
     };
     job.finish_stage(check);
@@ -818,7 +948,6 @@ async fn fetch_installer_artifact(
     config: &AppConfig,
     meter: Option<(&crate::job::Job, &str)>,
 ) -> Result<Vec<u8>, CommandError> {
-    const MAX_INSTALLER_BYTES: u64 = 32 * 1024 * 1024;
     let parent = destination
         .parent()
         .expect("installer destination has a parent");

@@ -5,7 +5,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use futures_util::StreamExt;
 use reqwest::header::{
     ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, LOCATION, RANGE, RETRY_AFTER,
 };
@@ -28,6 +27,8 @@ use crate::rate::RateLimiter;
 
 #[path = "probe.rs"]
 mod probe;
+#[path = "rescue.rs"]
+mod rescue;
 
 /// Suffix of an in-progress partial file. Changed only here and in [`part_path`].
 pub const PART_SUFFIX: &str = ".part";
@@ -52,10 +53,14 @@ pub struct CancelToken {
     abort: AbortHandle,
     pause: Arc<Pause>,
     parents: Arc<[AbortHandle]>,
+    probe: Option<Arc<crate::recovery::Probe>>,
+    bounded: bool,
 }
 #[derive(Debug, Default)]
 struct Pause {
     tracked: bool,
+    retry_at: std::sync::OnceLock<Instant>,
+    recovery: std::sync::OnceLock<crate::recovery::Control>,
     discard: std::sync::atomic::AtomicBool,
     part_cleanup_error: std::sync::Mutex<Option<std::io::Error>>,
     ledger: crate::cache::ownership::Ledger,
@@ -64,6 +69,46 @@ struct Pause {
     signal: AbortHandle,
 }
 impl CancelToken {
+    /// Only live, user-controlled jobs opt in. Catalog reads, command-line
+    /// helpers and maintenance continue to have a bounded lifetime.
+    pub fn enable_recovery(&self) {
+        self.pause.recovery.get_or_init(Default::default);
+    }
+    pub(crate) fn recovery_control(&self) -> Option<&crate::recovery::Control> {
+        self.pause.recovery.get().filter(|_| !self.bounded)
+    }
+    pub fn recovery_enabled(&self) -> bool {
+        self.recovery_control().is_some()
+    }
+    pub fn network_wait(&self) -> Option<crate::NetworkWait> {
+        self.recovery_control()?.status()
+    }
+    pub fn nudge_network(&self) -> bool {
+        self.recovery_control().is_some_and(|state| state.nudge())
+    }
+    pub fn bounded(&self) -> Self {
+        let mut child = self.clone();
+        child.bounded = true;
+        child
+    }
+    pub(crate) fn with_probe(&self, probe: Arc<crate::recovery::Probe>) -> Self {
+        let mut child = self.clone();
+        child.probe = Some(probe);
+        child
+    }
+
+    /// Called once when a user explicitly re-executes a failed task.
+    pub fn mark_manual_retry(&self) {
+        self.pause.retry_at.get_or_init(Instant::now);
+    }
+
+    fn retry_at(&self) -> Option<Instant> {
+        self.probe
+            .as_ref()
+            .map(|p| p.at)
+            .or_else(|| self.pause.retry_at.get().copied())
+    }
+
     pub fn for_task() -> Self {
         Self {
             pause: Arc::new(Pause {
@@ -126,6 +171,8 @@ impl CancelToken {
             abort: AbortHandle::default(),
             pause: Arc::clone(&self.pause),
             parents: parents.into(),
+            bounded: self.bounded,
+            probe: self.probe.clone(),
         }
     }
     pub fn is_cancelled(&self) -> bool {
@@ -149,6 +196,9 @@ impl CancelToken {
     pub fn set_paused(&self, paused: bool) {
         let mut current = self.pause.paused.lock().unwrap();
         *current = paused;
+        if let Some(control) = self.pause.recovery.get().filter(|_| paused) {
+            control.pause();
+        }
         self.pause.signal.sender.send_replace(paused);
         self.pause.changed.notify_all();
     }
@@ -265,9 +315,7 @@ impl SourceRound {
     }
 }
 
-/// One artifact and its ordered mirrors. The first source is the primary; the
-/// remaining entries are tried only when the primary fails permanently or
-/// exhausts its retry budget.
+/// One artifact and its authorized routes, in initial preference order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadSpec {
     pub sources: Vec<String>,
@@ -595,6 +643,7 @@ impl DownloadRuntime {
                 .map(crate::materials::TaskMaterials::new)
                 .map(Arc::new),
             request_class: RequestClass::Artifact,
+            meter: None,
             runtime: self.clone(),
             task: TaskAdmission {
                 id: self.next_task.fetch_add(1, Ordering::Relaxed),
@@ -641,6 +690,7 @@ impl DownloadRuntime {
 pub struct DownloadManager {
     pub(crate) materials: Option<Arc<crate::materials::TaskMaterials>>,
     request_class: RequestClass,
+    meter: Option<crate::TransferMeter>,
     runtime: DownloadRuntime,
     task: TaskAdmission,
     config: Arc<DownloadConfig>,
@@ -663,6 +713,13 @@ impl DownloadManager {
 
     pub async fn finish_cache_maintenance(&self) -> Option<crate::GcReport> {
         self.runtime.finish_maintenance().await
+    }
+
+    /// Enable pack scheduling and live feedback on a private per-file clone.
+    pub fn begin_pack_file(&mut self) -> crate::TransferMeter {
+        let meter = crate::TransferMeter::default();
+        self.meter = Some(meter.clone());
+        meter
     }
 
     /// Prioritize the small artifact that unlocks the remaining install graph.
@@ -978,6 +1035,20 @@ impl DownloadManager {
         max_bytes: Option<u64>,
         resume_for: Option<PathBuf>,
     ) -> Result<DownloadReport, DownloadError> {
+        self.retry_file(options, |opts| {
+            self.download_once(spec, destination, opts, max_bytes, resume_for.clone())
+        })
+        .await
+    }
+
+    pub(crate) async fn download_once(
+        &self,
+        spec: &DownloadSpec,
+        destination: &Path,
+        options: DownloadOptions,
+        max_bytes: Option<u64>,
+        resume_for: Option<PathBuf>,
+    ) -> Result<DownloadReport, DownloadError> {
         self.transfer(
             TransferSpec {
                 allow_donors: spec.mirror_allowed,
@@ -1011,21 +1082,24 @@ impl DownloadManager {
         options: DownloadOptions,
     ) -> Result<DownloadReport, DownloadError> {
         let max_bytes = options.max_bytes;
+        let checksum = checksum.map(|hash| hash.normalized()).transpose()?;
         let result = self
-            .transfer(
-                TransferSpec {
-                    allow_donors: false,
-                    sources: vec![source.to_owned()],
-                    checksum: checksum.map(|hash| hash.normalized()).transpose()?,
-                    size,
-                    link: true,
-                    manual: true,
-                    resume_for: None,
-                },
-                destination,
-                options,
-                max_bytes,
-            )
+            .retry_file(options, |opts| {
+                self.transfer(
+                    TransferSpec {
+                        allow_donors: false,
+                        sources: vec![source.to_owned()],
+                        checksum: checksum.clone(),
+                        size,
+                        link: true,
+                        manual: true,
+                        resume_for: None,
+                    },
+                    destination,
+                    opts,
+                    max_bytes,
+                )
+            })
             .await;
         if result.is_err() {
             let _ = remove_if_exists(&part_path(destination)).await;
@@ -1172,9 +1246,23 @@ impl DownloadManager {
                 }
             }
         }
-        let cooldown_wait_limit = options
-            .cooldown_wait_limit
-            .unwrap_or(self.config.cooldown_wait_limit);
+        let recovering = options
+            .cancel
+            .as_ref()
+            .is_some_and(CancelToken::recovery_enabled);
+        let checking = options.cancel.as_ref().is_some_and(|t| t.probe.is_some());
+        let max_attempts = if checking {
+            1
+        } else {
+            self.config.max_attempts
+        };
+        let cooldown_wait_limit = if recovering {
+            Duration::ZERO
+        } else {
+            options
+                .cooldown_wait_limit
+                .unwrap_or(self.config.cooldown_wait_limit)
+        };
         let mut state = PartState {
             destination: destination.clone(),
             part: part_path(&resume_for),
@@ -1187,6 +1275,8 @@ impl DownloadManager {
             max_bytes,
             network_bytes: donor_traffic.bytes,
             fresh_small: false,
+            trial: None,
+            winner: None,
         };
 
         if state.is_cancelled() {
@@ -1285,11 +1375,14 @@ impl DownloadManager {
             } else {
                 self.runtime.health.rank(&sources, now)
             };
+            if self.meter.is_some() && sources.len() > 1 && attempts == 0 && prefer.is_none() {
+                prefer = spare_pack_route(&ranked, &self.runtime.admission.queued_waves(&sources));
+            }
             let mut choice = None;
             let mut earliest = None::<Duration>;
             for route in &ranked {
                 let round = &rounds[route.index];
-                if round.used >= self.config.max_attempts {
+                if round.used >= max_attempts {
                     continue;
                 }
                 let wait = route
@@ -1304,8 +1397,30 @@ impl DownloadManager {
                     earliest = Some(earliest.map_or(wait, |old| old.min(wait)));
                 }
             }
+            // Prefer a ready route over testing an outage. The transport
+            // coalesces competing probes and checks server deadlines again.
+            if choice.is_none()
+                && state
+                    .options
+                    .cancel
+                    .as_ref()
+                    .and_then(CancelToken::retry_at)
+                    .is_some()
+            {
+                choice = ranked
+                    .iter()
+                    .find(|r| {
+                        r.cooling
+                            && rounds[r.index].used < max_attempts
+                            && rounds[r.index].remaining(now).is_zero()
+                    })
+                    .map(|r| r.index);
+            }
             let Some(index) = choice else {
                 let Some(delay) = earliest else { break };
+                if let (Some(meter), Some(until)) = (&self.meter, now.checked_add(delay)) {
+                    meter.waiting(until);
+                }
                 if may_defer && delay <= cooldown_left {
                     return Err(DownloadError::InitialCooldown {
                         until: now + delay,
@@ -1327,7 +1442,7 @@ impl DownloadManager {
                     sources: diagnostics
                         .iter()
                         .zip(&rounds)
-                        .filter(|(_, r)| r.used < self.config.max_attempts)
+                        .filter(|(_, r)| r.used < max_attempts)
                         .map(|(url, round)| match &round.deferred {
                             Some((_, _, target)) if !round.remaining(now).is_zero() => {
                                 target.clone()
@@ -1349,17 +1464,55 @@ impl DownloadManager {
                 // tail_route consults current health at the slow-tail decision,
                 // not just the start of this (possibly long) body.
                 ranked
-                    .into_iter()
+                    .iter()
                     .filter(|r| {
                         r.index != index
-                            && rounds[r.index].used < self.config.max_attempts
+                            && rounds[r.index].used < max_attempts
                             && rounds[r.index].remaining(now).is_zero()
                     })
-                    .map(|r| (r.index, r.source))
+                    .map(|r| (r.index, r.source.clone()))
                     .collect()
             } else {
                 Vec::new()
             };
+            // Use only declared routes. Two Forge CDN addresses can converge
+            // on the very same endpoint after a redirect.
+            let unused = || {
+                ranked.iter().filter(|r| {
+                    r.index != index
+                        && !r.cooling
+                        && rounds[r.index].used == 0
+                        && rounds[r.index].remaining(now).is_zero()
+                })
+            };
+            let same_cdn = |url: &str| forge_cdn(&sources[index]) && forge_cdn(url);
+            // A fresh range can help even when there is only one source.
+            let rescue = if state.trial.is_none()
+                && self.config.concurrency > 1
+                && rounds[index].used + 1 < max_attempts
+                && state.size.is_some_and(|n| n >= 256 * 1024)
+                && !state.manual
+                && !state.link
+                && state.options.asset_objects.is_none()
+                && state.expected.as_ref().is_some_and(|h| {
+                    matches!(
+                        h.algorithm,
+                        HashAlgorithm::Sha1 | HashAlgorithm::Sha256 | HashAlgorithm::Sha512
+                    )
+                })
+                && self.config.speed_limit.is_none()
+                && self.runtime.limiter.borrow().is_none()
+            {
+                let mut routes = unused()
+                    .map(|r| (r.index, r.source.clone()))
+                    .collect::<Vec<_>>();
+                routes.sort_by_key(|(_, src)| same_cdn(src));
+                routes.push((index, sources[index].clone()));
+                routes
+            } else {
+                Vec::new()
+            };
+            let previous_trial = state.trial;
             let result = loop {
                 match self
                     .try_source(
@@ -1368,6 +1521,7 @@ impl DownloadManager {
                         index,
                         attempts + 1,
                         &alternatives,
+                        &rescue,
                     )
                     .await
                 {
@@ -1375,6 +1529,27 @@ impl DownloadManager {
                     result => break result,
                 }
             };
+            let winner = state.winner.take();
+            if let Some(extra) = state.trial.filter(|_| previous_trial.is_none()) {
+                // Each request consumes its own route budget. Attribute a
+                // subsequent error to the stream that actually supplied it.
+                rounds[if winner.is_some() { index } else { extra }].used += 1;
+                attempts += 1;
+            }
+            let index = winner.unwrap_or(index);
+            let diagnostic = &diagnostics[index];
+            let untried = result.as_ref().err().and_then(|_| {
+                ranked
+                    .iter()
+                    .filter(|other| {
+                        other.index != index
+                            && !other.cooling
+                            && rounds[other.index].used == 0
+                            && rounds[other.index].remaining(Instant::now()).is_zero()
+                    })
+                    .min_by_key(|r| same_cdn(&r.source))
+                    .map(|r| r.index)
+            });
             let round = &mut rounds[index];
             if let Err(DownloadError::AllSourcesCooling {
                 retry_after: Some(delay),
@@ -1397,13 +1572,19 @@ impl DownloadManager {
                     switched_slow_tail = true;
                 }
                 Ok(SourceAttempt::Complete(mut report)) => {
-                    report.switched_slow_tail = switched_slow_tail;
-                    self.runtime.health.record_success_sample(
-                        &report.source_url,
-                        Instant::now(),
-                        report.elapsed,
-                        report.bytes.saturating_sub(report.resumed_from),
-                    );
+                    report.switched_slow_tail |= switched_slow_tail;
+                    report.attempts = attempts;
+                    if report.switched_slow_tail && state.trial.is_some() {
+                        // A mixed transfer is not an unbiased throughput sample.
+                        self.runtime.health.record_success(&report.source_url);
+                    } else {
+                        self.runtime.health.record_success_sample(
+                            &report.source_url,
+                            Instant::now(),
+                            report.elapsed,
+                            report.bytes.saturating_sub(report.resumed_from),
+                        );
+                    }
                     return Ok(report);
                 }
                 Err(error) => {
@@ -1421,11 +1602,14 @@ impl DownloadManager {
                     let retry_after = error.retry_after();
                     let affects_host = matches!(
                         &error,
-                        DownloadError::Http { .. } | DownloadError::NetworkTimeout { .. }
+                        DownloadError::Http { .. }
+                            | DownloadError::NetworkTimeout { .. }
+                            | DownloadError::InterruptedBody { .. }
                     ) || matches!(&error, DownloadError::Status { status, .. } if *status >= 500 || *status == 429);
                     let responding_source = match &error {
                         DownloadError::Http { url, .. }
                         | DownloadError::NetworkTimeout { url, .. }
+                        | DownloadError::InterruptedBody { url, .. }
                         | DownloadError::Status { url, .. } => url,
                         _ => diagnostic,
                     };
@@ -1453,7 +1637,7 @@ impl DownloadManager {
                     let retry_checksum = checksum_mismatch && !round.checksum_retried;
                     if tripped.is_some() {
                         // Preserve the existing per-file give-up on a health trip.
-                        round.used = self.config.max_attempts;
+                        round.used = max_attempts;
                     } else if let Some(delay) = retry_after.filter(|d| !d.is_zero() && retryable) {
                         let delay = Url::parse(responding_source)
                             .ok()
@@ -1466,12 +1650,10 @@ impl DownloadManager {
                             retry_after: Some(delay),
                         });
                         continue;
-                    } else if (retry_checksum || retryable) && round.used < self.config.max_attempts
-                    {
+                    } else if (retry_checksum || retryable) && round.used < max_attempts {
                         round.checksum_retried |= retry_checksum;
-                        // Transient errors retain the established same-source
-                        // retry unless another request has cooled this route
-                        // (or its redirect destination) in the meantime.
+                        // Try an unused route before spending another timeout
+                        // on this one. Never bypass an explicit Retry-After.
                         let now = Instant::now();
                         let remaining = |url: &str| {
                             Url::parse(url)
@@ -1485,6 +1667,8 @@ impl DownloadManager {
                         });
                         if let Some(delay) = blocked {
                             round.defer(delay, responding_source);
+                        } else if retryable && untried.is_some() {
+                            prefer = untried;
                         } else {
                             self.wait_before_retry(
                                 retry_after.unwrap_or_else(|| self.backoff(round.used)),
@@ -1495,7 +1679,7 @@ impl DownloadManager {
                             prefer = Some(index);
                         }
                     } else {
-                        round.used = self.config.max_attempts;
+                        round.used = max_attempts;
                     }
                     last_error = Some(error);
                 }
@@ -1556,6 +1740,36 @@ impl DownloadManager {
         let mut redirects = Duration::ZERO;
         loop {
             let diagnostic_url = diagnostic_url(&url);
+            // A paused probe has surrendered its slot. Rejoin the same site
+            // queue on resume instead of competing with its replacement.
+            if cancel
+                .as_ref()
+                .and_then(|t| t.probe.as_ref())
+                .is_some_and(|p| p.revoked())
+            {
+                return Err(DownloadError::AllSourcesCooling {
+                    sources: vec![diagnostic_url],
+                    retry_after: Some(Duration::from_millis(100)),
+                });
+            }
+            let probe = if let Some(at) = cancel.as_ref().and_then(CancelToken::retry_at) {
+                tokio::select! {
+                    biased;
+                    _ = wait_optional_cancel(cancel.as_ref()) => return Err(DownloadError::Cancelled {url: diagnostic_url}),
+                    _ = self.abort.wait() => return Err(DownloadError::CircuitOpen {url: diagnostic_url}),
+                    _ = wait_optional_pause(cancel.as_ref()) => return Ok(None),
+                    guard = self.runtime.health.retry_gate(&url, at) => guard,
+                }
+            } else {
+                None
+            };
+            let request_class = if probe.is_some() {
+                RequestClass::Recovery
+            } else if cancel.as_ref().is_some_and(|t| t.probe.is_some()) {
+                RequestClass::Background
+            } else {
+                class
+            };
             // A redirect closes this response and releases its permit before
             // the destination competes for the next pair of slots.
             let permit = tokio::select! {
@@ -1567,13 +1781,16 @@ impl DownloadManager {
                     return Err(DownloadError::CircuitOpen { url: diagnostic_url });
                 }
                 _ = wait_optional_pause(cancel.as_ref()) => return Ok(None),
-                permit = self.runtime.admission.acquire(&url, &self.runtime.health, self.task, class) => permit,
+                permit = self.runtime.admission.acquire(&url, &self.runtime.health, self.task, request_class) => permit,
             }
             .map_err(|delay| DownloadError::AllSourcesCooling {
                 sources: vec![diagnostic_url.clone()],
                 retry_after: Some(delay),
             })?;
 
+            if let Some(meter) = &self.meter {
+                meter.connecting(&url);
+            }
             let mut request = self
                 .runtime
                 .client
@@ -1605,6 +1822,14 @@ impl DownloadManager {
                     }),
                 }
             };
+            if probe.is_some()
+                && !cancel.as_ref().is_some_and(|t| t.probe.is_some())
+                && (response.status().is_success()
+                    || matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308))
+            {
+                self.runtime.health.record_success(url.as_str());
+            }
+            drop(probe);
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 return Ok(Some((response, permit, started, redirects)));
             }
@@ -1636,6 +1861,7 @@ impl DownloadManager {
         source_index: usize,
         attempt: u32,
         alternatives: &[(usize, String)],
+        rescue_routes: &[(usize, String)],
     ) -> Result<SourceAttempt, DownloadError> {
         let url = Url::parse(source).expect("validated source");
         let url = if state.manual {
@@ -1665,7 +1891,7 @@ impl DownloadManager {
         } else {
             None
         };
-        let Some((response, permit, started, redirects)) = self
+        let Some((mut response, mut permit, started, redirects)) = self
             .send_file_request(
                 url,
                 initial_part_len,
@@ -1680,7 +1906,8 @@ impl DownloadManager {
         };
         let header_latency = started.elapsed() + redirects;
         let selected_route = source;
-        let source = diagnostic_url(response.url());
+        let mut source = diagnostic_url(response.url());
+        let mut source_index = source_index;
 
         if state.is_cancelled() {
             return Err(DownloadError::Cancelled {
@@ -1728,18 +1955,15 @@ impl DownloadManager {
         let mut resumed_from = initial_part_len;
         let mut append = resumed_from > 0;
         if status == StatusCode::PARTIAL_CONTENT {
-            if let Some((start, _total)) = content_range(&response) {
-                if start != resumed_from {
-                    drop(response);
-                    drop(permit);
-                    state.discard().await?;
-                    return Err(DownloadError::Status {
-                        url: source.to_string(),
-                        status: StatusCode::RANGE_NOT_SATISFIABLE.as_u16(),
-                        retry_after: None,
-                        attempts: attempt,
-                    });
-                }
+            if !content_range(&response).is_some_and(|(start, total)| {
+                start == resumed_from && total.zip(state.size).is_none_or(|(a, b)| a == b)
+            }) {
+                return Err(DownloadError::Status {
+                    url: source.to_string(),
+                    status: StatusCode::RANGE_NOT_SATISFIABLE.as_u16(),
+                    retry_after: None,
+                    attempts: attempt,
+                });
             }
         } else if resumed_from > 0 {
             append = false;
@@ -1753,7 +1977,7 @@ impl DownloadManager {
                 .and_then(|(_, total)| total)
                 .or_else(|| response.content_length())
         });
-        let meta = state.expected.as_ref().map(|checksum| PartMeta {
+        let mut meta = state.expected.as_ref().map(|checksum| PartMeta {
             checksum: checksum.clone(),
             etag,
             last_modified,
@@ -1798,7 +2022,14 @@ impl DownloadManager {
 
         let mut downloaded = resumed_from;
         state.emit_progress(downloaded, total);
-        let mut stream = response.bytes_stream();
+        let extra = AtomicU64::new(0);
+        let ranges = status == StatusCode::PARTIAL_CONTENT
+            || response
+                .headers()
+                .get(reqwest::header::ACCEPT_RANGES)
+                .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"bytes"));
+        let mut race = rescue::Race::new(state.size.unwrap_or_default(), resumed_from, ranges);
+        let mut switched = false;
         let mut body_times = None;
         let mut first_chunk_bytes = 0;
         let mut first_read_wait = Duration::ZERO;
@@ -1815,16 +2046,53 @@ impl DownloadManager {
         let result = async {
             loop {
                 let wait_started = Instant::now();
-                let next = tokio::select! {
-                    biased;
-                    _ = &mut pause => return Ok(BodyEnd::Paused),
-                    _ = &mut cancel => {
-                        return Err(DownloadError::Cancelled { url: source.to_string() });
+                let deadline = tokio::time::Instant::now() + self.config.idle_timeout;
+                // A peer can close the old connection just as the new one
+                // starts delivering its prefix. Let an already pending,
+                // contiguous trial finish within its original timeout.
+                let mut ended = None;
+                let (next, prepaid) = loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut pause => return Ok(BodyEnd::Paused),
+                        _ = &mut cancel => {
+                            return Err(DownloadError::Cancelled { url: source.to_string() });
+                        }
+                        _ = &mut abort => {
+                            return Err(DownloadError::CircuitOpen { url: source.to_string() });
+                        }
+                        result = race.advance(self, rescue_routes, &token, downloaded, read_wait, &extra),
+                            if !rescue_routes.is_empty() && !switched && state.trial.is_none() => {
+                            let Some(winner) = result else {
+                                if let Some(next) = ended.take() {
+                                    break (next, false);
+                                }
+                                continue;
+                            };
+                            response = winner.response;
+                            permit = winner.permit;
+                            source = diagnostic_url(response.url());
+                            source_index = winner.index;
+                            if let Some(meter) = &self.meter {
+                                meter.connecting(response.url());
+                            }
+                            switched = true;
+                            if let Some(meta) = meta.as_mut() {
+                                meta.etag = header_string(&response, ETAG);
+                                meta.last_modified = header_string(&response, LAST_MODIFIED);
+                                let _ = state.save_meta(meta).await;
+                            }
+                            break (Ok(Some(Ok(winner.prefix))), true);
+                        }
+                        next = tokio::time::timeout_at(deadline, response.chunk()), if ended.is_none() => {
+                            let next = next.map(|v| v.transpose());
+                            if matches!(next, Ok(None | Some(Err(_)))) && race.can_bridge(downloaded) {
+                                ended = Some(next);
+                            } else {
+                                break (next, false);
+                            }
+                        }
                     }
-                    _ = &mut abort => {
-                        return Err(DownloadError::CircuitOpen { url: source.to_string() });
-                    }
-                    next = timeout(self.config.idle_timeout, stream.next()) => next,
                 };
                 let chunk = match next {
                     Err(_) => {
@@ -1835,6 +2103,12 @@ impl DownloadManager {
                     }
                     Ok(None) => return Ok(BodyEnd::Complete),
                     Ok(Some(Err(source_error))) => {
+                        // Only a premature transport EOF after measurable progress.
+                        // A complete body with the wrong length or digest is still
+                        // an integrity error. Never trust unverified partial links.
+                        if state.expected.is_some() && downloaded>resumed_from && total.is_some_and(|n|downloaded<n) && crate::recovery::premature_eof(&source_error){
+                            return Err(DownloadError::InterruptedBody{url:source.to_string(),source:source_error.without_url()});
+                        }
                         return Err(DownloadError::Http {
                             url: source.to_string(),
                             source: source_error.without_url(),
@@ -1852,10 +2126,14 @@ impl DownloadManager {
                     let (_, last) = body_times.get_or_insert((now, now));
                     *last = now;
                 }
-                state.network_bytes += chunk.len() as u64;
-                permit.received(chunk.len() as u64);
-                self.network_bytes
-                    .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                if let Some(meter) = &self.meter {
+                    meter.received(chunk.len() as u64);
+                }
+                if !prepaid {
+                    state.network_bytes += chunk.len() as u64;
+                    permit.received(chunk.len() as u64);
+                    self.network_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                }
                 if state.link && resumed_from == 0 && prefix.len() < 512 {
                     prefix.extend_from_slice(&chunk[..chunk.len().min(512 - prefix.len())]);
                     if crate::link::looks_like_html(&prefix) {
@@ -1884,7 +2162,7 @@ impl DownloadManager {
                         return Err(DownloadError::CircuitOpen { url: source.to_string() });
                     }
                     _ = &mut pause => return Ok(BodyEnd::Paused),
-                    _ = self.limit_network_bytes(chunk.len() as u64) => {}
+                    _ = self.limit_network_bytes(if prepaid { 0 } else { chunk.len() as u64 }) => {}
                 }
                 if state
                     .options
@@ -1924,7 +2202,15 @@ impl DownloadManager {
         .await;
 
         let elapsed = started.elapsed();
-        drop(stream);
+        if race.index.is_some() {
+            state.trial = race.index;
+        }
+        if switched && !matches!(result, Ok(BodyEnd::Paused)) {
+            state.winner = Some(source_index);
+        }
+        drop(race);
+        state.network_bytes += extra.load(Ordering::Relaxed);
+        drop(response);
         drop(permit);
         match result {
             Ok(BodyEnd::Complete) => {}
@@ -1968,6 +2254,7 @@ impl DownloadManager {
                     .await?
             }
         };
+        report.switched_slow_tail |= switched;
         report.elapsed = elapsed;
         report.body_timing = body_times.map(|(first_byte, last_byte)| HttpBodyTiming {
             requested: started,
@@ -2189,6 +2476,8 @@ impl BodySink {
 
 struct PartState {
     fresh_small: bool,
+    trial: Option<usize>,
+    winner: Option<usize>,
     destination: PathBuf,
     part: PathBuf,
     meta: PathBuf,
@@ -2558,6 +2847,60 @@ fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
         .map(|deadline| deadline.duration_since(now).unwrap_or(Duration::ZERO))
 }
 
+// At the head of a pack file, keep the ranked order until a site is
+// full. Redirect aliases are not free capacity. Only use a healthy,
+// already authorized alternative in the same failure tier.
+fn spare_pack_route(
+    ranked: &[crate::health::RankedSource],
+    load: &std::collections::HashMap<String, f64>,
+) -> Option<usize> {
+    let first = ranked.first()?;
+    let busy = |url: &str| {
+        Url::parse(url).is_ok_and(|url| {
+            load.get(&url.origin().ascii_serialization())
+                .is_some_and(|v| *v > 0.)
+        })
+    };
+    if first.cooling || !busy(&first.source) {
+        return None;
+    }
+    ranked
+        .iter()
+        .skip(1)
+        .find(|r| {
+            !r.cooling
+                && r.failures == first.failures
+                && !(forge_cdn(&first.source) && forge_cdn(&r.source))
+                && !busy(&r.source)
+        })
+        .map(|r| r.index)
+}
+
+#[test]
+fn spare_routes_do_not_count_a_redirect_alias_as_another_site() {
+    let sources = [
+        "https://mediafilez.forgecdn.net/files/m",
+        "https://edge.forgecdn.net/files/m",
+        "https://cdn.modrinth.com/data/m",
+    ]
+    .map(String::from);
+    let health = SourceHealth::new(Default::default());
+    let now = Instant::now();
+    let load = std::collections::HashMap::from([("https://mediafilez.forgecdn.net".into(), 1.)]);
+    let ranked = health.rank(&sources, now);
+    assert_eq!(spare_pack_route(&ranked, &Default::default()), None);
+    assert_eq!(spare_pack_route(&ranked, &load), Some(2));
+    health.record_failure(&sources[2], now);
+    assert_eq!(spare_pack_route(&health.rank(&sources, now), &load), None);
+}
+
+fn forge_cdn(url: &str) -> bool {
+    matches!(
+        crate::health::host_of(url).as_deref(),
+        Some("edge.forgecdn.net" | "mediafilez.forgecdn.net")
+    )
+}
+
 fn content_range(response: &reqwest::Response) -> Option<(u64, Option<u64>)> {
     let value = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
     parse_content_range(value)
@@ -2567,13 +2910,21 @@ fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
     let value = value.trim();
     let value = value.strip_prefix("bytes ")?;
     let (range, total) = value.split_once('/')?;
-    let (start, _) = range.split_once('-')?;
+    let (start, end) = range.split_once('-')?;
+    let start = start.parse::<u64>().ok()?;
+    let end = end.parse::<u64>().ok()?;
+    if end < start {
+        return None;
+    }
     let total = if total == "*" {
         None
     } else {
         Some(total.parse::<u64>().ok()?)
     };
-    Some((start.parse::<u64>().ok()?, total))
+    if total.is_some_and(|n| end >= n) {
+        return None;
+    }
+    Some((start, total))
 }
 
 #[cfg(test)]

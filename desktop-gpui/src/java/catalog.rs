@@ -271,7 +271,9 @@ impl Environment {
                         s.catalog.jobs.insert(rid.clone(), j.task_id.clone());
                         let svc = s.service.clone();
                         let job = j.task_id;
-                        let t = s.rt.spawn(async move { svc.wait_download(&job).await });
+                        let t = s.rt.spawn(async move {
+                            svc.wait_download_attempt(&job, Some(&j.execution_id)).await
+                        });
                         cx.spawn(async move |view, cx| {
                             let result = t
                                 .await

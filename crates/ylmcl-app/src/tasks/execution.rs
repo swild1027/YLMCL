@@ -131,8 +131,16 @@ impl AppService {
         Ok(snapshot)
     }
     pub fn retry_download(&self, id: &str) -> Result<DownloadTaskSnapshot, CommandError> {
+        self.retry_download_attempt(id, None)
+    }
+    pub fn retry_download_attempt(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+    ) -> Result<DownloadTaskSnapshot, CommandError> {
         let _admission = self.lifecycle.admit()?;
-        let (job, recipe) = self.tasks.retry(id)?;
+        let (job, recipe) = self.tasks.retry(id, expected)?;
+        job.cancel.mark_manual_retry();
         let snapshot = job.task_snapshot();
         self.dispatch_download(job, recipe);
         Ok(snapshot)

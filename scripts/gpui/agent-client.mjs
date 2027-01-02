@@ -85,12 +85,12 @@ export async function startReplay({ binary, profile, output, onStderr = (data) =
       child.stdin.write(line);
       return guarded(response, 30_000, action.op);
     },
-    async close() {
+    async close({ exitTimeoutMs = 8_000 } = {}) {
       try {
         if (!shutdown) await session.send({ op: "close" });
       } finally {
         child.stdin.end();
-        const result = await guarded(exit, 8_000, "GPUI session exit");
+        const result = await guarded(exit, exitTimeoutMs, "GPUI session exit");
         if (result.code !== 0) throw result.error ?? new Error(`GPUI agent exit code: ${result.code ?? result.signal}`);
       }
     },

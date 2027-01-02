@@ -23,6 +23,31 @@ pub struct ModBatchReport {
     pub intent_error: Option<CommandError>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModImpact {
+    pub dependent: String,
+    pub provider: String,
+    pub dependency: String,
+    supplier: String,
+}
+
+/// A review is returned before journaling or changing any file. No lease is
+/// held while the player decides. The next request computes its own impact.
+pub enum ModToggleDecision {
+    Confirm(Vec<ModImpact>),
+    Applied(ModBatchReport, Option<Box<ModReview>>),
+}
+
+impl ModToggleDecision {
+    /// Get the report only when the action actually ran.
+    pub fn into_report(self) -> Option<ModBatchReport> {
+        match self {
+            Self::Applied(report, _) => Some(report),
+            Self::Confirm(_) => None,
+        }
+    }
+}
+
 struct Toggle {
     row_id: String,
     relative: String,
@@ -30,6 +55,7 @@ struct Toggle {
     disabled: PathBuf,
     before: bool,
     identity: Identity,
+    displayed: Option<JarObservation>,
     receipt: Option<usize>,
 }
 
@@ -46,7 +72,7 @@ impl Toggle {
         if resources::observe_resource_slot(&self.active, &self.disabled)? != Some(enabled) {
             return Err(invalid_argument("Mod 位置已改变，请刷新后重试。"));
         }
-        require_mod_removal_identity(self.path(enabled), self.identity)
+        require_mod_identity(self.path(enabled), self.identity)
     }
 }
 
@@ -63,17 +89,17 @@ struct BodyEvidence(HashMap<PathBuf, FileProof>);
 
 impl BodyEvidence {
     fn digest(&mut self, path: &Path) -> Result<String, CommandError> {
-        let mut file = CheckedFile::open(path).map_err(|e| storage_error(path, "inspect", e))?;
+        let mut file = CheckedFile::open(path).map_err(|e| storage_error(path, "检查", e))?;
         let identity = file
             .state()
-            .map_err(|e| storage_error(path, "identify", e))?
+            .map_err(|e| storage_error(path, "核对文件", e))?
             .id;
         if cfg!(windows) {
             if let Some(proof) = self.0.get(path).filter(|p| p.identity == identity) {
                 return Ok(proof.sha1.clone());
             }
         }
-        let sha1 = file.sha1().map_err(|e| storage_error(path, "verify", e))?;
+        let sha1 = file.sha1().map_err(|e| storage_error(path, "核对", e))?;
         self.0.insert(
             path.to_owned(),
             FileProof {
@@ -208,6 +234,9 @@ impl Relations {
 struct Batch<'a> {
     data: &'a Path,
     instance: &'a instances::LoadedInstance,
+    _guard: &'a runtime::GameWriteGuard,
+    results: BTreeMap<String, Result<Vec<DependencyWarning>, CommandError>>,
+    local: LocalDependencies,
     dirs: GameDirs,
     mods: PathBuf,
     canonical_mods: PathBuf,
@@ -223,12 +252,12 @@ struct Batch<'a> {
 impl Batch<'_> {
     fn confirm_source(&self, target: &Toggle) -> Result<(), CommandError> {
         if ylmcl_storage::directory_identity(&self.mods)
-            .map_err(|e| storage_error(&self.mods, "verify Mod directory", e))?
+            .map_err(|e| storage_error(&self.mods, "核对模组文件夹", e))?
             != Some(self.directory_identity)
             || self
                 .mods
                 .canonicalize()
-                .map_err(|e| storage_error(&self.mods, "resolve Mod directory", e))?
+                .map_err(|e| storage_error(&self.mods, "定位模组文件夹", e))?
                 != self.canonical_mods
         {
             return Err(invalid_argument("Mod 目录已变化，未写入。请刷新列表。"));
@@ -386,6 +415,22 @@ impl Batch<'_> {
         }
         // Hashing a related file can take time. Confirm the selected object
         // again; the replace-free rename then refuses a competing target.
+        let _selected = if let Some(seen) = &target.displayed {
+            let path = target.path(target.before);
+            let file = CheckedFile::open(path).map_err(|e| storage_error(path, "检查", e))?;
+            if file
+                .state()
+                .map_err(|e| storage_error(path, "核对文件", e))?
+                .id
+                != target.identity
+                || !seen.still_matches(path)
+            {
+                return Err(invalid_argument("所选文件已变化，请核对后重新选择。"));
+            }
+            Some(file)
+        } else {
+            None
+        };
         target.check(target.before)?;
         if let Some(n) = target.receipt {
             resources::apply_receipted_slot(
@@ -412,11 +457,8 @@ impl Batch<'_> {
         Ok(warnings)
     }
 
-    fn execute(
-        mut self,
-        chosen: &BTreeSet<&str>,
-        mut results: HashMap<String, Result<Vec<DependencyWarning>, CommandError>>,
-    ) -> Result<ModBatchReport, CommandError> {
+    fn execute(&mut self) -> Result<ModBatchReport, CommandError> {
+        let mut results = std::mem::take(&mut self.results);
         let (order, rejected) = self.plan();
         for (i, reason) in rejected {
             results.insert(self.targets[i].row_id.clone(), Err(reason));
@@ -494,23 +536,28 @@ impl Batch<'_> {
             .filter(|t| !self.enabled && results.get(&t.row_id).is_some_and(Result::is_ok))
             .filter_map(|t| t.receipt.map(|n| self.receipts[n].relative_path.as_str()))
             .collect();
+        let stopped = results
+            .iter()
+            .filter(|(_, r)| r.is_ok())
+            .map(|(k, _)| k.as_str())
+            .collect();
+        let mut extra = self.local.warnings(&stopped);
+        let outcomes = results
+            .into_iter()
+            .map(|(row_id, result)| {
+                let result = result.map(|warnings| {
+                    warnings
+                        .into_iter()
+                        .filter(|w| !confirmed_disabled.contains(w.dependent_path.as_str()))
+                        .map(|w| w.message)
+                        .chain(extra.remove(&row_id).into_iter().flatten())
+                        .collect()
+                });
+                ModToggleOutcome { row_id, result }
+            })
+            .collect();
         Ok(ModBatchReport {
-            outcomes: chosen
-                .iter()
-                .map(|&row_id| ModToggleOutcome {
-                    row_id: row_id.to_owned(),
-                    result: results
-                        .remove(row_id)
-                        .expect("every selected row gets an outcome")
-                        .map(|warnings| {
-                            warnings
-                                .into_iter()
-                                .filter(|w| !confirmed_disabled.contains(w.dependent_path.as_str()))
-                                .map(|w| w.message)
-                                .collect()
-                        }),
-                })
-                .collect(),
+            outcomes,
             intent_error,
         })
     }
@@ -525,6 +572,7 @@ pub(super) struct LocalDependencies {
 }
 impl LocalDependencies {
     pub(super) fn observe(
+        data: &Path,
         instance: &instances::LoadedInstance,
         prefix: &str,
         disk: &[(String, DiskRow)],
@@ -536,15 +584,41 @@ impl LocalDependencies {
         let loader = ids
             .clone()
             .find(|id| matches!(*id, "fabric" | "quilt" | "forge" | "neoforge"));
-        for (name, row) in disk {
-            let Some(path) = &row.active else { continue };
-            let Ok(Some(unit)) =
+        // These are only hints about local dependencies. The actual blocking
+        // checks still use current receipts and verified bytes in Relations.
+        let active: Vec<_> = disk
+            .iter()
+            .filter_map(|(name, row)| row.active.as_ref().map(|path| (name, path)))
+            .collect();
+        let cache = (active.len() >= 16)
+            .then(|| JarIndex::open(&data.join("cache/jars")))
+            .flatten();
+        let parser = format!("client-dependencies-v2:{}", loader.unwrap_or("auto"));
+        let read = |&(name, path): &(&String, &PathBuf)| {
+            // The cache key already binds the full path and loader. Always
+            // take the actual name from this enumeration, never from SQLite.
+            let parse = || {
                 ylmcl_orchestrator::mod_dependencies::mod_unit(path, name, "client", loader)
-            else {
+                    .map(|unit| unit.map(|u| (u.provides, u.requires)))
+            };
+            match &cache {
+                Some(index) => index.describe(path, &parser, |_| true, parse),
+                None => parse(),
+            }
+            .ok()
+            .flatten()
+        };
+        let units: Vec<_> = match jar_readers(active.len()) {
+            Some(pool) => pool.install(|| active.par_iter().map(read).collect()),
+            None => active.iter().map(read).collect(),
+        };
+        // Merge in directory order even when the readers finish out of order.
+        for ((name, _), unit) in active.into_iter().zip(units) {
+            let Some((provides, requires)) = unit else {
                 continue;
             };
             let key = row_id(&format!("{prefix}{name}"));
-            for id in unit.provides {
+            for id in provides {
                 if !platform.contains(&id) {
                     facts
                         .providers
@@ -553,20 +627,20 @@ impl LocalDependencies {
                         .push((key.clone(), name.clone()));
                 }
             }
-            if let Some(required) = unit.requires {
+            if let Some(required) = requires {
                 facts.required.push((key, name.clone(), required));
             }
         }
         facts
     }
-    pub(super) fn warnings(self, disabled: &HashSet<&str>) -> HashMap<String, Vec<String>> {
-        let mut out = HashMap::<String, Vec<String>>::new();
-        for (key, name, deps) in self.required {
+    fn impact(&self, disabled: &HashSet<&str>) -> Vec<ModImpact> {
+        let mut out = Vec::new();
+        for (key, name, deps) in &self.required {
             if disabled.contains(key.as_str()) {
                 continue;
             }
             for dep in deps {
-                let Some(owners) = self.providers.get(&dep) else {
+                let Some(owners) = self.providers.get(dep) else {
                     continue;
                 };
                 if owners
@@ -574,9 +648,24 @@ impl LocalDependencies {
                     .all(|(key, _)| disabled.contains(key.as_str()))
                 {
                     let (id, file) = &owners[0];
-                    out.entry(id.clone()).or_default().push(format!("JAR 声明：停用 {file} 后，{name} 仍启用，未找到其他可识别的必需前置 {dep}。"));
+                    out.push(ModImpact {
+                        dependent: name.clone(),
+                        provider: file.clone(),
+                        dependency: dep.clone(),
+                        supplier: id.clone(),
+                    });
                 }
             }
+        }
+        out
+    }
+    pub(super) fn warnings(&self, disabled: &HashSet<&str>) -> HashMap<String, Vec<String>> {
+        let mut out = HashMap::<String, Vec<String>>::new();
+        for item in self.impact(disabled) {
+            out.entry(item.supplier).or_default().push(format!(
+                "{} 需要 {} 提供的 {}，停用后可能无法启动。",
+                item.dependent, item.provider, item.dependency
+            ));
         }
         out
     }
@@ -598,19 +687,127 @@ impl AppService {
                 intent_error: None,
             });
         }
-        let chosen: BTreeSet<_> = row_ids.iter().map(String::as_str).collect();
+        let guard = self.mod_guard(instance_id)?;
         let data = self.require_data_dir()?;
-        let opened = instances::load(data, instance_id)?;
-        let scope = runtime::SessionScope::for_instance(&opened);
-        let guard = runtime::GameWriteGuard::acquire(
-            &self.coordination,
-            scope,
-            runtime::BusyOwner::Config("mods-batch-toggle".into()),
-        )?;
         let instance = instances::load(data, instance_id)?;
-        let dirs = GameDirs::for_instance(&instance)?;
+        Batch::load(
+            data,
+            &instance,
+            &guard,
+            expected_mods_dir,
+            row_ids,
+            enabled,
+            None,
+        )?
+        .execute()
+    }
+
+    fn mod_guard(&self, id: &str) -> Result<runtime::GameWriteGuard, CommandError> {
+        let opened = instances::load(self.require_data_dir()?, id)?;
+        runtime::GameWriteGuard::acquire(
+            &self.coordination,
+            runtime::SessionScope::for_instance(&opened),
+            runtime::BusyOwner::Config("mods-batch-toggle".into()),
+        )
+    }
+
+    pub fn set_local_mod_enabled(
+        &self,
+        request: SetLocalModEnabledRequest,
+    ) -> Result<LocalModRow, CommandError> {
+        let guard = self.mod_guard(&request.instance_id)?;
+        self.set_local_mod_enabled_locked(request, &guard)
+    }
+
+    /// CLI and trial rollback use the very same dependency and commit checks
+    /// as the desk, but need the verified row rather than a new full listing.
+    pub(crate) fn set_local_mod_enabled_locked(
+        &self,
+        request: SetLocalModEnabledRequest,
+        guard: &runtime::GameWriteGuard,
+    ) -> Result<LocalModRow, CommandError> {
+        let data = self.require_data_dir()?;
+        let instance = instances::load(data, &request.instance_id)?;
+        let mut batch = Batch::load(
+            data,
+            &instance,
+            guard,
+            None,
+            &[request.row_id],
+            request.enabled,
+            None,
+        )?;
+        let mut report = batch.execute()?;
+        if let Some(error) = report.intent_error {
+            return Err(error);
+        }
+        let missing = || invalid_argument("无法确认所选模组的更改结果，请刷新列表。");
+        let warnings = report.outcomes.pop().ok_or_else(missing)?.result?;
+        let target = batch.targets.first().ok_or_else(missing)?;
+        target.check(request.enabled)?;
+        let name = target
+            .active
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| invalid_argument("无法核对模组文件名。"))?;
+        let mut row = describe_row(
+            data,
+            target.relative.clone(),
+            name.into(),
+            target.path(request.enabled),
+            request.enabled,
+            target.receipt.map(|n| &batch.receipts[n]),
+        );
+        row.dependency_warnings = warnings;
+        Ok(row)
+    }
+
+    pub fn toggle_reviewed_mods(
+        &self,
+        review: &ModReview,
+        row_ids: &[String],
+        enabled: bool,
+        confirmation: Option<&[ModImpact]>,
+    ) -> Result<ModToggleDecision, CommandError> {
+        let guard = self.mod_guard(&review.instance_id)?;
+        let data = self.require_data_dir()?;
+        let instance = instances::load(data, &review.instance_id)?;
+        let mut batch = Batch::load(
+            data,
+            &instance,
+            &guard,
+            Some(&review.mods),
+            row_ids,
+            enabled,
+            Some(review),
+        )?;
+        if !enabled {
+            let proposed = batch.targets.iter().map(|t| t.row_id.as_str()).collect();
+            let impact = batch.local.impact(&proposed);
+            if !impact.is_empty() && confirmation != Some(impact.as_slice()) {
+                return Ok(ModToggleDecision::Confirm(impact));
+            }
+        }
+        let report = batch.execute()?;
+        let undo = batch.undo_review(&report).map(Box::new);
+        Ok(ModToggleDecision::Applied(report, undo))
+    }
+}
+
+impl<'a> Batch<'a> {
+    fn load(
+        data: &'a Path,
+        instance: &'a instances::LoadedInstance,
+        guard: &'a runtime::GameWriteGuard,
+        expected_mods_dir: Option<&Path>,
+        row_ids: &[String],
+        enabled: bool,
+        review: Option<&ModReview>,
+    ) -> Result<Self, CommandError> {
+        let instance_id = instance.id();
+        let dirs = GameDirs::for_instance(instance)?;
         dirs.require_isolation()?;
-        let mods = dirs.writable.join("mods");
+        let mods = dirs.checked_path(Path::new("mods"))?;
         if !guard.owns(&runtime::SessionScope::for_game_dir(&dirs.root))
             || expected_mods_dir.is_some_and(|expected| expected != mods)
         {
@@ -618,17 +815,20 @@ impl AppService {
                 "此实例的 Mod 目录已变化，未写入。请刷新列表。",
             ));
         }
+        if let Some(review) = review {
+            review.check_directory(&mods)?;
+        }
         let canonical_mods = mods
             .canonicalize()
-            .map_err(|e| storage_error(&mods, "resolve", e))?;
+            .map_err(|e| storage_error(&mods, "定位", e))?;
         let directory_identity = ylmcl_storage::directory_identity(&mods)
-            .map_err(|e| storage_error(&mods, "inspect", e))?
+            .map_err(|e| storage_error(&mods, "检查", e))?
             .ok_or_else(|| invalid_argument("Mod 目录已缺失，未写入。"))?;
         if canonical_mods
             != dirs
                 .writable
                 .canonicalize()
-                .map_err(|e| storage_error(&dirs.writable, "resolve", e))?
+                .map_err(|e| storage_error(&dirs.writable, "定位", e))?
                 .join("mods")
         {
             return Err(invalid_argument("Mod 目录已重定向，未写入。"));
@@ -645,10 +845,9 @@ impl AppService {
         }
         let (disk, _) = collect_disk_rows(&mods)?;
         let prefix = relative_mods_prefix(&dirs.root, &dirs.writable);
-        let local = (!enabled).then(|| LocalDependencies::observe(&instance, &prefix, &disk));
-        let mut results: HashMap<_, _> = chosen
+        let mut results: BTreeMap<_, _> = row_ids
             .iter()
-            .map(|&key| {
+            .map(|key| {
                 (
                     key.to_owned(),
                     Err(invalid_argument("找不到所选 Mod，请刷新列表。")),
@@ -657,23 +856,24 @@ impl AppService {
             .collect();
         let mut targets = Vec::new();
         let mut selected = HashMap::new();
-        for (base, disk) in disk {
+        for (base, disk) in &disk {
             let relative = format!("{prefix}{base}");
             let key = row_id(&relative);
-            if !chosen.contains(key.as_str()) {
+            if !results.contains_key(&key) {
                 continue;
             }
             let result = (|| {
-                let active = disk.active.unwrap_or_else(|| mods.join(&base));
+                let active = disk.active.clone().unwrap_or_else(|| mods.join(base));
                 let disabled = disk
                     .disabled
+                    .clone()
                     .unwrap_or_else(|| mods.join(format!("{base}.disabled")));
                 let before = resources::observe_resource_slot(&active, &disabled)?
                     .ok_or_else(|| invalid_argument("Mod 文件已缺失，请刷新列表。"))?;
                 let from = if before { &active } else { &disabled };
                 let identity = CheckedFile::open(from)
                     .and_then(|f| f.state())
-                    .map_err(|e| storage_error(from, "identify", e))?
+                    .map_err(|e| storage_error(from, "核对文件", e))?
                     .id;
                 let receipt = match by_path
                     .get(&relative.to_ascii_lowercase())
@@ -681,10 +881,17 @@ impl AppService {
                 {
                     None => None,
                     Some([n]) if cfg!(windows) || receipts[*n].relative_path == relative => {
+                        resources::check_slot(&dirs, &receipts[*n])?;
                         Some(*n)
                     }
-                    _ => return Err(invalid_argument("该 Mod 的来源收据不唯一，未写入。")),
+                    _ => return Err(invalid_argument("该模组的安装记录不唯一，未修改文件。")),
                 };
+                let displayed = review
+                    .map(|r| {
+                        r.check_row(&key, from, before, receipt.map(|n| &receipts[n]))
+                            .cloned()
+                    })
+                    .transpose()?;
                 Ok(Toggle {
                     row_id: key.clone(),
                     relative,
@@ -692,6 +899,7 @@ impl AppService {
                     disabled,
                     before,
                     identity,
+                    displayed,
                     receipt,
                 })
             })();
@@ -707,10 +915,16 @@ impl AppService {
                 }
             }
         }
+        let local = (!enabled && targets.iter().any(|t| t.before))
+            .then(|| LocalDependencies::observe(data, instance, &prefix, &disk));
+        drop(disk);
         let relations = Relations::build(&receipts, &selected);
-        let mut report = Batch {
+        Ok(Self {
             data,
-            instance: &instance,
+            instance,
+            _guard: guard,
+            results,
+            local: local.unwrap_or_default(),
             dirs,
             mods,
             canonical_mods,
@@ -721,22 +935,39 @@ impl AppService {
             selected,
             relations,
             evidence: BodyEvidence::default(),
+        })
+    }
+
+    /// Only reverse rows that changed, all bound to their post-commit files.
+    /// Never offer an undo against a replacement discovered on refresh.
+    fn undo_review(&self, report: &ModBatchReport) -> Option<ModReview> {
+        if report.intent_error.is_some() {
+            return None;
         }
-        .execute(&chosen, results)?;
-        if let Some(local) = local {
-            let disabled = report
-                .outcomes
-                .iter()
-                .filter(|r| r.result.is_ok())
-                .map(|r| r.row_id.as_str())
-                .collect();
-            let mut warnings = local.warnings(&disabled);
-            for row in &mut report.outcomes {
-                if let (Ok(notes), Some(extra)) = (&mut row.result, warnings.remove(&row.row_id)) {
-                    notes.extend(extra);
-                }
-            }
+        let done: HashSet<_> = report
+            .outcomes
+            .iter()
+            .filter(|r| r.result.is_ok())
+            .map(|r| &r.row_id)
+            .collect();
+        let mut review = ModReview::begin(self.instance.id(), &self.dirs).ok()?;
+        if review.directory != Some(self.directory_identity) {
+            return None;
         }
-        Ok(report)
+        for target in self
+            .targets
+            .iter()
+            .filter(|t| t.before != self.enabled && done.contains(&t.row_id))
+        {
+            let stamp = JarObservation::read(target.path(self.enabled))?;
+            target.check(self.enabled).ok()?;
+            let seen = review::Seen::new(
+                stamp,
+                self.enabled,
+                target.receipt.map(|n| &self.receipts[n]),
+            );
+            review.rows.insert(target.row_id.clone(), seen);
+        }
+        (!review.rows.is_empty()).then_some(review)
     }
 }

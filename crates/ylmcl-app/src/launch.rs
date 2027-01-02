@@ -425,14 +425,35 @@ pub(crate) fn prepare_from_plan(
         None
     };
     #[cfg(windows)]
-    if spec.local_writable_dir.is_some() && config.launch_test_hook.is_none() {
-        ylmcl_orchestrator::materialize_launch_natives(&plan.natives_dir, &plan.native_archives)
-            .map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("{error}; run install/verify before launching"),
-                )
-            })?;
+    if config.launch_test_hook.is_none() && !plan.native_archives.is_empty() {
+        // A managed instance can also have its disposable cache removed.
+        // Use the same installed archives and checks as an external version.
+        let game_dir = std::path::absolute(&spec.game_dir)
+            .map_err(|_| CommandError::invalid_argument("无法确定游戏资料位置。"))?;
+        let check = |path: &Path| {
+            let relative = path
+                .strip_prefix(&game_dir)
+                .map_err(|_| CommandError::invalid_argument("本地库路径不在所选游戏中。"))?;
+            crate::player::checked_under(&game_dir, relative)
+        };
+        let destination = check(&plan.natives_dir)?;
+        let problem = |error: String| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("无法从已有文件准备游戏本地库，请先修复游戏。{error}"),
+            )
+            .with_problem(ylmcl_contract::CommandProblem::MissingGameFiles)
+        };
+        if ylmcl_storage::directory_identity(&destination)
+            .map_err(|e| problem(e.to_string()))?
+            .is_none()
+        {
+            for archive in &plan.native_archives {
+                check(&archive.path)?;
+            }
+            ylmcl_orchestrator::materialize_launch_natives(&destination, &plan.native_archives)
+                .map_err(|e| problem(e.to_string()))?;
+        }
     }
     let args = {
         let mut cleaned = Vec::new();

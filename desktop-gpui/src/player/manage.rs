@@ -88,6 +88,7 @@ impl Desktop {
 
     fn can_launch_managed(&self, id: &str) -> bool {
         !self.game_launch.active()
+            && !self.removing(id)
             && !self.starting_install
             && !self.home_selection.is_reading()
             && self.badge.installation(id).is_none()
@@ -103,6 +104,10 @@ impl Desktop {
         }
     }
     pub(crate) fn manage(&mut self, id: &str, mods: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.removing(id) {
+            w.push_notification("这份游戏正在删除，进度可在游戏库查看。",cx);
+            return;
+        }
         let Some(row) = self
             .shelf
             .as_ref()
@@ -638,14 +643,20 @@ impl Manage {
         cx.notify()
     }
 
+    pub(crate) fn can_receive_resource(&self, cx:&App)->bool {
+        self.mods.as_ref().is_none_or(|view| !view.read(cx).blocked())
+    }
+
+    pub(crate) fn reload_dropped_mods(&mut self,cx:&mut Context<Self>) {
+        if let Some(desk) = &self.mods {
+            desk.update(cx, |s,cx|s.reload(cx));
+        }
+    }
+
     pub(crate) fn receive_local(&mut self,kind:ylmcl_app::intake::Kind,path:std::path::PathBuf,w:&mut Window,cx:&mut Context<Self>){
         use ylmcl_app::intake::Kind;
         self.scroll.set_offset(point(px(0.),px(0.)));
         match kind {
-            Kind::Mod=>{
-                self.show_mods(w,cx);
-                if let Some(desk)=&self.mods{desk.update(cx,|s,cx|s.review_drop(path,cx))}
-            }
             Kind::World=>{
                 self.show_worlds(w,cx);
                 if let Some(worlds)=&self.worlds && !worlds.update(cx,|s,cx|s.receive(path,cx)){
@@ -827,7 +838,7 @@ impl Render for Manage {
                         .child(
                             workbench_action(
                                 "instance-worlds", assets::IconName::Map, "世界存档",
-                                "备份、恢复和导入存档", cx,
+                                "备份、恢复、导入", cx,
                             )
                             .on_click(cx.listener(|s, _, w, cx| s.show_worlds(w, cx))),
                         )
@@ -836,7 +847,7 @@ impl Render for Manage {
                                 "instance-mod-shortcut",
                                 assets::IconName::Puzzle,
                                 "管理模组",
-                                "启停、添加与兼容更新",
+                                "添加、停用、更新",
                                 cx,
                             )
                             .on_click(cx.listener(|s, _, w, cx| s.show_mods(w, cx))),
@@ -847,7 +858,7 @@ impl Render for Manage {
                                     "open-play-checklist",
                                     assets::IconName::Users,
                                     "联机前核对",
-                                    "和朋友核对游戏与模组",
+                                    "核对版本和模组",
                                     cx,
                                 )
                                 .on_click(cx.listener(
@@ -873,7 +884,7 @@ impl Render for Manage {
                                 "open-instance-moments",
                                 assets::IconName::Camera,
                                 "游戏时刻",
-                                "记下这份游戏里的故事",
+                                "保存截图和便签",
                                 cx,
                             )
                             .on_click(cx.listener(|s, _, w, cx| {
@@ -1233,7 +1244,7 @@ fn workbench_action(
         .rounded(px(12.))
         .border_color(t.border.opacity(0.65))
         .h(px(74.))
-        .min_w(px(186.))
+        .min_w(px(194.))
         .max_w_full()
         .flex_1()
         .justify_start()
@@ -1259,10 +1270,11 @@ fn workbench_action(
                     div()
                         .flex()
                         .flex_col()
+                        .min_w_0()
                         .items_start()
                         .gap(px(2.))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(ui::note(detail, cx).truncate()),
+                        .child(ui::note(detail, cx).max_w_full().truncate()),
                 ),
         )
 }

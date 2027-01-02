@@ -580,12 +580,12 @@ impl Update {
 impl Render for Update {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.busy();
-        let mut body=div().flex().flex_col().gap_3().child(crate::intake::form_target(cx,|s,paths:&ExternalPaths,w,cx|{
+        let mut body=div().flex().flex_col().gap_3().child(crate::intake::form_target(cx,|s,_,cx|{
             if s.busy() || s.candidate.is_some(){return}
-            crate::intake::modal_file(paths,&s.target.files,w,cx,|s,kind,path,w,cx|{
-                if s.busy() || s.candidate.is_some(){return}
-                if matches!(kind,ylmcl_app::intake::Kind::Pack(_)){s.pick_input(Some(path),cx)}
-                else{w.push_notification("请拖入需要核对的整合包。",cx)}
+            crate::intake::receive_file(cx,|s,kind,path,_,cx|{
+                if s.busy() || s.candidate.is_some() || !matches!(kind,ylmcl_app::intake::Kind::Pack(_)){return false}
+                s.pick_input(Some(path),cx);
+                true
             });
         }));
         if self.reading_origin {
