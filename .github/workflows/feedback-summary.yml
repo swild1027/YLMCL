@@ -50,7 +50,7 @@ jobs:
           codes = '无 Java缺失 参数错误 网络失败 站点等待 链接需处理 取消 已提交 安装失败 认证失败 未配置登录 登录被拒 重新登录 登录过期 Xbox限制 无游戏权限 凭据存储 更新失败 其他'.split()
           hosts = '其他 Mojang资源 Mojang库 Fabric Mojang版本 BMCLAPI Modrinth Forge'.split()
           reasons = '其他 403 404 429 500 502 503 504 摘要不符 大小不符 超时 连接中断 等待 权限 存储 签名 压缩包'.split()
-          lines = ['启动器 1.0.1 · 近 7 天按 15 分钟合并，同组每个时段仅取首次。公开接口的统计未经身份验证，不能等同于用户数。','','|最近出现 UTC|任务|错误|线索|站点|时段数|失败项峰值|','|---|---|---|---|---|---:|---:|']
+          lines = ['启动器 1.0.x · 近 7 天按 15 分钟合并，同组每个时段仅取首次。公开接口的统计未经身份验证，不能等同于用户数。','','|最近出现 UTC|任务|错误|线索|站点|时段数|失败项峰值|','|---|---|---|---|---|---:|---:|']
           for r in rows:
               values = [r[k] for k in ('kind','code','host','reason','amount','windows','last')]
               if any(type(v)!=int or not 0<=v<=n for v,n in zip(values,[8,18,7,16,64,672,9999999])):
@@ -59,7 +59,7 @@ jobs:
               date=datetime.datetime.fromtimestamp(t*900,datetime.timezone.utc).strftime('%m-%d %H:%M')
               lines.append(f'|{date}|{kinds[k]}|{codes[c]}|{reasons[q]}|{hosts[h]}|{n}|{a}|')
           print('Validated groups:',len(rows))
-          title='[自动汇总] 启动器匿名故障反馈 · 1.0.1'
+          title='[自动汇总] 启动器匿名故障反馈 · 1.0.x'
           api='https://api.github.com/repos/swild1027/YLMCL/issues'
           existing = next((i for i in request(api+'?creator=github-actions%5Bbot%5D&state=all&per_page=100',github=True) if i['title']==title and i['user']['login']=='github-actions[bot]' and 'pull_request' not in i),None)
           body='\n'.join(lines) if rows else '最近七天没有收到故障反馈。'
