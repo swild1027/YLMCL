@@ -1,6 +1,6 @@
 # Windows 发行与验收
 
-YLMCL 是一个产品。玩家工作台始终随主程序交付，服主工作台按需取得独立签名的管理程序。只发布两种 ZIP，不注册其他模块。一个产品版本对应一个 GitHub Release。主程序包固定包含 ylmcl-gpui.exe 和 ylmcl-session-supervisor.exe。二者一起构建、签名、验收、切换。服主 ZIP 使用原生文件布局、协议 1 和 Ed25519 验签。
+YLMCL 是一个产品。玩家工作台始终随主程序交付，服主工作台按需取得独立签名的管理程序。从 1.0.2 起，玩家下载 YLMCL.zip，解压后只有 YLMCL.exe。会话监控器嵌在程序内部，游戏交接时按摘要释放到资料目录并验证。自动更新仍为 1.0.1 保留包含 ylmcl-gpui.exe 和 ylmcl-session-supervisor.exe 的协议包，沿用完整签名和原子切换。玩家入口与协议包中的主程序必须逐字节一致。服主 ZIP 使用原生文件布局、协议 1 和 Ed25519 验签。
 
 ## 1.0.1 公开测试版
 
@@ -18,7 +18,7 @@ YLMCL 是一个产品。玩家工作台始终随主程序交付，服主工作�
 
 ## 首次使用
 
-完整解压启动器 ZIP，保留两个 EXE 在同一目录，双击 ylmcl-gpui.exe 即可。正式包默认使用当前用户的 `%LOCALAPPDATA%\YLMCL`，更换解压目录仍使用同一份资料。显式指定 `--data-dir` 时优先采用该目录。带试用标记的包继续使用旁边的 preview-data，标记损坏时停止，避免误开正式资料。脚本、会话恢复及单独的服主快捷方式仍需显式资料目录。
+解压 YLMCL.zip 后双击 YLMCL.exe。脚本 scripts/release/player_zip.py 会核验内嵌组件和摘要，拒绝将普通双文件构建单独改名发给玩家。正式包默认使用当前用户的 `%LOCALAPPDATA%\YLMCL`，更换解压目录仍使用同一份资料。显式指定 `--data-dir` 时优先采用该目录。带试用标记的包继续使用旁边的 preview-data，标记损坏时停止，避免误开正式资料。脚本、会话恢复及单独的服主快捷方式仍需显式资料目录。
 
 ## 更新后无法打开工作台
 
@@ -49,7 +49,7 @@ YLMCL 是一个产品。玩家工作台始终随主程序交付，服主工作�
 2. 用锁定工具链运行 [启动器构建](../scripts/gpui/build-windows-release.ps1) 的非 Preview 模式，服主程序用 cargo build --locked --release -p ylmcl-server-suite。关闭 ui-replay，清除 QA 环境变量。交付目录不放测试材料。主程序包不捆绑任何游戏或用户数据。版本不变的组件直接取上次验收的 ZIP 并复核哈希。
 新套件包含管理器、权限桥、发行清单及签名。打包不依赖网页工具链。安装器对带有网页资源的验收包仍检查完整文件集和摘要，不执行其中的网页代码。
 
-3. 新 EXE 使用受控 Windows 代码签名设施签名并取得 RFC 3161 时间戳，文件摘要和时间戳摘要均用 SHA-256。先签二进制再打包。使用 [套件打包脚本](../scripts/pack-server-suite.mjs) 和 [桥接插件](../scripts/build-permission-bridge.mjs)；主程序 ZIP 根只放上述两个 EXE。按 [SignTool 文档](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)将 Windows SDK 的 signtool.exe 加入本次会话 PATH，在 PowerShell 7.4+ 运行以下检查，证书指纹来自独立的批准清单。留存两个 ZIP 的最终哈希。
+3. 新 EXE 使用受控 Windows 代码签名设施签名并取得 RFC 3161 时间戳，文件摘要和时间戳摘要均用 SHA-256。先签二进制再打包。使用 [套件打包脚本](../scripts/pack-server-suite.mjs) 和 [桥接插件](../scripts/build-permission-bridge.mjs)；自动更新协议 ZIP 根只放上述两个 EXE。玩家包必须只包含 YLMCL.exe。按 [SignTool 文档](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)将 Windows SDK 的 signtool.exe 加入本次会话 PATH，在 PowerShell 7.4+ 运行以下检查，证书指纹来自独立的批准清单。留存两个 ZIP 的最终哈希。
 
 ~~~powershell
 ./scripts/release/verify-windows.ps1 -LauncherZip $launcher -SuiteZip $suite -LauncherCertificateSHA256 $launcherCert -SuiteCertificateSHA256 $suiteCert
