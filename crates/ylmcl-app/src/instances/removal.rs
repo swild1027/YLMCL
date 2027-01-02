@@ -404,6 +404,27 @@ impl Inventory {
                 #[cfg(not(windows))]
                 let key = stamp(&path)?;
                 hash.update(serde_json::to_vec(&(&name, &key)).map_err(|_| changed())?);
+                // Windows can coalesce ChangeTime for same-length edits with a
+                // restored mtime. Bind player settings to the preview by value.
+                if scope != Scope::Java
+                    && (name.eq_ignore_ascii_case("level.dat")
+                        || Path::new(&name).extension().is_some_and(|ext| {
+                            [
+                                "txt",
+                                "json",
+                                "toml",
+                                "cfg",
+                                "ini",
+                                "properties",
+                                "yaml",
+                                "yml",
+                            ]
+                            .iter()
+                            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+                        }))
+                {
+                    hash.update(Self::linked_file(&path)?.1);
+                }
                 if committing {
                     files.push((name, key));
                 }

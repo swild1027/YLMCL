@@ -45,8 +45,9 @@ async fn run_pack(cancel: bool) {
                     let path=line.split_whitespace().nth(1).unwrap();
                     events.lock().unwrap().push((path.to_owned(),cold,started.elapsed()));
                     if !cold && path=="/6" {healthy.notify_one();}
+                    // Keep the cooldown live across seed installation on slower Windows runners.
                     let response=if cold && path=="/seed" {
-                        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
                     } else {
                         format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{path}",path.len())
                     };
@@ -134,7 +135,7 @@ async fn run_pack(cancel: bool) {
             .control_download(&task.task_id, DownloadAction::Cancel)
             .unwrap());
     }
-    let result = tokio::time::timeout(Duration::from_secs(8), app.wait_download(&task.task_id))
+    let result = tokio::time::timeout(Duration::from_secs(20), app.wait_download(&task.task_id))
         .await
         .unwrap()
         .unwrap();
@@ -160,7 +161,7 @@ async fn run_pack(cancel: bool) {
             result.error
         );
         assert_eq!(cold.len(), 6);
-        assert!(live_at < cold[0].2 && cold[0].2 >= seed_at + Duration::from_secs(2));
+        assert!(live_at < cold[0].2 && cold[0].2 >= seed_at + Duration::from_secs(10));
         for i in 0..7 {
             assert_eq!(
                 std::fs::read_to_string(
